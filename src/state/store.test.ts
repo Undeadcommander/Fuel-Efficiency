@@ -184,7 +184,7 @@ describe('red-light settings', () => {
     useAppStore.getState().setSignalOverride(key, 0.2);
     expect(useAppStore.getState().signals.overrides[key]).toBe(0.2);
     useAppStore.getState().setSignalOverride(key, 7);
-    expect(useAppStore.getState().signals.overrides[key]).toBeUndefined();
+    expect(useAppStore.getState().signals.overrides[key]).toBe(1);
     useAppStore.getState().setSignalOverride(key, 0.6);
     useAppStore.getState().setSignalOverride(key, undefined);
     expect(useAppStore.getState().signals.overrides).toEqual({});
@@ -194,13 +194,14 @@ describe('red-light settings', () => {
   });
 
   it('sanitizes saved settings and computes stop chances', () => {
-    expect(sanitizeSignalSettings({ redChance: 'x', overrides: { bad: 0.5, '1.0000,2.0000': 2, '1.0000,-2.0000': 0.3 } })).toEqual({
+    expect(sanitizeSignalSettings({ redChance: 'x', overrides: { bad: 0.5, '1.0000,2.0000': 2, '1.0000,-2.0000': 0.3, '3.0000,4.0000': NaN } })).toEqual({
       ...DEFAULT_SIGNAL_SETTINGS,
-      overrides: { '1.0000,-2.0000': 0.3 },
+      overrides: { '1.0000,2.0000': 1, '1.0000,-2.0000': 0.3 },
     });
+    expect(sanitizeSignalSettings({ redChance: 1.0000001, pedestrianRedChance: -0.2 })).toMatchObject({ redChance: 1, pedestrianRedChance: 0 });
     expect(sanitizeSignalSettings({ redWaitS: 9999, waitOverrides: { '1.0000,-2.0000': 45, '1.0000,2.0000': -1 } })).toMatchObject({
-      redWaitS: DEFAULT_SIGNAL_SETTINGS.redWaitS,
-      waitOverrides: { '1.0000,-2.0000': 45 },
+      redWaitS: 300,
+      waitOverrides: { '1.0000,-2.0000': 45, '1.0000,2.0000': 0 },
     });
     const light = { kind: 'signal' as const, lat: 1, lng: -2 };
     const s = { ...DEFAULT_SIGNAL_SETTINGS, overrides: { '1.0000,-2.0000': 0.3 } };

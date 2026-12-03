@@ -363,8 +363,11 @@ function requestSignature(s: DrivingStyle): string {
   return `${s.preferences.avoidHighways}|${s.preferences.avoidTolls}|${thrill}`;
 }
 
-const finite = (x: unknown, lo = -Infinity, hi = Infinity): x is number =>
-  typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+// A function declaration (hoisted): persist hydrates synchronously inside create() above, before any
+// module-level const below it is initialised. A `const` here made every reload drop the saved state.
+function finite(x: unknown, lo = -Infinity, hi = Infinity): x is number {
+  return typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+}
 
 /** Structural sanity check for a persisted VehicleProfile (bad physics can hang the engines). */
 export function isUsableVehicle(v: unknown): v is VehicleProfile {

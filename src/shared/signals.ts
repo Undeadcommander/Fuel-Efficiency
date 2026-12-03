@@ -9,6 +9,9 @@ import type { LatLng, SignalSettings, TrafficControl, TrafficControlKind } from 
 /** US urban arterials: a light is red (or turns red before you get there) roughly 40 % of the time. */
 export const DEFAULT_SIGNAL_SETTINGS: SignalSettings = { redChance: 0.4, pedestrianRedChance: 0.15, overrides: {}, redWaitS: 30, waitOverrides: {} };
 
+/** Most per-light overrides kept (of each kind); older entries win, extra ones are ignored. */
+export const MAX_OVERRIDES = 2000;
+
 /** Allowed range for a user-set red-light wait, s. */
 export const RED_WAIT_RANGE_S = { min: 0, max: 300 } as const;
 
@@ -64,21 +67,25 @@ export function stopWaitS(c: Pick<TrafficControl, 'kind' | 'lat' | 'lng'>, s: Si
 /** Validate settings from storage or input; anything malformed falls back to the defaults. */
 export function sanitizeSignalSettings(v: unknown): SignalSettings {
   const o = (v && typeof v === 'object' ? v : {}) as Partial<SignalSettings>;
-  const ok = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1;
-  const okWait = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= RED_WAIT_RANGE_S.min && x <= RED_WAIT_RANGE_S.max;
-  const keyed = (src: unknown, valid: (x: unknown) => x is number) => {
+  // Finite numbers are clamped into range; anything else (NaN, strings, missing) falls back.
+  const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+  const chance = (x: unknown, dflt: number) => (num(x) ? Math.min(1, Math.max(0, x)) : dflt);
+  const wait = (x: unknown, dflt: number) => (num(x) ? Math.min(RED_WAIT_RANGE_S.max, Math.max(RED_WAIT_RANGE_S.min, x)) : dflt);
+  const keyed = (src: unknown, clamp: (x: number) => number) => {
     const out: Record<string, number> = {};
     if (src && typeof src === 'object') {
-      for (const [k, x] of Object.entries(src).slice(0, 2000)) if (/^-?\d+\.\d{4},-?\d+\.\d{4}$/.test(k) && valid(x)) out[k] = x;
+      for (const [k, x] of Object.entries(src)) {
+        if (Object.keys(out).length >= MAX_OVERRIDES) break;
+        if (/^-?\d+\.\d{4},-?\d+\.\d{4}$/.test(k) && num(x)) out[k] = clamp(x);
+      }
     }
     return out;
   };
-  const overrides = keyed(o.overrides, ok);
   return {
-    redChance: ok(o.redChance) ? o.redChance : DEFAULT_SIGNAL_SETTINGS.redChance,
-    pedestrianRedChance: ok(o.pedestrianRedChance) ? o.pedestrianRedChance : DEFAULT_SIGNAL_SETTINGS.pedestrianRedChance,
-    overrides,
-    redWaitS: okWait(o.redWaitS) ? o.redWaitS : DEFAULT_SIGNAL_SETTINGS.redWaitS,
-    waitOverrides: keyed(o.waitOverrides, okWait),
+    redChance: chance(o.redChance, DEFAULT_SIGNAL_SETTINGS.redChance),
+    pedestrianRedChance: chance(o.pedestrianRedChance, DEFAULT_SIGNAL_SETTINGS.pedestrianRedChance),
+    overrides: keyed(o.overrides, (x) => chance(x, 0)),
+    redWaitS: wait(o.redWaitS, DEFAULT_SIGNAL_SETTINGS.redWaitS),
+    waitOverrides: keyed(o.waitOverrides, (x) => wait(x, 0)),
   };
 }
