@@ -1,0 +1,551 @@
+/* WORKSTREAM C: drive-plan screen. Tokens and global utilities only. */
+
+.drive-plan {
+  min-width: 0;
+}
+.drive-plan.refreshing > .card {
+  opacity: 0.72;
+  transition: opacity 0.2s;
+}
+.plan-state {
+  gap: var(--space-3);
+}
+
+/* ---------- Traffic bar ---------- */
+.traffic-bar {
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+/* ---------- KPIs & summary ---------- */
+.plan-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+.plan-kpis .kpi-value {
+  font-variant-numeric: proportional-nums;
+}
+@media (max-width: 860px) {
+  .plan-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.plan-summary {
+  margin: 0;
+  padding-left: 1.2em;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--text-2);
+}
+
+/* ---------- Route cards ---------- */
+.route-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: var(--space-3);
+}
+.route-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  cursor: pointer;
+  min-width: 0;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.route-card:hover {
+  border-color: var(--text-3);
+}
+.route-card.selected {
+  border-color: var(--route-selected);
+  box-shadow: 0 0 0 1px var(--route-selected) inset;
+}
+.route-card .rank {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+.route-card.selected .rank {
+  background: var(--route-selected);
+  color: var(--surface);
+}
+.route-label {
+  font-size: 1.02rem;
+  overflow-wrap: anywhere;
+}
+.route-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.route-stats > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.route-stats .stat-value {
+  font-weight: 650;
+  white-space: nowrap;
+}
+.route-stats .subtle {
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+.route-reasons {
+  margin: 0;
+  padding-left: 1.1em;
+  font-size: 0.85rem;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.meter-row {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) 28px;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.8rem;
+  color: var(--text-2);
+}
+.meter-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.meter {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.meter.fun {
+  background: var(--fun-soft);
+}
+.meter.eco {
+  background: var(--eco-soft);
+}
+.meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+.meter.fun .meter-fill {
+  background: var(--fun);
+}
+.meter.eco .meter-fill {
+  background: var(--eco);
+}
+
+/* ---------- Map ---------- */
+.plan-map-card {
+  overflow: hidden;
+}
+
+/* ---------- Profile chart ---------- */
+.profile-chart {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  width: 100%;
+}
+.profile-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  font-size: 0.8rem;
+  color: var(--text-2);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.line-key {
+  display: inline-block;
+  width: 14px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--text-3);
+  flex: none;
+}
+.line-key.speed {
+  height: 3px;
+  background: var(--eco);
+}
+.line-key.limit {
+  background: var(--text-3);
+}
+.line-key.elev {
+  background: var(--text-2);
+}
+.area-key {
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-2) 16%, transparent);
+  border-top: 2px solid var(--text-2);
+}
+.mode-key {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  border-radius: 2px;
+}
+.mode-glyph {
+  font-size: 0.7rem;
+  color: var(--text-3);
+}
+.profile-svg-wrap {
+  position: relative;
+  width: 100%;
+}
+.profile-svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  touch-action: pan-y;
+  border-radius: var(--radius-sm);
+}
+.profile-svg:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.profile-svg .grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.profile-svg .tick,
+.profile-svg .axis-label {
+  fill: var(--text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.profile-svg .axis-label {
+  font-weight: 600;
+}
+.profile-svg .speed-line {
+  fill: none;
+  stroke: var(--eco);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.profile-svg .limit-line {
+  fill: none;
+  stroke: var(--text-3);
+  stroke-width: 1.5;
+}
+.profile-svg .elev-area {
+  fill: var(--text-2);
+  fill-opacity: 0.12;
+}
+.profile-svg .elev-line {
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.profile-svg .crosshair {
+  stroke: var(--text-2);
+  stroke-width: 1;
+}
+.profile-svg .crosshair-dot {
+  fill: var(--eco);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+.profile-svg .crosshair-dot.elev {
+  fill: var(--text-2);
+}
+.profile-svg .active-cue-line {
+  stroke-width: 2;
+  opacity: 0.85;
+}
+.profile-svg .cue-tick {
+  cursor: pointer;
+}
+.profile-svg .cue-tick:hover path {
+  opacity: 0.8;
+}
+.profile-tooltip {
+  position: absolute;
+  top: 8px;
+  min-width: 150px;
+  max-width: min(240px, 100%);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  font-size: 0.8rem;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 2;
+}
+.tip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tip-row strong {
+  color: var(--text);
+}
+.tip-cue {
+  align-items: flex-start;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+  margin-top: 2px;
+}
+.tip-cue .line-key {
+  margin-top: 7px;
+}
+.profile-table summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: var(--text-2);
+}
+.table-scroll {
+  max-height: 280px;
+  overflow: auto;
+  margin-top: var(--space-2);
+}
+.profile-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+.profile-table th,
+.profile-table td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.plan-empty-chart {
+  padding: var(--space-4);
+}
+
+/* ---------- Cue timeline ---------- */
+.cue-filter {
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  opacity: 0.55;
+}
+.cue-filter.on {
+  opacity: 1;
+  border-color: var(--chip-cue);
+}
+.cue-groups,
+.cue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.cue-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: 720px;
+  overflow-y: auto;
+  padding: 2px 4px 2px 2px;
+}
+.cue-mile {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  padding: 2px 0;
+  z-index: 1;
+}
+.cue-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.cue-item {
+  appearance: none;
+  display: flex;
+  gap: var(--space-3);
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-left: 3px solid var(--item-cue);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  cursor: pointer;
+}
+.cue-item:hover {
+  background: var(--surface-2);
+}
+.cue-item:focus-visible {
+  outline-offset: -2px;
+}
+.cue-item.active {
+  background: var(--surface-2);
+  border-color: var(--item-cue);
+  border-left-width: 3px;
+}
+.cue-dot {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--surface);
+  background: var(--text-3);
+}
+.cue-filter .cue-dot {
+  width: 18px;
+  height: 18px;
+  font-size: 0.6rem;
+}
+.cue-dot.accelerate {
+  background: var(--cue-accelerate);
+}
+.cue-dot.cruise {
+  background: var(--cue-cruise);
+}
+.cue-dot.coast {
+  background: var(--cue-coast);
+}
+.cue-dot.brake {
+  background: var(--cue-brake);
+  color: var(--text);
+}
+.cue-dot.stop {
+  background: var(--cue-stop);
+}
+.cue-dot.hill-climb {
+  background: var(--cue-hill-climb);
+}
+.cue-dot.hill-descent {
+  background: var(--cue-hill-descent);
+}
+.cue-dot.traffic {
+  background: var(--cue-traffic);
+}
+.cue-dot.fun {
+  background: var(--cue-fun);
+}
+.cue-dot.info {
+  background: var(--cue-info);
+  font-style: italic;
+  font-family: Georgia, serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .cue-dot.brake {
+    color: var(--surface);
+  }
+}
+:root[data-theme='dark'] .cue-dot.brake {
+  color: var(--surface);
+}
+.cue-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.cue-title {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.cue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.8rem;
+}
+.cue-saving {
+  font-size: 0.72rem;
+  padding: 0 8px;
+}
+.cue-detail {
+  color: var(--text-2);
+  font-size: 0.88rem;
+}
+
+/* ---------- Printable cue sheet ---------- */
+.cue-sheet {
+  display: none;
+}
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .cue-sheet,
+  .cue-sheet * {
+    visibility: visible;
+  }
+  .cue-sheet {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    color: CanvasText;
+    background: Canvas;
+    font-size: 11pt;
+  }
+  .cue-sheet h1 {
+    font-size: 16pt;
+    margin-bottom: 4pt;
+  }
+  .cue-sheet table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 8pt;
+  }
+  .cue-sheet th,
+  .cue-sheet td {
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid GrayText;
+    padding: 4pt 6pt;
+  }
+  .cue-sheet tr {
+    break-inside: avoid;
+  }
+}
+
+/* ---------- Small screens ---------- */
+@media (max-width: 480px) {
+  .route-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cue-item {
+    padding: var(--space-2);
+    gap: var(--space-2);
+  }
+  .cue-groups {
+    max-height: none;
+  }
+}

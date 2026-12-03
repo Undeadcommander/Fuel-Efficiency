@@ -1,25 +1,197 @@
 /**
- * WORKSTREAM C (drive-plan engine) owns this file.
- * STUB: ranks by travel time. Replace with weighted fuel/time/fun scoring.
+ * WORKSTREAM C: ranks candidate routes for the user's car and style.
+ *
+ * Per candidate: fuel (from the drive-plan estimate for this car & style),
+ * time (provider time incl. traffic, adjusted for the style's speeds), a
+ * 0-100 funScore (curvature, elevation change, share of 35-55 mph rural road,
+ * few stops/jams) and a 0-100 efficiencyScore relative to the other
+ * candidates. The total is the styleToWeights()-weighted sum of normalized
+ * scores, minus penalties for exceeding the user's extra-time allowance and
+ * for highways/tolls they asked to avoid.
  */
-import type { DrivingStyle, Prices, RouteCandidate, ScoredRoute, VehicleProfile } from '../shared/types';
+import { styleToWeights } from '../shared/style';
+import type { DrivingStyle, FuelEstimate, Prices, RouteCandidate, ScoredRoute, VehicleProfile } from '../shared/types';
+import { formatDuration, metersToFeet, metersToMiles, msToMph } from '../shared/units';
+import { displayQuantity, fuelEstimate, isElectric } from './cues/estimate';
+import { kindAt } from './cues/sampling';
+import { placeFromDescription } from './cues/text';
+import { analyzeRoute, type RouteAnalysis } from './routePlan';
 
-export function scoreRoutes(
-  candidates: RouteCandidate[],
-  _vehicle: VehicleProfile,
-  _style: DrivingStyle,
-  _prices: Prices,
-): ScoredRoute[] {
-  return [...candidates]
-    .sort((a, b) => a.travelTimeS - b.travelTimeS)
-    .map((route, i) => ({
+const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+
+export interface FunBreakdown {
+  score: number;
+  /** Total heading change per km, degrees. */
+  turningDegPerKm: number;
+  twistyM: number;
+  /** Total climb + descent, m. */
+  elevationChangeM: number;
+  /** Share of distance on 35-55 mph non-motorway road (rural weighted 1, town 0.35). */
+  roadShare: number;
+  stopsPer10Km: number;
+  delayFraction: number;
+}
+
+/** How engaging a route is to drive, 0-100. Independent of vehicle and style. */
+export function funBreakdown(a: RouteAnalysis): FunBreakdown {
+  const { grid, hills, twisty, stops } = a.features;
+  const km = Math.max(0.2, grid.lengthM / 1000);
+  let turning = 0;
+  let roadM = 0;
+  for (let i = 0; i < grid.n - 1; i++) {
+    const ds = grid.dist[i + 1] - grid.dist[i];
+    turning += grid.curvature[i] * ds;
+    const mph = msToMph(grid.limit[i]);
+    const kind = kindAt(grid, i);
+    if (mph >= 34 && mph <= 56 && kind !== 'motorway' && kind !== 'tunnel') roadM += ds * (kind === 'rural' ? 1 : kind === 'unpaved' ? 0.2 : 0.35);
+  }
+  const turningDegPerKm = ((turning * 180) / Math.PI) / km;
+  const twistyM = twisty.reduce((s, t) => s + (t.endM - t.startM), 0);
+  let elevationChangeM = hills.reduce((s, h) => s + Math.abs(h.deltaM), 0);
+  if (elevationChangeM === 0 && grid.hasElevation) {
+    for (let i = 1; i < grid.n; i++) {
+      const d = grid.elev[i] - grid.elev[i - 1];
+      if (Number.isFinite(d)) elevationChangeM += Math.abs(d);
+    }
+    elevationChangeM *= 0.5; // unsmoothed noise
+  }
+  const roadShare = roadM / grid.lengthM;
+  const stopsPer10Km = (stops.filter((s) => !s.arrival).length / km) * 10;
+  const route = a.route;
+  const delayFraction = route.travelTimeS > 0 ? route.trafficDelayS / route.travelTimeS : 0;
+
+  const curv = 1 - Math.exp(-turningDegPerKm / 150);
+  const tw = clamp01(twistyM / grid.lengthM);
+  const elev = 1 - Math.exp(-elevationChangeM / km / 25);
+  const flow = 1 - 0.5 * clamp01(stopsPer10Km / 8) - 0.5 * clamp01(delayFraction * 3);
+  const score = 100 * clamp01(0.3 * curv + 0.13 * tw + 0.22 * elev + 0.23 * clamp01(roadShare) + 0.12 * flow);
+  return {
+    score: Math.round(score),
+    turningDegPerKm,
+    twistyM,
+    elevationChangeM,
+    roadShare,
+    stopsPer10Km,
+    delayFraction,
+  };
+}
+
+interface Row {
+  route: RouteCandidate;
+  analysis: RouteAnalysis;
+  fuel: FuelEstimate;
+  qty: number;
+  timeS: number;
+  fun: FunBreakdown;
+  motorwayShare: number;
+  tollShare: number;
+}
+
+export function scoreRoutes(candidates: RouteCandidate[], vehicle: VehicleProfile, style: DrivingStyle, prices: Prices): ScoredRoute[] {
+  const usable = candidates.filter((r) => r.points && r.points.length >= 2);
+  if (usable.length === 0) return [];
+  const rows: Row[] = usable.map((route) => {
+    const analysis = analyzeRoute(route, vehicle, style);
+    const fuel = fuelEstimate(vehicle, analysis.planFuel, analysis.features.grid.lengthM, prices);
+    const { grid } = analysis.features;
+    let motorway = 0;
+    let toll = 0;
+    for (let i = 0; i < grid.n - 1; i++) {
+      const k = kindAt(grid, i);
+      const ds = grid.dist[i + 1] - grid.dist[i];
+      if (k === 'motorway') motorway += ds;
+      if (k === 'toll') toll += ds;
+    }
+    return {
       route,
-      fuel: { mpg: 0, costUsd: 0, co2Kg: 0 },
-      timeS: route.travelTimeS,
-      funScore: 50,
-      efficiencyScore: 50,
-      totalScore: 100 - i,
+      analysis,
+      fuel,
+      qty: Math.max(1e-6, displayQuantity(vehicle, fuel)),
+      timeS: analysis.travelTimeS,
+      fun: funBreakdown(analysis),
+      motorwayShare: motorway / grid.lengthM,
+      tollShare: toll / grid.lengthM,
+    };
+  });
+
+  const t = clamp01(style.exhilaration / 100);
+  const w = styleToWeights(style);
+  const qMin = Math.min(...rows.map((r) => r.qty));
+  const tMin = Math.min(...rows.map((r) => r.timeS));
+  const funMax = Math.max(...rows.map((r) => r.fun.score));
+  const fastest = rows.reduce((a, b) => (b.timeS < a.timeS ? b : a));
+  const mostEfficient = rows.reduce((a, b) => (b.qty < a.qty ? b : a));
+  const mostFun = rows.reduce((a, b) => (b.fun.score > a.fun.score ? b : a));
+  const electric = isElectric(vehicle);
+  const allowance = Math.max(0, style.preferences.maxExtraTimePct);
+
+  const scored = rows.map((r) => {
+    const fuelNorm = clamp01(1 - 1.5 * (r.qty / qMin - 1));
+    const timeNorm = clamp01(1 - (r.timeS / tMin - 1));
+    const funNorm = 0.5 * (r.fun.score / 100) + 0.5 * (funMax > 0 ? r.fun.score / funMax : 0);
+    let total = w.fuel * fuelNorm + w.time * timeNorm + w.fun * funNorm;
+    const penalties: string[] = [];
+
+    const extraPct = (r.timeS / tMin - 1) * 100;
+    if (extraPct > allowance + 0.5) {
+      // Fun-weighted drivers implicitly accept more time for a better road.
+      const softness = 1 - 0.75 * t;
+      total -= ((extraPct - allowance) / 100) * 0.6 * softness;
+      const overMin = Math.round(((extraPct - allowance) / 100) * tMin / 60);
+      penalties.push(
+        `${overMin >= 1 ? `${overMin} min` : 'A little'} over your ${allowance}% extra-time limit${t >= 0.55 && r === mostFun ? ' (worth it for the road at your style)' : ''}`,
+      );
+    }
+    if (style.preferences.avoidHighways && r.motorwayShare > 0.02) {
+      total -= 0.15 + 0.6 * r.motorwayShare;
+      penalties.push(`Uses ${metersToMiles(r.motorwayShare * r.route.lengthM).toFixed(1)} mi of highway (you asked to avoid highways)`);
+    }
+    if (style.preferences.avoidTolls && r.tollShare > 0) {
+      total -= 0.3 + 0.5 * r.tollShare;
+      penalties.push('Includes toll roads (you asked to avoid tolls)');
+    }
+    return { r, total, penalties };
+  });
+
+  scored.sort((a, b) => b.total - a.total || a.r.timeS - b.r.timeS);
+
+  return scored.map(({ r, total, penalties }, i) => {
+    const reasons: string[] = [];
+    // Time
+    if (r === fastest) reasons.push(`Fastest: ${formatDuration(r.timeS)} with traffic`);
+    else {
+      const dt = Math.round((r.timeS - fastest.timeS) / 60);
+      reasons.push(dt >= 1 ? `${dt} min slower than the fastest route` : 'About as fast as the fastest route');
+    }
+    // Fuel
+    const diffVsFastest = displayQuantity(vehicle, fastest.fuel) - r.qty;
+    const unit = (x: number) => (electric ? `${Math.abs(x).toFixed(1)} kWh` : `${Math.abs(x).toFixed(2)} gal`);
+    const meaningful = electric ? 0.05 : 0.01;
+    if (r !== fastest && diffVsFastest >= meaningful) reasons.push(`Saves ${unit(diffVsFastest)} vs fastest`);
+    else if (r !== fastest && diffVsFastest <= -meaningful) reasons.push(`Uses ${unit(diffVsFastest)} more than the fastest route`);
+    if (r === mostEfficient && rows.length > 1) reasons.push(`Least ${electric ? 'energy' : 'fuel'} for your car: ${unit(r.qty)}`);
+    // Traffic
+    if (r.route.trafficDelayS >= 60) {
+      const worst = [...r.route.traffic].sort((a, b) => b.delaySeconds - a.delaySeconds)[0];
+      const place = placeFromDescription(worst?.description);
+      reasons.push(`${Math.round(r.route.trafficDelayS / 60)} min traffic delay${place ? ` near ${place}` : ''}`);
+    } else if (r.route.traffic.length === 0 && r.route.dataSource === 'tomtom') reasons.push('No traffic delays right now');
+    // Fun
+    if (r === mostFun && r.fun.score >= 35 && rows.length > 1) {
+      if (r.fun.twistyM >= 1609) reasons.push(`Most engaging: ${Math.round(metersToMiles(r.fun.twistyM))} mi of twisty road`);
+      else if (r.fun.elevationChangeM >= 60) reasons.push(`Most engaging: ${Math.round(metersToFeet(r.fun.elevationChangeM) / 10) * 10} ft of elevation change`);
+      else reasons.push('Most engaging roads of the options');
+    }
+    reasons.push(...penalties);
+    return {
+      route: r.route,
+      fuel: r.fuel,
+      timeS: r.timeS,
+      funScore: r.fun.score,
+      efficiencyScore: Math.round(100 * clamp01(1 - 1.5 * (r.qty / qMin - 1))),
+      totalScore: Math.round(total * 1000) / 10,
       rank: i + 1,
-      reasons: ['STUB ranking by travel time'],
-    }));
+      reasons: reasons.slice(0, 5),
+    };
+  });
 }

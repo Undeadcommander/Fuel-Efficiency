@@ -1,0 +1,147 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildDrivePlan } from '../../engine/routePlan';
+import { scoreRoutes } from '../../engine/routeScoring';
+import { SAMPLE_ROUTE_RESPONSE } from '../../shared/fixtures/routes';
+import { CIVIC_2020, MODEL3_2022 } from '../../shared/fixtures/vehicles';
+import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
+import type { RouteMapProps } from '../map/RouteMap';
+import { DEFAULT_PRICES, useAppStore } from '../../state/store';
+import { DrivePlanView } from './DrivePlanView';
+
+// The real map (Leaflet) is another workstream's; the plan view only needs its props contract.
+const mapProps: { last?: RouteMapProps } = {};
+vi.mock('../map/RouteMap', () => ({
+  RouteMap: (props: RouteMapProps) => {
+    mapProps.last = props;
+    return (
+      <div data-testid="map">
+        {props.cues?.slice(0, 3).map((c) => (
+          <button key={c.id} type="button" onClick={() => props.onCueClick?.(c.id)}>
+            marker {c.id}
+          </button>
+        ))}
+      </div>
+    );
+  },
+}));
+
+const initial = useAppStore.getState();
+
+function loadPlan(vehicle = CIVIC_2020, x = 25) {
+  const style = withExhilaration(DEFAULT_STYLE, x);
+  const scored = scoreRoutes(SAMPLE_ROUTE_RESPONSE.candidates, vehicle, style, DEFAULT_PRICES);
+  const plan = buildDrivePlan(scored[0].route, vehicle, style, DEFAULT_PRICES);
+  const planRoutes = vi.fn(async () => undefined);
+  const selectRoute = vi.fn();
+  useAppStore.setState({
+    vehicle,
+    style,
+    step: 'plan',
+    routes: { status: 'ready', response: SAMPLE_ROUTE_RESPONSE, scored, selectedRouteId: scored[0].route.id, userSelected: false },
+    plan,
+    planRoutes,
+    selectRoute,
+  });
+  return { scored, plan, planRoutes, selectRoute };
+}
+
+beforeEach(() => {
+  useAppStore.setState(initial, true);
+});
+afterEach(() => cleanup());
+
+describe('DrivePlanView', () => {
+  it('shows the empty state without a plan', () => {
+    render(<DrivePlanView />);
+    expect(screen.getByText('No drive plan yet')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Plan a route' }));
+    expect(useAppStore.getState().step).toBe('route');
+  });
+
+  it('shows loading and error states', () => {
+    useAppStore.setState({ routes: { status: 'loading', scored: [], userSelected: false } });
+    const { unmount } = render(<DrivePlanView />);
+    expect(screen.getByText(/Planning routes/)).toBeInTheDocument();
+    unmount();
+    const planRoutes = vi.fn(async () => undefined);
+    useAppStore.setState({ routes: { status: 'error', scored: [], userSelected: false, error: 'Server down' }, planRoutes });
+    render(<DrivePlanView />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Server down');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(planRoutes).toHaveBeenCalled();
+  });
+
+  it('renders route cards, KPIs, the chart and cue timeline', () => {
+    const { scored, plan, selectRoute } = loadPlan();
+    render(<DrivePlanView />);
+    const cards = screen.getAllByRole('radio');
+    expect(cards).toHaveLength(scored.length);
+    expect(cards[0]).toHaveAttribute('aria-checked', 'true');
+    expect(within(cards[0]).getByText('Best for your style')).toBeInTheDocument();
+    fireEvent.click(cards[2]);
+    expect(selectRoute).toHaveBeenCalledWith(scored[2].route.id);
+    fireEvent.keyDown(cards[0], { key: 'ArrowRight' });
+    expect(selectRoute).toHaveBeenCalledWith(scored[1].route.id);
+
+    expect(screen.getByText('Your MPG')).toBeInTheDocument();
+    expect(screen.getByText(/for a typical driver/)).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /Planned speed and elevation/ })).toBeInTheDocument();
+    expect(screen.getAllByText(plan.summary[0]).length).toBeGreaterThan(0);
+    expect(mapProps.last?.cues).toBe(plan.cues);
+    expect(mapProps.last?.selectedRouteId).toBe(plan.routeId);
+    expect(mapProps.last?.routes).toHaveLength(scored.length);
+  });
+
+  it('clicking a cue (list or map) makes it active everywhere', () => {
+    const { plan } = loadPlan();
+    render(<DrivePlanView />);
+    const coast = plan.cues.find((c) => c.kind === 'coast')!;
+    const timeline = () => within(screen.getByRole('region', { name: 'Where and how to drive' }));
+    const item = timeline().getAllByText(coast.title)[0].closest('button')!;
+    fireEvent.click(item);
+    expect(item).toHaveAttribute('aria-current', 'true');
+    expect(mapProps.last?.activeCueId).toBe(coast.id);
+    const first = plan.cues[0];
+    fireEvent.click(screen.getByRole('button', { name: `marker ${first.id}` }));
+    expect(timeline().getByText(first.title).closest('button')).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('cue filters hide kinds', () => {
+    const { plan } = loadPlan();
+    render(<DrivePlanView />);
+    const cruiseCount = plan.cues.filter((c) => c.kind === 'cruise').length;
+    expect(cruiseCount).toBeGreaterThan(0);
+    const filter = screen.getByRole('button', { name: /Cruise/, pressed: true });
+    fireEvent.click(filter);
+    expect(filter).toHaveAttribute('aria-pressed', 'false');
+    const timeline = within(screen.getByRole('region', { name: 'Where and how to drive' }));
+    for (const c of plan.cues.filter((x) => x.kind === 'cruise')) expect(timeline.queryByText(c.title)).not.toBeInTheDocument();
+  });
+
+  it('traffic bar labels simulated traffic and refreshes on demand', () => {
+    const { planRoutes } = loadPlan();
+    render(<DrivePlanView />);
+    expect(screen.getByText(/Simulated traffic/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh traffic now' }));
+    expect(planRoutes).toHaveBeenCalledWith({ isRefresh: true });
+  });
+
+  it('shows live traffic time and warnings', () => {
+    loadPlan();
+    const response = { ...SAMPLE_ROUTE_RESPONSE, trafficSource: 'tomtom-live' as const, warnings: ['Elevation unavailable'] };
+    useAppStore.setState({ routes: { ...useAppStore.getState().routes, response } });
+    render(<DrivePlanView />);
+    expect(screen.getByText(/Live traffic updated .* auto-refresh on/)).toBeInTheDocument();
+    expect(screen.getByText('Elevation unavailable')).toBeInTheDocument();
+    expect(mapProps.last?.showTraffic).toBe(true);
+  });
+
+  it('uses MPGe and kWh for an EV', () => {
+    loadPlan(MODEL3_2022, 0);
+    render(<DrivePlanView />);
+    expect(screen.getByText('Your MPGe')).toBeInTheDocument();
+    expect(screen.getAllByText(/kWh/).length).toBeGreaterThan(0);
+  });
+});
