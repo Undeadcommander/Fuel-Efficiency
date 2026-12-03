@@ -1,0 +1,267 @@
+/* Route planner (WORKSTREAM B). Tokens + global utilities only. */
+.rp {
+  --rp-map-h: clamp(320px, 64vh, 600px);
+}
+.rp-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+.rp-map {
+  position: sticky;
+  top: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.rp-map-hint {
+  margin: 0;
+}
+.rp-form {
+  min-width: 0;
+}
+.rp-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.rp-fieldset > legend {
+  padding: 0;
+  margin-bottom: var(--space-2);
+}
+.rp-fieldset:disabled .ai-label {
+  opacity: 0.85;
+}
+
+/* Location banner */
+.rp-unsupported {
+  border-width: 2px;
+  align-items: flex-start;
+}
+.rp-unsupported strong {
+  color: var(--danger);
+  font-size: 1.02rem;
+}
+.rp-unsupported-icon {
+  font-size: 1.4rem;
+  line-height: 1;
+  color: var(--danger);
+}
+
+/* Slot badges match the map pins */
+.rp-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: var(--space-2);
+  border-radius: 50%;
+  font-size: 0.68rem;
+  font-weight: 750;
+  color: var(--surface);
+  vertical-align: -5px;
+}
+.rp-badge--start {
+  background: var(--eco);
+}
+.rp-badge--stop {
+  background: var(--info);
+}
+.rp-badge--end {
+  background: var(--fun);
+}
+.rp-actions {
+  display: flex;
+  gap: var(--space-1);
+  flex: none;
+}
+.rp-actions .btn.icon.sm {
+  width: 32px;
+  min-height: 38px;
+  padding: 0;
+}
+
+/* Segmented departure toggle */
+.rp-seg {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  gap: 3px;
+  align-self: flex-start;
+  max-width: 100%;
+}
+.rp-seg-opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: calc(var(--radius-md) - 3px);
+  font-weight: 600;
+  font-size: 0.875rem;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.rp-seg-opt input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.rp-seg-opt.is-on {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.rp-seg-opt:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.rp-go {
+  width: 100%;
+  min-height: 44px;
+  font-size: 1rem;
+}
+.rp-warnings {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: grid;
+  gap: var(--space-1);
+  font-size: 0.875rem;
+}
+
+/* ---------- Address typeahead ---------- */
+.ai-label {
+  display: inline-flex;
+  align-items: center;
+}
+.ai-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  min-width: 0;
+}
+.ai-box {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ai-box .input {
+  padding-right: 34px;
+  text-overflow: ellipsis;
+}
+.ai-box .input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+.ai-spin {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  color: var(--text-3);
+  width: 16px;
+  height: 16px;
+}
+.ai-clear {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.ai-clear:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.ai-list {
+  position: absolute;
+  z-index: 1000;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: var(--space-1);
+  list-style: none;
+  max-height: 280px;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+.ai-list[hidden] {
+  display: none;
+}
+.ai-opt {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.ai-opt.is-active {
+  background: var(--eco-soft);
+}
+.ai-opt-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ai-opt-kind {
+  flex: none;
+  font-size: 0.72rem;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ai-msg {
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-3);
+  font-size: 0.875rem;
+}
+.ai-error {
+  color: var(--danger);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+@media (max-width: 960px) {
+  .rp {
+    --rp-map-h: clamp(260px, 48vh, 420px);
+  }
+  .rp-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rp-map {
+    position: static;
+  }
+}
+@media (max-width: 420px) {
+  .rp-actions .btn.icon.sm {
+    width: 28px;
+  }
+  .rp-seg-opt {
+    padding: 0 var(--space-2);
+  }
+}
+
+/* Long traffic-source labels ("Predicted traffic for Thu, Dec 3, 5:30 PM") must wrap at 360px. */
+.rp-source {
+  white-space: normal;
+  max-width: 100%;
+  line-height: 1.35;
+}

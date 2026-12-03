@@ -1,0 +1,661 @@
+/**
+ * WORKSTREAM B: TomTom Routing API v1 (calculateRoute), Search API v2 (fuzzy
+ * search, reverse geocode) and raster tiles (Map Display v1, Traffic v4).
+ * Parameter names follow docs.tomtom.com "TomTom Maps" (non-Orbis) reference
+ * pages, checked 2026-12. The key is read from process.env.TOMTOM_API_KEY on
+ * the server only and is never logged or returned.
+ */
+import { withCumulativeDistance } from '../../src/shared/geo';
+import type { GeocodeResult, TileLayer } from '../../src/shared/api';
+import type {
+  DrivingStyle,
+  LatLng,
+  Maneuver,
+  ManeuverType,
+  RouteCandidate,
+  RouteFlavor,
+  SpeedLimitSection,
+  TrafficSection,
+  TrafficSeverity,
+  VehicleProfile,
+} from '../../src/shared/types';
+import {
+  buildRoadSections,
+  completeSpeedLimits,
+  fetchBinary,
+  fetchJson,
+  labelFromShares,
+  normalizeRef,
+  roadKindAt,
+  roadShares,
+  shortRoadName,
+  type Interval,
+  type RoadStretch,
+} from './routingShared';
+
+const HOST = 'https://api.tomtom.com';
+const ROUTE_TIMEOUT_MS = 15_000;
+const SEARCH_TIMEOUT_MS = 6_000;
+
+export const tomtomKey = (): string | undefined => process.env.TOMTOM_API_KEY?.trim() || undefined;
+
+// ---------------------------------------------------------------------------
+// Response types (subset)
+// ---------------------------------------------------------------------------
+
+export interface TomTomPoint {
+  latitude: number;
+  longitude: number;
+}
+
+export interface TomTomSummary {
+  lengthInMeters: number;
+  travelTimeInSeconds: number;
+  trafficDelayInSeconds?: number;
+  trafficLengthInMeters?: number;
+  departureTime?: string;
+  arrivalTime?: string;
+  noTrafficTravelTimeInSeconds?: number;
+  historicTrafficTravelTimeInSeconds?: number;
+  liveTrafficIncidentsTravelTimeInSeconds?: number;
+  fuelConsumptionInLiters?: number;
+  batteryConsumptionInkWh?: number;
+}
+
+export interface TomTomSection {
+  startPointIndex: number;
+  endPointIndex: number;
+  sectionType: string;
+  simpleCategory?: 'JAM' | 'ROAD_WORK' | 'ROAD_CLOSURE' | 'OTHER' | string;
+  effectiveSpeedInKmh?: number;
+  delayInSeconds?: number;
+  magnitudeOfDelay?: number;
+  tec?: { effectCode?: number; causes?: Array<{ mainCauseCode?: number; subCauseCode?: number }> };
+  maxSpeedLimitInKmh?: number;
+  importantRoadStretchIndex?: number;
+  streetName?: { text?: string };
+  roadNumbers?: Array<{ text?: string }>;
+}
+
+export interface TomTomInstruction {
+  routeOffsetInMeters: number;
+  travelTimeInSeconds?: number;
+  point?: TomTomPoint;
+  pointIndex?: number;
+  instructionType?: string;
+  maneuver?: string;
+  junctionType?: 'REGULAR' | 'ROUNDABOUT' | 'BIFURCATION' | string;
+  turnAngleInDecimalDegrees?: number;
+  street?: string;
+  roadNumbers?: string[];
+  signpostText?: string;
+  exitNumber?: string;
+  message?: string;
+}
+
+export interface TomTomRoute {
+  summary: TomTomSummary;
+  legs: Array<{ summary?: TomTomSummary; points?: TomTomPoint[] }>;
+  sections?: TomTomSection[];
+  guidance?: { instructions?: TomTomInstruction[] };
+  /** With extendedRouteRepresentation=distance,travelTime: run-length progress (speed is constant between entries). */
+  progress?: Array<{ pointIndex: number; distanceInMeters?: number; travelTimeInSeconds?: number }>;
+}
+
+export interface TomTomRouteResponse {
+  formatVersion?: string;
+  routes: TomTomRoute[];
+}
+
+// ---------------------------------------------------------------------------
+// Request building
+// ---------------------------------------------------------------------------
+
+export const SECTION_TYPES = ['traffic', 'speedLimit', 'motorway', 'urban', 'tunnel', 'toll', 'unpaved', 'importantRoadStretch'] as const;
+
+/** Consumption-model query params for TomTom (empty when the profile can't be expressed). */
+export function consumptionParams(vehicle: VehicleProfile): Array<[string, string]> {
+  const electric = vehicle.fuel.unit === 'kWh';
+  const liquid = vehicle.fuel.unit === 'L';
+  if (!electric && !liquid) return [];
+  // 1-25 points, unique speeds in [0, 255], consumption >= 0.01, last >= penultimate.
+  const bySpeed = new Map<number, number>();
+  for (const p of vehicle.constantSpeedConsumption ?? []) {
+    if (!Number.isFinite(p.speedKmh) || !Number.isFinite(p.per100km)) continue;
+    const s = Math.round(Math.min(255, Math.max(1, p.speedKmh)));
+    bySpeed.set(s, Math.max(0.01, p.per100km));
+  }
+  let curve = [...bySpeed.entries()].sort((a, b) => a[0] - b[0]);
+  if (curve.length > 25) curve = curve.filter((_, i) => i % Math.ceil(curve.length / 25) === 0 || i === curve.length - 1).slice(-25);
+  if (!curve.length) return [];
+  if (curve.length >= 2 && curve.at(-1)![1] < curve.at(-2)![1]) curve[curve.length - 1][1] = curve.at(-2)![1];
+  const encoded = curve.map(([s, c]) => `${s},${Math.round(c * 1000) / 1000}`).join(':');
+  const weight = Math.round(Math.min(40_000, Math.max(500, vehicle.massKg || 1500)));
+  const eff = Math.min(0.95, Math.max(0.05, vehicle.drivetrainEfficiency || (electric ? 0.85 : 0.28)));
+  const params: Array<[string, string]> = [['vehicleWeight', String(weight)]];
+  if (electric) {
+    const accel = Math.min(0.95, Math.max(0.3, eff * 0.8));
+    const decel = Math.min(1 / accel, vehicle.regenCapable ? 0.9 : 0.4);
+    const up = Math.min(0.95, Math.max(0.3, eff * 0.86));
+    const down = Math.min(1 / up, vehicle.regenCapable ? 0.73 : 0.35);
+    params.push(
+      ['constantSpeedConsumptionInkWhPerHundredkm', encoded],
+      ['accelerationEfficiency', accel.toFixed(2)],
+      ['decelerationEfficiency', decel.toFixed(2)],
+      ['uphillEfficiency', up.toFixed(2)],
+      ['downhillEfficiency', down.toFixed(2)],
+    );
+  } else {
+    const accel = Math.min(0.5, Math.max(0.12, eff * 1.1));
+    const decel = Math.min(1 / accel, vehicle.regenCapable ? 0.9 : 0.83);
+    const up = Math.min(0.5, Math.max(0.12, eff));
+    const down = Math.min(1 / up, vehicle.regenCapable ? 0.6 : 0.51);
+    params.push(
+      ['constantSpeedConsumptionInLitersPerHundredkm', encoded],
+      ['fuelEnergyDensityInMJoulesPerLiter', String(Math.max(1, vehicle.fuel.energyMjPerUnit || (vehicle.fuel.kind === 'diesel' ? 35.8 : 34.2)))],
+      ['accelerationEfficiency', accel.toFixed(2)],
+      ['decelerationEfficiency', decel.toFixed(2)],
+      ['uphillEfficiency', up.toFixed(2)],
+      ['downhillEfficiency', down.toFixed(2)],
+    );
+  }
+  return params;
+}
+
+export interface RouteQueryOptions {
+  flavor: Exclude<RouteFlavor, 'shortest'> | 'shortest';
+  style: DrivingStyle;
+  vehicle?: VehicleProfile;
+  /** ISO time; omit for "now" (live traffic). */
+  departAt?: string;
+  includeConsumption: boolean;
+  maxAlternatives?: number;
+}
+
+/** Thrilling roads get 'high' hilliness/windingness for spirited styles or when twisty roads are preferred. */
+export const thrillLevel = (style: DrivingStyle): 'normal' | 'high' =>
+  style.exhilaration >= 75 || style.preferences.preferTwistyRoads ? 'high' : 'normal';
+
+/** Query parameters for calculateRoute (without the key). Repeated params use repeated keys. */
+export function buildRouteQuery(o: RouteQueryOptions): URLSearchParams {
+  const q = new URLSearchParams();
+  const routeType = o.flavor === 'fixed' ? 'fastest' : o.flavor;
+  q.set('routeType', routeType);
+  if (routeType === 'thrilling') {
+    const level = thrillLevel(o.style);
+    q.set('hilliness', level);
+    q.set('windingness', level);
+  }
+  q.set('traffic', 'true');
+  if (o.departAt) q.set('departAt', o.departAt);
+  q.set('computeTravelTimeFor', 'all');
+  q.set('routeRepresentation', 'polyline');
+  q.set('instructionsType', 'text');
+  q.set('language', 'en-US');
+  q.set('travelMode', 'car');
+  // Per-point expected travel time: locates typical/predicted congestion that isn't an incident.
+  q.append('extendedRouteRepresentation', 'distance');
+  q.append('extendedRouteRepresentation', 'travelTime');
+  for (const s of SECTION_TYPES) q.append('sectionType', s);
+  if (o.style.preferences.avoidHighways) q.append('avoid', 'motorways');
+  if (o.style.preferences.avoidTolls) q.append('avoid', 'tollRoads');
+  if (o.maxAlternatives) q.set('maxAlternatives', String(Math.min(5, o.maxAlternatives)));
+  const electric = o.vehicle?.fuel.unit === 'kWh';
+  q.set('vehicleEngineType', electric ? 'electric' : 'combustion');
+  if (o.includeConsumption && o.vehicle) for (const [k, v] of consumptionParams(o.vehicle)) q.set(k, v);
+  return q;
+}
+
+/** RFC 3339 without milliseconds, as TomTom's examples use. */
+export const tomtomDateTime = (iso: string) => new Date(iso).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+export async function calculateRoute(
+  locations: LatLng[],
+  query: URLSearchParams,
+  opts: { supportingPoints?: LatLng[]; signal?: AbortSignal } = {},
+): Promise<TomTomRouteResponse> {
+  const key = tomtomKey();
+  if (!key) throw new Error('TomTom is not configured');
+  const loc = locations.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join(':');
+  const q = new URLSearchParams(query);
+  q.set('key', key);
+  const url = `${HOST}/routing/1/calculateRoute/${loc}/json?${q}`;
+  const init: RequestInit | undefined = opts.supportingPoints
+    ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supportingPoints: opts.supportingPoints.map((p) => ({
+            latitude: Math.round(p.lat * 1e6) / 1e6,
+            longitude: Math.round(p.lng * 1e6) / 1e6,
+          })),
+        }),
+      }
+    : undefined;
+  return fetchJson<TomTomRouteResponse>(url, { provider: 'TomTom routing', timeoutMs: ROUTE_TIMEOUT_MS, init, signal: opts.signal });
+}
+
+// ---------------------------------------------------------------------------
+// Normalization
+// ---------------------------------------------------------------------------
+
+const MANEUVERS: Record<string, ManeuverType> = {
+  DEPART: 'depart',
+  ARRIVE: 'arrive',
+  ARRIVE_LEFT: 'arrive',
+  ARRIVE_RIGHT: 'arrive',
+  WAYPOINT_REACHED: 'waypoint',
+  WAYPOINT_LEFT: 'waypoint',
+  WAYPOINT_RIGHT: 'waypoint',
+  STRAIGHT: 'straight',
+  FOLLOW: 'straight',
+  KEEP_RIGHT: 'keep-right',
+  BEAR_RIGHT: 'keep-right',
+  KEEP_LEFT: 'keep-left',
+  BEAR_LEFT: 'keep-left',
+  TURN_RIGHT: 'turn-right',
+  TURN_LEFT: 'turn-left',
+  SHARP_RIGHT: 'sharp-right',
+  SHARP_LEFT: 'sharp-left',
+  MAKE_UTURN: 'uturn',
+  TRY_MAKE_UTURN: 'uturn',
+  ENTER_MOTORWAY: 'merge',
+  ENTER_FREEWAY: 'merge',
+  ENTER_HIGHWAY: 'merge',
+  ENTRANCE_RAMP: 'merge',
+  TAKE_EXIT: 'exit',
+  MOTORWAY_EXIT_LEFT: 'exit',
+  MOTORWAY_EXIT_RIGHT: 'exit',
+  ROUNDABOUT_CROSS: 'roundabout',
+  ROUNDABOUT_RIGHT: 'roundabout',
+  ROUNDABOUT_LEFT: 'roundabout',
+  ROUNDABOUT_BACK: 'roundabout',
+  TAKE_FERRY: 'other',
+  SWITCH_PARALLEL_ROAD: 'other',
+  SWITCH_MAIN_ROAD: 'other',
+};
+
+export const mapTomTomManeuver = (code: string | undefined): ManeuverType => (code ? (MANEUVERS[code] ?? 'other') : 'other');
+
+/**
+ * Likely full stop: arrival/waypoints, U-turns, turns at regular junctions in
+ * urban areas, and left/sharp turns anywhere (crossing traffic). Ramps,
+ * exits, keeps, merges and roundabouts flow.
+ */
+export function likelyStopFor(type: ManeuverType, junction: string | undefined, urban: boolean): boolean {
+  if (type === 'arrive' || type === 'waypoint' || type === 'uturn') return true;
+  const isTurn = type === 'turn-left' || type === 'turn-right' || type === 'sharp-left' || type === 'sharp-right';
+  if (!isTurn || junction === 'ROUNDABOUT' || junction === 'BIFURCATION') return false;
+  return urban || type === 'turn-left' || type === 'sharp-left';
+}
+
+/** TPEG2-TEC main cause codes worth naming. */
+const TEC_CAUSES: Record<number, string> = {
+  2: 'accident',
+  3: 'roadwork',
+  4: 'lane closure',
+  5: 'impassable road',
+  9: 'hazardous conditions',
+  10: 'debris on the road',
+  13: 'broken-down vehicle',
+  17: 'severe weather',
+  23: 'major event',
+  26: 'slow vehicles',
+};
+
+export function trafficSeverity(s: Pick<TomTomSection, 'simpleCategory' | 'magnitudeOfDelay' | 'effectiveSpeedInKmh'>): TrafficSeverity {
+  if (s.simpleCategory === 'ROAD_CLOSURE') return 'closed';
+  if (s.simpleCategory === 'ROAD_WORK') return 'roadwork';
+  switch (s.magnitudeOfDelay) {
+    case 1:
+      return 'slow';
+    case 2:
+      return 'queuing';
+    case 3:
+      return 'stationary';
+    case 4:
+      return s.simpleCategory === 'JAM' ? 'stationary' : 'closed';
+    default: {
+      const v = s.effectiveSpeedInKmh;
+      if (v === undefined) return s.simpleCategory === 'JAM' ? 'queuing' : 'unknown';
+      return v < 10 ? 'stationary' : v < 30 ? 'queuing' : 'slow';
+    }
+  }
+}
+
+const SEVERITY_TEXT: Record<TrafficSeverity, string> = {
+  slow: 'Slow traffic',
+  queuing: 'Queuing traffic',
+  stationary: 'Stationary traffic',
+  closed: 'Road closed',
+  roadwork: 'Roadwork',
+  unknown: 'Traffic',
+};
+
+/**
+ * Turns TomTom's run-length `progress` (constant speed between entries) into
+ * "expected congestion" sections: stretches of >= 400 m on motorways/rural
+ * roads where the expected speed is well below free flow (posted limit), or
+ * crawling city streets. Skips anything already covered by an incident.
+ */
+export function congestionFromProgress(
+  progress: NonNullable<TomTomRoute['progress']>,
+  ctx: {
+    distanceAtIndex: (i: number) => number;
+    /** Scales provider meters to our geometry's meters. */
+    providerToRoute: number;
+    speedLimits: SpeedLimitSection[];
+    roadSections: RouteCandidate['roadSections'];
+    incidents: TrafficSection[];
+    roadNameAt: (d: number) => string | undefined;
+  },
+): TrafficSection[] {
+  const pieces: Array<{ start: number; end: number; time: number; freeTime: number }> = [];
+  for (let k = 1; k < progress.length; k++) {
+    const a = progress[k - 1];
+    const b = progress[k];
+    if (a.travelTimeInSeconds === undefined || b.travelTimeInSeconds === undefined) continue;
+    const start = ctx.distanceAtIndex(a.pointIndex);
+    const end = ctx.distanceAtIndex(b.pointIndex);
+    const len =
+      a.distanceInMeters !== undefined && b.distanceInMeters !== undefined
+        ? (b.distanceInMeters - a.distanceInMeters) * ctx.providerToRoute
+        : end - start;
+    const time = b.travelTimeInSeconds - a.travelTimeInSeconds;
+    if (!(end > start) || !(len > 0) || !(time > 0)) continue;
+    const mid = (start + end) / 2;
+    const kind = roadKindAt(ctx.roadSections, mid);
+    const limit = ctx.speedLimits.find((s) => mid >= s.startDistanceM && mid <= s.endDistanceM)?.limitMs ?? 20;
+    const free = limit * (kind === 'motorway' ? 0.95 : kind === 'urban' ? 0.7 : 0.85);
+    const ratio = len / time / free;
+    // City streets are slowed by signals anyway; only flag them when crawling.
+    const congested = kind === 'urban' ? ratio < 0.3 : ratio < 0.65;
+    if (!congested) continue;
+    const last = pieces.at(-1);
+    if (last && Math.abs(last.end - start) < 1) {
+      last.end = end;
+      last.time += time;
+      last.freeTime += len / free;
+    } else pieces.push({ start, end, time, freeTime: len / free });
+  }
+  const overlaps = (s: number, e: number) => ctx.incidents.some((t) => t.startDistanceM < e && t.endDistanceM > s);
+  return pieces
+    .filter((p) => p.end - p.start >= 400 && p.time - p.freeTime >= 15 && !overlaps(p.start, p.end))
+    .map((p) => {
+      const ratio = p.freeTime / p.time;
+      const severity: TrafficSeverity = ratio < 0.22 ? 'stationary' : ratio < 0.5 ? 'queuing' : 'slow';
+      const delay = Math.round(p.time - p.freeTime);
+      const road = ctx.roadNameAt((p.start + p.end) / 2);
+      return {
+        startDistanceM: p.start,
+        endDistanceM: p.end,
+        delaySeconds: delay,
+        severity,
+        averageSpeedMs: Math.round(((p.end - p.start) / p.time) * 10) / 10,
+        description: `${SEVERITY_TEXT[severity]} expected${road ? ` on ${road}` : ''}${delay >= 60 ? ` +${Math.round(delay / 60)} min` : ''}`,
+      };
+    });
+}
+
+export interface NormalizedTomTom {
+  candidate: RouteCandidate;
+  stretches: RoadStretch[];
+  /** Meters of the route with no posted limit from TomTom (filled with conservative defaults). */
+  estimatedLimitM: number;
+}
+
+export function normalizeTomTomRoute(
+  route: TomTomRoute,
+  ctx: { id: string; flavor: RouteFlavor; departure: Date; label?: string },
+): NormalizedTomTom {
+  const raw = route.legs.flatMap((l) => l.points ?? []);
+  const points = withCumulativeDistance(raw.map((p) => ({ lat: p.latitude, lng: p.longitude })));
+  const lengthM = points.at(-1)?.distanceM ?? 0;
+  const last = Math.max(0, points.length - 1);
+  const dAt = (i: number | undefined) => points[Math.min(last, Math.max(0, i ?? 0))]?.distanceM ?? 0;
+  const providerLen = route.summary.lengthInMeters || lengthM;
+  const offsetToD = (offset: number) => Math.min(lengthM, (offset * lengthM) / Math.max(1, providerLen));
+
+  const sections = route.sections ?? [];
+  const spans = (type: string): Interval[] =>
+    sections.filter((s) => s.sectionType === type).map((s) => ({ start: dAt(s.startPointIndex), end: dAt(s.endPointIndex) }));
+  const roadSections = buildRoadSections(lengthM, {
+    motorway: spans('MOTORWAY'),
+    urban: spans('URBAN'),
+    tunnel: spans('TUNNEL'),
+    toll: [...spans('TOLL'), ...spans('TOLL_ROAD')],
+    unpaved: spans('UNPAVED'),
+  });
+
+  // Guidance -> maneuvers + road stretches.
+  const instructions = route.guidance?.instructions ?? [];
+  const stretches: RoadStretch[] = [];
+  const maneuvers: Maneuver[] = [];
+  instructions.forEach((ins, i) => {
+    const d = ins.pointIndex !== undefined ? dAt(ins.pointIndex) : offsetToD(ins.routeOffsetInMeters);
+    const next = instructions[i + 1];
+    const nextD = next ? (next.pointIndex !== undefined ? dAt(next.pointIndex) : offsetToD(next.routeOffsetInMeters)) : lengthM;
+    const ref = ins.roadNumbers?.[0];
+    if (nextD > d) stretches.push({ name: ins.street, ref, startDistanceM: d, endDistanceM: nextD });
+    if (ins.instructionType === 'DIRECTION_INFO') return;
+    const type = mapTomTomManeuver(ins.maneuver);
+    if (type === 'straight' && ins.instructionType === 'ROAD_CHANGE' && ins.junctionType !== 'REGULAR') return;
+    const street = ref ? normalizeRef(ref) : ins.street ? shortRoadName(ins.street) : undefined;
+    const urban = roadKindAt(roadSections, Math.max(0, d - 20)) === 'urban';
+    maneuvers.push({
+      distanceM: d,
+      type,
+      instruction: ins.message?.replace(/<[^>]+>/g, '') || defaultInstruction(type, street),
+      ...(street ? { street } : {}),
+      likelyStop: likelyStopFor(type, ins.junctionType, urban),
+    });
+  });
+  if (!maneuvers.length || maneuvers.at(-1)!.type !== 'arrive') {
+    maneuvers.push({ distanceM: lengthM, type: 'arrive', instruction: 'Arrive at your destination', likelyStop: true });
+  }
+  maneuvers[maneuvers.length - 1].distanceM = lengthM;
+
+  // Important road stretches (when provided) are the best label source.
+  const important = sections
+    .filter((s) => s.sectionType === 'IMPORTANT_ROAD_STRETCH')
+    .map((s) => ({
+      name: s.streetName?.text,
+      ref: s.roadNumbers?.[0]?.text,
+      startDistanceM: dAt(s.startPointIndex),
+      endDistanceM: dAt(s.endPointIndex),
+    }));
+  const roadNameAt = (d: number) => {
+    const s = stretches.find((x) => d >= x.startDistanceM && d < x.endDistanceM);
+    return s ? ((s.ref && normalizeRef(s.ref)) ?? (s.name ? shortRoadName(s.name) : undefined)) : undefined;
+  };
+
+  // Traffic.
+  const traffic: TrafficSection[] = sections
+    .filter((s) => s.sectionType === 'TRAFFIC')
+    .map((s) => {
+      const severity = trafficSeverity(s);
+      const start = dAt(s.startPointIndex);
+      const end = dAt(s.endPointIndex);
+      const cause = s.tec?.causes?.map((c) => (c.mainCauseCode ? TEC_CAUSES[c.mainCauseCode] : undefined)).find(Boolean);
+      const road = roadNameAt((start + end) / 2);
+      const delay = Math.max(0, Math.round(s.delayInSeconds ?? 0));
+      const description = [
+        `${SEVERITY_TEXT[severity]}${cause && !SEVERITY_TEXT[severity].toLowerCase().includes(cause) ? ` (${cause})` : ''}`,
+        road ? `on ${road}` : undefined,
+        delay >= 60 ? `+${Math.round(delay / 60)} min` : undefined,
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return {
+        startDistanceM: start,
+        endDistanceM: end,
+        delaySeconds: delay,
+        severity,
+        ...(s.effectiveSpeedInKmh !== undefined ? { averageSpeedMs: Math.round((s.effectiveSpeedInKmh / 3.6) * 10) / 10 } : {}),
+        description,
+      };
+    })
+    .filter((t) => t.endDistanceM > t.startDistanceM);
+
+  // Speed limits (fill gaps conservatively).
+  const known: SpeedLimitSection[] = sections
+    .filter((s) => s.sectionType === 'SPEED_LIMIT' && (s.maxSpeedLimitInKmh ?? 0) > 0)
+    .map((s) => ({ startDistanceM: dAt(s.startPointIndex), endDistanceM: dAt(s.endPointIndex), limitMs: s.maxSpeedLimitInKmh! / 3.6 }));
+  const { sections: speedLimits, estimatedM } = completeSpeedLimits(known, roadSections, lengthM);
+
+  // Typical/predicted congestion (not an incident) from per-point travel times.
+  const expected = congestionFromProgress(route.progress ?? [], {
+    distanceAtIndex: dAt,
+    providerToRoute: lengthM / Math.max(1, providerLen),
+    speedLimits,
+    roadSections,
+    incidents: traffic,
+    roadNameAt,
+  });
+  traffic.push(...expected);
+  traffic.sort((a, b) => a.startDistanceM - b.startDistanceM);
+
+  const sum = route.summary;
+  const travelTimeS = Math.round(sum.travelTimeInSeconds);
+  const incidentDelay = Math.max(0, Math.round(sum.trafficDelayInSeconds ?? 0));
+  const noTraffic = Math.round(sum.noTrafficTravelTimeInSeconds ?? Math.max(0, travelTimeS - incidentDelay));
+  // trafficDelayInSeconds only counts live incidents; typical/predicted congestion is inside travelTime.
+  const trafficDelayS = Math.max(incidentDelay, travelTimeS - noTraffic);
+  const departure = sum.departureTime ? new Date(sum.departureTime) : ctx.departure;
+  const arrival = sum.arrivalTime ? new Date(sum.arrivalTime) : new Date(departure.getTime() + travelTimeS * 1000);
+  const providerFuelEstimate =
+    sum.fuelConsumptionInLiters !== undefined
+      ? { liters: sum.fuelConsumptionInLiters }
+      : sum.batteryConsumptionInkWh !== undefined
+        ? { kWh: sum.batteryConsumptionInkWh }
+        : undefined;
+
+  const shares = roadShares(important.length ? important : stretches, points);
+  return {
+    candidate: {
+      id: ctx.id,
+      flavor: ctx.flavor,
+      label: ctx.label ?? labelFromShares(shares, lengthM, 'TomTom route'),
+      points,
+      lengthM,
+      travelTimeS,
+      noTrafficTravelTimeS: noTraffic,
+      trafficDelayS,
+      departureTime: (Number.isNaN(departure.getTime()) ? ctx.departure : departure).toISOString(),
+      arrivalTime: (Number.isNaN(arrival.getTime()) ? new Date(ctx.departure.getTime() + travelTimeS * 1000) : arrival).toISOString(),
+      traffic,
+      speedLimits,
+      maneuvers,
+      roadSections,
+      ...(providerFuelEstimate ? { providerFuelEstimate } : {}),
+      dataSource: 'tomtom',
+    },
+    stretches,
+    estimatedLimitM: estimatedM,
+  };
+}
+
+function defaultInstruction(type: ManeuverType, street?: string): string {
+  const onto = street ? ` onto ${street}` : '';
+  switch (type) {
+    case 'depart':
+      return `Depart${street ? ` on ${street}` : ''}`;
+    case 'arrive':
+      return 'Arrive at your destination';
+    case 'waypoint':
+      return 'Arrive at your stop';
+    case 'merge':
+      return `Merge${onto}`;
+    case 'exit':
+      return `Take the exit${onto}`;
+    case 'roundabout':
+      return `Take the roundabout${onto}`;
+    case 'uturn':
+      return 'Make a U-turn';
+    default:
+      return `${type.replace('-', ' ')}${onto}`.replace(/^./, (c) => c.toUpperCase());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+interface TomTomSearchResult {
+  type?: string;
+  id?: string;
+  poi?: { name?: string };
+  address?: { freeformAddress?: string; countryCode?: string; municipality?: string; countrySubdivision?: string };
+  position?: { lat: number; lon: number };
+}
+
+const KIND: Record<string, string> = {
+  POI: 'POI',
+  Street: 'Street',
+  Geography: 'Place',
+  'Point Address': 'Address',
+  'Address Range': 'Address',
+  'Cross Street': 'Intersection',
+};
+
+export function normalizeTomTomSearch(results: TomTomSearchResult[]): GeocodeResult[] {
+  return results
+    .filter((r) => r.position && Number.isFinite(r.position.lat) && Number.isFinite(r.position.lon))
+    .filter((r) => !r.address?.countryCode || r.address.countryCode === 'US')
+    .map((r, i) => {
+      const addr = r.address?.freeformAddress ?? '';
+      const label = r.poi?.name ? (addr ? `${r.poi.name}, ${addr}` : r.poi.name) : addr || 'Unnamed place';
+      return { id: r.id ?? `tt-${i}`, label, kind: KIND[r.type ?? ''] ?? 'Place', lat: r.position!.lat, lng: r.position!.lon };
+    });
+}
+
+export async function tomtomSearch(q: string, near: LatLng | undefined, signal?: AbortSignal): Promise<GeocodeResult[]> {
+  const key = tomtomKey();
+  if (!key) throw new Error('TomTom is not configured');
+  const params = new URLSearchParams({ key, typeahead: 'true', limit: '6', countrySet: 'US', language: 'en-US' });
+  if (near) {
+    params.set('lat', near.lat.toFixed(5));
+    params.set('lon', near.lng.toFixed(5));
+  }
+  const body = await fetchJson<{ results?: TomTomSearchResult[] }>(
+    `${HOST}/search/2/search/${encodeURIComponent(q)}.json?${params}`,
+    { provider: 'TomTom search', timeoutMs: SEARCH_TIMEOUT_MS, signal },
+  );
+  return normalizeTomTomSearch(body.results ?? []);
+}
+
+export async function tomtomReverse(p: LatLng, signal?: AbortSignal): Promise<{ label?: string; countryCode?: string }> {
+  const key = tomtomKey();
+  if (!key) throw new Error('TomTom is not configured');
+  const params = new URLSearchParams({ key, language: 'en-US', radius: '200' });
+  const body = await fetchJson<{ addresses?: Array<{ address?: { freeformAddress?: string; countryCode?: string } }> }>(
+    `${HOST}/search/2/reverseGeocode/${p.lat.toFixed(6)},${p.lng.toFixed(6)}.json?${params}`,
+    { provider: 'TomTom reverse geocode', timeoutMs: SEARCH_TIMEOUT_MS, signal },
+  );
+  const a = body.addresses?.[0]?.address;
+  return { label: a?.freeformAddress, countryCode: a?.countryCode };
+}
+
+// ---------------------------------------------------------------------------
+// Tiles
+// ---------------------------------------------------------------------------
+
+/** Upstream tile URL (with key) for a layer; `dark` picks the night/dark styles of traffic overlays. */
+export function tomtomTileUrl(layer: TileLayer, z: number, x: number, y: number, dark = false): string {
+  const key = tomtomKey();
+  if (!key) throw new Error('TomTom is not configured');
+  switch (layer) {
+    case 'basemap':
+      return `${HOST}/map/1/tile/basic/main/${z}/${x}/${y}.png?key=${key}&tileSize=256&view=Unified&language=en-US`;
+    case 'basemap-night':
+      return `${HOST}/map/1/tile/basic/night/${z}/${x}/${y}.png?key=${key}&tileSize=256&view=Unified&language=en-US`;
+    case 'traffic-flow':
+      return `${HOST}/traffic/map/4/tile/flow/${dark ? 'relative0-dark' : 'relative0'}/${z}/${x}/${y}.png?key=${key}&tileSize=256`;
+    case 'traffic-incidents':
+      return `${HOST}/traffic/map/4/tile/incidents/${dark ? 's0-dark' : 's0'}/${z}/${x}/${y}.png?key=${key}&tileSize=256`;
+  }
+}
+
+export async function fetchTomTomTile(layer: TileLayer, z: number, x: number, y: number, dark: boolean) {
+  return fetchBinary(tomtomTileUrl(layer, z, x, y, dark), { provider: 'TomTom tiles', timeoutMs: 8000 });
+}

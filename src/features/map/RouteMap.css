@@ -1,0 +1,338 @@
+/* Route map (WORKSTREAM B). Tokens only; Leaflet paths are colored via CSS classes. */
+.rm {
+  position: relative;
+  width: 100%;
+  min-height: 220px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  isolation: isolate;
+}
+.rm--loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--text-3);
+}
+.rm-map {
+  width: 100%;
+  height: 100%;
+  background: var(--surface-2);
+  font: inherit;
+}
+.rm--pick .leaflet-container,
+.rm--pick .rm-map {
+  cursor: crosshair;
+}
+.rm .leaflet-container a {
+  color: var(--info);
+}
+.rm .leaflet-control-attribution {
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+  color: var(--text-2);
+  font-size: 0.7rem;
+}
+.rm .leaflet-bar a {
+  background: var(--surface);
+  color: var(--text);
+  border-bottom-color: var(--border);
+}
+.rm .leaflet-bar a:hover {
+  background: var(--surface-2);
+}
+.rm .leaflet-popup-content-wrapper,
+.rm .leaflet-popup-tip {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+}
+.rm .leaflet-tooltip {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+/* OpenStreetMap tiles have no night style: dim + invert them in dark mode. */
+.rm--dark-osm .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.7);
+}
+
+/* ---------- Route lines ---------- */
+.rm .rm-route--selected {
+  stroke: var(--route-selected);
+  stroke-opacity: 1;
+}
+.rm .rm-route-casing {
+  stroke: var(--surface);
+  stroke-opacity: 0.9;
+}
+.rm .rm-route--alt {
+  stroke: var(--route-alt);
+  stroke-opacity: 0.9;
+}
+.rm .rm-hit--static.leaflet-interactive {
+  cursor: default;
+}
+.rm .rm-hit {
+  stroke: var(--route-alt);
+}
+.rm .rm-guide {
+  stroke: var(--fun);
+  stroke-opacity: 0.85;
+  fill: none;
+}
+.rm .rm-traffic {
+  stroke-opacity: 1;
+}
+.rm .rm-traffic--slow,
+.rm .rm-traffic--unknown {
+  stroke: var(--traffic-slow);
+  background: var(--traffic-slow);
+}
+.rm .rm-traffic--queuing {
+  stroke: var(--traffic-queuing);
+  background: var(--traffic-queuing);
+}
+.rm .rm-traffic--stationary {
+  stroke: var(--traffic-stationary);
+  background: var(--traffic-stationary);
+}
+.rm .rm-traffic--closed {
+  stroke: var(--traffic-closed);
+  background: var(--traffic-closed);
+}
+.rm .rm-traffic--roadwork {
+  stroke: var(--warn);
+  background: var(--warn);
+}
+
+/* ---------- Markers ---------- */
+.rm .rm-icon {
+  background: none;
+  border: 0;
+}
+.rm-pin {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50% 50% 50% 6px;
+  transform: rotate(-45deg);
+  color: var(--surface);
+  border: 2px solid var(--surface);
+  box-shadow: var(--shadow-md);
+  font-weight: 750;
+  font-size: 0.8rem;
+}
+.rm-pin > span {
+  transform: rotate(45deg);
+  line-height: 1;
+}
+.rm-pin--start {
+  background: var(--eco);
+}
+.rm-pin--stop {
+  background: var(--info);
+}
+.rm-pin--end {
+  background: var(--fun);
+}
+.rm .leaflet-marker-draggable .rm-pin {
+  cursor: grab;
+}
+
+.rm-cue {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  color: var(--surface);
+  border: 2px solid var(--surface);
+  box-shadow: var(--shadow-sm);
+  font-weight: 800;
+  font-size: 0.85rem;
+  line-height: 1;
+  transition: transform 0.15s;
+}
+.rm-cue.is-active {
+  box-shadow:
+    0 0 0 3px var(--focus),
+    var(--shadow-md);
+  font-size: 1rem;
+}
+.rm-cue--legend {
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  font-size: 0.6rem;
+  border-width: 1px;
+  vertical-align: -3px;
+}
+.rm-cue--accelerate {
+  background: var(--cue-accelerate);
+}
+.rm-cue--cruise {
+  background: var(--cue-cruise);
+}
+.rm-cue--coast {
+  background: var(--cue-coast);
+}
+.rm-cue--brake {
+  background: var(--cue-brake);
+}
+.rm-cue--stop {
+  background: var(--cue-stop);
+}
+.rm-cue--hill-climb {
+  background: var(--cue-hill-climb);
+}
+.rm-cue--hill-descent {
+  background: var(--cue-hill-descent);
+}
+.rm-cue--traffic {
+  background: var(--cue-traffic);
+}
+.rm-cue--fun {
+  background: var(--cue-fun);
+}
+.rm-cue--info {
+  background: var(--cue-info);
+}
+.leaflet-marker-icon:focus-visible .rm-cue,
+.leaflet-marker-icon:focus-visible .rm-pin {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.rm-popup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 260px;
+  font: inherit;
+}
+.rm-popup p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.875rem;
+}
+.rm-popup-kind {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 0.75rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+
+/* ---------- Overlays ---------- */
+.rm-ctl {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+}
+.rm-ctl-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+}
+.rm-ctl.is-on .rm-ctl-dot {
+  background: var(--traffic-slow);
+  border-color: var(--traffic-queuing);
+}
+
+.rm-legend {
+  position: absolute;
+  left: var(--space-2);
+  bottom: var(--space-5);
+  z-index: 800;
+  max-width: min(220px, calc(100% - 24px));
+  max-height: calc(100% - 64px);
+  overflow: auto;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: var(--shadow-sm);
+  font-size: 0.78rem;
+  color: var(--text-2);
+}
+.rm-legend summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--text);
+  padding: 2px 0;
+}
+.rm-legend ul {
+  list-style: none;
+  margin: var(--space-1) 0 var(--space-1);
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+.rm-legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+.rm-sw {
+  display: inline-block;
+  width: 22px;
+  height: 5px;
+  border-radius: 3px;
+  flex: none;
+}
+.rm-sw--selected {
+  background: var(--route-selected);
+  height: 6px;
+}
+.rm-sw--alt {
+  background: var(--route-alt);
+}
+.rm-sw--guide {
+  background: repeating-linear-gradient(90deg, var(--fun) 0 6px, transparent 6px 10px);
+}
+.rm-note {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: 800;
+}
+
+@media (max-width: 520px) {
+  .rm-legend:not([open]) {
+    padding: 0 var(--space-2);
+  }
+  .rm-legend {
+    font-size: 0.72rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rm-cue {
+    transition: none;
+  }
+}

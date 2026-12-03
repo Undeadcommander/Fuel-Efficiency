@@ -1,12 +1,736 @@
 /**
- * WORKSTREAM B owns this file. STUB: replace with TomTom routing/search/tiles
- * (+ OSRM/simulated fallback) described in src/shared/api.ts.
+ * WORKSTREAM B: routing, geocoding and map tiles (contract: src/shared/api.ts).
+ *
+ *   POST /api/routes                      RouteRequest -> RouteResponse
+ *   GET  /api/geocode/search?q=&lat=&lng= -> GeocodeResult[] (US only)
+ *   GET  /api/geocode/reverse?lat=&lng=   -> ReverseGeocodeResult
+ *   GET  /api/tiles/:layer/:z/:x/:y.png   -> image/png (TomTom; 404 without a key)
+ *
+ * Provider chain for routes: TomTom (live/predicted traffic, eco/fastest/
+ * thrilling) -> public OSRM + simulated traffic -> synthetic straight-line
+ * estimates. Every fallback adds a plain-English warning; the endpoint never
+ * crashes. Elevation comes from Open-Meteo for every provider.
  */
-import { Router } from 'express';
-import { SAMPLE_ROUTE_RESPONSE } from '../../src/shared/fixtures/routes';
+import { Router, type Request, type Response } from 'express';
+import { downsamplePath, pathLengthM } from '../../src/features/route/gpx';
+import type { ApiError, GeocodeResult, ReverseGeocodeResult, TileLayer } from '../../src/shared/api';
+import { makeSyntheticRoute } from '../../src/shared/fixtures/routes';
+import { haversineM, withCumulativeDistance } from '../../src/shared/geo';
+import { DEFAULT_STYLE } from '../../src/shared/style';
+import type {
+  DrivingStyle,
+  LatLng,
+  RouteCandidate,
+  RouteFlavor,
+  RouteRequest,
+  RouteResponse,
+  TrafficSource,
+  VehicleProfile,
+} from '../../src/shared/types';
+import { isInUnitedStates } from '../../src/shared/usBoundary';
+import { addElevation } from '../lib/elevation';
+import { fetchOsrmRoutes, followPathWithOsrm, normalizeOsrmRoute, type NormalizedOsrm } from '../lib/osrm';
+import {
+  curviness,
+  dedupeRoutes,
+  fetchJson,
+  hashString,
+  labelFromShares,
+  MinInterval,
+  roadShares,
+  roughFuelUse,
+  TtlLru,
+  uniquifyLabels,
+  UpstreamError,
+  type RoadStretch,
+} from '../lib/routingShared';
+import { simulateTraffic } from '../lib/simulatedTraffic';
+import {
+  buildRouteQuery,
+  calculateRoute,
+  fetchTomTomTile,
+  normalizeTomTomRoute,
+  thrillLevel,
+  tomtomDateTime,
+  tomtomKey,
+  tomtomReverse,
+  tomtomSearch,
+  type TomTomRouteResponse,
+} from '../lib/tomtom';
 
 export const routingRouter = Router();
 
-routingRouter.post('/routes', (_req, res) => {
-  res.json({ ...SAMPLE_ROUTE_RESPONSE, fetchedAt: new Date().toISOString(), warnings: ['STUB: sample routes'] });
+const sendError = (res: Response, status: number, code: string, error: string) => {
+  const body: ApiError = { error, code };
+  res.status(status).json(body);
+};
+
+/** Aborts upstream work when the client goes away before we answer. */
+function clientAbort(res: Response): AbortSignal {
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) ac.abort();
+  });
+  return ac.signal;
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+export function parseLatLng(v: unknown): LatLng | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const o = v as Record<string, unknown>;
+  if (o.lat === null || o.lng === null || o.lat === '' || o.lng === '') return undefined;
+  const lat = Number(o.lat);
+  const lng = Number(o.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return undefined;
+  return { lat, lng };
+}
+
+const fmt = (p: LatLng) => `${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}`;
+
+export interface ValidRouteRequest {
+  waypoints: LatLng[];
+  departAt?: string;
+  vehicle?: VehicleProfile;
+  style: DrivingStyle;
+  fixedPath?: LatLng[];
+  /** Notes produced while validating (e.g. a past departure time). */
+  notes: string[];
+}
+
+type Validation = { ok: true; value: ValidRouteRequest } | { ok: false; status: number; code: string; error: string };
+
+const MAX_WAYPOINTS = 25;
+const MAX_FIXED_POINTS = 100_000;
+
+export function validateRouteRequest(body: unknown, now = new Date()): Validation {
+  if (!body || typeof body !== 'object') return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'Send a JSON route request.' };
+  const b = body as Partial<RouteRequest>;
+  if (!Array.isArray(b.waypoints) || b.waypoints.length < 2) {
+    return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'Add a start and a destination (at least two points).' };
+  }
+  if (b.waypoints.length > MAX_WAYPOINTS) {
+    return { ok: false, status: 400, code: 'BAD_REQUEST', error: `Use at most ${MAX_WAYPOINTS} stops.` };
+  }
+  const waypoints: LatLng[] = [];
+  for (const [i, w] of b.waypoints.entries()) {
+    const p = parseLatLng(w);
+    if (!p) return { ok: false, status: 400, code: 'BAD_REQUEST', error: `Point ${i + 1} needs numeric latitude and longitude.` };
+    waypoints.push(p);
+  }
+  const outsideIdx = waypoints.findIndex((p) => !isInUnitedStates(p));
+  if (outsideIdx >= 0) {
+    const which = outsideIdx === 0 ? 'The start' : outsideIdx === waypoints.length - 1 ? 'The destination' : `Stop ${outsideIdx}`;
+    return {
+      ok: false,
+      status: 400,
+      code: 'OUTSIDE_US',
+      error: `${which} (${fmt(waypoints[outsideIdx])}) is outside the United States. Route planning works only inside the US.`,
+    };
+  }
+
+  let fixedPath: LatLng[] | undefined;
+  if (b.fixedPath !== undefined && b.fixedPath !== null) {
+    if (!Array.isArray(b.fixedPath) || b.fixedPath.length < 2) {
+      return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'An imported route needs at least two points.' };
+    }
+    if (b.fixedPath.length > MAX_FIXED_POINTS) {
+      return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'The imported route has too many points. Simplify it and try again.' };
+    }
+    fixedPath = [];
+    for (const w of b.fixedPath) {
+      const p = parseLatLng(w);
+      if (p) fixedPath.push(p);
+    }
+    if (fixedPath.length < 2) return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'The imported route has no valid points.' };
+    const sample = fixedPath.length > 4000 ? downsamplePath(fixedPath, 4000) : fixedPath;
+    const bad = sample.find((p) => !isInUnitedStates(p));
+    if (bad) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'OUTSIDE_US',
+        error: `Part of the imported route (${fmt(bad)}) is outside the United States. Route planning works only inside the US.`,
+      };
+    }
+  }
+
+  const notes: string[] = [];
+  let departAt: string | undefined;
+  if (b.departAt) {
+    const t = new Date(b.departAt);
+    if (Number.isNaN(t.getTime())) return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'The departure time is not a valid date.' };
+    if (t.getTime() < now.getTime() - 5 * 60_000) {
+      notes.push('The departure time is in the past, so the plan uses current traffic instead.');
+    } else if (t.getTime() > now.getTime() + 2 * 60_000) {
+      if (t.getTime() > now.getTime() + 365 * 24 * 3600_000) {
+        return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'Pick a departure time within the next year.' };
+      }
+      departAt = t.toISOString();
+    }
+  }
+
+  const style = isStyle(b.style) ? b.style : DEFAULT_STYLE;
+  const vehicle = b.vehicle && typeof b.vehicle === 'object' && b.vehicle.fuel ? (b.vehicle as VehicleProfile) : undefined;
+  return { ok: true, value: { waypoints, departAt, vehicle, style, fixedPath, notes } };
+}
+
+function isStyle(s: unknown): s is DrivingStyle {
+  const o = s as DrivingStyle | undefined;
+  return Boolean(o && typeof o.exhilaration === 'number' && o.preferences && typeof o.preferences === 'object');
+}
+
+// ---------------------------------------------------------------------------
+// Route planning
+// ---------------------------------------------------------------------------
+
+class NoRouteError extends Error {}
+
+const routeCache = new TtlLru<RouteResponse>(200, 60_000);
+
+function routeCacheKey(r: ValidRouteRequest): string {
+  const v = r.vehicle;
+  return JSON.stringify({
+    w: r.waypoints.map((p) => [p.lat.toFixed(5), p.lng.toFixed(5)]),
+    f: r.fixedPath ? hashString(r.fixedPath.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(';')) : undefined,
+    d: r.departAt ?? 'now',
+    v: v ? [v.id, v.fuel.unit, v.massKg, hashString(JSON.stringify(v.constantSpeedConsumption ?? []))] : undefined,
+    h: r.style.preferences.avoidHighways,
+    t: r.style.preferences.avoidTolls,
+    x: thrillLevel(r.style),
+    k: Boolean(tomtomKey()),
+  });
+}
+
+const FLAVOR_PRIORITY: Record<RouteFlavor, number> = { fixed: 0, eco: 1, fastest: 2, thrilling: 3, shortest: 4 };
+
+interface Built {
+  candidate: RouteCandidate;
+  stretches: RoadStretch[];
+  estimatedLimitM: number;
+}
+
+function straightLineM(points: LatLng[]): number {
+  let d = 0;
+  for (let i = 1; i < points.length; i++) d += haversineM(points[i - 1], points[i]);
+  return d;
+}
+
+function isNoRoute(err: unknown): boolean {
+  return (
+    err instanceof UpstreamError &&
+    err.status === 400 &&
+    /MAP_MATCHING_FAILURE|NO_ROUTE_FOUND|CANNOT_RESTORE_BASEROUTE/i.test(`${err.providerCode} ${err.providerMessage}`)
+  );
+}
+
+/** One TomTom calculateRoute call; retries without the consumption model if TomTom rejects it. */
+async function tomtomCall(
+  locations: LatLng[],
+  base: Omit<Parameters<typeof buildRouteQuery>[0], 'includeConsumption'>,
+  opts: { supportingPoints?: LatLng[]; signal?: AbortSignal },
+  warnings: Set<string>,
+): Promise<TomTomRouteResponse> {
+  const withModel = Boolean(base.vehicle);
+  try {
+    return await calculateRoute(locations, buildRouteQuery({ ...base, includeConsumption: withModel }), opts);
+  } catch (err) {
+    if (isNoRoute(err)) throw err;
+    if (withModel && err instanceof UpstreamError && err.status === 400) {
+      warnings.add("TomTom didn't accept this car's consumption model, so its own fuel estimate is omitted.");
+      return calculateRoute(locations, buildRouteQuery({ ...base, includeConsumption: false }), opts);
+    }
+    throw err;
+  }
+}
+
+async function planWithTomTom(r: ValidRouteRequest, departure: Date, signal: AbortSignal, warnings: Set<string>): Promise<Built[]> {
+  const departAt = r.departAt ? tomtomDateTime(r.departAt) : undefined;
+  const common = { style: r.style, vehicle: r.vehicle, departAt };
+
+  if (r.fixedPath) {
+    const supporting = downsamplePath(r.fixedPath, 1500);
+    const locations = [supporting[0], supporting[supporting.length - 1]];
+    const resp = await tomtomCall(locations, { ...common, flavor: 'fixed' }, { supportingPoints: supporting, signal }, warnings);
+    const route = resp.routes?.[0];
+    if (!route) throw new NoRouteError('TomTom could not follow the imported route.');
+    const n = normalizeTomTomRoute(route, { id: 'tt-fixed', flavor: 'fixed', departure });
+    n.candidate.label = fixedLabel(n);
+    return [n];
+  }
+
+  const jobs: Array<{ flavor: RouteFlavor; maxAlternatives?: number }> = [{ flavor: 'eco' }, { flavor: 'fastest', maxAlternatives: 2 }];
+  // TomTom limits thrilling routes to 900 km.
+  if (straightLineM(r.waypoints) < 650_000) jobs.push({ flavor: 'thrilling' });
+  const settled = await Promise.allSettled(
+    jobs.map((j) =>
+      tomtomCall(r.waypoints, { ...common, flavor: j.flavor, maxAlternatives: j.maxAlternatives }, { signal }, warnings),
+    ),
+  );
+  const built: Built[] = [];
+  settled.forEach((s, i) => {
+    if (s.status !== 'fulfilled') return;
+    const { flavor } = jobs[i];
+    (s.value.routes ?? []).forEach((route, k) => {
+      const n = normalizeTomTomRoute(route, { id: k ? `tt-${flavor}-alt${k}` : `tt-${flavor}`, flavor, departure });
+      built.push(n);
+    });
+  });
+  if (!built.length) {
+    const first = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected')?.reason;
+    if (isNoRoute(first)) throw new NoRouteError(noRouteMessage(first));
+    throw first instanceof Error ? first : new Error('TomTom returned no routes');
+  }
+  const failed = settled.filter((s) => s.status === 'rejected').length;
+  if (failed) warnings.add(`${failed === 1 ? 'One route option' : 'Some route options'} could not be loaded from TomTom; showing the rest.`);
+  // Primary routes first so de-duplication keeps eco/fastest/thrilling over alternatives.
+  built.sort((a, b) => {
+    const alt = Number(a.candidate.id.includes('-alt')) - Number(b.candidate.id.includes('-alt'));
+    return alt || FLAVOR_PRIORITY[a.candidate.flavor] - FLAVOR_PRIORITY[b.candidate.flavor];
+  });
+  return built;
+}
+
+function noRouteMessage(err: unknown): string {
+  const msg = err instanceof UpstreamError ? err.providerMessage : undefined;
+  if (msg && /origin/i.test(msg)) return 'The start is not near a drivable road. Move it onto a street and try again.';
+  if (msg && /destination/i.test(msg)) return 'The destination is not near a drivable road. Move it onto a street and try again.';
+  if (msg && /waypoint/i.test(msg)) return 'One of the stops is not near a drivable road. Move it onto a street and try again.';
+  return 'No drivable route connects these points. Check that each point is on or near a road.';
+}
+
+function fixedLabel(n: { candidate: RouteCandidate; stretches: RoadStretch[] }): string {
+  const via = labelFromShares(roadShares(n.stretches, n.candidate.points), n.candidate.lengthM, '');
+  return via ? `Your route (${via.replace(/^Via /, 'via ')})` : 'Your imported route';
+}
+
+function applySimulated(b: Built, departure: Date): void {
+  const c = b.candidate;
+  const roadNameAt = (d: number) => {
+    const s = b.stretches.find((x) => d >= x.startDistanceM && d < x.endDistanceM);
+    return s?.ref?.split(/[;,]/)[0]?.trim() || s?.name || undefined;
+  };
+  const sim = simulateTraffic(c, departure, roadNameAt);
+  c.traffic = sim.sections;
+  c.trafficDelayS = sim.delayS;
+  c.travelTimeS = c.noTrafficTravelTimeS + sim.delayS;
+  c.departureTime = departure.toISOString();
+  c.arrivalTime = new Date(departure.getTime() + c.travelTimeS * 1000).toISOString();
+}
+
+async function planWithOsrm(r: ValidRouteRequest, departure: Date, signal: AbortSignal, warnings: Set<string>): Promise<Built[]> {
+  if (r.fixedPath) {
+    const route = await followPathWithOsrm(downsamplePath(r.fixedPath, 4000), signal);
+    if (!route) {
+      warnings.add("Couldn't match your imported route to OpenStreetMap roads, so the plan uses the path as drawn with estimated speed limits.");
+      const b = syntheticFromPath(r.fixedPath, 'fixed', 'Your imported route', departure);
+      applySimulated(b, departure);
+      return [b];
+    }
+    const n = normalizeOsrmRoute(route, { id: 'osm-fixed', flavor: 'fixed', departure });
+    n.candidate.label = fixedLabel(n);
+    applySimulated(n, departure);
+    return [n];
+  }
+
+  const routes = await fetchOsrmRoutes(r.waypoints, { alternatives: r.waypoints.length === 2 ? 2 : undefined, signal });
+  const built: NormalizedOsrm[] = routes.map((route, i) => normalizeOsrmRoute(route, { id: `osm-${i}`, flavor: 'fastest', departure }));
+  for (const b of built) applySimulated(b, departure);
+  assignFallbackFlavors(
+    built.map((b) => b.candidate),
+    r,
+  );
+  if (r.style.preferences.avoidHighways || r.style.preferences.avoidTolls) {
+    warnings.add(
+      `Avoiding ${[r.style.preferences.avoidHighways && 'highways', r.style.preferences.avoidTolls && 'tolls'].filter(Boolean).join(' and ')} needs live TomTom routing; these OpenStreetMap routes may still use them.`,
+    );
+  }
+  built.sort((a, b) => FLAVOR_PRIORITY[a.candidate.flavor] - FLAVOR_PRIORITY[b.candidate.flavor]);
+  return built;
+}
+
+/** Names fallback candidates: quickest = fastest, lowest rough fuel use = eco, curviest (for fun styles) = thrilling. */
+export function assignFallbackFlavors(cands: RouteCandidate[], r: Pick<ValidRouteRequest, 'vehicle' | 'style'>): void {
+  if (!cands.length) return;
+  const fastest = cands.reduce((a, b) => (b.travelTimeS < a.travelTimeS ? b : a));
+  for (const c of cands) c.flavor = c === fastest ? 'fastest' : 'shortest';
+  const rest = cands.filter((c) => c !== fastest);
+  if (!rest.length) return;
+  const fuel = new Map(cands.map((c) => [c, roughFuelUse(c, r.vehicle)]));
+  const eco = rest.reduce((a, b) => (fuel.get(b)! < fuel.get(a)! ? b : a));
+  if (fuel.get(eco)! < fuel.get(fastest)! * 0.995) eco.flavor = 'eco';
+  const others = rest.filter((c) => c.flavor !== 'eco');
+  if (others.length) {
+    const curvy = others.reduce((a, b) => (curviness(b.points) > curviness(a.points) ? b : a));
+    if (curviness(curvy.points) > curviness(fastest.points) * 1.15) curvy.flavor = 'thrilling';
+  }
+  for (const c of cands) {
+    if (c.flavor === 'shortest' && c.lengthM >= fastest.lengthM) c.flavor = curviness(c.points) > curviness(fastest.points) ? 'thrilling' : 'eco';
+  }
+}
+
+/** Straight-ish synthetic route through anchors (last-resort fallback, or a GPX path with no road match). */
+function syntheticFromPath(anchors: LatLng[], flavor: RouteFlavor, label: string, departure: Date, stopAt: number[] = []): Built {
+  const thin = anchors.length > 400 ? downsamplePath(anchors, 400) : anchors;
+  const total = pathLengthM(thin);
+  const edge = Math.min(1500, total * 0.15);
+  const urbanOnly = total < 5000;
+  const spec = {
+    id: `syn-${flavor}`,
+    flavor,
+    label,
+    anchors: thin,
+    hills: [],
+    baseElevationM: 0,
+    speedLimitsMph: urbanOnly
+      ? [{ untilM: Infinity, mph: 35 }]
+      : [
+          { untilM: edge, mph: 35 },
+          { untilM: total - edge, mph: 65 },
+          { untilM: Infinity, mph: 35 },
+        ],
+    roads: urbanOnly
+      ? [{ untilM: Infinity, kind: 'urban' as const }]
+      : [
+          { untilM: edge, kind: 'urban' as const },
+          { untilM: total - edge, kind: 'motorway' as const },
+          { untilM: Infinity, kind: 'urban' as const },
+        ],
+    traffic: [],
+    maneuvers: [
+      { distanceM: 0, type: 'depart' as const, likelyStop: false, instruction: 'Depart' },
+      ...(urbanOnly ? [] : [{ distanceM: edge, type: 'merge' as const, likelyStop: false, instruction: 'Merge onto the highway' }]),
+      ...stopAt.map((d, i) => ({ distanceM: d, type: 'waypoint' as const, likelyStop: true, instruction: `Arrive at stop ${i + 1}` })),
+      ...(urbanOnly ? [] : [{ distanceM: total - edge, type: 'exit' as const, likelyStop: false, instruction: 'Take the exit' }]),
+      { distanceM: Infinity, type: 'arrive' as const, likelyStop: true, instruction: 'Arrive at your destination' },
+    ].sort((a, b) => a.distanceM - b.distanceM),
+    spacingM: 25,
+  };
+  const candidate = makeSyntheticRoute(spec, departure);
+  // makeSyntheticRoute stamps a flat elevation; drop it so real elevation (or none) is used.
+  for (const p of candidate.points) delete p.elevationM;
+  candidate.lengthM = candidate.points.at(-1)?.distanceM ?? candidate.lengthM;
+  return { candidate, stretches: [], estimatedLimitM: candidate.lengthM };
+}
+
+export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Promise<RouteResponse> {
+  const warnings = new Set<string>(r.notes);
+  const departure = r.departAt ? new Date(r.departAt) : new Date();
+  let built: Built[] | undefined;
+  let trafficSource: TrafficSource = 'simulated';
+
+  if (tomtomKey()) {
+    try {
+      built = await planWithTomTom(r, departure, signal, warnings);
+      trafficSource = r.departAt ? 'tomtom-predicted' : 'tomtom-live';
+    } catch (err) {
+      if (err instanceof NoRouteError) throw err;
+      if (isNoRoute(err)) throw new NoRouteError(noRouteMessage(err));
+      if (signal.aborted) throw err;
+      const why = err instanceof UpstreamError && err.status === 403 ? 'the API key was rejected' : 'it did not respond';
+      warnings.add(`Live traffic from TomTom is unavailable right now (${why}). Showing OpenStreetMap routes with simulated traffic.`);
+    }
+  } else {
+    warnings.add(
+      'Live traffic is off because no TomTom API key is configured. Routes come from OpenStreetMap (OSRM) and traffic is simulated from the time of day.',
+    );
+  }
+
+  if (!built) {
+    try {
+      built = await planWithOsrm(r, departure, signal, warnings);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      warnings.add('Road routing services are unreachable, so this is a rough straight-line estimate, not real roads. Try again in a minute.');
+      const anchors = r.fixedPath ?? r.waypoints;
+      const stopAt: number[] = [];
+      if (!r.fixedPath) {
+        const pts = withCumulativeDistance(r.waypoints);
+        for (let i = 1; i < pts.length - 1; i++) stopAt.push(pts[i].distanceM);
+      }
+      const b = syntheticFromPath(anchors, r.fixedPath ? 'fixed' : 'fastest', r.fixedPath ? 'Your imported route (estimate)' : 'Direct estimate', departure, stopAt);
+      applySimulated(b, departure);
+      built = [b];
+    }
+    trafficSource = 'simulated';
+  }
+
+  // De-duplicate near-identical geometries, then make labels unique.
+  const kept = dedupeRoutes(built.map((b) => b.candidate));
+  const keptBuilt = built.filter((b) => kept.includes(b.candidate));
+  const labels = uniquifyLabels(
+    keptBuilt.map((b) => ({ label: b.candidate.label, shares: roadShares(b.stretches, b.candidate.points) })),
+  );
+  keptBuilt.forEach((b, i) => (b.candidate.label = labels[i]));
+
+  const estimated = keptBuilt.reduce((s, b) => s + b.estimatedLimitM, 0);
+  const total = keptBuilt.reduce((s, b) => s + b.candidate.lengthM, 0);
+  if (total > 0 && estimated / total > 0.15) {
+    warnings.add(
+      trafficSource === 'simulated'
+        ? 'Speed limits are estimated from OpenStreetMap road data; always follow the posted signs.'
+        : 'Some speed limits are unknown and were set conservatively; always follow the posted signs.',
+    );
+  }
+
+  const elevationWarning = await addElevation(kept, { signal });
+  if (elevationWarning) warnings.add(elevationWarning);
+
+  return { candidates: kept, fetchedAt: new Date().toISOString(), trafficSource, warnings: [...warnings] };
+}
+
+routingRouter.post('/routes', async (req: Request, res: Response) => {
+  const v = validateRouteRequest(req.body);
+  if (!v.ok) return sendError(res, v.status, v.code, v.error);
+  const key = routeCacheKey(v.value);
+  const cached = routeCache.get(key);
+  if (cached) return res.json(cached);
+  const signal = clientAbort(res);
+  try {
+    const response = await planRoutes(v.value, signal);
+    routeCache.set(key, response, v.value.departAt ? 10 * 60_000 : 60_000);
+    res.json(response);
+  } catch (err) {
+    if (res.headersSent || signal.aborted) return;
+    if (err instanceof NoRouteError) return sendError(res, 422, 'NO_ROUTE', err.message);
+    console.error('[routes] failed:', err instanceof Error ? err.message : 'unknown error');
+    sendError(res, 502, 'UPSTREAM_FAILED', 'Route planning failed. Please try again.');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Geocoding
+// ---------------------------------------------------------------------------
+
+const PHOTON = process.env.PHOTON_BASE_URL || 'https://photon.komoot.io';
+const NOMINATIM = 'https://nominatim.openstreetmap.org';
+const photonPace = new MinInterval(150);
+const nominatimPace = new MinInterval(1100);
+const searchCache = new TtlLru<GeocodeResult[]>(2000, 15 * 60_000);
+const reverseCache = new TtlLru<ReverseGeocodeResult>(5000, 24 * 3600_000);
+
+const STATE_ABBR: Record<string, string> = {
+  Alabama: 'AL', Alaska: 'AK', Arizona: 'AZ', Arkansas: 'AR', California: 'CA', Colorado: 'CO', Connecticut: 'CT',
+  Delaware: 'DE', 'District of Columbia': 'DC', Florida: 'FL', Georgia: 'GA', Hawaii: 'HI', Idaho: 'ID', Illinois: 'IL',
+  Indiana: 'IN', Iowa: 'IA', Kansas: 'KS', Kentucky: 'KY', Louisiana: 'LA', Maine: 'ME', Maryland: 'MD',
+  Massachusetts: 'MA', Michigan: 'MI', Minnesota: 'MN', Mississippi: 'MS', Missouri: 'MO', Montana: 'MT', Nebraska: 'NE',
+  Nevada: 'NV', 'New Hampshire': 'NH', 'New Jersey': 'NJ', 'New Mexico': 'NM', 'New York': 'NY', 'North Carolina': 'NC',
+  'North Dakota': 'ND', Ohio: 'OH', Oklahoma: 'OK', Oregon: 'OR', Pennsylvania: 'PA', 'Rhode Island': 'RI',
+  'South Carolina': 'SC', 'South Dakota': 'SD', Tennessee: 'TN', Texas: 'TX', Utah: 'UT', Vermont: 'VT', Virginia: 'VA',
+  Washington: 'WA', 'West Virginia': 'WV', Wisconsin: 'WI', Wyoming: 'WY',
+};
+
+interface PhotonFeature {
+  geometry?: { coordinates?: [number, number] };
+  properties?: {
+    osm_id?: number;
+    osm_type?: string;
+    osm_key?: string;
+    osm_value?: string;
+    type?: string;
+    name?: string;
+    housenumber?: string;
+    street?: string;
+    city?: string;
+    town?: string;
+    village?: string;
+    district?: string;
+    county?: string;
+    state?: string;
+    postcode?: string;
+    countrycode?: string;
+  };
+}
+
+export function photonLabel(p: NonNullable<PhotonFeature['properties']>): string {
+  const street = p.street ? `${p.housenumber ? `${p.housenumber} ` : ''}${p.street}` : undefined;
+  const place = p.city ?? p.town ?? p.village ?? p.district;
+  const state = p.state ? (STATE_ABBR[p.state] ?? p.state) : undefined;
+  const statePost = [state, p.postcode].filter(Boolean).join(' ');
+  const parts = [p.name, street, p.name === place ? undefined : place, p.name === p.state ? undefined : statePost].filter(
+    (x): x is string => Boolean(x && x.trim()),
+  );
+  return [...new Set(parts)].join(', ') || 'Unnamed place';
+}
+
+function photonKind(p: NonNullable<PhotonFeature['properties']>): string {
+  if (p.osm_key === 'place' || ['city', 'county', 'state', 'district', 'locality'].includes(p.type ?? '')) return 'Place';
+  if (p.type === 'street' || p.osm_key === 'highway') return 'Street';
+  if (p.housenumber && (!p.name || p.osm_key === 'building')) return 'Address';
+  return p.name ? 'POI' : 'Address';
+}
+
+export function normalizePhoton(features: PhotonFeature[]): GeocodeResult[] {
+  const out: GeocodeResult[] = [];
+  for (const f of features) {
+    const c = f.geometry?.coordinates;
+    const p = f.properties;
+    if (!c || !p || p.countrycode?.toUpperCase() !== 'US') continue;
+    const point = { lat: c[1], lng: c[0] };
+    if (!isInUnitedStates(point)) continue;
+    out.push({ id: `osm-${p.osm_type ?? ''}${p.osm_id ?? out.length}`, label: photonLabel(p), kind: photonKind(p), ...point });
+  }
+  return out;
+}
+
+async function photonSearch(q: string, near: LatLng | undefined, signal: AbortSignal): Promise<GeocodeResult[]> {
+  await photonPace.wait();
+  const params = new URLSearchParams({ q, limit: '12', lang: 'en', bbox: '-179.9,17.5,-65,72' });
+  if (near) {
+    params.set('lat', near.lat.toFixed(4));
+    params.set('lon', near.lng.toFixed(4));
+  }
+  const body = await fetchJson<{ features?: PhotonFeature[] }>(`${PHOTON}/api/?${params}`, {
+    provider: 'Photon geocoder',
+    timeoutMs: 6000,
+    signal,
+  });
+  return normalizePhoton(body.features ?? []).slice(0, 6);
+}
+
+const COORDS = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
+
+routingRouter.get('/geocode/search', async (req: Request, res: Response) => {
+  const q = String(req.query.q ?? '').trim();
+  if (q.length < 2) return res.json([]);
+  if (q.length > 200) return sendError(res, 400, 'BAD_REQUEST', 'Search text is too long.');
+  const near = parseLatLng({ lat: req.query.lat, lng: req.query.lng });
+
+  const m = q.match(COORDS);
+  if (m) {
+    const p = parseLatLng({ lat: m[1], lng: m[2] });
+    const body: GeocodeResult[] = p && isInUnitedStates(p) ? [{ id: `coords-${fmt(p)}`, label: fmt(p), kind: 'Coordinates', ...p }] : [];
+    return res.json(body);
+  }
+
+  const key = `${q.toLowerCase()}|${near ? `${near.lat.toFixed(1)},${near.lng.toFixed(1)}` : ''}`;
+  const cached = searchCache.get(key);
+  if (cached) return res.json(cached);
+  const signal = clientAbort(res);
+  let results: GeocodeResult[] | undefined;
+  if (tomtomKey()) {
+    try {
+      results = await tomtomSearch(q, near, signal);
+    } catch {
+      results = undefined;
+    }
+  }
+  if (!results) {
+    try {
+      results = await photonSearch(q, near, signal);
+    } catch {
+      if (signal.aborted) return;
+      return sendError(res, 502, 'UPSTREAM_FAILED', 'Address search is unavailable right now. You can still click the map to place points.');
+    }
+  }
+  results = results.filter((r) => isInUnitedStates(r));
+  searchCache.set(key, results);
+  if (!res.headersSent) res.json(results);
+});
+
+async function photonReverse(p: LatLng, signal: AbortSignal): Promise<{ label?: string; countryCode?: string }> {
+  await photonPace.wait();
+  const body = await fetchJson<{ features?: PhotonFeature[] }>(
+    `${PHOTON}/reverse?lat=${p.lat.toFixed(6)}&lon=${p.lng.toFixed(6)}&lang=en`,
+    { provider: 'Photon geocoder', timeoutMs: 6000, signal },
+  );
+  const f = body.features?.[0]?.properties;
+  return f ? { label: photonLabel(f), countryCode: f.countrycode?.toUpperCase() } : {};
+}
+
+async function nominatimReverse(p: LatLng, signal: AbortSignal): Promise<{ label?: string; countryCode?: string }> {
+  await nominatimPace.wait();
+  const body = await fetchJson<{ display_name?: string; address?: Record<string, string> }>(
+    `${NOMINATIM}/reverse?format=jsonv2&lat=${p.lat.toFixed(6)}&lon=${p.lng.toFixed(6)}&zoom=18&addressdetails=1`,
+    { provider: 'Nominatim', timeoutMs: 6000, signal },
+  );
+  const a = body.address ?? {};
+  const street = a.road ? `${a.house_number ? `${a.house_number} ` : ''}${a.road}` : undefined;
+  const place = a.city ?? a.town ?? a.village ?? a.hamlet;
+  const state = a.state ? (STATE_ABBR[a.state] ?? a.state) : undefined;
+  const label = [street, place, state].filter(Boolean).join(', ') || body.display_name;
+  return { label, countryCode: a.country_code?.toUpperCase() };
+}
+
+routingRouter.get('/geocode/reverse', async (req: Request, res: Response) => {
+  const p = parseLatLng({ lat: req.query.lat, lng: req.query.lng });
+  if (!p) return sendError(res, 400, 'BAD_REQUEST', 'Provide numeric lat and lng.');
+  const key = `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+  const cached = reverseCache.get(key);
+  if (cached) return res.json(cached);
+  const signal = clientAbort(res);
+  const inUnitedStates = isInUnitedStates(p);
+  let found: { label?: string; countryCode?: string } = {};
+  const providers: Array<() => Promise<{ label?: string; countryCode?: string }>> = [];
+  if (tomtomKey()) providers.push(() => tomtomReverse(p, signal));
+  providers.push(
+    () => photonReverse(p, signal),
+    () => nominatimReverse(p, signal),
+  );
+  for (const provider of providers) {
+    try {
+      found = await provider();
+      if (found.label) break;
+    } catch {
+      if (signal.aborted) return;
+    }
+  }
+  const body: ReverseGeocodeResult = {
+    ...p,
+    label: found.label ?? `Dropped pin (${fmt(p)})`,
+    ...(found.countryCode ? { countryCode: found.countryCode } : {}),
+    inUnitedStates,
+  };
+  if (found.label) reverseCache.set(key, body);
+  if (!res.headersSent) res.json(body);
+});
+
+// ---------------------------------------------------------------------------
+// Tiles
+// ---------------------------------------------------------------------------
+
+const TILE_LAYERS: readonly TileLayer[] = ['basemap', 'basemap-night', 'traffic-flow', 'traffic-incidents'];
+const tileCache = new TtlLru<{ body: Buffer; contentType: string }>(4000, 24 * 3600_000, 96 * 1024 * 1024, (v) => v.body.length);
+const tileInflight = new Map<string, Promise<{ body: Buffer; contentType: string }>>();
+
+export function parseTile(params: Record<string, string | undefined>): { layer: TileLayer; z: number; x: number; y: number } | undefined {
+  const layer = params.layer as TileLayer;
+  if (!TILE_LAYERS.includes(layer)) return undefined;
+  const [z, x, y] = [params.z, params.x, params.y].map((s) => (s !== undefined && /^\d{1,8}$/.test(s) ? Number(s) : NaN));
+  if (![z, x, y].every(Number.isInteger) || z < 0 || z > 22) return undefined;
+  const n = 2 ** z;
+  if (x < 0 || y < 0 || x >= n || y >= n) return undefined;
+  return { layer, z, x, y };
+}
+
+routingRouter.get('/tiles/:layer/:z/:x/:y.png', async (req: Request, res: Response) => {
+  const t = parseTile(req.params as Record<string, string>);
+  if (!t) return sendError(res, 400, 'BAD_REQUEST', 'Invalid tile address.');
+  if (!tomtomKey()) return sendError(res, 404, 'TILES_UNAVAILABLE', 'Map tiles need a TomTom API key; use OpenStreetMap tiles instead.');
+  const dark = req.query.theme === 'dark';
+  const traffic = t.layer.startsWith('traffic');
+  const key = `${t.layer}|${dark ? 'd' : 'l'}|${t.z}/${t.x}/${t.y}`;
+  const maxAge = traffic ? 60 : 86_400;
+  let tile = tileCache.get(key);
+  const hit = Boolean(tile);
+  try {
+    if (!tile) {
+      let pending = tileInflight.get(key);
+      if (!pending) {
+        pending = fetchTomTomTile(t.layer, t.z, t.x, t.y, dark).finally(() => tileInflight.delete(key));
+        tileInflight.set(key, pending);
+      }
+      tile = await pending;
+      tileCache.set(key, tile, maxAge * 1000);
+    }
+    res.setHeader('Content-Type', tile.contentType);
+    res.setHeader('Cache-Control', `public, max-age=${maxAge}`);
+    res.setHeader('X-Cache', hit ? 'HIT' : 'MISS');
+    res.end(tile.body);
+  } catch (err) {
+    const status = err instanceof UpstreamError && err.status === 404 ? 404 : 502;
+    sendError(res, status, 'UPSTREAM_FAILED', 'Map tile unavailable.');
+  }
 });
