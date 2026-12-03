@@ -241,7 +241,8 @@ export class MinInterval {
     if (signal?.aborted) return Promise.reject(new UpstreamError('request was cancelled', 'pacer'));
     const now = Date.now();
     const slot = Math.max(now, this.nextFree);
-    if ((slot - now) / this.intervalMs >= this.maxQueue) {
+    // Queued slots ahead of us, rounded up: a fraction of a slot already elapsed still means the slot is taken.
+    if (Math.ceil((slot - now) / this.intervalMs) >= this.maxQueue) {
       return Promise.reject(new UpstreamError('provider is busy; try again shortly', 'pacer', 503));
     }
     this.nextFree = slot + this.intervalMs;
