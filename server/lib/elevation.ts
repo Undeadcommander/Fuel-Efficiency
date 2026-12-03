@@ -30,7 +30,8 @@ const ELEVATION_DEADLINE_MS = 8_000;
 const TIMEOUT_MS = 8000;
 const GRID = 1000; // 1/1000 deg ~ 111 m north-south
 
-const cache = new TtlLru<number>(300_000, 30 * 24 * 3600 * 1000);
+// ~100 B per entry (key string + number + map overhead): 100k entries is ~10 MB, safe in a 128 MB Worker isolate.
+const cache = new TtlLru<number>(100_000, 30 * 24 * 3600 * 1000);
 let primaryBlockedUntil = 0;
 const openTopoPace = new MinInterval(1100);
 
