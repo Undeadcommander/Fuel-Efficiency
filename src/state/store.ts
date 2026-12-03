@@ -56,6 +56,8 @@ export interface AppState {
   fixedPath?: LatLng[];
   /** ISO time; undefined = leave now. */
   departAt?: string;
+  /** IANA zone at the route start; "Depart at" is entered and shown in it. Undefined = device zone. */
+  departTimeZone?: string;
   location: { status: LocationStatus; position?: LatLng };
   routes: RoutesState;
   plan?: DrivePlan;
@@ -71,6 +73,7 @@ export interface AppState {
   setWaypoints: (waypoints: Waypoint[]) => void;
   setFixedPath: (path: LatLng[] | undefined) => void;
   setDepartAt: (iso: string | undefined) => void;
+  setDepartTimeZone: (timeZone: string | undefined) => void;
   setLocation: (location: AppState['location']) => void;
   setTrafficAutoRefresh: (on: boolean) => void;
   dismissTrafficNotice: () => void;
@@ -118,6 +121,7 @@ export const useAppStore = create<AppState>()(
       setWaypoints: (waypoints) => set({ waypoints }),
       setFixedPath: (fixedPath) => set({ fixedPath }),
       setDepartAt: (departAt) => set({ departAt }),
+      setDepartTimeZone: (departTimeZone) => set({ departTimeZone }),
       setLocation: (location) => set({ location }),
       setTrafficAutoRefresh: (trafficAutoRefresh) => set({ trafficAutoRefresh }),
       dismissTrafficNotice: () => set({ trafficNotice: undefined }),

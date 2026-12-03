@@ -15,8 +15,10 @@ asking how V2 should be used.
    Children only do this when the brief explicitly says to.
 4. **Merge.** Children commit on their worktree branch (no push) and report branch + SHA. The parent merges,
    resolves conflicts, and runs typecheck/tests/build.
-5. **Review round.** Parallel review agents (same Opus → Hydrogen arrangement) audit the merged app in
-   worktrees. The parent verifies findings and fixes small ones directly.
+5. **Review round** (user direction, 2026-12-03). Once everything is built and merged, run **parallel
+   Claude Sonnet 5.5 reviewers at effort "high"**, focused on **performance, bugs, and memory leaks**. Each
+   may spawn **Claude Haiku 5.5** subagents for easy work and speed. Reviewers run in worktrees and only
+   report. The parent verifies every finding and fixes it.
 
 Other notes:
 - Codex (GPT-6.1 Terra, used in Haven's audits) was **not authenticated** on 2026-12-02.

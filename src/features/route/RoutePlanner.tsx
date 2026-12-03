@@ -15,7 +15,8 @@ import type { LatLng, TrafficSource, Waypoint } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 import { RouteMap } from '../map/RouteMap';
 import { AddressInput } from './AddressInput';
-import { defaultDepartTime, departureProblem, describeDeparture, fromLocalInputValue, toLocalInputValue } from './departure';
+import { defaultDepartTime, departureProblem, describeDeparture, fromZonedInputValue, toZonedInputValue, zoneAbbreviation } from './departure';
+import { useStartTimeZone } from './useStartTimeZone';
 import { reverseGeocode } from './geocodeApi';
 import { GpxImport, type ImportedPath } from './GpxImport';
 import { usePlannerUi } from './plannerStore';
@@ -80,6 +81,8 @@ export function RoutePlanner() {
   const { gpx, setGpx, departMode, setDepartMode } = usePlannerUi();
 
   const slots = useMemo(() => ensureSlots(storeWaypoints), [storeWaypoints]);
+  const startSlot = slots.find((w) => w.kind === 'start');
+  const departZone = useStartTimeZone(startSlot && isFilled(startSlot) ? startSlot : undefined);
   useEffect(() => {
     if (storeWaypoints.length < 2) setWaypoints(ensureSlots(storeWaypoints));
   }, [storeWaypoints, setWaypoints]);
@@ -289,20 +292,20 @@ export function RoutePlanner() {
             {departMode === 'at' ? (
               <div className="field">
                 <label className="label" htmlFor="rp-depart-at">
-                  Departure date and time
+                  Departure date and time{departZone ? ` (${zoneAbbreviation(departZone, departAt ? new Date(departAt) : undefined)}, local time at your start)` : ''}
                 </label>
                 <input
                   id="rp-depart-at"
                   className="input"
                   type="datetime-local"
-                  min={toLocalInputValue(new Date())}
-                  value={departAt ? toLocalInputValue(new Date(departAt)) : ''}
-                  onChange={(e) => setDepartAt(fromLocalInputValue(e.target.value))}
+                  min={toZonedInputValue(new Date(), departZone)}
+                  value={departAt ? toZonedInputValue(new Date(departAt), departZone) : ''}
+                  onChange={(e) => setDepartAt(fromZonedInputValue(e.target.value, departZone))}
                   aria-invalid={Boolean(departIssue) || undefined}
                   aria-describedby="rp-depart-help"
                 />
                 <span id="rp-depart-help" className={departIssue ? 'ai-error' : 'subtle'}>
-                  {departIssue ?? `Uses predicted traffic for ${describeDeparture(departAt!)}.`}
+                  {departIssue ?? `Uses predicted traffic for ${describeDeparture(departAt!, departZone)}.`}
                 </span>
               </div>
             ) : (
@@ -358,7 +361,7 @@ export function RoutePlanner() {
           {routes.status === 'ready' && routes.response && (
             <div className="stack gap-sm">
               <div className="row wrap gap-sm">
-                <TrafficSourceBadge source={routes.response.trafficSource} departAt={departAt} />
+                <TrafficSourceBadge source={routes.response.trafficSource} departAt={departAt} timeZone={departZone} />
                 <button type="button" className="btn sm" onClick={() => setStep('plan')}>
                   View drive plan →
                 </button>
@@ -390,10 +393,10 @@ function SlotBadge({ waypoint, slots, index }: { waypoint: Waypoint; slots: Wayp
   );
 }
 
-export function TrafficSourceBadge({ source, departAt }: { source: TrafficSource; departAt?: string }) {
+export function TrafficSourceBadge({ source, departAt, timeZone }: { source: TrafficSource; departAt?: string; timeZone?: string }) {
   if (source === 'tomtom-live') return <span className="badge ok rp-source">● Live traffic (TomTom)</span>;
   if (source === 'tomtom-predicted')
-    return <span className="badge info rp-source">● Predicted traffic{departAt ? ` for ${describeDeparture(departAt)}` : ''} (TomTom)</span>;
+    return <span className="badge info rp-source">● Predicted traffic{departAt ? ` for ${describeDeparture(departAt, timeZone)}` : ''} (TomTom)</span>;
   return (
     <span className="badge warn rp-source" title="Add a TomTom API key on the server for live traffic">
       ● Simulated traffic

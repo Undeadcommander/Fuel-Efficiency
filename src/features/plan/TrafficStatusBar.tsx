@@ -6,13 +6,15 @@ export interface TrafficStatusBarProps {
   source?: TrafficSource;
   fetchedAt?: string;
   departAt?: string;
+  /** Route start zone, used to show the departure time. */
+  timeZone?: string;
   autoRefresh: boolean;
   refreshing: boolean;
   warnings: string[];
   onRefresh: () => void;
 }
 
-export function TrafficStatusBar({ source, fetchedAt, departAt, autoRefresh, refreshing, warnings, onRefresh }: TrafficStatusBarProps) {
+export function TrafficStatusBar({ source, fetchedAt, departAt, timeZone, autoRefresh, refreshing, warnings, onRefresh }: TrafficStatusBarProps) {
   const time = clockTime(fetchedAt);
   let text: string;
   let badge: 'ok' | 'info' | 'warn';
@@ -23,7 +25,7 @@ export function TrafficStatusBar({ source, fetchedAt, departAt, autoRefresh, ref
     const dep = departAt ? new Date(departAt) : undefined;
     const when =
       dep && !Number.isNaN(dep.getTime())
-        ? dep.toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+        ? dep.toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', ...(timeZone ? { timeZone, timeZoneName: 'short' } : {}) })
         : undefined;
     text = `Predicted traffic${when ? ` for a ${when} departure` : ''}${time ? ` · fetched ${time}` : ''}`;
     badge = 'info';

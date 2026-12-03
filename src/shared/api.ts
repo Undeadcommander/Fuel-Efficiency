@@ -63,6 +63,7 @@ export type VehicleRecordResponse = EpaVehicleRecord;
 // POST /api/routes            body RouteRequest -> RouteResponse
 // GET  /api/geocode/search?q=&lat=&lng=         -> GeocodeResult[]  (US only)
 // GET  /api/geocode/reverse?lat=&lng=           -> ReverseGeocodeResult
+// GET  /api/geocode/timezone?lat=&lng=         -> TimeZoneResult (offline lookup, no upstream call)
 // GET  /api/tiles/:layer/:z/:x/:y.png           -> image/png  (layer: TileLayer)
 
 export type RoutesRequestBody = RouteRequest;
@@ -80,6 +81,11 @@ export interface ReverseGeocodeResult extends LatLng {
   /** ISO 3166-1 alpha-2, e.g. "US". */
   countryCode?: string;
   inUnitedStates: boolean;
+}
+
+/** IANA time zone at a point, used to read "Depart at" times in the route's local time. */
+export interface TimeZoneResult extends LatLng {
+  timeZone: string;
 }
 
 export type TileLayer = 'basemap' | 'basemap-night' | 'traffic-flow' | 'traffic-incidents';

@@ -36,9 +36,10 @@ export function cueSavingText(vehicle: VehicleProfile | undefined, saved: number
 /** "Mile 3.2" style position. */
 export const mileText = (m: number) => `mi ${metersToMiles(m).toFixed(1)}`;
 
-export function clockTime(iso: string | undefined): string | undefined {
+/** Clock time; pass `timeZone` (route start zone) for departure/arrival, omit it for "fetched at". */
+export function clockTime(iso: string | undefined, timeZone?: string): string | undefined {
   if (!iso) return undefined;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return undefined;
-  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', ...(timeZone ? { timeZone, timeZoneName: 'short' } : {}) });
 }

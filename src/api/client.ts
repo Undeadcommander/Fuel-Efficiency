@@ -8,6 +8,7 @@ import type {
   HealthResponse,
   ReverseGeocodeResult,
   TileLayer,
+  TimeZoneResult,
   VehicleOption,
   VinDecodeResult,
 } from '../shared/api';
@@ -69,5 +70,7 @@ export const api = {
     request<GeocodeResult[]>(`/api/geocode/search?${qs({ q, lat: near?.lat, lng: near?.lng })}`, { signal }),
   reverseGeocode: (p: LatLng, signal?: AbortSignal) =>
     request<ReverseGeocodeResult>(`/api/geocode/reverse?${qs({ lat: p.lat, lng: p.lng })}`, { signal }),
+  timeZone: (p: LatLng, signal?: AbortSignal) =>
+    request<TimeZoneResult>(`/api/geocode/timezone?${qs({ lat: p.lat, lng: p.lng })}`, { signal }),
   tileUrl: (layer: TileLayer) => `/api/tiles/${layer}/{z}/{x}/{y}.png`,
 };

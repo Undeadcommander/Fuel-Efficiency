@@ -3,13 +3,24 @@ import type { DrivePlan, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatUsd } from '../../shared/units';
 import { clockTime, isElectricVehicle, mpgText, savedQuantity } from './planFormat';
 
-export function PlanKpis({ plan, vehicle, departureTime }: { plan: DrivePlan; vehicle?: VehicleProfile; departureTime?: string }) {
+export function PlanKpis({
+  plan,
+  vehicle,
+  departureTime,
+  timeZone,
+}: {
+  plan: DrivePlan;
+  vehicle?: VehicleProfile;
+  departureTime?: string;
+  /** Route start zone for the arrival clock. */
+  timeZone?: string;
+}) {
   const electric = isElectricVehicle(vehicle);
   const saved = savedQuantity(vehicle, plan.estimate, plan.baselineEstimate);
   const usd = plan.baselineEstimate.costUsd - plan.estimate.costUsd;
   const co2 = plan.baselineEstimate.co2Kg - plan.estimate.co2Kg;
   const dep = departureTime ? new Date(departureTime) : undefined;
-  const arrive = dep && !Number.isNaN(dep.getTime()) ? clockTime(new Date(dep.getTime() + plan.travelTimeS * 1000).toISOString()) : undefined;
+  const arrive = dep && !Number.isNaN(dep.getTime()) ? clockTime(new Date(dep.getTime() + plan.travelTimeS * 1000).toISOString(), timeZone) : undefined;
   const better = plan.estimate.mpg >= plan.baselineEstimate.mpg;
 
   return (

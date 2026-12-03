@@ -127,7 +127,11 @@ export function scoreRoutes(candidates: RouteCandidate[], vehicle: VehicleProfil
 
   const scored = rows.map((r) => {
     const fuelNorm = clamp01(1 - 1.5 * (r.qty / qMin - 1));
-    const timeNorm = clamp01(1 - (r.timeS / tMin - 1));
+    // Extra time inside the user's stated allowance costs half: they told us it's acceptable,
+    // so a fun/efficient route within it can win. Beyond the allowance it costs in full (plus the penalty below).
+    const extra = r.timeS / tMin - 1;
+    const withinAllowance = Math.min(extra, allowance / 100);
+    const timeNorm = clamp01(1 - (0.5 * withinAllowance + Math.max(0, extra - allowance / 100)));
     const funNorm = 0.5 * (r.fun.score / 100) + 0.5 * (funMax > 0 ? r.fun.score / funMax : 0);
     let total = w.fuel * fuelNorm + w.time * timeNorm + w.fun * funNorm;
     const penalties: string[] = [];

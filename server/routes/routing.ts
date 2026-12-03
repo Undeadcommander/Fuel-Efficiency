@@ -11,9 +11,10 @@
  * estimates. Every fallback adds a plain-English warning; the endpoint never
  * crashes. Elevation comes from Open-Meteo for every provider.
  */
+import tzlookup from '@photostructure/tz-lookup';
 import { Router, type Request, type Response } from 'express';
 import { downsamplePath, pathLengthM } from '../../src/features/route/gpx';
-import type { ApiError, GeocodeResult, ReverseGeocodeResult, TileLayer } from '../../src/shared/api';
+import type { ApiError, GeocodeResult, ReverseGeocodeResult, TileLayer, TimeZoneResult } from '../../src/shared/api';
 import { makeSyntheticRoute } from '../../src/shared/fixtures/routes';
 import { haversineM, withCumulativeDistance } from '../../src/shared/geo';
 import { DEFAULT_STYLE } from '../../src/shared/style';
@@ -685,6 +686,20 @@ routingRouter.get('/geocode/reverse', async (req: Request, res: Response) => {
   };
   if (found.label) reverseCache.set(key, body);
   if (!res.headersSent) res.json(body);
+});
+
+/** Offline IANA time-zone lookup so "Depart at" is read in the route's local time, not the browser's. */
+routingRouter.get('/geocode/timezone', (req: Request, res: Response) => {
+  const p = parseLatLng({ lat: req.query.lat, lng: req.query.lng });
+  if (!p) return sendError(res, 400, 'BAD_REQUEST', 'Provide numeric lat and lng.');
+  let timeZone: string;
+  try {
+    timeZone = tzlookup(p.lat, p.lng);
+  } catch {
+    return sendError(res, 400, 'BAD_REQUEST', 'No time zone for that point.');
+  }
+  const body: TimeZoneResult = { ...p, timeZone };
+  res.set('Cache-Control', 'public, max-age=86400').json(body);
 });
 
 // ---------------------------------------------------------------------------

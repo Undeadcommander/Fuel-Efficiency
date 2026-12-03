@@ -1,0 +1,48 @@
+/**
+ * Keeps the store's departTimeZone in sync with the route's start point
+ * (parent integration). When the zone changes while a departure is set, the
+ * same wall-clock time is kept in the new zone ("5:30 PM" stays 5:30 PM).
+ */
+import { useEffect, useRef } from 'react';
+import { api } from '../../api/client';
+import { useAppStore } from '../../state/store';
+import type { LatLng } from '../../shared/types';
+import { fromZonedInputValue, toZonedInputValue } from './departure';
+
+export function useStartTimeZone(start: LatLng | undefined): string | undefined {
+  const timeZone = useAppStore((s) => s.departTimeZone);
+  const setDepartTimeZone = useAppStore((s) => s.setDepartTimeZone);
+  // ~1 km precision: dragging a pin a few meters shouldn't refetch.
+  const lat = start && Number.isFinite(start.lat) ? Math.round(start.lat * 100) / 100 : undefined;
+  const lng = start && Number.isFinite(start.lng) ? Math.round(start.lng * 100) / 100 : undefined;
+
+  useEffect(() => {
+    if (lat === undefined || lng === undefined) {
+      setDepartTimeZone(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    api.timeZone({ lat, lng }, controller.signal).then(
+      (r) => setDepartTimeZone(r.timeZone),
+      () => {
+        if (!controller.signal.aborted) setDepartTimeZone(undefined);
+      },
+    );
+    return () => controller.abort();
+  }, [lat, lng, setDepartTimeZone]);
+
+  // Re-anchor an already-chosen departure to the new zone's wall clock.
+  const previous = useRef(timeZone);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = timeZone;
+    if (before === timeZone) return;
+    const { departAt, setDepartAt } = useAppStore.getState();
+    if (!departAt) return;
+    const wall = toZonedInputValue(new Date(departAt), before);
+    const moved = fromZonedInputValue(wall, timeZone);
+    if (moved && moved !== departAt) setDepartAt(moved);
+  }, [timeZone]);
+
+  return timeZone;
+}

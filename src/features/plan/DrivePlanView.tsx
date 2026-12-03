@@ -26,6 +26,7 @@ export function DrivePlanView() {
   const style = useAppStore((s) => s.style);
   const waypoints = useAppStore((s) => s.waypoints);
   const departAt = useAppStore((s) => s.departAt);
+  const departTimeZone = useAppStore((s) => s.departTimeZone);
   const autoRefresh = useAppStore((s) => s.trafficAutoRefresh);
   const selectRoute = useAppStore((s) => s.selectRoute);
   const planRoutes = useAppStore((s) => s.planRoutes);
@@ -99,6 +100,7 @@ export function DrivePlanView() {
           source={response?.trafficSource}
           fetchedAt={response?.fetchedAt}
           departAt={departAt}
+          timeZone={departTimeZone}
           autoRefresh={autoRefresh}
           refreshing={loading}
           warnings={response?.warnings ?? []}
@@ -109,7 +111,12 @@ export function DrivePlanView() {
             Traffic refresh failed: {error}. Showing your last plan.
           </div>
         )}
-        <PlanKpis plan={plan} vehicle={vehicle} departureTime={departAt ?? response?.fetchedAt ?? selected?.route.departureTime} />
+        <PlanKpis
+          plan={plan}
+          vehicle={vehicle}
+          departureTime={departAt ?? response?.fetchedAt ?? selected?.route.departureTime}
+          timeZone={departTimeZone}
+        />
         <ul className="plan-summary">
           {plan.summary.map((s) => (
             <li key={s}>{s}</li>

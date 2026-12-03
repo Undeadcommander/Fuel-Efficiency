@@ -184,7 +184,13 @@ export function capitalize(s: string): string {
 export function placeFromDescription(desc: string | undefined): string | undefined {
   if (!desc) return undefined;
   const m = /\b(?:near|on|at|before|after)\s+(.+)$/i.exec(desc.trim());
-  return m ? m[1].replace(/[.\s]+$/, '') : undefined;
+  // Provider descriptions may end with their own delay ("+4 min") or a "(simulated)" tag; callers add their own.
+  return m
+    ? m[1]
+        .replace(/\s*\(simulated\)\s*$/i, '')
+        .replace(/\s*\+\s*\d+\s*min\s*$/i, '')
+        .replace(/[.\s]+$/, '') || undefined
+    : undefined;
 }
 
 export function streetOf(m: { street?: string; instruction?: string } | undefined): string | undefined {

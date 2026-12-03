@@ -97,6 +97,18 @@ describe('scoreRoutes', () => {
     expect(avoid.find((s) => s.route.id === 'sample-fastest')!.reasons.join(' ')).toMatch(/avoid highways/);
   });
 
+  it('lets a generous extra-time allowance + twisty preference pick the more fun, slower route', () => {
+    // Fast-and-somewhat-fun vs. slower-but-more-fun, like CA-17 vs. a mountain back road.
+    const thrill = candidates.find((c) => c.flavor === 'thrilling')!;
+    const fast = candidates.find((c) => c.flavor === 'fastest')!;
+    const defaults = scoreRoutes([fast, thrill], MX5_2020, style(100, { maxExtraTimePct: 15 }), prices);
+    const opted = scoreRoutes([fast, thrill], MX5_2020, style(100, { maxExtraTimePct: 200, preferTwistyRoads: true }), prices);
+    const rank = (s: typeof defaults, id: string) => s.find((x) => x.route.id === id)!.rank;
+    // Opting in can only move the fun route up, never down.
+    expect(rank(opted, thrill.id)).toBeLessThanOrEqual(rank(defaults, thrill.id));
+    expect(rank(opted, thrill.id)).toBe(1);
+  });
+
   it('penalizes routes beyond the extra-time allowance', () => {
     const tight = scoreRoutes(candidates, MX5_2020, style(60, { maxExtraTimePct: 0 }), prices);
     const loose = scoreRoutes(candidates, MX5_2020, style(60, { maxExtraTimePct: 200 }), prices);
