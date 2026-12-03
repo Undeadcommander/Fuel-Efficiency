@@ -116,8 +116,10 @@ function crossings(ring: Ring, lat: number, lng: number): number {
 }
 
 export function isInUnitedStates(p: LatLng): boolean {
-  const lat = Number(p?.lat);
-  const lng = Number(p?.lng);
+  // Only real numbers count (null, "", false must not silently become 0).
+  const lat = p?.lat;
+  const lng = p?.lng;
+  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return false;
   let total = 0;
   for (const ring of loadRings()) {

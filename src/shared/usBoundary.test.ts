@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { allInUnitedStates, decodePolyline, encodePolyline, isInUnitedStates } from './usBoundary';
 import { US_BOUNDARY_PRECISION, US_BOUNDARY_RINGS } from './usBoundaryData';
+import type { LatLng } from './types';
 
 const INSIDE_POINTS: ReadonlyArray<readonly [string, number, number]> = [
   ['Key West FL', 24.5551, -81.78],
@@ -164,5 +165,15 @@ describe('usBoundary', () => {
     expect(isInUnitedStates({ lat: 48.9854, lng: -123.0679 })).toBe(true);
     expect(isInUnitedStates({ lat: 46.4953, lng: -84.3453 })).toBe(true);
     expect(isInUnitedStates({ lat: 46.5219, lng: -84.3461 })).toBe(false);
+  });
+});
+
+describe('isInUnitedStates input strictness', () => {
+  it('rejects non-numeric coordinates instead of coercing them to 0', () => {
+    for (const bad of [null, '', false, '37.4', undefined]) {
+      expect(isInUnitedStates({ lat: bad, lng: -100 } as unknown as LatLng)).toBe(false);
+      expect(isInUnitedStates({ lat: 40, lng: bad } as unknown as LatLng)).toBe(false);
+    }
+    expect(isInUnitedStates(undefined as unknown as LatLng)).toBe(false);
   });
 });
