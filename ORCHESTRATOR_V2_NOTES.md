@@ -54,3 +54,27 @@ Lessons:
 - Reviewers mostly skipped Haiku helpers, because scripted probes on shared ports were faster to run directly. One helper died on the usage limit. Haiku is most useful for independent fuzzing.
 - A day of builders plus reviewers exhausted Open-Meteo's free daily elevation quota (10k calls). Plans still work, with a warning.
 - Never use a simplified land boundary as a hard "left the US" test: bays, causeways and riverfronts read as outside. Use provider avoidance (`avoid=borderCrossings`) plus a long-stretch (50 km or more) safety net.
+
+**Stop signs & traffic lights round (2026-12-03).** The user asked for Hydrogen subagents to build it.
+- Parent contract first: `TrafficControl` / `RouteCandidate.trafficControls` (undefined = unknown), `SignalSettings`
+  (red chance, per-light overrides, red wait, per-light wait), `DrivePlan.controls` (incl. idle), `src/shared/signals.ts`.
+- Build: three **Gemini 4 Hydrogen** children in worktrees (server OSM/Overpass lookup, engine MPG model, UI), each with
+  Hydrogen helpers. All merged cleanly.
+- Test round, run only after everything was merged (user: "do when done"): four **Sonnet 5.5 (high)** testers
+  (server, engine, UI, end-to-end), checking bugs, performance and memory leaks, with EASY/HARD tags.
+  - Highlights: saved settings never loaded (a TDZ in the store, pre-existing); Overpass timeout `remark`s were
+    cached as "no controls" for 7 days; up to 8 s of extra latency; routes with unknown controls won ranking;
+    turn + light double counting; keystroke re-plans; marker churn.
+- Fix round: the parent fixed the EASY items in parent-owned code (hydration, clamping, route kept during per-light
+  edits, honest refresh notice, a spoofable `cf-connecting-ip`, the elevation cache cap, `MinInterval` rounding,
+  TomTom pacing + two-strike 429 breaker). **Opus 5.5** fixers took engine, server and UI, and also built the
+  user's mid-round requests: user-set red-light wait and idle fuel/time in MPG.
+- Lessons:
+  - All three Opus fixers hit the 5-hour limit together, and T3 auto-resumed them at reset. Their uncommitted
+    worktree changes survived.
+  - The fixer briefs forgot the "use Hydrogen helpers" line, and the user had to ask mid-round. Put it in every Opus
+    brief. Steers that arrive late mostly find the work already done.
+  - Public Overpass is often "at capacity". `overpass.openstreetmap.fr` was the reliable mirror, and this machine's
+    DNS can't resolve `overpass.private.coffee`. overpass-api.de says it is meant for browser/human use, so heavy
+    production use needs a self-hosted Overpass or a paid source.
+  - TomTom's free tier (~5 QPS) trips on two back-to-back route requests (3 calls each); routing calls are now paced.
