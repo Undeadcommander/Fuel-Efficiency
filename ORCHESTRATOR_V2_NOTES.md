@@ -29,4 +29,28 @@ Other notes:
 
 ## Run log
 
-Filled in as delegates finish. See the end of this file.
+**Build round (2026-12-02/03).** Opus 5.5 builders in worktrees, each spawning Gemini 4 Hydrogen helpers:
+- A, vehicle & coach: `t3/vehicle-lookup-and-coach` @ `5dda6a9`. 4 Hydrogen tasks; browser QA hit the Antigravity quota and A finished it.
+- B, map, routing & traffic: `t3/map-routing-traffic` @ `0c91e17`. 5 Hydrogen tasks; tested live TomTom with the parent's `.env`.
+- C, drive-plan engine & UI: `t3/drive-plan-engine-ui` @ `8783718`. 3 Hydrogen tasks.
+- Lessons:
+  - Builders hit the Claude 5-hour limit, and T3 auto-resumed them ("Continue where you left off") once the limit reset.
+  - Heartbeats sent through `t3_thread_send` reach running children mid-turn.
+  - Hydrogen helpers can hit Antigravity quotas, so the builder must be ready to finish their work.
+- Parent integration: cue palette validated with the dataviz validator, route-local "Depart at" time zone, traffic place-name cleanup, and extra-time allowance scoring (verified on live routes).
+
+**Review round (2026-12-03).** Four parallel Sonnet 5.5 (effort high) reviewers ran in worktrees from `cd82dc2`, with Haiku 5.5 helpers allowed: server, engine, client UI, and end-to-end. They only reported findings; the parent verified each one and fixed it.
+
+| Reviewer | Findings | Fixed in | Highlights |
+|---|---|---|---|
+| Server | 18 | `3dcb638` | Route cache could OOM the process (count-only, lazy TTL). Abort during elevation poisoned the cache. No rate limits or TomTom quota breaker. Pacing queues blocked for 40 s or more. HTML stack traces on bad JSON. |
+| Client UI | 11 + minors | `21a1d8d` | A late refresh reverted a newer style, price or route choice. One failed refresh killed auto-refresh and locked the plan step. Bad saved data white-screened the app. Missing request timeouts and cancel. |
+| Engine | 11 | `ab589af` | "Cruise at 65" cue spanned a 50 mph zone. A negative-mass profile caused an infinite loop. Fuel spiked at Balanced from accel-rpm mis-pricing. Hill shaping cost fuel for engines. Scoring broke on outliers. |
+| End-to-end | 15 | `37bd12a` | Routes crossed Canada (Detroit to Buffalo). Plan MPG was in lab terms, about 1.4× the sticker, because builder A's curve was lab-calibrated but builder C treated it as real-world. A stale plan stayed reachable after edits. No gzip. SPA 404 under dot-dirs. Leaflet unmount crash. |
+
+Lessons:
+- The end-to-end reviewer caught what per-area reviewers couldn't: cross-workstream contract semantics, such as what `constantSpeedConsumption` *means*, and live-provider behavior. Keep an end-to-end reviewer in every round.
+- Overlapping findings, such as the refresh lifecycle (UI + E2E) and caches (server + E2E), increased confidence. De-duplicate before fixing.
+- Reviewers mostly skipped Haiku helpers, because scripted probes on shared ports were faster to run directly. One helper died on the usage limit. Haiku is most useful for independent fuzzing.
+- A day of builders plus reviewers exhausted Open-Meteo's free daily elevation quota (10k calls). Plans still work, with a warning.
+- Never use a simplified land boundary as a hard "left the US" test: bays, causeways and riverfronts read as outside. Use provider avoidance (`avoid=borderCrossings`) plus a long-stretch (50 km or more) safety net.
