@@ -11,12 +11,16 @@
  *    very low load (friction and throttling dominate), best at moderate-high
  *    load and low-mid rpm, and a little worse again at full load (enrichment).
  *    Deceleration fuel cut-off (DFCO) when lifted off in gear above ~11 mph,
- *    idle fuel when stopped (start-stop cars mostly switch off).
+ *    idle fuel when stopped (start-stop cars mostly switch off, and pay a
+ *    small restart cost when they pull away).
  *  - Hybrid: the engine runs near its best point and switches off when no
  *    tractive power is needed; braking/lift-off energy is regenerated
- *    (~0.8 each way, ~0.64 round trip) and credited as saved fuel.
+ *    (~0.8 each way, ~0.64 round trip) and credited as saved fuel. While the
+ *    engine is off (coasting, braking, stopped) the battery still feeds the
+ *    accessories, and that energy is charged at what it costs the engine to
+ *    put it back; the engine pays a small restart cost on each pull-away.
  *  - EV: motor/inverter efficiency vs load, regen ~0.8 each way, small
- *    auxiliary draw.
+ *    auxiliary draw (also while stopped).
  *
  * Calibration: for every vehicle the raw map is scaled, per speed, so that a
  * steady cruise on a flat road reproduces VehicleProfile.constantSpeedConsumption
@@ -68,15 +72,20 @@ export interface PhysicsModel {
   regenMaxPowerW: number;
   /** Fuel cut-off works above this speed when lifted off in gear. */
   dfcoMinSpeedMs: number;
-  /** Fraction of stopped time the engine actually idles (start-stop / hybrid ≈ 0). */
+  /**
+   * Fraction of stopped time `idleFuelRate` applies: 1 for plain engines, ~0.2 for start-stop engines
+   * (mostly switched off), 1 for hybrids and EVs, whose `idleFuelRate` is only the accessory load.
+   */
   stoppedIdleFraction: number;
   /** Best wheel efficiency of the calibrated model, used to value regen. */
   bestWheelEff: number;
   /** Per-speed calibration factors (sorted by speed). */
   calSpeedsMs: number[];
   calScale: number[];
-  /** Fuel use at idle, units per second. */
+  /** Fuel use while stopped, units per second (engine idle; battery-fed accessories for hybrids/EVs). */
   idleFuelRate: number;
+  /** Fuel to restart the engine when pulling away from a standstill (hybrids, start-stop), vehicle units. */
+  restartFuel: number;
 }
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
@@ -177,14 +186,15 @@ export function createPhysicsModel(vehicle: VehicleProfile): PhysicsModel {
     indicatedEff: diesel ? 0.44 : kind === 'hybrid' ? 0.4 : 0.38,
     motorEff: kind === 'ev' ? clamp(vehicle.drivetrainEfficiency, 0.6, 0.95) : 0.9,
     auxPowerW: kind === 'ev' ? 300 : 450,
-    regenOneWayEff: 0.8,
+    regenOneWayEff: kind === 'ev' ? 0.85 : 0.8,
     regenMaxPowerW: kind === 'ev' ? Math.min(peakPowerW * 0.6, 150_000) : kind === 'hybrid' ? Math.min(peakPowerW * 0.4, 40_000) : 0,
     dfcoMinSpeedMs: 5,
-    stoppedIdleFraction: kind !== 'ice' ? 0 : vehicle.startStop ? 0.2 : 1,
+    stoppedIdleFraction: kind === 'ice' && vehicle.startStop ? 0.2 : 1,
     bestWheelEff: 0.3,
     calSpeedsMs: [],
     calScale: [],
     idleFuelRate: 0,
+    restartFuel: 0,
   };
 
   // Match the vehicle's stated best wheel efficiency (ICE/hybrid) before per-speed calibration.
@@ -212,6 +222,9 @@ export function createPhysicsModel(vehicle: VehicleProfile): PhysicsModel {
   }
 
   model.idleFuelRate = rawIdleFuelPowerW(model) / model.energyJPerUnit;
+  // Restart on pull-away: a hybrid spins its engine up with the motor (~12 kJ of fuel ≈ 0.4 mL of gasoline);
+  // a start-stop engine burns about a second of idle fuel restarting. Plain engines idle through the stop.
+  model.restartFuel = kind === 'hybrid' ? 12_000 / model.energyJPerUnit : kind === 'ice' && vehicle.startStop ? model.idleFuelRate : 0;
   // Best calibrated wheel efficiency near the sweet spot, used to value regen as saved fuel.
   const vSweet = ((vehicle.sweetSpotSpeedMs?.min ?? 0) + (vehicle.sweetSpotSpeedMs?.max ?? 0)) / 2 || 22;
   const pw = wheelPowerW(model, vSweet, 0, 0.6);
@@ -299,9 +312,14 @@ function enrichment(load: number): number {
 // Fuel / energy
 // ---------------------------------------------------------------------------
 
+/** Fuel power (W) to run the accessories from a hybrid's battery: recharged later by the engine near its best point. */
+function hybridBatteryAuxW(m: PhysicsModel): number {
+  return m.auxPowerW / (m.indicatedEff * 0.82 * m.regenOneWayEff);
+}
+
 function rawIdleFuelPowerW(m: PhysicsModel): number {
-  if (m.kind === 'ev') return m.auxPowerW / m.motorEff;
-  if (m.kind === 'hybrid') return 0;
+  if (m.kind === 'ev') return m.auxPowerW;
+  if (m.kind === 'hybrid') return hybridBatteryAuxW(m);
   const rpm = m.idleRpm;
   return (m.auxPowerW + frictionPowerW(m, rpm) + pumpingPowerW(m, rpm, 0)) / m.indicatedEff;
 }
@@ -323,7 +341,8 @@ function rawFuelPowerW(m: PhysicsModel, pw: number, v: number, rpm: number): num
     if (pw <= 0) {
       const regen = Math.min(-pw, m.regenMaxPowerW) * m.regenOneWayEff * smoothstep(2, 5, v);
       // Battery energy later replaces engine output: value it at the engine's good-point efficiency.
-      return -(regen * m.regenOneWayEff) / Math.max(0.2, m.bestWheelEff);
+      // The engine is off, so the accessories run from the battery meanwhile.
+      return hybridBatteryAuxW(m) - (regen * m.regenOneWayEff) / Math.max(0.2, m.bestWheelEff);
     }
     const pe = pw / m.drivelineEff + m.auxPowerW;
     const bestEff = (m.indicatedEff * 0.82) / 1; // engine held near its efficient island
@@ -384,7 +403,7 @@ export function calibrationScale(m: PhysicsModel, v: number): number {
 export function fuelPowerW(m: PhysicsModel, pw: number, v: number, rpm: number): number {
   const raw = rawFuelPowerW(m, pw, v, rpm);
   if (raw <= 0) return raw; // regen credits and fuel cut-off are not scaled
-  if (m.kind === 'ice' && pw <= 0) return raw; // idle while rolling slowly: unscaled idle
+  if (m.kind !== 'ev' && pw <= 0) return raw; // engine idle / battery-fed accessories: not on the cruise curve
   return raw * calibrationScale(m, v);
 }
 
@@ -399,7 +418,7 @@ export function fuelRate(m: PhysicsModel, v: number, a: number, grade: number, r
   return fuelPowerW(m, pw, v, rpm ?? cruiseRpm(m, v)) / m.energyJPerUnit;
 }
 
-/** Fuel used while idling for `seconds` at a stop (start-stop and hybrids mostly switch off). */
+/** Fuel used while stopped for `seconds` (engine idle; start-stop mostly off; hybrids/EVs: accessories only). */
 export function stoppedFuel(m: PhysicsModel, seconds: number): number {
   return m.idleFuelRate * m.stoppedIdleFraction * seconds;
 }
@@ -423,7 +442,9 @@ export function stepFuel(m: PhysicsModel, v0: number, v1: number, ds: number, gr
   const dt = ds / vavg;
   const a = (v1 * v1 - v0 * v0) / (2 * ds);
   const pw = wheelPowerW(m, vavg, grade, a);
-  const fuel = (fuelPowerW(m, pw, vavg, rpm ?? cruiseRpm(m, vavg)) / m.energyJPerUnit) * dt;
+  let fuel = (fuelPowerW(m, pw, vavg, rpm ?? cruiseRpm(m, vavg)) / m.energyJPerUnit) * dt;
+  // Pulling away from a standstill: hybrids and start-stop engines restart.
+  if (v0 < 0.3 && v1 > v0) fuel += m.restartFuel;
   return { fuel, dt, wheelPowerW: pw };
 }
 

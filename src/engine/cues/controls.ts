@@ -1,21 +1,26 @@
 /**
- * WORKSTREAM C: probabilistic & deterministic traffic-control cost model.
+ * WORKSTREAM C: traffic-control cost model.
  *
- * Stop signs and all-way stops are baked into the deterministic SpeedPlan as
- * full stops (dwell = STOP_DWELL_S). Traffic lights, pedestrian signals and
- * yields are evaluated probabilistically from the local SpeedPlan using the
- * same physics & style dynamics (stepFuel, stoppedFuel, coastDecelMs2,
- * maxAccelMs2), scaled by stopChance(control, signals) and an anticipation
- * factor (coasting toward a stale green reduces the chance of a full stop
- * for eco styles when p < 1, while matching a certain stop at p = 1).
+ * Each intersection (a ControlSite, see features.ts) costs two parts:
+ *  (a) the maneuver: slow to a stop and pull away again, minus cruising through as planned. Simulated with the
+ *      same physics and style dynamics as the plan (stepFuel, coastDecelMs2, maxAccelMs2), once per SpeedPlan
+ *      (route × vehicle × style) and memoised. It does not depend on SignalSettings.
+ *  (b) the wait: waitS × the car's stopped fuel rate (stoppedFuel: engine idle, start-stop mostly off, hybrids
+ *      and EVs only their accessories). waitS = stopWaitS(): the user's red-light wait (or a per-light override)
+ *      for lights, STOP_DWELL_S otherwise. This part is a multiplication, so a red-chance or wait slider never
+ *      re-runs physics.
+ * Stop signs and all-way stops are certain stops, already drawn into the SpeedPlan with their fixed dwell.
+ * Lights, crosswalk lights and yields are expected costs: stopChance × (a + b), with an anticipation
+ * discount for drivers who coast toward a stale green (p < 1). Inside queuing/stationary jams the provider's
+ * delay already includes queueing, so a light there costs only its (small) maneuver part.
  */
-import { isLight, STOP_DWELL_S, stopChance } from '../../shared/signals';
+import { isLight, RED_WAIT_RANGE_S, signalKey, STOP_DWELL_S, stopChance, stopWaitS } from '../../shared/signals';
 import type { DrivePlan, RouteCandidate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
-import { accelRpm, coastDecelMs2, maxAccelMs2, stepFuel, stoppedFuel, type PhysicsModel } from '../physics';
+import { accelRpm, coastDecelMs2, getPhysicsModel, maxAccelMs2, stepFuel, stoppedFuel, type PhysicsModel } from '../physics';
 import { isElectric, modelUnitsToRealWorld, round } from './estimate';
-import { CONTROL_MERGE_RADIUS_M, turnSpeedFor, type PlannedStop } from './features';
+import { maneuverConstraints, turnSpeedFor, validControls, type ControlSite, type PlannedStop } from './features';
 import { stepDecel, type DriverConfig, type SpeedPlan } from './profile';
-import { gridIndex, type RouteGrid } from './sampling';
+import type { RouteGrid } from './sampling';
 
 /**
  * Maximum reduction in effective per-red stop cost for an anticipating driver
@@ -24,19 +29,25 @@ import { gridIndex, type RouteGrid } from './sampling';
  */
 export const ANTICIPATION_DISCOUNT = 0.25;
 
+/** Counts control-stop physics simulations (tests use it to prove a slider change doesn't re-simulate). */
+export const controlSimStats = { simulations: 0 };
+
 export interface ControlStopDelta {
+  /** The intersection's main control. */
   control: TrafficControl;
   idx: number;
-  /** Full-stop fuel delta (model units) at p = 1 for the coached plan. */
+  /** Maneuver-only fuel delta (model units) of one full stop for the coached plan: stop and pull away vs cruising through. Excludes waiting. */
   planFuel: number;
-  /** Full-stop time delta (s) at p = 1 for the coached plan. */
+  /** Maneuver-only time delta (s) of one full stop for the coached plan. Excludes waiting. */
   planTimeS: number;
-  /** Full-stop fuel delta (model units) at p = 1 for the typical-driver baseline. */
+  /** Maneuver-only fuel delta (model units) of one full stop for the typical-driver baseline. */
   baseFuel: number;
-  /** Full-stop time delta (s) at p = 1 for the typical-driver baseline. */
+  /** Maneuver-only time delta (s) of one full stop for the typical-driver baseline. */
   baseTimeS: number;
-  /** True when already baked into the deterministic SpeedPlan (stop signs, all-way stops). */
+  /** True when its stop is already in the deterministic SpeedPlan (stop signs, all-way stops, absorbed sites). */
   drawnAsStop: boolean;
+  /** The intersection this delta describes (one delta per intersection). */
+  site: ControlSite;
 }
 
 export interface ControlSummaryResult {
@@ -56,8 +67,6 @@ export interface ControlSummaryResult {
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
-const deltaCache = new WeakMap<SpeedPlan, WeakMap<SpeedPlan, ControlStopDelta[]>>();
-
 function forwardStepSpeed(model: PhysicsModel, cfg: DriverConfig, vi: number, ds: number, grade: number): number {
   const taper = clamp(1.1 - vi / 45, 0.55, 1);
   let a = Math.min(cfg.accelMs2 * taper, maxAccelMs2(model, vi, grade));
@@ -71,7 +80,7 @@ function forwardStepSpeed(model: PhysicsModel, cfg: DriverConfig, vi: number, ds
 /**
  * Simulates adding a single full stop (dwell = `dwellS`) at grid sample `idx` on top of an
  * existing `SpeedPlan`, returning the extra fuel (model units) and extra time (s) vs. cruising
- * through as planned.
+ * through as planned. With dwellS = 0 this is the maneuver part of a control's cost.
  */
 export function simulateLocalStop(
   grid: RouteGrid,
@@ -81,6 +90,7 @@ export function simulateLocalStop(
   dwellS: number,
 ): { fuel: number; timeS: number } {
   if (idx <= 0 || idx >= grid.n - 1 || speedPlan.v[idx] < 0.3) return { fuel: 0, timeS: 0 };
+  controlSimStats.simulations++;
   const cfg = speedPlan.config;
 
   // Backward pass from v = 0 at idx until merging back into speedPlan.v.
@@ -154,10 +164,9 @@ export function simulateLocalStop(
       baseTime -= speedPlan.dwell[k];
     }
   }
-  return {
-    fuel: Math.max(0, newFuel - baseFuel),
-    timeS: Math.max(0, newTime - baseTime),
-  };
+  // Not clipped: the physics makes a full stop cost more than cruising through (tests pin this down);
+  // callers that need a non-negative expectation clamp.
+  return { fuel: newFuel - baseFuel, timeS: newTime - baseTime };
 }
 
 /**
@@ -173,6 +182,7 @@ function measureBakedStopCost(
   idx: number,
 ): { fuel: number; timeS: number } {
   if (idx <= 0 || idx >= grid.n - 1) return { fuel: 0, timeS: 0 };
+  controlSimStats.simulations++;
   const cfg = speedPlan.config;
 
   let iStart = Math.max(0, idx - 1);
@@ -237,9 +247,49 @@ function measureBakedStopCost(
   };
 }
 
+interface SiteCosts {
+  fuel: Float64Array;
+  time: Float64Array;
+}
+
+const siteCostCache = new WeakMap<SpeedPlan, { sites: ControlSite[]; costs: SiteCosts }>();
+const deltaCache = new WeakMap<SpeedPlan, WeakMap<SpeedPlan, ControlStopDelta[]>>();
+
+/** Maneuver-only full-stop cost of every site on one SpeedPlan (memoised per plan). */
+function siteManeuverCosts(grid: RouteGrid, sites: ControlSite[], stops: PlannedStop[], plan: SpeedPlan, model: PhysicsModel): SiteCosts {
+  const hit = siteCostCache.get(plan);
+  if (hit && hit.sites === sites) return hit.costs;
+  const fuel = new Float64Array(sites.length);
+  const time = new Float64Array(sites.length);
+  const stopAt = new Map<number, PlannedStop>();
+  for (const st of stops) if (!st.arrival) stopAt.set(st.idx, st);
+  const measured = new Set<number>();
+  sites.forEach((site, k) => {
+    if (site.absorbed) return;
+    if (site.certain) {
+      if (measured.has(site.idx)) return;
+      measured.add(site.idx);
+      const stop = stopAt.get(site.idx);
+      const dwell = plan.dwell[site.idx];
+      const c = measureBakedStopCost(grid, plan, model, stop, site.idx);
+      // Split off the fixed dwell: the summary adds the wait back with the idle rate.
+      fuel[k] = c.fuel - stoppedFuel(model, dwell);
+      time[k] = c.timeS - dwell;
+      return;
+    }
+    const c = simulateLocalStop(grid, plan, model, site.idx, 0);
+    fuel[k] = c.fuel;
+    time[k] = c.timeS;
+  });
+  const costs = { fuel, time };
+  siteCostCache.set(plan, { sites, costs });
+  return costs;
+}
+
 /**
- * Computes (and memoises per SpeedPlan pair) the full-stop delta for every control on `route`.
- * Independent of `SignalSettings`, so changing `redChance` or overrides does not re-simulate physics.
+ * Computes (and memoises per SpeedPlan pair) the maneuver-only full-stop delta of every intersection on `route`
+ * (one entry per ControlSite). Independent of `SignalSettings`, so changing the red chance, the red-light wait
+ * or per-light overrides never re-simulates physics.
  */
 export function computeControlDeltas(
   route: RouteCandidate,
@@ -249,56 +299,26 @@ export function computeControlDeltas(
   base: SpeedPlan,
   model: PhysicsModel,
 ): ControlStopDelta[] {
-  const controls = route.trafficControls;
+  const controls = validControls(route);
   if (!controls || controls.length === 0) return [];
 
   let perBase = deltaCache.get(plan);
   const cached = perBase?.get(base);
   if (cached) return cached;
 
-  const measuredStops = new Set<number>();
-  const out: ControlStopDelta[] = controls.map((control) => {
-    const d = Math.max(0, Math.min(grid.lengthM, control.distanceM));
-    const idx = gridIndex(grid, d);
-    const isBaked = control.kind === 'stop-sign' || control.kind === 'all-way-stop';
-    if (isBaked) {
-      const matchedStop = stops.find(
-        (st) => st.control === control || (!st.arrival && !st.control && Math.abs(st.distanceM - d) <= CONTROL_MERGE_RADIUS_M),
-      );
-      const stopIdx = matchedStop ? matchedStop.idx : idx;
-      if (measuredStops.has(stopIdx)) {
-        return { control, idx: stopIdx, planFuel: 0, planTimeS: 0, baseFuel: 0, baseTimeS: 0, drawnAsStop: true };
-      }
-      measuredStops.add(stopIdx);
-      const pCost = measureBakedStopCost(grid, plan, model, matchedStop, stopIdx);
-      const bCost = measureBakedStopCost(grid, base, model, matchedStop, stopIdx);
-      return {
-        control,
-        idx: stopIdx,
-        planFuel: pCost.fuel,
-        planTimeS: pCost.timeS,
-        baseFuel: bCost.fuel,
-        baseTimeS: bCost.timeS,
-        drawnAsStop: true,
-      };
-    }
-    const alreadyStoppedNearby = stops.some((st) => !st.arrival && Math.abs(st.distanceM - d) <= CONTROL_MERGE_RADIUS_M);
-    if (alreadyStoppedNearby) {
-      return { control, idx, planFuel: 0, planTimeS: 0, baseFuel: 0, baseTimeS: 0, drawnAsStop: false };
-    }
-    const dwellS = STOP_DWELL_S[control.kind];
-    const pCost = simulateLocalStop(grid, plan, model, idx, dwellS);
-    const bCost = simulateLocalStop(grid, base, model, idx, dwellS);
-    return {
-      control,
-      idx,
-      planFuel: pCost.fuel,
-      planTimeS: pCost.timeS,
-      baseFuel: bCost.fuel,
-      baseTimeS: bCost.timeS,
-      drawnAsStop: false,
-    };
-  });
+  const { sites } = maneuverConstraints(route, grid);
+  const p = siteManeuverCosts(grid, sites, stops, plan, model);
+  const b = siteManeuverCosts(grid, sites, stops, base, model);
+  const out: ControlStopDelta[] = sites.map((site, k) => ({
+    control: site.control,
+    idx: site.idx,
+    planFuel: p.fuel[k],
+    planTimeS: p.time[k],
+    baseFuel: b.fuel[k],
+    baseTimeS: b.time[k],
+    drawnAsStop: site.certain || site.absorbed,
+    site,
+  }));
 
   if (!perBase) {
     perBase = new WeakMap();
@@ -308,8 +328,112 @@ export function computeControlDeltas(
   return out;
 }
 
+const keyCache = new WeakMap<TrafficControl, string>();
+/** signalKey(), memoised per control object: the slider path evaluates thousands of lights per change. */
+export function controlKey(c: TrafficControl): string {
+  let k = keyCache.get(c);
+  if (k === undefined) keyCache.set(c, (k = signalKey(c)));
+  return k;
+}
+
+const clamp01 = (x: number) => (Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 0);
+
+/** stopChance() with a memoised key (same result for sanitized settings). */
+function chanceOf(c: TrafficControl, s: SignalSettings): number {
+  if (!isLight(c.kind)) return stopChance(c, s);
+  const o = s.overrides[controlKey(c)];
+  return clamp01(o !== undefined ? o : c.kind === 'signal' ? s.redChance : s.pedestrianRedChance);
+}
+
+/** stopWaitS() with a memoised key (same result for sanitized settings). */
+function waitOf(c: TrafficControl, s: SignalSettings): number {
+  if (c.kind !== 'signal') return stopWaitS(c, s);
+  const o = s.waitOverrides?.[controlKey(c)];
+  const w = o !== undefined ? o : s.redWaitS;
+  return Number.isFinite(w) ? Math.min(RED_WAIT_RANGE_S.max, Math.max(RED_WAIT_RANGE_S.min, w)) : STOP_DWELL_S.signal;
+}
+
 /**
- * Aggregates probabilistic control costs and builds `DrivePlan.controls` for `signals`.
+ * Chance (0..1) that this intersection stops the car: the highest of its controls (stop signs: 1). A per-light
+ * override on the main light (the one its cue edits) decides for the whole intersection.
+ */
+export function siteStopChance(site: ControlSite, signals: SignalSettings): number {
+  if (site.certain) return 1;
+  if (isLight(site.control.kind) && signals.overrides[controlKey(site.control)] !== undefined) return chanceOf(site.control, signals);
+  let p = 0;
+  for (const c of site.members) p = Math.max(p, chanceOf(c, signals));
+  return p;
+}
+
+/**
+ * Wait (s) when this intersection does stop the car: the longest of its controls (a per-light wait override on
+ * the main light decides); 0 inside a queuing/stationary jam, whose delay already includes it.
+ */
+export function siteWaitS(site: ControlSite, signals: SignalSettings): number {
+  if (site.certain) return stopWaitS(site.control, signals);
+  if (site.inJam) return 0;
+  if (site.control.kind === 'signal' && signals.waitOverrides?.[controlKey(site.control)] !== undefined) return waitOf(site.control, signals);
+  let w = 0;
+  for (const c of site.members) w = Math.max(w, waitOf(c, signals));
+  return w;
+}
+
+export interface SiteExpectation {
+  /** Chance of a full stop. */
+  p: number;
+  /** Wait when stopped, s. */
+  waitS: number;
+  /** Expected fuel (model units) and time (s) for the coached plan, incl. idling. */
+  planFuel: number;
+  planTimeS: number;
+  /** Expected seconds and fuel (model units) idling at this site for the coached plan. */
+  idleS: number;
+  idleFuel: number;
+  /** Expected fuel and time for the typical driver, incl. idling. */
+  baseFuel: number;
+  baseTimeS: number;
+}
+
+/** The typical driver's lift-off habit (typicalConfig().coastPreference): it anticipates lights a little too. */
+const TYPICAL_COAST_PREFERENCE = 0.2;
+
+const ZERO_EXPECTATION: SiteExpectation = { p: 0, waitS: 0, planFuel: 0, planTimeS: 0, idleS: 0, idleFuel: 0, baseFuel: 0, baseTimeS: 0 };
+
+/**
+ * Expected cost of one intersection for these settings: chance × (maneuver + wait × idle rate). Certain stops
+ * have chance 1 and their fixed dwell; absorbed sites cost nothing here (their stop is another stop's).
+ * `idleRate` is stoppedFuel(model, 1).
+ */
+export function siteExpectation(
+  d: ControlStopDelta,
+  signals: SignalSettings,
+  planCoastPref: number,
+  idleRate: number,
+  baseCoastPref = TYPICAL_COAST_PREFERENCE,
+): SiteExpectation {
+  const site = d.site;
+  if (site.absorbed) return ZERO_EXPECTATION;
+  const p = siteStopChance(site, signals);
+  const waitS = siteWaitS(site, signals);
+  const anticipation = (coast: number) => (site.certain ? 1 : 1 - ANTICIPATION_DISCOUNT * clamp(coast, 0, 1) * (1 - p));
+  const w = p * anticipation(planCoastPref);
+  const wb = p * anticipation(baseCoastPref);
+  const idle = waitS * idleRate;
+  return {
+    p,
+    waitS,
+    planFuel: w * (Math.max(0, d.planFuel) + idle),
+    planTimeS: w * (Math.max(0, d.planTimeS) + waitS),
+    idleS: w * waitS,
+    idleFuel: w * idle,
+    baseFuel: wb * (Math.max(0, d.baseFuel) + idle),
+    baseTimeS: wb * (Math.max(0, d.baseTimeS) + waitS),
+  };
+}
+
+/**
+ * Aggregates control costs for `signals` and builds `DrivePlan.controls`. Counts are per intersection (site),
+ * by the kind of its main control; sites at the destination are part of arriving and are not listed at all.
  */
 export function summarizeControlCosts(
   route: RouteCandidate,
@@ -318,7 +442,7 @@ export function summarizeControlCosts(
   planCoastPref: number,
   vehicle: VehicleProfile,
 ): ControlSummaryResult {
-  if (route.trafficControls === undefined) {
+  if (validControls(route) === undefined) {
     return {
       probPlanFuel: 0,
       probPlanTimeS: 0,
@@ -329,6 +453,7 @@ export function summarizeControlCosts(
     };
   }
 
+  const idleRate = stoppedFuel(getPhysicsModel(vehicle), 1);
   let signalsCount = 0;
   let stopSigns = 0;
   let yields = 0;
@@ -343,46 +468,33 @@ export function summarizeControlCosts(
 
   let totalPlanFuel = 0;
   let totalPlanTimeS = 0;
+  let idleS = 0;
+  let idleFuel = 0;
 
   for (const d of deltas) {
-    switch (d.control.kind) {
-      case 'signal':
-        signalsCount++;
-        break;
-      case 'stop-sign':
-      case 'all-way-stop':
-        stopSigns++;
-        break;
-      case 'yield':
-        yields++;
-        break;
-      case 'pedestrian-signal':
-        pedestrianSignals++;
-        break;
-    }
+    const kind = d.site.control.kind;
+    if (kind === 'signal') signalsCount++;
+    else if (kind === 'stop-sign' || kind === 'all-way-stop') stopSigns++;
+    else if (kind === 'yield') yields++;
+    else pedestrianSignals++;
 
-    const p = stopChance(d.control, signals);
-    if (isLight(d.control.kind)) expectedRedLights += p;
-
-    if (d.drawnAsStop) {
-      // Already included in the deterministic SpeedPlan; count toward total control cost only.
-      totalPlanFuel += d.planFuel;
-      totalPlanTimeS += d.planTimeS;
-    } else {
-      const anticipation = 1 - ANTICIPATION_DISCOUNT * clamp(planCoastPref, 0, 1) * (1 - p);
-      const ef = p * anticipation * d.planFuel;
-      const et = p * anticipation * d.planTimeS;
-      probPlanFuel += ef;
-      probPlanTimeS += et;
-      probBaseFuel += p * d.baseFuel;
-      probBaseTimeS += p * d.baseTimeS;
-      probExpectedStops += p;
-      totalPlanFuel += ef;
-      totalPlanTimeS += et;
+    const e = siteExpectation(d, signals, planCoastPref, idleRate);
+    if (isLight(kind)) expectedRedLights += siteStopChance(d.site, signals);
+    totalPlanFuel += e.planFuel;
+    totalPlanTimeS += e.planTimeS;
+    idleS += e.idleS;
+    idleFuel += e.idleFuel;
+    // Certain and absorbed stops are already in the deterministic SpeedPlan.
+    if (!d.drawnAsStop) {
+      probPlanFuel += e.planFuel;
+      probPlanTimeS += e.planTimeS;
+      probBaseFuel += e.baseFuel;
+      probBaseTimeS += e.baseTimeS;
+      probExpectedStops += e.p;
     }
   }
 
-  const realWorldFuel = modelUnitsToRealWorld(vehicle, totalPlanFuel);
+  const digits = isElectric(vehicle) ? 3 : 4;
   return {
     probPlanFuel,
     probPlanTimeS,
@@ -395,11 +507,10 @@ export function summarizeControlCosts(
       yields,
       pedestrianSignals,
       expectedRedLights: round(expectedRedLights, 2),
-      expectedFuel: round(realWorldFuel, isElectric(vehicle) ? 3 : 4),
+      expectedFuel: round(modelUnitsToRealWorld(vehicle, totalPlanFuel), digits),
       expectedTimeS: Math.round(totalPlanTimeS),
-      // TODO(fix round): split idle out of the stop cost and honour the user's red-light wait.
-      expectedIdleS: 0,
-      idleFuel: 0,
+      expectedIdleS: Math.round(idleS),
+      idleFuel: round(modelUnitsToRealWorld(vehicle, idleFuel), digits),
     },
   };
 }

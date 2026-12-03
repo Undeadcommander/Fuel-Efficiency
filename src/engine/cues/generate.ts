@@ -4,12 +4,14 @@
  * hills, traffic and (at spirited/exhilarating) fun-but-legal technique.
  */
 import { pointAtDistance } from '../../shared/geo';
-import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey, stopChance } from '../../shared/signals';
+import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey } from '../../shared/signals';
 import type { CueKind, DrivingCue, Maneuver, RouteCandidate, SignalSettings, TrafficControlKind, TrafficSeverity } from '../../shared/types';
-import { ANTICIPATION_DISCOUNT, type ControlStopDelta } from './controls';
+import { mphToMs } from '../../shared/units';
+import { stoppedFuel } from '../physics';
+import { controlKey, siteExpectation, type ControlStopDelta } from './controls';
 import type { Hill, PlannedStop, SlowPoint, TwistySection } from './features';
 import { M_ACCEL, M_BRAKE, M_COAST, M_CRUISE, modeRuns, type SpeedPlan } from './profile';
-import { kindAt, gridIndex, type RouteGrid } from './sampling';
+import { gridIndex, kindAt, type RouteGrid } from './sampling';
 import {
   accelerateHow,
   adverb,
@@ -49,6 +51,8 @@ interface RawCue extends DrivingCue {
   critical: boolean;
   /** Never deduped (pull-away after a stop, info). */
   exempt: boolean;
+  /** A light/yield cue: if it is dropped, its savedFuel moves to the cue that covers it (counts and savings stay consistent). */
+  foldSaved: boolean;
 }
 
 const PRIORITY: Record<CueKind, number> = {
@@ -66,6 +70,10 @@ const PRIORITY: Record<CueKind, number> = {
 
 /** Cues closer than this are merged/deduped (critical ones survive). */
 export const MIN_CUE_GAP_M = 100;
+
+/** Accelerate cues shorter than this, or to a target below MIN_ACCEL_TARGET_MS, aren't worth a cue ("pull away to 0 mph"). */
+export const MIN_ACCEL_CUE_M = 100;
+export const MIN_ACCEL_TARGET_MS = mphToMs(3);
 
 const SEVERITY_WORD: Record<TrafficSeverity, string> = {
   slow: 'Slow',
@@ -96,11 +104,11 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     idx: number,
     title: string,
     detail: string,
-    extra: Partial<DrivingCue> & { endIdx?: number; critical?: boolean; exempt?: boolean } = {},
+    extra: Partial<DrivingCue> & { endIdx?: number; critical?: boolean; exempt?: boolean; foldSaved?: boolean } = {},
   ) => {
     const at = extra.atDistanceM ?? D[Math.max(0, Math.min(n - 1, idx))];
     const p = route.points.length ? pointAtDistance(route.points, at) : { lat: grid.lat[idx], lng: grid.lng[idx] };
-    const { endIdx, critical, exempt, ...rest } = extra;
+    const { endIdx, critical, exempt, foldSaved, ...rest } = extra;
     cues.push({
       id: `${kind}-${Math.round(at)}-${seq++}`,
       kind,
@@ -114,15 +122,27 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       priority: PRIORITY[kind],
       critical: critical ?? (kind === 'stop' || kind === 'traffic'),
       exempt: exempt ?? false,
+      foldSaved: foldSaved ?? false,
     });
   };
 
-  const near = <T extends { idx: number }>(list: T[], idx: number, before: number, after: number) =>
-    list.find((x) => x.idx >= idx - before && x.idx <= idx + after);
+  const stopsByIdx = [...inp.stops].sort((a, b) => a.idx - b.idx);
+  const slowsByIdx = [...inp.slows].sort((a, b) => a.idx - b.idx);
+  /** First entry (lowest idx) within [idx - before, idx + after] of an idx-sorted list (binary search). */
+  const near = <T extends { idx: number }>(list: T[], idx: number, before: number, after: number): T | undefined => {
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid].idx < idx - before) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < list.length && list[lo].idx <= idx + after ? list[lo] : undefined;
+  };
 
   /** What the car is slowing for at sample e (end of a decel zone). */
   const reasonAt = (startIdx: number, e: number): { text: string; stop?: PlannedStop } => {
-    const stop = near(inp.stops, e, 3, 3);
+    const stop = near(stopsByIdx, e, 3, 3);
     if (stop) {
       if (stop.arrival) return { text: 'your destination', stop };
       if (stop.control?.kind === 'stop-sign') {
@@ -134,7 +154,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       const st = streetOf(stop.maneuver);
       return { text: st ? `the stop for ${st}` : 'the stop ahead', stop };
     }
-    const slow = near(inp.slows, e, 3, 3);
+    const slow = near(slowsByIdx, e, 3, 3);
     if (slow) {
       const st = streetOf(slow.maneuver);
       const dir = /left/.test(slow.maneuver.type) ? 'left' : /right/.test(slow.maneuver.type) ? 'right' : '';
@@ -178,8 +198,8 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       const accel = lenM > 0 ? (v1 * v1 - v0 * v0) / (2 * lenM) : 0;
       const seconds = plan.cumTime[eNext] - plan.cumTime[s] - plan.dwell[eNext];
       const merge = inp.merges.find((m) => m.idx >= s - Math.round(250 / grid.step) && m.idx <= eNext);
-      const slow = near(inp.slows, s, 3, 3);
-      const stop = near(inp.stops, s, 1, 1);
+      const slow = near(slowsByIdx, s, 3, 3);
+      const stop = near(stopsByIdx, s, 1, 1);
       const limitUp = limit[Math.min(n - 1, eNext)] > limit[Math.max(0, s - 3)] + 0.5;
       const trafficClears = s > 0 && grid.trafficIdx[Math.max(0, s - 2)] >= 0 && grid.trafficIdx[eNext] < 0;
       const target = mph(v1);
@@ -203,6 +223,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
         }
         continue;
       }
+      if (v1 < MIN_ACCEL_TARGET_MS || lenM < MIN_ACCEL_CUE_M) continue;
       let title: string;
       if (fromStop && s === 0) title = `Pull away ${adverb(ctx)} to ${target} mph`;
       else if (fromStop) {
@@ -296,7 +317,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     let e = i + 1;
     while (e < n - 1 && v[e + 1] < v[e] - 0.01) e++;
     i = e;
-    const stopAtEnd = near(inp.stops, e, 2, 2);
+    const stopAtEnd = near(stopsByIdx, e, 2, 2);
     const drop = v[s] - v[e];
     if (drop < 2 && !stopAtEnd) continue;
     let coastM = 0;
@@ -390,45 +411,59 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
 
   // ---- Traffic lights, pedestrian signals & yields ---------------------------
   const signals = inp.signals ?? DEFAULT_SIGNAL_SETTINGS;
-  const probControls =
-    inp.controlDeltas?.filter((d) => !d.drawnAsStop) ??
-    (route.trafficControls ?? [])
-      .filter((c) => c.kind !== 'stop-sign' && c.kind !== 'all-way-stop')
-      .map((control) => ({
-        control,
-        idx: gridIndex(grid, Math.max(0, Math.min(grid.lengthM, control.distanceM))),
-        planFuel: 0,
-        planTimeS: 0,
-        baseFuel: 0,
-        baseTimeS: 0,
-        drawnAsStop: false,
-      }));
-  for (const d of probControls) {
+  const idleRate = stoppedFuel(ctx.model, 1);
+  // Stop and brake cues so far, sorted by start, with a running max of their ends: O(log n) coverage checks.
+  const covers = cues.filter((c) => c.kind === 'stop' || c.kind === 'brake').sort((a, b) => a.atDistanceM - b.atDistanceM);
+  const maxEnd: number[] = [];
+  const maxEndAt: number[] = [];
+  covers.forEach((c, k) => {
+    const e = c.endDistanceM ?? -Infinity;
+    const better = k === 0 || e > maxEnd[k - 1];
+    maxEnd.push(better ? e : maxEnd[k - 1]);
+    maxEndAt.push(better ? k : maxEndAt[k - 1]);
+  });
+  /** Index of the last cover starting at or before x (-1 if none). */
+  const lastStartingBy = (x: number) => {
+    let lo = 0;
+    let hi = covers.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (covers[mid].atDistanceM <= x) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo - 1;
+  };
+  /** A stop or brake cue at the same spot (starting within 80 m, or spanning it). */
+  const coverFor = (at: number): RawCue | undefined => {
+    const k = lastStartingBy(at + 80);
+    if (k >= 0 && covers[k].atDistanceM >= at - 80) return covers[k];
+    const j = lastStartingBy(at + 20);
+    return j >= 0 && maxEnd[j] >= at - 20 ? covers[maxEndAt[j]] : undefined;
+  };
+  for (const d of inp.controlDeltas ?? []) {
+    if (d.drawnAsStop) continue;
     const c = d.control;
-    const at = Math.max(0, Math.min(grid.lengthM, c.distanceM));
-    // Skip lights/yields on a stretch that already has a stop or brake cue at the same spot.
-    const coveredByStopOrBrake = cues.some(
-      (existing) =>
-        (existing.kind === 'stop' || existing.kind === 'brake') &&
-        (Math.abs(existing.atDistanceM - at) <= 80 ||
-          (existing.endDistanceM !== undefined && existing.atDistanceM <= at + 20 && existing.endDistanceM >= at - 20)),
-    );
-    if (coveredByStopOrBrake) continue;
-
-    const p = stopChance(c, signals);
-    const lim = limit[Math.max(0, Math.min(n - 1, d.idx))];
-    const anticipation = 1 - ANTICIPATION_DISCOUNT * ctx.cfg.coastPreference * (1 - p);
-    const savedQty = p * (d.baseFuel - anticipation * d.planFuel);
+    const at = d.site.distanceM;
+    const e = siteExpectation(d, signals, ctx.cfg.coastPreference, idleRate);
+    const savedQty = e.baseFuel - e.planFuel;
     const savedFuel = savedQty > 1e-4 ? Math.round(savedQty * 10000) / 10000 : undefined;
-    const { title, detail } = probabilisticControlText(ctx, c.kind, c.crossStreet, p, lim);
-    const latLng = Number.isFinite(c.lat) && Number.isFinite(c.lng) ? { lat: c.lat, lng: c.lng } : pointAtDistance(route.points, at);
+    // A stop or brake cue already covers this spot: it carries the light's saving instead of a duplicate cue.
+    const cover = coverFor(at);
+    if (cover) {
+      if (savedFuel) cover.savedFuel = Math.round(((cover.savedFuel ?? 0) + savedFuel) * 10000) / 10000;
+      continue;
+    }
+    const lim = limit[Math.max(0, Math.min(n - 1, d.idx))];
+    const { title, detail } = probabilisticControlText(ctx, c.kind, c.crossStreet, e.p, lim);
+    const latLng = Number.isFinite(c.lat) && Number.isFinite(c.lng) ? c : pointAtDistance(route.points, at);
     push('coast', d.idx, title, detail, {
       atDistanceM: at,
       lat: latLng.lat,
       lng: latLng.lng,
       savedFuel,
       control: c.kind,
-      ...(isLight(c.kind) ? { controlKey: signalKey(latLng) } : {}),
+      foldSaved: true,
+      ...(isLight(c.kind) ? { controlKey: latLng === c ? controlKey(c) : signalKey(latLng) } : {}),
     });
   }
 
@@ -682,23 +717,29 @@ function dedupe(cues: RawCue[]): DrivingCue[] {
   cues.sort((a, b) => a.atDistanceM - b.atDistanceM || b.priority - a.priority);
   const kept: RawCue[] = [];
   let last: RawCue | undefined;
+  let lastAt = -1;
   for (const c of cues) {
     if (c.exempt || c.kind === 'info') {
       kept.push(c);
       continue;
     }
     if (!last || c.atDistanceM - last.atDistanceM >= MIN_CUE_GAP_M || (c.critical && last.critical)) {
-      kept.push(c);
+      lastAt = kept.push(c) - 1;
       last = c;
       continue;
     }
-    // Too close to the previous cue: keep the more important one.
+    // Too close to the previous cue: keep the more important one. A dropped light/yield cue's saving moves to
+    // the kept cue, so the cue sheet's savings still add up over every counted intersection.
+    const fold = (from: RawCue, to: RawCue) => {
+      if (from.foldSaved && from.savedFuel) to.savedFuel = Math.round(((to.savedFuel ?? 0) + from.savedFuel) * 10000) / 10000;
+    };
     if ((c.critical && !last.critical) || (!last.critical && c.priority > last.priority)) {
-      kept[kept.lastIndexOf(last)] = c;
+      fold(last, c);
+      kept[lastAt] = c;
       last = c;
-    }
+    } else fold(c, last);
   }
   // In-place replacement above can put a later cue before an exempt one; restore distance order (stable).
   kept.sort((a, b) => a.atDistanceM - b.atDistanceM);
-  return kept.map(({ priority: _p, critical: _c, exempt: _e, ...cue }) => cue);
+  return kept.map(({ priority: _p, critical: _c, exempt: _e, foldSaved: _f, ...cue }) => cue);
 }

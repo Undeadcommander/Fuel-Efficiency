@@ -31,7 +31,7 @@ export interface DriverConfig {
   shiftRpm: number;
   /** Cruise speed as a fraction of the posted limit (plan). */
   cruiseFraction: number;
-  /** Added to the limit (typical driver only). */
+  /** Added to the limit on fast roads (typical driver only); scaled down on slow streets, see overLimitMs(). */
   cruiseOffsetMs: number;
   /** 0..1: how strongly to prefer the car's sweet-spot band on motorways. */
   ecoBand: number;
@@ -50,6 +50,11 @@ export interface DriverConfig {
 }
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+
+/** How far over the limit an `allowAboveLimit` driver goes: ~40 % of the offset at <= 30 mph, all of it from 45 mph. */
+export function overLimitMs(cfg: Pick<DriverConfig, 'cruiseOffsetMs'>, limitMs: number): number {
+  return cfg.cruiseOffsetMs * clamp((limitMs - mphToMs(20)) / mphToMs(25), 0.4, 1);
+}
 
 export function planConfig(style: DrivingStyle, model: PhysicsModel): DriverConfig {
   const dyn = styleDynamics(style);
@@ -73,9 +78,19 @@ export function planConfig(style: DrivingStyle, model: PhysicsModel): DriverConf
   };
 }
 
-/** A typical (non-coached) driver, used only as the comparison baseline. */
+/**
+ * A typical (non-coached) driver, used only as the comparison baseline.
+ *
+ * Calibration: launches at ~1.5 m/s² tapering to ~1.1 (shifting near 2,800 rpm), brakes at ~2.2 m/s² after a
+ * short lift-off, and drives ~2 mph over a 25 mph limit up to ~5 mph over on 45+ mph roads. On an FTP-like city
+ * route (30 mph, a light every 400 m at the default 40 % red / 30 s wait, a stop sign every 1.6 km) this lands
+ * at ~0.95-1.1 × the EPA city rating for the sample EPA cars; on a dense downtown grid (a light every 130 m,
+ * ~5 stops per mile) at ~0.65-0.95 × city; the coached plan beats it by ~5-20 % in town
+ * (see "typical-driver calibration" in routePlan.test.ts). The older, harsher model (2.4 m/s² launches at
+ * ~4,000 rpm, 3 m/s² braking, +5 mph everywhere) put a Civic at 0.6 × its city rating downtown.
+ */
 export function typicalConfig(model: PhysicsModel): DriverConfig {
-  const accel = 2.4;
+  const accel = 1.4;
   return {
     label: 'typical',
     accelMs2: accel,
@@ -84,8 +99,8 @@ export function typicalConfig(model: PhysicsModel): DriverConfig {
     cruiseOffsetMs: mphToMs(5),
     ecoBand: 0,
     lateralMs2: 3.2,
-    coastPreference: 0,
-    brakeDecelMs2: 3.0,
+    coastPreference: 0.2,
+    brakeDecelMs2: 2.2,
     hillStrategy: 0,
     smoothTraffic: false,
     allowAboveLimit: true,
@@ -174,7 +189,8 @@ export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverC
   // ---- 1. Targets -------------------------------------------------------
   for (let i = 0; i < n; i++) {
     const lim = limit[i];
-    let base = cfg.allowAboveLimit ? lim + cfg.cruiseOffsetMs : lim * Math.min(1, cfg.cruiseFraction);
+    const over = cfg.allowAboveLimit ? overLimitMs(cfg, lim) : 0;
+    let base = cfg.allowAboveLimit ? lim + over : lim * Math.min(1, cfg.cruiseFraction);
     if (cfg.ecoBand > 0 && kindAt(grid, i) === 'motorway') {
       const band = clamp(sweetMax, lim - tenMph, lim * cfg.cruiseFraction);
       if (band < base) base += (band - base) * cfg.ecoBand;
@@ -184,7 +200,7 @@ export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverC
     const curveFloor = kindAt(grid, i) === 'motorway' ? lim * 0.8 : 4;
     const vc = k > 0 ? Math.max(curveFloor, Math.sqrt(cfg.lateralMs2 / k)) : Infinity;
     curveCap[i] = vc;
-    let hard = cfg.allowAboveLimit ? lim + cfg.cruiseOffsetMs : lim;
+    let hard = cfg.allowAboveLimit ? lim + over : lim;
     hard = Math.min(hard, vc);
     const ts = trafficSpeed[i];
     if (Number.isFinite(ts)) {

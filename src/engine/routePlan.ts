@@ -11,10 +11,11 @@
  * scoring all candidates and then building the selected plan costs one pass.
  */
 import { formatDuration, formatUsd, litersToGallons, metersToMiles, msToMph } from '../shared/units';
-import { DEFAULT_SIGNAL_SETTINGS } from '../shared/signals';
+import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import type { DrivePlan, DrivingCue, DrivingStyle, Prices, RouteCandidate, SignalSettings, SpeedProfilePoint, VehicleProfile } from '../shared/types';
 import { computeControlDeltas, summarizeControlCosts, type ControlStopDelta } from './cues/controls';
-import { detectHills, detectTwisty, maneuverConstraints, mergePoints, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './cues/features';
+import type { ControlSite } from './cues/features';
+import { detectHills, detectTwisty, maneuverConstraints, mergePoints, validControls, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './cues/features';
 import { displayQuantity, fuelEstimate, isElectric, modelUnitsToRealWorld } from './cues/estimate';
 import { generateCues } from './cues/generate';
 import { M_COAST, MODES, modeRuns, planConfig, planSpeeds, typicalConfig, type PlanInputs, type SpeedPlan } from './cues/profile';
@@ -28,6 +29,8 @@ export interface RouteFeatures {
   twisty: TwistySection[];
   stops: PlannedStop[];
   slows: SlowPoint[];
+  /** Traffic-control intersections (empty when unknown or none). */
+  sites: ControlSite[];
   merges: ReturnType<typeof mergePoints>;
   inputs: PlanInputs;
 }
@@ -40,12 +43,19 @@ export interface RouteAnalysis {
   /** Fuel in vehicle units (L / kWh / kg), including probabilistic controls. */
   planFuel: number;
   baseFuel: number;
-  /** Style-adjusted door-to-door time incl. traffic & expected control waits, s. */
+  /**
+   * Door-to-door time, s: the provider's time (which reflects a typical driver at typical intersection delays)
+   * shifted by planTimeS − typicalTimeS.
+   */
   travelTimeS: number;
-  /** Probabilistic expected control time added on top of plan.totalTimeS, s. */
+  /** Probabilistic expected control time added on top of plan.totalTimeS, s (user's settings). */
   probPlanTimeS: number;
-  /** Probabilistic expected control time added on top of base.totalTimeS, s. */
+  /** Probabilistic expected control time added on top of base.totalTimeS, s (user's settings). */
   probBaseTimeS: number;
+  /** Simulated coached time incl. expected control costs at the user's settings, s. */
+  planTimeS: number;
+  /** Simulated typical-driver time incl. expected control costs at DEFAULT_SIGNAL_SETTINGS, s. */
+  typicalTimeS: number;
   /** Expected probabilistic stops (for route flow scoring). */
   probExpectedStops: number;
   /** Traffic-control summary (undefined when route.trafficControls is undefined). */
@@ -71,7 +81,7 @@ export function routeFeatures(route: RouteCandidate): RouteFeatures {
   const grid = buildGrid(route);
   const hills = detectHills(grid);
   const twisty = detectTwisty(grid);
-  const { stops, slows } = maneuverConstraints(route, grid);
+  const { stops, slows, sites } = maneuverConstraints(route, grid);
   const merges = mergePoints(route, grid);
   const trafficWaves = route.traffic
     .filter((t) => t.endDistanceM > t.startDistanceM && t.severity !== 'closed')
@@ -90,6 +100,7 @@ export function routeFeatures(route: RouteCandidate): RouteFeatures {
     twisty,
     stops,
     slows,
+    sites,
     merges,
     inputs: { grid, hills, stops, slows, merges, trafficWaves },
   };
@@ -106,6 +117,9 @@ function vehicleKey(v: VehicleProfile): number {
   return id;
 }
 
+/** Control costs at DEFAULT_SIGNAL_SETTINGS (the ETA reference), per deltas array: independent of the user's settings. */
+const typicalSummaryCache = new WeakMap<ControlStopDelta[], ReturnType<typeof summarizeControlCosts>>();
+
 /** The typical-driver baseline depends only on route + vehicle, not style: compute it once per pair. */
 const baseCache = new WeakMap<RouteCandidate, Map<number, ReturnType<typeof planSpeeds>>>();
 
@@ -114,8 +128,9 @@ export function analyzeRoute(
   route: RouteCandidate,
   vehicle: VehicleProfile,
   style: DrivingStyle,
-  signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+  signalsIn: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
 ): RouteAnalysis {
+  const signals = signalsIn === DEFAULT_SIGNAL_SETTINGS ? signalsIn : sanitizeSignalSettings(signalsIn);
   const key = `${vehicleKey(vehicle)}|${style.exhilaration}`;
   let perRoute = detCache.get(route);
   let det = perRoute?.get(key);
@@ -145,13 +160,21 @@ export function analyzeRoute(
   const { features, plan, base } = det;
   const controlDeltas = computeControlDeltas(route, features.grid, features.stops, plan, base, model);
   const controlSummary = summarizeControlCosts(route, controlDeltas, signals, plan.config.coastPreference, vehicle);
+  let typicalSummary = signals === DEFAULT_SIGNAL_SETTINGS ? controlSummary : typicalSummaryCache.get(controlDeltas);
+  if (!typicalSummary) {
+    typicalSummary = summarizeControlCosts(route, controlDeltas, DEFAULT_SIGNAL_SETTINGS, plan.config.coastPreference, vehicle);
+    typicalSummaryCache.set(controlDeltas, typicalSummary);
+  }
 
   const planFuel = plan.totalFuel + controlSummary.probPlanFuel;
   const baseFuel = Math.max(base.totalFuel + controlSummary.probBaseFuel, planFuel * 0.5);
-  // The provider's time assumes typical driving; shift it by how much slower/faster the plan is, then add expected signal waits.
-  const providerTime = route.travelTimeS > 0 ? route.travelTimeS : base.totalTimeS;
-  const detTravelTimeS = Math.max(plan.totalTimeS * 0.6, providerTime + (plan.totalTimeS - base.totalTimeS));
-  const travelTimeS = Math.round(detTravelTimeS + controlSummary.probPlanTimeS);
+  // The provider's time already reflects a typical driver meeting typical intersection delays (the typical-driver
+  // model at the default red chance and wait). Shift it by how the plan at the user's settings differs from that;
+  // stop signs and lights are treated alike (both sides include every control's expected cost).
+  const planTimeS = plan.totalTimeS + controlSummary.probPlanTimeS;
+  const typicalTimeS = base.totalTimeS + typicalSummary.probBaseTimeS;
+  const providerTime = Number.isFinite(route.travelTimeS) && route.travelTimeS > 0 ? route.travelTimeS : typicalTimeS;
+  const travelTimeS = Math.round(Math.max(planTimeS * 0.6, providerTime + (planTimeS - typicalTimeS)));
 
   return {
     route,
@@ -163,6 +186,8 @@ export function analyzeRoute(
     travelTimeS,
     probPlanTimeS: controlSummary.probPlanTimeS,
     probBaseTimeS: controlSummary.probBaseTimeS,
+    planTimeS,
+    typicalTimeS,
     probExpectedStops: controlSummary.probExpectedStops,
     controls: controlSummary.controls,
     controlDeltas,
@@ -174,8 +199,9 @@ export function buildDrivePlan(
   vehicle: VehicleProfile,
   style: DrivingStyle,
   prices: Prices,
-  signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+  signalsIn: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
 ): DrivePlan {
+  const signals = signalsIn === DEFAULT_SIGNAL_SETTINGS ? signalsIn : sanitizeSignalSettings(signalsIn);
   if (!route.points || route.points.length < 2) {
     const empty = { mpg: 0, costUsd: 0, co2Kg: 0 };
     return {
@@ -187,7 +213,7 @@ export function buildDrivePlan(
       baselineEstimate: empty,
       travelTimeS: route.travelTimeS,
       summary: ['This route has no geometry, so no drive plan could be built.'],
-      ...(route.trafficControls !== undefined && {
+      ...(validControls(route) !== undefined && {
         controls: {
           signals: 0,
           stopSigns: 0,
@@ -296,12 +322,18 @@ function controlsSummaryBullet(
     parts.length === 1
       ? parts[0]
       : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
-  const gal = litersToGallons(c.expectedFuel);
-  const fuelStr = isElectric(vehicle)
-    ? `${c.expectedFuel >= 1 ? c.expectedFuel.toFixed(1) : c.expectedFuel.toFixed(2)} kWh`
-    : `${gal < 0.01 && gal > 0 ? gal.toFixed(3) : gal.toFixed(2)} gal`;
-  const timeStr = c.expectedTimeS >= 45 ? formatDuration(c.expectedTimeS) : c.expectedTimeS >= 1 ? `${c.expectedTimeS} s` : '0 min';
-  return `${joined} cost ≈${fuelStr} and ${timeStr}.`;
+  const electric = isElectric(vehicle);
+  const qty = (x: number): string => {
+    if (electric) return `${x >= 1 ? x.toFixed(1) : x.toFixed(2)} kWh`;
+    const gal = litersToGallons(x);
+    return `${gal < 0.01 ? gal.toFixed(3) : gal.toFixed(2)} gal`;
+  };
+  const time = (s: number) => (s >= 45 ? formatDuration(s) : `${Math.round(s)} s`);
+  // Below these the numbers would read "≈0.00 gal and 0 min": say it plainly instead.
+  const negligible = (s: number, fuel: number) => s < 20 && (electric ? fuel < 0.02 : litersToGallons(fuel) < 0.002);
+  if (negligible(c.expectedTimeS, c.expectedFuel)) return `${joined}: at these settings they barely slow you down.`;
+  const idle = c.expectedIdleS >= 10 ? `, incl. ≈${time(c.expectedIdleS)} idling${negligible(0, c.idleFuel) ? '' : ` (${qty(c.idleFuel)})`}` : '';
+  return `${joined}: stops and lights take ≈${time(c.expectedTimeS)} of the trip and ≈${qty(c.expectedFuel)}${idle}.`;
 }
 
 function buildSummary(
