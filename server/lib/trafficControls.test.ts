@@ -1169,6 +1169,251 @@ describe('trafficControls', () => {
     });
   });
 
+  // -------------------------------------------------------------------------
+  // Cross-street names for approach-mounted stop signs and yields
+  // -------------------------------------------------------------------------
+
+  describe('cross-street fallback for approach-mounted stops and yields', () => {
+    const CROSS_NAME = 'North Oak Avenue';
+
+    /**
+     * Route heads north. The route way (id 100) has a start (id 1, 0 m), the control node (id 2, 300 m),
+     * a junction node (id 3, `300 + aheadM`) shared with a crossing east-west way (id 101) and an end (id 4, 600 m).
+     * The control node itself belongs to the route way only (an "approach-mounted" sign).
+     * `behindM` adds a second junction (id 5) that many metres BEFORE the control node with its own crossing way.
+     */
+    function crossFixture(
+      opts: {
+        controlTags?: Record<string, string>;
+        aheadM?: number;
+        behindM?: number;
+        reversed?: boolean;
+        crossTags?: Record<string, string>;
+      } = {},
+    ) {
+      const { controlTags = { highway: 'stop' }, aheadM = 8, behindM, reversed = false, crossTags = { highway: 'residential', name: CROSS_NAME } } = opts;
+      const entries = [
+        { id: 1, d: 0 },
+        { id: 2, d: 300 },
+        { id: 3, d: 300 + aheadM },
+        { id: 4, d: 600 },
+        ...(behindM !== undefined ? [{ id: 5, d: 300 - behindM }] : []),
+      ].sort((a, b) => a.d - b.d);
+      if (reversed) entries.reverse();
+      const routeWay = makeWay(
+        100,
+        entries.map((e) => e.id),
+        entries.map((e) => atRoute(e.d)),
+        { highway: 'secondary', name: 'Middlefield Road' },
+      );
+      const crossAt = (id: number, wayId: number, d: number, tags: Record<string, string>) =>
+        makeWay(wayId, [id * 10, id, id * 10 + 1], [atRoute(d, 0, -80), atRoute(d), atRoute(d, 0, 80)], tags);
+      const ways = [routeWay, crossAt(3, 101, 300 + aheadM, crossTags)];
+      if (behindM !== undefined) ways.push(crossAt(5, 102, 300 - behindM, { highway: 'residential', name: 'Behind Street' }));
+      const nodes = [makeNode(2, atRoute(300), controlTags)];
+      const route = makeRoute([atRoute(0), atRoute(1000)]);
+      return { route, nodes, ways };
+    }
+
+    it('names the crossing street from its shortened `name` for a stop 8 m before the junction', () => {
+      const { route, nodes, ways } = crossFixture();
+      const controls = matchControls(route, nodes, ways);
+      expect(controls).toHaveLength(1);
+      expect(controls[0]).toMatchObject({ kind: 'stop-sign', crossStreet: 'N Oak Ave' });
+      expect(controls[0].distanceM).toBeCloseTo(300, 0);
+    });
+
+    it('falls back to the normalized `ref` when the crossing street has no name', () => {
+      const { route, nodes, ways } = crossFixture({ crossTags: { highway: 'secondary', ref: 'CA 82' } });
+      expect(matchControls(route, nodes, ways)).toEqual([expect.objectContaining({ kind: 'stop-sign', crossStreet: 'CA-82' })]);
+    });
+
+    it.each([
+      ['yield (give_way)', { highway: 'give_way' }, 'yield'],
+      ['all-way stop (stop=all)', { highway: 'stop', stop: 'all' }, 'all-way-stop'],
+    ] as const)('names the crossing street for a %s 8 m before the junction', (_label, controlTags, kind) => {
+      const { route, nodes, ways } = crossFixture({ controlTags: { ...controlTags } });
+      const controls = matchControls(route, nodes, ways);
+      expect(controls).toHaveLength(1);
+      expect(controls[0]).toMatchObject({ kind, crossStreet: 'N Oak Ave' });
+    });
+
+    it('leaves a stop unnamed when the nearest junction is 35 m ahead (beyond the 30 m walk)', () => {
+      const { route, nodes, ways } = crossFixture({ aheadM: 35 });
+      const controls = matchControls(route, nodes, ways);
+      expect(controls).toHaveLength(1);
+      expect(controls[0].kind).toBe('stop-sign');
+      expect(controls[0].crossStreet).toBeUndefined();
+      expect(controls[0]).not.toHaveProperty('crossStreet');
+    });
+
+    it('still names the street for a junction just inside the limit (28 m ahead)', () => {
+      const { route, nodes, ways } = crossFixture({ aheadM: 28 });
+      expect(matchControls(route, nodes, ways)[0].crossStreet).toBe('N Oak Ave');
+    });
+
+    it('does not use a junction BEHIND the stop node (8 m back, nothing within 30 m ahead)', () => {
+      // aheadM 400 puts the "ahead" junction (id 3) beyond the end of the walk; the only nearby junction is id 5, 8 m behind.
+      const { route, nodes, ways } = crossFixture({ aheadM: 250, behindM: 8 });
+      const controls = matchControls(route, nodes, ways);
+      expect(controls).toHaveLength(1);
+      expect(controls[0].kind).toBe('stop-sign');
+      expect(controls[0].crossStreet).toBeUndefined();
+    });
+
+    it('picks the junction ahead (not the one behind) when both are within 30 m', () => {
+      const { route, nodes, ways } = crossFixture({ aheadM: 8, behindM: 5 });
+      expect(matchControls(route, nodes, ways)[0].crossStreet).toBe('N Oak Ave');
+    });
+
+    describe('reversed way geometry (travelAlongWay = backward)', () => {
+      it('walks in the direction of travel and picks the junction ahead', () => {
+        const { route, nodes, ways } = crossFixture({ reversed: true });
+        // The way's vertices run south-to-north reversed: index decreases along the route.
+        expect(ways[0].geometry![0].lat).toBeGreaterThan(ways[0].geometry!.at(-1)!.lat);
+        expect(matchControls(route, nodes, ways)).toEqual([expect.objectContaining({ kind: 'stop-sign', crossStreet: 'N Oak Ave' })]);
+      });
+
+      it('ignores a junction behind and still finds the one ahead', () => {
+        const { route, nodes, ways } = crossFixture({ reversed: true, aheadM: 8, behindM: 5 });
+        expect(matchControls(route, nodes, ways)[0].crossStreet).toBe('N Oak Ave');
+      });
+
+      it('does not use a junction behind when nothing is ahead within 30 m', () => {
+        const { route, nodes, ways } = crossFixture({ reversed: true, aheadM: 250, behindM: 8 });
+        const controls = matchControls(route, nodes, ways);
+        expect(controls).toHaveLength(1);
+        expect(controls[0].crossStreet).toBeUndefined();
+      });
+
+      it('leaves a yield unnamed when the only junction ahead is 35 m away', () => {
+        const { route, nodes, ways } = crossFixture({ reversed: true, aheadM: 35, controlTags: { highway: 'give_way' } });
+        const controls = matchControls(route, nodes, ways);
+        expect(controls).toHaveLength(1);
+        expect(controls[0]).toMatchObject({ kind: 'yield' });
+        expect(controls[0].crossStreet).toBeUndefined();
+      });
+    });
+
+    describe('end-to-end through parseOverpassResponse / addTrafficControls', () => {
+      // A long route way (vertices every ~100 m, plus the stop at 300 m and a junction at 308 m)
+      // crossed by a long way that has NO control nodes of its own.
+      const distances = [0, 100, 200, 300, 308, 400, 500, 600, 700, 800, 900, 1000];
+      const ids = distances.map((_, i) => i + 1); // stop = id 4 (300 m), junction = id 5 (308 m), far vertex = id 9 (700 m)
+      const longRouteWay = () => makeWay(100, ids, distances.map((d) => atRoute(d)), { highway: 'secondary', name: 'Middlefield Road' });
+      const longCrossWay = () =>
+        makeWay(
+          101,
+          [21, 22, 5, 23, 24],
+          [-300, -100, 0, 100, 300].map((off) => atRoute(308, 0, off)),
+          { highway: 'residential', name: CROSS_NAME, ref: 'CA 82', surface: 'asphalt' },
+        );
+      const stopNode = () => makeNode(4, atRoute(300), { highway: 'stop' });
+      const route = () => makeRoute([atRoute(0), atRoute(1000)]);
+
+      it('retains the junction and trims the crossing way around it, keeping name and ref', () => {
+        const parsed = parseOverpassResponse({ elements: [stopNode(), longRouteWay(), longCrossWay()] });
+        const cross = parsed.ways.find((w) => w.id === 101);
+        expect(cross).toBeDefined();
+        expect(cross!.nodes).toEqual([22, 5, 23]); // trimmed from 5 vertices around junction id 5
+        expect(cross!.geometry).toHaveLength(3);
+        expect(cross!.tags).toEqual({ highway: 'residential', name: CROSS_NAME, ref: 'CA 82' });
+        const routeWay = parsed.ways.find((w) => w.id === 100)!;
+        expect(routeWay.geometry!.length).toBeLessThan(distances.length);
+        expect(routeWay.nodes).toContain(4);
+        expect(routeWay.nodes).toContain(5);
+
+        const controls = matchControls(route(), parsed.nodes, parsed.ways);
+        expect(controls).toEqual([expect.objectContaining({ kind: 'stop-sign', crossStreet: 'N Oak Ave' })]);
+      });
+
+      it('drops a crossing way whose junction is farther than 30 m from any stop', () => {
+        const farCross = makeWay(103, [31, 9, 32], [atRoute(700, 0, -200), atRoute(700), atRoute(700, 0, 200)], {
+          highway: 'residential',
+          name: 'Far Street',
+        });
+        const parsed = parseOverpassResponse({ elements: [stopNode(), longRouteWay(), longCrossWay(), farCross] });
+        expect(parsed.ways.some((w) => w.id === 103)).toBe(false);
+        expect(parsed.ways.some((w) => w.id === 101)).toBe(true);
+      });
+
+      it('does not retain junctions for signal-only nodes (no stop/yield nodes -> no junction walk)', () => {
+        const signal = makeNode(4, atRoute(300), { highway: 'traffic_signals' });
+        const parsed = parseOverpassResponse({ elements: [signal, longRouteWay(), longCrossWay()] });
+        expect(parsed.ways.some((w) => w.id === 101)).toBe(false);
+      });
+
+      it('addTrafficControls (mocked fetcher) attaches the cross street to the stop', async () => {
+        const r = route();
+        const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements: [stopNode(), longRouteWay(), longCrossWay()] }));
+        expect(await addTrafficControls([r], { fetcher })).toBeUndefined();
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(r.trafficControls).toEqual([expect.objectContaining({ kind: 'stop-sign', crossStreet: 'N Oak Ave' })]);
+      });
+
+      it('addTrafficControls leaves a yield with no nearby junction unnamed', async () => {
+        const r = route();
+        const yieldNode = makeNode(4, atRoute(300), { highway: 'give_way' });
+        const fetcher: OverpassFetcher = async () => ({ elements: [yieldNode, longRouteWay()] });
+        expect(await addTrafficControls([r], { fetcher })).toBeUndefined();
+        expect(r.trafficControls).toHaveLength(1);
+        expect(r.trafficControls![0].kind).toBe('yield');
+        expect(r.trafficControls![0].crossStreet).toBeUndefined();
+      });
+    });
+
+    describe('edge cases', () => {
+      it('an unnamed driveway 5 m ahead does not mask a named cross street 15 m ahead', () => {
+        const route = makeRoute([atRoute(0), atRoute(1000)]);
+        const routeWay = makeWay(100, [1, 2, 3, 4, 5], [atRoute(0), atRoute(300), atRoute(305), atRoute(315), atRoute(600)], {
+          highway: 'secondary',
+          name: 'Middlefield Road',
+        });
+        const driveway = makeWay(110, [30, 3, 31], [atRoute(305, 0, -20), atRoute(305), atRoute(305, 0, 20)], { highway: 'service', service: 'driveway' });
+        const named = makeWay(111, [40, 4, 41], [atRoute(315, 0, -80), atRoute(315), atRoute(315, 0, 80)], { highway: 'residential', name: CROSS_NAME });
+        const controls = matchControls(route, [makeNode(2, atRoute(300), { highway: 'stop' })], [routeWay, driveway, named]);
+        expect(controls).toEqual([expect.objectContaining({ kind: 'stop-sign', crossStreet: 'N Oak Ave' })]);
+      });
+
+      it('prefers a named non-service cross street over a named service road at the same junction', () => {
+        const route = makeRoute([atRoute(0), atRoute(1000)]);
+        const routeWay = makeWay(100, [1, 2, 3, 4], [atRoute(0), atRoute(300), atRoute(308), atRoute(600)], { highway: 'secondary' });
+        const service = makeWay(110, [30, 3, 31], [atRoute(308, 0, -20), atRoute(308), atRoute(308, 0, 20)], { highway: 'service', name: 'Mall Drive' });
+        const named = makeWay(111, [40, 3, 41], [atRoute(308, 0, -80), atRoute(308), atRoute(308, 0, 80)], { highway: 'residential', name: CROSS_NAME });
+        const controls = matchControls(route, [makeNode(2, atRoute(300), { highway: 'stop' })], [routeWay, service, named]);
+        expect(controls[0].crossStreet).toBe('N Oak Ave');
+      });
+
+      it('does not mistake a collinear continuing way (<= 35 deg) at a split node for a cross street, and keeps walking onto it', () => {
+        const route = makeRoute([atRoute(0), atRoute(1000)]);
+        // Way A ends at the split node (id 3, 310 m); way B continues straight north and meets the real cross street at 325 m (25 m from the stop).
+        const wayA = makeWay(100, [1, 2, 3], [atRoute(0), atRoute(300), atRoute(310)], { highway: 'secondary', name: 'Middlefield Road' });
+        const wayB = makeWay(120, [3, 6, 5], [atRoute(310), atRoute(325), atRoute(600)], { highway: 'secondary', name: 'Continuing Boulevard' });
+        const cross = makeWay(121, [60, 6, 61], [atRoute(325, 0, -80), atRoute(325), atRoute(325, 0, 80)], { highway: 'residential', name: CROSS_NAME });
+        const controls = matchControls(route, [makeNode(2, atRoute(300), { highway: 'stop' })], [wayA, wayB, cross]);
+        expect(controls).toHaveLength(1);
+        expect(controls[0].crossStreet).toBe('N Oak Ave');
+      });
+
+      it('a collinear continuation alone (no cross street within 30 m) leaves the stop unnamed', () => {
+        const route = makeRoute([atRoute(0), atRoute(1000)]);
+        const wayA = makeWay(100, [1, 2, 3], [atRoute(0), atRoute(300), atRoute(310)], { highway: 'secondary', name: 'Middlefield Road' });
+        const wayB = makeWay(120, [3, 5], [atRoute(310), atRoute(600)], { highway: 'secondary', name: 'Continuing Boulevard' });
+        const controls = matchControls(route, [makeNode(2, atRoute(300), { highway: 'stop' })], [wayA, wayB]);
+        expect(controls).toHaveLength(1);
+        expect(controls[0].crossStreet).toBeUndefined();
+      });
+
+      it('queries ways around stop/give_way nodes so crossing ways at nearby junctions are returned', () => {
+        const query = buildOverpassQuery([atRoute(0), atRoute(100)]);
+        expect(query).toContain('node.c["highway"~"^(stop|give_way)$"]->.p;');
+        expect(query).toContain('way(around.p:35)');
+        expect(query).toContain('way(bn.c)');
+        expect(query).toMatch(/way\(around\.p:35\)\["highway"\]\["highway"!~/);
+      });
+    });
+  });
+
   afterAll(() => {
     if (Object.keys(latency).length) console.info('[traffic-controls latency, fake clock]', JSON.stringify(latency));
   });
