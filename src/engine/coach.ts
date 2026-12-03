@@ -110,8 +110,8 @@ function liftOffDistanceFt(m: EnergyModel, fromMph: number): number {
   let v = fromMph * MS_PER_MPH;
   let d = 0;
   const dt = 0.1;
-  while (v > 10 * MS_PER_MPH) {
-    const a = roadLoadN(m, v) / m.massKg + m.liftOffDecelMs2;
+  for (let guard = 0; v > 10 * MS_PER_MPH && guard < 100_000; guard++) {
+    const a = Math.max(0.05, roadLoadN(m, v) / m.massKg + m.liftOffDecelMs2 || 0.05);
     d += v * dt;
     v -= a * dt;
   }

@@ -64,7 +64,9 @@ export function planConfig(style: DrivingStyle, model: PhysicsModel): DriverConf
     lateralMs2: dyn.lateralAccelMs2,
     coastPreference: dyn.coastPreference,
     brakeDecelMs2: dyn.brakeDecelMs2,
-    hillStrategy: clamp(1 - t / 0.7, 0, 1),
+    // Momentum-before-climbs only pays when braking energy comes back (hybrids/EVs); for engines the
+    // model shows it costs fuel, so engine cars just hold a steady pedal and let speed ease on climbs.
+    hillStrategy: model.kind === 'ice' ? 0 : clamp(1 - t / 0.7, 0, 1),
     smoothTraffic: true,
     allowAboveLimit: false,
     mergeAccelMs2: 1.6,
@@ -310,7 +312,10 @@ export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverC
       mode[i] = M_STOP;
       continue;
     }
-    if (v1 > v0 + 1e-6 && hint[i] !== M_COAST) {
+    // Only real acceleration (>= 0.02 m/s^2) counts as ACCEL; a speed drifting up on a long climb is cruising.
+    const dsI = grid.dist[i + 1] - grid.dist[i];
+    const accelI = dsI > 0 ? (v1 * v1 - v0 * v0) / (2 * dsI) : 0;
+    if (v1 > v0 + 1e-6 && accelI >= 0.02 && hint[i] !== M_COAST) {
       mode[i] = M_ACCEL;
       continue;
     }
@@ -332,7 +337,9 @@ export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverC
   cumTime[0] = time;
   for (let i = 0; i < n - 1; i++) {
     const ds = grid.dist[i + 1] - grid.dist[i];
-    const rpm = mode[i] === M_ACCEL ? accelRpm(model, (v[i] + v[i + 1]) / 2, cfg.shiftRpm) : undefined;
+    // Price at acceleration rpm only when the car is really accelerating; gentle drift stays at cruise rpm.
+    const aStep = ds > 0 ? (v[i + 1] * v[i + 1] - v[i] * v[i]) / (2 * ds) : 0;
+    const rpm = mode[i] === M_ACCEL && aStep >= 0.25 ? accelRpm(model, (v[i] + v[i + 1]) / 2, cfg.shiftRpm) : undefined;
     const r = stepFuel(model, v[i], v[i + 1], ds, grade[i], rpm);
     fuel += r.fuel + stoppedFuel(model, dwell[i + 1]);
     time += r.dt + dwell[i + 1];

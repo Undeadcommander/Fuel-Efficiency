@@ -117,7 +117,12 @@ export function scoreRoutes(candidates: RouteCandidate[], vehicle: VehicleProfil
   const t = clamp01(style.exhilaration / 100);
   const w = styleToWeights(style);
   const qMin = Math.min(...rows.map((r) => r.qty));
-  const tMin = Math.min(...rows.map((r) => r.timeS));
+  // Robust references: one outlier (e.g. a net-regen downhill EV route, or a 5 m "route") must not
+  // flatten every other candidate to zero, and zero-time routes must not produce NaN.
+  const qSorted = rows.map((r) => r.qty).sort((a, b) => a - b);
+  const qMedian = qSorted[Math.floor(qSorted.length / 2)];
+  const qRef = Math.max(qMin, 0.25 * qMedian, 1e-6);
+  const tMin = Math.max(60, Math.min(...rows.map((r) => r.timeS)));
   const funMax = Math.max(...rows.map((r) => r.fun.score));
   const fastest = rows.reduce((a, b) => (b.timeS < a.timeS ? b : a));
   const mostEfficient = rows.reduce((a, b) => (b.qty < a.qty ? b : a));
@@ -126,17 +131,17 @@ export function scoreRoutes(candidates: RouteCandidate[], vehicle: VehicleProfil
   const allowance = Math.max(0, style.preferences.maxExtraTimePct);
 
   const scored = rows.map((r) => {
-    const fuelNorm = clamp01(1 - 1.5 * (r.qty / qMin - 1));
+    const fuelNorm = clamp01(1 - 1.5 * (r.qty / qRef - 1));
     // Extra time inside the user's stated allowance costs half: they told us it's acceptable,
     // so a fun/efficient route within it can win. Beyond the allowance it costs in full (plus the penalty below).
-    const extra = r.timeS / tMin - 1;
+    const extra = Math.min(3, Math.max(0, r.timeS / tMin - 1));
     const withinAllowance = Math.min(extra, allowance / 100);
     const timeNorm = clamp01(1 - (0.5 * withinAllowance + Math.max(0, extra - allowance / 100)));
     const funNorm = 0.5 * (r.fun.score / 100) + 0.5 * (funMax > 0 ? r.fun.score / funMax : 0);
     let total = w.fuel * fuelNorm + w.time * timeNorm + w.fun * funNorm;
     const penalties: string[] = [];
 
-    const extraPct = (r.timeS / tMin - 1) * 100;
+    const extraPct = extra * 100;
     if (extraPct > allowance + 0.5) {
       // Fun-weighted drivers implicitly accept more time for a better road.
       const softness = 1 - 0.75 * t;

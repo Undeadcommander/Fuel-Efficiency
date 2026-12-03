@@ -513,7 +513,7 @@ function finishProfile(
 // Public API
 // ---------------------------------------------------------------------------
 
-export function buildVehicleProfile(record: EpaVehicleRecord): VehicleProfile {
+function buildVehicleProfileRaw(record: EpaVehicleRecord): VehicleProfile {
   const pt = parsePowertrain(record);
   const parsedClass = parseVehicleClass(record.vehicleClass, record.displacementL);
   const trans = parseTransmission(record.transmission, pt.powertrain);
@@ -575,7 +575,7 @@ export function buildVehicleProfile(record: EpaVehicleRecord): VehicleProfile {
   return profile;
 }
 
-export function buildManualProfile(input: ManualVehicleInput): VehicleProfile {
+function buildManualProfileRaw(input: ManualVehicleInput): VehicleProfile {
   const powertrain = input.powertrain;
   const fuelKind: FuelKind =
     powertrain === 'electric' ? 'electricity' : powertrain === 'diesel' ? 'diesel' : powertrain === 'hydrogen' ? 'hydrogen' : powertrain === 'cng' ? 'cng' : 'gasoline';
@@ -667,4 +667,69 @@ export function energyModelFor(v: VehicleProfile): EnergyModel {
 export function baseLossShare(m: EnergyModel, v: number): number {
   const fuelKw = (steadyPer100km(m, v) * (FUELS[m.fuelKind].energyMjPerUnit / 3.6) * v * 3.6) / 100;
   return clamp((m.baseKw * cruiseBaseWeight(m, v)) / fuelKw, 0, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Input/output guards (review round): a malformed EPA record or a corrupted
+// saved profile must never produce NaN physics or hang the energy models.
+// ---------------------------------------------------------------------------
+
+const okNum = (x: unknown, lo: number, hi: number): x is number => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+const clampTo = (x: number, lo: number, hi: number, fallback: number) => (Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : fallback);
+
+export function buildVehicleProfile(record: EpaVehicleRecord): VehicleProfile {
+  const mpgs = [record.combinedMpg, record.cityMpg, record.highwayMpg].filter((m) => okNum(m, 1, 500));
+  const fallback = mpgs[0] ?? 25;
+  const fixed: EpaVehicleRecord = {
+    ...record,
+    cityMpg: okNum(record.cityMpg, 1, 500) ? record.cityMpg : fallback,
+    highwayMpg: okNum(record.highwayMpg, 1, 500) ? record.highwayMpg : fallback,
+    combinedMpg: okNum(record.combinedMpg, 1, 500) ? record.combinedMpg : fallback,
+    displacementL: okNum(record.displacementL, 0.3, 12) ? record.displacementL : undefined,
+    cylinders: okNum(record.cylinders, 1, 16) ? record.cylinders : undefined,
+  };
+  const profile = sanitizeProfile(buildVehicleProfileRaw(fixed));
+  if (mpgs.length < 3) profile.assumptions = [...profile.assumptions, 'Some EPA MPG values were missing or invalid and were filled from the others.'];
+  return profile;
+}
+
+export function buildManualProfile(input: ManualVehicleInput): VehicleProfile {
+  const fixed: ManualVehicleInput = {
+    ...input,
+    curbWeightLb: okNum(input.curbWeightLb, 800, 26_000) ? input.curbWeightLb : undefined,
+    horsepower: okNum(input.horsepower, 20, 2_500) ? input.horsepower : undefined,
+    displacementL: okNum(input.displacementL, 0.3, 12) ? input.displacementL : undefined,
+    combinedMpg: okNum(input.combinedMpg, 1, 500) ? input.combinedMpg : undefined,
+    cityMpg: okNum(input.cityMpg, 1, 500) ? input.cityMpg : undefined,
+    highwayMpg: okNum(input.highwayMpg, 1, 500) ? input.highwayMpg : undefined,
+  };
+  return sanitizeProfile(buildManualProfileRaw(fixed));
+}
+
+/** Clamps every physics field into a physically possible range and repairs the consumption curve. */
+export function sanitizeProfile(p: VehicleProfile): VehicleProfile {
+  const combined = clampTo(p.ratedCombinedMpg, 1, 500, 25);
+  const curve = (p.constantSpeedConsumption ?? []).filter((c) => okNum(c.speedKmh, 1, 300) && okNum(c.per100km, 0.01, 500));
+  const flat = 235.214583 / combined; // L/100km (or kWh-equivalent scale) at the rated combined figure
+  return {
+    ...p,
+    massKg: clampTo(p.massKg, 400, 12_000, 1_600),
+    dragCoefficient: clampTo(p.dragCoefficient, 0.15, 1.5, 0.32),
+    frontalAreaM2: clampTo(p.frontalAreaM2, 1, 12, 2.3),
+    rollingResistance: clampTo(p.rollingResistance, 0.005, 0.03, 0.01),
+    peakPowerKw: clampTo(p.peakPowerKw, 20, 2_000, 120),
+    drivetrainEfficiency: clampTo(p.drivetrainEfficiency, 0.1, 0.95, 0.28),
+    ratedCityMpg: clampTo(p.ratedCityMpg, 1, 500, combined),
+    ratedHighwayMpg: clampTo(p.ratedHighwayMpg, 1, 500, combined),
+    ratedCombinedMpg: combined,
+    fuel: { ...p.fuel, energyMjPerUnit: clampTo(p.fuel.energyMjPerUnit, 0.1, 200, 32) },
+    sweetSpotSpeedMs: {
+      min: clampTo(p.sweetSpotSpeedMs?.min ?? NaN, 5, 40, 20),
+      max: clampTo(p.sweetSpotSpeedMs?.max ?? NaN, 5, 45, 26),
+    },
+    constantSpeedConsumption:
+      curve.length >= 2
+        ? curve
+        : [20, 50, 80, 110, 130].map((speedKmh) => ({ speedKmh, per100km: flat * (speedKmh > 90 ? 1 + (speedKmh - 90) / 120 : 1) })),
+  };
 }

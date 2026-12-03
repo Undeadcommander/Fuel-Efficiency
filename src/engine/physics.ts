@@ -213,7 +213,7 @@ export function createPhysicsModel(vehicle: VehicleProfile): PhysicsModel {
 
   model.idleFuelRate = rawIdleFuelPowerW(model) / model.energyJPerUnit;
   // Best calibrated wheel efficiency near the sweet spot, used to value regen as saved fuel.
-  const vSweet = (vehicle.sweetSpotSpeedMs.min + vehicle.sweetSpotSpeedMs.max) / 2 || 22;
+  const vSweet = ((vehicle.sweetSpotSpeedMs?.min ?? 0) + (vehicle.sweetSpotSpeedMs?.max ?? 0)) / 2 || 22;
   const pw = wheelPowerW(model, vSweet, 0, 0.6);
   model.bestWheelEff = clamp(pw / (fuelPowerW(model, pw, vSweet, accelRpm(model, vSweet, 2500)) || 1), 0.1, 0.9);
   return model;
@@ -430,6 +430,7 @@ export function stepFuel(m: PhysicsModel, v0: number, v1: number, ds: number, gr
 /** Steady-speed consumption per 100 km (L, kWh or kg) at `speedKmh` on `grade`. */
 export function steadyConsumptionPer100km(m: PhysicsModel, speedKmh: number, grade = 0): number {
   const v = speedKmh / 3.6;
+  if (!(v > 0)) return Number.POSITIVE_INFINITY;
   return (fuelRate(m, v, 0, grade) * 100_000) / v;
 }
 
@@ -477,8 +478,9 @@ export function coastDistanceM(m: PhysicsModel, v1: number, v2: number, grade = 
 
 /** Speed (m/s) after coasting `distanceM` from v0 on a constant grade. */
 export function coastSpeedAfter(m: PhysicsModel, v0: number, distanceM: number, grade = 0): number {
+  if (!(distanceM > 0)) return v0;
   let v = v0;
-  let left = distanceM;
+  let left = Math.min(distanceM, 500_000); // bounded: no infinite loop on Infinity
   const ds = 5;
   while (left > 0) {
     const step = Math.min(ds, left);

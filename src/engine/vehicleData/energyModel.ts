@@ -325,8 +325,9 @@ export function cycleTerms(s: EnergyShape, c: CycleSpec, drivenTraction = 0.55):
 
     // 1) accelerate startV -> vc
     let v = startV;
-    while (v < vc - 1e-6) {
-      const a = Math.min(c.accelMs2, accelCapability(s, v, drivenTraction));
+    // Bounded: a corrupted profile (mass <= 0, zero power) must never hang the page.
+    for (let guard = 0; v < vc - 1e-6 && guard < 200_000; guard++) {
+      const a = Math.max(0.05, Math.min(c.accelMs2, accelCapability(s, v, drivenTraction)) || 0.05);
       const vNext = Math.min(vc, v + a * DT);
       const vMid = (v + vNext) / 2;
       const dt = (vNext - v) / a;
@@ -347,9 +348,9 @@ export function cycleTerms(s: EnergyShape, c: CycleSpec, drivenTraction = 0.55):
     let coastBase = 0;
     let coastWheelJ = 0;
     v = vc;
-    while (v > vBrake + 1e-6) {
+    for (let guard = 0; v > vBrake + 1e-6 && guard < 200_000; guard++) {
       const road = roadLoadN(s, v) / s.massKg;
-      const decel = road + s.liftOffDecelMs2;
+      const decel = Math.max(0.05, road + s.liftOffDecelMs2 || 0.05);
       const vNext = Math.max(vBrake, v - decel * DT);
       const vMid = (v + vNext) / 2;
       const dt = (v - vNext) / decel;

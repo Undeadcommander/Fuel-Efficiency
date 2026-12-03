@@ -147,6 +147,12 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
   };
 
   const runs = modeRuns(plan, grid, 60);
+  /** Lowest posted limit on [a, b]: advice for a stretch must respect its strictest limit. */
+  const minLimit = (a: number, b: number) => {
+    let m = Infinity;
+    for (let k = Math.max(0, a); k <= Math.min(n - 1, b); k++) m = Math.min(m, limit[k]);
+    return Number.isFinite(m) ? m : limit[Math.max(0, Math.min(n - 1, a))];
+  };
 
   for (let r = 0; r < runs.length; r++) {
     const run = runs[r];
@@ -212,43 +218,59 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
 
     if (run.mode === M_CRUISE) {
       if (lenM < 1200) continue;
-      let inTraffic = 0;
-      for (let k = s; k <= eNext; k++) if (grid.trafficIdx[k] >= 0) inTraffic++;
-      if (inTraffic > (eNext - s + 1) / 2) continue; // the traffic cue covers it
-      const mid = Math.round((s + eNext) / 2);
-      let vMed = v[mid];
-      // Typical cruise speed: the most common rounded mph within the run.
-      const counts = new Map<number, number>();
-      for (let k = s; k <= eNext; k++) counts.set(mph(v[k]), (counts.get(mph(v[k])) ?? 0) + 1);
-      let best = 0;
-      for (const [k, c] of counts)
-        if (c > best) {
-          best = c;
-          vMed = k * 0.44704;
+      // Split at posted-limit changes so one cue never spans a limit drop ("Cruise at 65" into a 50 zone).
+      const pieces: Array<[number, number]> = [];
+      let ps = s;
+      for (let k = s + 1; k <= eNext; k++) {
+        if (k === eNext || Math.abs(limit[k] - limit[ps]) > 0.45) {
+          pieces.push([ps, k]);
+          ps = k;
         }
-      let lo = Infinity;
-      let hi = -Infinity;
-      let maxG = 0;
-      let traffic = false;
-      for (let k = s; k <= eNext; k++) {
-        const e = grid.elev[k];
-        if (Number.isFinite(e)) {
-          lo = Math.min(lo, e);
-          hi = Math.max(hi, e);
-        }
-        maxG = Math.max(maxG, Math.abs(grid.grade[k]));
-        if (grid.trafficIdx[k] >= 0) traffic = true;
       }
-      const flat = !grid.hasElevation || (hi - lo < 12 && maxG < 0.02);
-      const motorway = kindAt(grid, mid) === 'motorway';
-      const lim = limit[mid];
-      const sweetSpot = ctx.cfg.ecoBand > 0 && motorway && vMed < lim * ctx.cfg.cruiseFraction - 0.3 && vMed >= lim - 4.6;
-      const title = `Cruise at ${mph(vMed)} mph${lenM > 1600 ? ` for ${dist(lenM)}` : ''}`;
-      push('cruise', s, title, cruiseHow(ctx, vMed, { motorway, flat, traffic, limitMs: lim, sweetSpot }), {
-        endIdx: eNext,
-        targetSpeedMs: vMed,
-        savedFuel: saved(s, eNext),
-      });
+      if (pieces.length === 0) pieces.push([s, eNext]);
+      for (const [cs, ce] of pieces) {
+        const segM = D[ce] - D[cs];
+        if (segM < 1200) continue;
+        let inTraffic = 0;
+        for (let k = cs; k <= ce; k++) if (grid.trafficIdx[k] >= 0) inTraffic++;
+        if (inTraffic > (ce - cs + 1) / 2) continue; // the traffic cue covers it
+        const mid = Math.round((cs + ce) / 2);
+        let vMed = v[mid];
+        // Typical cruise speed: the most common rounded mph within the stretch.
+        const counts = new Map<number, number>();
+        for (let k = cs; k <= ce; k++) counts.set(mph(v[k]), (counts.get(mph(v[k])) ?? 0) + 1);
+        let best = 0;
+        for (const [k, c] of counts)
+          if (c > best) {
+            best = c;
+            vMed = k * 0.44704;
+          }
+        // Never advise more than the strictest limit on this stretch (the boundary point belongs to the next one).
+        const lim = minLimit(cs, Math.max(cs, ce - 1));
+        vMed = Math.min(vMed, lim);
+        let lo = Infinity;
+        let hi = -Infinity;
+        let maxG = 0;
+        let traffic = false;
+        for (let k = cs; k <= ce; k++) {
+          const e = grid.elev[k];
+          if (Number.isFinite(e)) {
+            lo = Math.min(lo, e);
+            hi = Math.max(hi, e);
+          }
+          maxG = Math.max(maxG, Math.abs(grid.grade[k]));
+          if (grid.trafficIdx[k] >= 0) traffic = true;
+        }
+        const flat = !grid.hasElevation || (hi - lo < 12 && maxG < 0.02);
+        const motorway = kindAt(grid, mid) === 'motorway';
+        const sweetSpot = ctx.cfg.ecoBand > 0 && motorway && vMed < lim * ctx.cfg.cruiseFraction - 0.3 && vMed >= lim - 4.6;
+        const title = `Cruise at ${mph(vMed)} mph${segM > 1600 ? ` for ${dist(segM)}` : ''}`;
+        push('cruise', cs, title, cruiseHow(ctx, vMed, { motorway, flat, traffic, limitMs: lim, sweetSpot }), {
+          endIdx: ce,
+          targetSpeedMs: vMed,
+          savedFuel: saved(cs, ce),
+        });
+      }
     }
   }
 
@@ -347,7 +369,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       const idx = Math.max(0, h.startIdx - lead);
       const vBase = v[h.startIdx];
       const vCrest = v[h.endIdx];
-      const lim = limit[h.startIdx];
+      const lim = minLimit(h.startIdx, h.endIdx);
       const stopInside = inp.stops.some((st) => !st.arrival && st.idx > h.startIdx && st.idx < h.endIdx);
       const parts: string[] = [];
       let target = vCrest;
@@ -384,7 +406,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
         savedFuel: saved(idx, h.endIdx),
       });
     } else {
-      const lim = limit[h.startIdx];
+      const lim = minLimit(h.startIdx, h.endIdx);
       const steep = h.avgGrade <= -0.05 || h.maxGrade <= -0.07;
       let detail: string;
       if (ctx.kind === 'ev' || ctx.kind === 'hybrid')
@@ -528,5 +550,7 @@ function dedupe(cues: RawCue[]): DrivingCue[] {
       last = c;
     }
   }
+  // In-place replacement above can put a later cue before an exempt one; restore distance order (stable).
+  kept.sort((a, b) => a.atDistanceM - b.atDistanceM);
   return kept.map(({ priority: _p, critical: _c, exempt: _e, ...cue }) => cue);
 }

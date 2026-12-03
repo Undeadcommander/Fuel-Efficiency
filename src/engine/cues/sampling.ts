@@ -151,7 +151,10 @@ export function buildGrid(route: RouteCandidate): RouteGrid {
   const limit = new Float64Array(n);
   const limitKnown = new Uint8Array(n);
   for (let i = 0; i < n; i++) limit[i] = DEFAULT_LIMIT_MS[ROAD_KINDS[kind[i]]] ?? mphToMs(40);
-  const limits = [...route.speedLimits].filter((s) => s.limitMs > 0).sort((a, b) => a.startDistanceM - b.startDistanceM);
+  // Ignore nonsense limits (0, negative, NaN, or above ~100 mph): planning must never exceed a real posted limit.
+  const limits = [...route.speedLimits]
+    .filter((s) => Number.isFinite(s.limitMs) && s.limitMs > 0 && s.limitMs <= 45)
+    .sort((a, b) => a.startDistanceM - b.startDistanceM);
   fillSections(dist, limits, (i, s) => {
     limit[i] = s.limitMs;
     limitKnown[i] = 1;

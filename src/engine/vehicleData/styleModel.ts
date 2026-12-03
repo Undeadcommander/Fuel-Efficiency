@@ -88,7 +88,7 @@ export function timeTo(model: EnergyModel, traits: CarTraits, targetMs: number, 
   if (!traits.electric) t += wantAccel === undefined ? 0.3 : 0.15;
   while (v < targetMs) {
     const cap = accelCapability(model, v, traits.drivenTraction);
-    const a = wantAccel === undefined ? cap : Math.min(wantAccel, cap);
+    const a = Math.max(0.01, (wantAccel === undefined ? cap : Math.min(wantAccel, cap)) || 0.01);
     v += a * dt;
     t += dt;
     if (t > 120) break;

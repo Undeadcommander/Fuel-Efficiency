@@ -88,6 +88,9 @@ function vehicleKey(v: VehicleProfile): number {
   return id;
 }
 
+/** The typical-driver baseline depends only on route + vehicle, not style: compute it once per pair. */
+const baseCache = new WeakMap<RouteCandidate, Map<number, ReturnType<typeof planSpeeds>>>();
+
 /** Plans the route for this vehicle & style (memoised; prices don't affect it). */
 export function analyzeRoute(route: RouteCandidate, vehicle: VehicleProfile, style: DrivingStyle): RouteAnalysis {
   const key = `${vehicleKey(vehicle)}|${style.exhilaration}`;
@@ -98,7 +101,15 @@ export function analyzeRoute(route: RouteCandidate, vehicle: VehicleProfile, sty
   const features = routeFeatures(route);
   const model = getPhysicsModel(vehicle);
   const plan = planSpeeds(features.inputs, model, planConfig(style, model));
-  const base = planSpeeds(features.inputs, model, typicalConfig(model));
+  const vk = vehicleKey(vehicle);
+  let perRouteBase = baseCache.get(route);
+  if (!perRouteBase) baseCache.set(route, (perRouteBase = new Map()));
+  let base = perRouteBase.get(vk);
+  if (!base) {
+    base = planSpeeds(features.inputs, model, typicalConfig(model));
+    perRouteBase.set(vk, base);
+    if (perRouteBase.size > 3) perRouteBase.delete(perRouteBase.keys().next().value as number);
+  }
   // The provider's time assumes typical driving; shift it by how much slower/faster the plan is.
   const providerTime = route.travelTimeS > 0 ? route.travelTimeS : base.totalTimeS;
   const travelTimeS = Math.max(plan.totalTimeS * 0.6, providerTime + (plan.totalTimeS - base.totalTimeS));
@@ -116,7 +127,8 @@ export function analyzeRoute(route: RouteCandidate, vehicle: VehicleProfile, sty
     analysisCache.set(route, perRoute);
   }
   perRoute.set(key, analysis);
-  if (perRoute.size > 12) perRoute.delete(perRoute.keys().next().value as string);
+  // A few recent styles per route is plenty (slider settles quickly); each analysis holds several MB on long routes.
+  if (perRoute.size > 4) perRoute.delete(perRoute.keys().next().value as string);
   return analysis;
 }
 
@@ -239,7 +251,7 @@ function buildSummary(
 
   const climbs = a.features.hills.filter((h) => h.kind === 'climb');
   const gain = climbs.reduce((s, h) => s + h.deltaM, 0);
-  if (gain >= 30) out.push(`${Math.round(gain * 3.28084).toLocaleString('en-US')} ft of climbing: build momentum within the limit before each climb, then let gravity help on the way down.`);
+  if (gain >= 30) out.push(`${Math.round(gain * 3.28084).toLocaleString('en-US')} ft of climbing: follow the hill cues, and let gravity help on the way down.`);
 
   const dt = a.plan.totalTimeS - a.base.totalTimeS;
   const mins = Math.round(Math.abs(dt) / 60);
