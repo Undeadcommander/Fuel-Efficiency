@@ -53,7 +53,8 @@ export function createApp() {
     res.status(404).json({ error: 'Unknown API endpoint', code: 'NOT_FOUND' });
   });
 
-  if (process.env.NODE_ENV === 'production') {
+  // The Worker build sets SERVE_STATIC=0: GitHub Pages serves the frontend and Workers have no filesystem.
+  if (process.env.NODE_ENV === 'production' && process.env.SERVE_STATIC !== '0') {
     const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
     app.use(
       express.static(dist, {
