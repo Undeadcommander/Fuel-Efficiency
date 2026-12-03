@@ -237,7 +237,17 @@ export const useAppStore = create<AppState>()(
           let trafficNotice: TrafficNotice | undefined = isRefresh ? now.trafficNotice : undefined;
           if (isRefresh && !silent && prevBest && best) {
             const at = new Date().toISOString();
-            if (routeKey(best) !== routeKey(prevBest)) {
+            // Did the best route change only because stop-sign/light data arrived (or went missing) for it?
+            const hadControls = (s: ScoredRoute) => before.scored.find((o) => routeKey(o) === routeKey(s))?.route.trafficControls !== undefined;
+            const hasControls = (s: ScoredRoute) => scored.find((o) => routeKey(o) === routeKey(s))?.route.trafficControls !== undefined;
+            const controlsChanged = [best, prevBest].some((s) => hadControls(s) !== hasControls(s));
+            if (routeKey(best) !== routeKey(prevBest) && controlsChanged) {
+              trafficNotice = {
+                at,
+                kind: 'info',
+                message: `Stop-sign and traffic-light data updated: "${best.route.label}" is now the best route for your style${keep && routeKey(keep) !== routeKey(best) ? ` (you're still on "${keep.route.label}"; tap it to switch)` : ''}.`,
+              };
+            } else if (routeKey(best) !== routeKey(prevBest)) {
               trafficNotice = {
                 at,
                 kind: 'route-changed',

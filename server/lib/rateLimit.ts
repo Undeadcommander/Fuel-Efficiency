@@ -32,8 +32,11 @@ export function rateLimit(name: string, spec: BucketSpec, now: () => number = Da
   };
 
   const middleware = (req: Request, res: Response, next: NextFunction) => {
-    // Behind Cloudflare the client IP arrives in a header; locally it's the socket address.
-    const key = (req.headers?.['cf-connecting-ip'] as string | undefined) ?? req.ip ?? req.socket.remoteAddress ?? 'unknown';
+    // Behind Cloudflare (the Worker build sets TRUST_CF_CONNECTING_IP=1) the client IP arrives in a header that
+    // Cloudflare overwrites. Anywhere else that header is client-controlled, so a random value per request
+    // would dodge the limit: use the socket address instead.
+    const cfIp = process.env.TRUST_CF_CONNECTING_IP === '1' ? (req.headers?.['cf-connecting-ip'] as string | undefined) : undefined;
+    const key = cfIp ?? req.ip ?? req.socket?.remoteAddress ?? 'unknown';
     const t = now();
     sweep(t);
     const b = buckets.get(key) ?? { tokens: capacity, updated: t };

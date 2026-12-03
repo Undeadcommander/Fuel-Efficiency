@@ -121,6 +121,24 @@ describe('rateLimit', () => {
     expect(passed).toBe(3);
     limiter.stop();
   });
+  it('ignores a spoofed cf-connecting-ip unless running behind Cloudflare', () => {
+    const limiter = rateLimit('test', { perMinute: 60, burst: 1 }, () => 0);
+    const res = { status: () => res, set: () => res, json: () => res } as never;
+    let passed = 0;
+    const prev = process.env.TRUST_CF_CONNECTING_IP;
+    try {
+      delete process.env.TRUST_CF_CONNECTING_IP;
+      for (let i = 0; i < 5; i++) limiter({ ip: '9.9.9.9', socket: {}, headers: { 'cf-connecting-ip': `10.0.0.${i}` } } as never, res, () => passed++);
+      expect(passed).toBe(1);
+      process.env.TRUST_CF_CONNECTING_IP = '1';
+      for (let i = 0; i < 3; i++) limiter({ ip: '9.9.9.9', socket: {}, headers: { 'cf-connecting-ip': `10.0.1.${i}` } } as never, res, () => passed++);
+      expect(passed).toBe(4);
+    } finally {
+      if (prev === undefined) delete process.env.TRUST_CF_CONNECTING_IP;
+      else process.env.TRUST_CF_CONNECTING_IP = prev;
+      limiter.stop();
+    }
+  });
 });
 
 describe('circuit breaker', () => {

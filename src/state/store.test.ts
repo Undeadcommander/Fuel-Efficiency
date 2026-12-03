@@ -224,3 +224,17 @@ describe('per-light edits', () => {
     expect(useAppStore.getState().plan?.routeId).toBe(shown);
   });
 });
+
+describe('refresh where only stop-sign/light data changed', () => {
+  it('does not claim traffic changed', async () => {
+    const first = fresh();
+    for (const c of first.candidates) delete c.trafficControls;
+    routesMock.mockResolvedValueOnce(first);
+    await useAppStore.getState().planRoutes();
+    const second = fresh(); // same traffic, now with controls on some routes
+    routesMock.mockResolvedValueOnce(second);
+    await useAppStore.getState().planRoutes({ isRefresh: true });
+    const n = useAppStore.getState().trafficNotice;
+    if (n) expect(n.message).not.toMatch(/^Traffic changed/);
+  });
+});
