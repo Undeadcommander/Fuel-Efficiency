@@ -132,6 +132,33 @@ export interface SpeedPlan {
   totalTimeS: number;
 }
 
+/**
+ * Maximum pure-coast distance (m) before switching to brake/regen for a stop.
+ * Prevents low-drag EVs/hybrids from coasting for half a mile before a stop sign.
+ */
+const MAX_STOP_COAST_M = 250;
+
+/** Deceleration (m/s², positive) for a backward-pass step toward `anchor` from `capI`. */
+export function stepDecel(
+  model: PhysicsModel,
+  cfg: Pick<DriverConfig, 'coastPreference' | 'brakeDecelMs2'>,
+  vn: number,
+  capI: number,
+  anchor: number,
+  grade: number,
+): { d: number; cd: number } {
+  const p = clamp(cfg.coastPreference, 0, 1);
+  const span = Math.max(0, capI - anchor);
+  const cd = coastDecelMs2(model, Math.max(vn, 0.5), grade);
+  const cdHigh = coastDecelMs2(model, Math.max(capI * 0.85, 0.5), grade);
+  const maxCoastSwitch = anchor < 0.5 ? Math.sqrt(Math.max(0, capI * capI - 2 * Math.max(cdHigh, 0.05) * MAX_STOP_COAST_M)) : 0;
+  // Stops: brake (or regen) the last ~30 % of the speed rather than crawling up to the line.
+  const minBand = anchor < 0.5 ? Math.max(2.5, 0.3 * span, maxCoastSwitch - anchor) : 0;
+  const vSwitch = anchor + Math.max(minBand, (1 - p) * span);
+  const d = vn < vSwitch - 1e-9 || cd < 0.05 ? Math.max(cfg.brakeDecelMs2, cd) : cd;
+  return { d, cd };
+}
+
 export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverConfig): SpeedPlan {
   const { grid, hills, stops, slows, merges } = inputs;
   const { n, step, grade, limit, curvature, trafficSpeed } = grid;
@@ -277,7 +304,6 @@ export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverC
 
   // ---- 3. Backward pass (prefers coasting) --------------------------------
   const fwd = v.slice();
-  const p = clamp(cfg.coastPreference, 0, 1);
   let anchor = v[n - 1];
   for (let i = n - 2; i >= 0; i--) {
     const capI = fwd[i];
@@ -287,12 +313,7 @@ export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverC
       anchor = capI;
       continue;
     }
-    const span = Math.max(0, capI - anchor);
-    // Stops: brake (or regen) the last ~30 % of the speed rather than crawling up to the line.
-    const minBand = anchor < 0.5 ? Math.max(2.5, 0.3 * span) : 0;
-    const vSwitch = anchor + Math.max(minBand, (1 - p) * span);
-    const cd = coastDecelMs2(model, Math.max(vn, 0.5), grade[i]);
-    const d = vn < vSwitch - 1e-9 || cd < 0.05 ? Math.max(cfg.brakeDecelMs2, cd) : cd;
+    const { d, cd } = stepDecel(model, cfg, vn, capI, anchor, grade[i]);
     const vb = Math.sqrt(vn * vn + 2 * d * step);
     if (vb >= capI) {
       v[i] = capI;

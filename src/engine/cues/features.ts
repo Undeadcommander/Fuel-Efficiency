@@ -2,7 +2,8 @@
  * WORKSTREAM C: road features the planner and the scorer reason about:
  * hills (climbs/descents), twisty sections, stops and slow maneuvers.
  */
-import type { Maneuver, RouteCandidate } from '../../shared/types';
+import { isLight, STOP_DWELL_S } from '../../shared/signals';
+import type { Maneuver, RouteCandidate, TrafficControl } from '../../shared/types';
 import { gridIndex, type RouteGrid } from './sampling';
 
 export interface Hill {
@@ -124,6 +125,8 @@ export interface PlannedStop {
   /** Expected wait at the stop, s. */
   dwellS: number;
   arrival: boolean;
+  /** Traffic control causing or co-located with this stop, when known. */
+  control?: TrafficControl;
 }
 
 export interface SlowPoint {
@@ -140,25 +143,127 @@ const TURN_SPEED_MS: Partial<Record<Maneuver['type'], number>> = {
   roundabout: 6.5,
 };
 
-/** Stops (likelyStop maneuvers, U-turns, arrival) and slow points (unsignalled turns). */
+/** Advisory corner speed (m/s) for a turn maneuver, or undefined if not a slow turn. */
+export const turnSpeedFor = (m: Maneuver): number | undefined => TURN_SPEED_MS[m.type];
+
+/** Distance (m) within which a traffic control and a maneuver are treated as the same intersection. */
+export const CONTROL_MERGE_RADIUS_M = 40;
+
+const isCertainStopControl = (c: TrafficControl): boolean => c.kind === 'stop-sign' || c.kind === 'all-way-stop';
+
+function nearestControl(
+  controls: readonly TrafficControl[],
+  distanceM: number,
+  used: Set<TrafficControl>,
+): TrafficControl | undefined {
+  let best: TrafficControl | undefined;
+  let bestDist = Infinity;
+  for (const c of controls) {
+    if (used.has(c)) continue;
+    const delta = Math.abs(c.distanceM - distanceM);
+    if (delta <= CONTROL_MERGE_RADIUS_M && delta < bestDist) {
+      best = c;
+      bestDist = delta;
+    }
+  }
+  return best;
+}
+
+/** Stops (certain stop controls, likelyStop maneuvers, U-turns, arrival) and slow points (turns). */
 export function maneuverConstraints(route: RouteCandidate, grid: RouteGrid): { stops: PlannedStop[]; slows: SlowPoint[] } {
   const stops: PlannedStop[] = [];
   const slows: SlowPoint[] = [];
   const seen = new Set<number>();
+  const controls = route.trafficControls;
+  const usedControls = new Set<TrafficControl>();
+
   for (const m of route.maneuvers) {
     const d = Math.max(0, Math.min(grid.lengthM, m.distanceM));
     const idx = gridIndex(grid, d);
     if (m.type === 'depart' || idx === 0) continue;
     const arrival = m.type === 'arrive' || idx === grid.n - 1;
-    if (arrival || m.likelyStop || m.type === 'uturn') {
+    if (arrival) {
       if (seen.has(idx)) continue;
       seen.add(idx);
-      stops.push({ idx, distanceM: grid.dist[idx], maneuver: m, dwellS: arrival ? 0 : m.type === 'waypoint' ? 0 : 15, arrival });
+      stops.push({ idx, distanceM: grid.dist[idx], maneuver: m, dwellS: 0, arrival: true });
       continue;
     }
+
+    const nearby = controls ? nearestControl(controls, d, usedControls) : undefined;
+    if (m.likelyStop || m.type === 'uturn') {
+      // When trafficControls is known, a turn at a traffic light or yield uses the control's stop chance
+      // rather than a blind deterministic stop (U-turns/waypoints still stop).
+      if (nearby && (isLight(nearby.kind) || nearby.kind === 'yield') && m.type !== 'uturn' && m.type !== 'waypoint') {
+        const sp = TURN_SPEED_MS[m.type];
+        if (sp !== undefined) slows.push({ idx, speedMs: sp, maneuver: m });
+        continue;
+      }
+      if (seen.has(idx)) continue;
+      seen.add(idx);
+      if (nearby && isCertainStopControl(nearby)) {
+        usedControls.add(nearby);
+        stops.push({
+          idx,
+          distanceM: grid.dist[idx],
+          maneuver: m,
+          dwellS: STOP_DWELL_S[nearby.kind],
+          arrival: false,
+          control: nearby,
+        });
+      } else {
+        stops.push({
+          idx,
+          distanceM: grid.dist[idx],
+          maneuver: m,
+          dwellS: m.type === 'waypoint' ? 0 : 15,
+          arrival: false,
+        });
+      }
+      continue;
+    }
+
     const sp = TURN_SPEED_MS[m.type];
     if (sp !== undefined) slows.push({ idx, speedMs: sp, maneuver: m });
   }
+
+  // Add remaining stop signs and all-way stops (e.g. straight through a stop sign with no turn maneuver).
+  if (controls) {
+    for (const c of controls) {
+      if (!isCertainStopControl(c) || usedControls.has(c)) continue;
+      const d = Math.max(0, Math.min(grid.lengthM, c.distanceM));
+      const idx = gridIndex(grid, d);
+      if (idx === 0 || idx === grid.n - 1) continue;
+      const existing = stops.find((st) => Math.abs(st.distanceM - grid.dist[idx]) <= CONTROL_MERGE_RADIUS_M);
+      if (existing) {
+        // Merge into an existing non-arrival stop if it didn't already have a control.
+        if (!existing.arrival && !existing.control) {
+          existing.control = c;
+          existing.dwellS = STOP_DWELL_S[c.kind];
+          usedControls.add(c);
+        }
+        continue;
+      }
+      if (seen.has(idx)) continue;
+      seen.add(idx);
+      usedControls.add(c);
+      const stName = c.crossStreet;
+      stops.push({
+        idx,
+        distanceM: grid.dist[idx],
+        maneuver: {
+          distanceM: d,
+          type: 'straight',
+          street: stName,
+          likelyStop: true,
+          instruction: stName ? `Continue past ${stName}` : 'Continue straight',
+        },
+        dwellS: STOP_DWELL_S[c.kind],
+        arrival: false,
+        control: c,
+      });
+    }
+  }
+
   // Always end stopped.
   if (!seen.has(grid.n - 1)) {
     stops.push({

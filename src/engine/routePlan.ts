@@ -10,11 +10,12 @@
  * analyzeRoute() is shared with routeScoring and memoised per route object so
  * scoring all candidates and then building the selected plan costs one pass.
  */
-import { formatDuration, formatUsd, metersToMiles, msToMph } from '../shared/units';
+import { formatDuration, formatUsd, litersToGallons, metersToMiles, msToMph } from '../shared/units';
 import { DEFAULT_SIGNAL_SETTINGS } from '../shared/signals';
 import type { DrivePlan, DrivingCue, DrivingStyle, Prices, RouteCandidate, SignalSettings, SpeedProfilePoint, VehicleProfile } from '../shared/types';
+import { computeControlDeltas, summarizeControlCosts, type ControlStopDelta } from './cues/controls';
 import { detectHills, detectTwisty, maneuverConstraints, mergePoints, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './cues/features';
-import { displayQuantity, fuelEstimate, isElectric, realWorldFactor } from './cues/estimate';
+import { displayQuantity, fuelEstimate, isElectric, modelUnitsToRealWorld } from './cues/estimate';
 import { generateCues } from './cues/generate';
 import { M_COAST, MODES, modeRuns, planConfig, planSpeeds, typicalConfig, type PlanInputs, type SpeedPlan } from './cues/profile';
 import { buildGrid, gridIndex, type RouteGrid } from './cues/sampling';
@@ -36,15 +37,31 @@ export interface RouteAnalysis {
   features: RouteFeatures;
   plan: SpeedPlan;
   base: SpeedPlan;
-  /** Fuel in vehicle units (L / kWh / kg). */
+  /** Fuel in vehicle units (L / kWh / kg), including probabilistic controls. */
   planFuel: number;
   baseFuel: number;
-  /** Style-adjusted door-to-door time incl. traffic, s. */
+  /** Style-adjusted door-to-door time incl. traffic & expected control waits, s. */
   travelTimeS: number;
+  /** Probabilistic expected control time added on top of plan.totalTimeS, s. */
+  probPlanTimeS: number;
+  /** Probabilistic expected control time added on top of base.totalTimeS, s. */
+  probBaseTimeS: number;
+  /** Expected probabilistic stops (for route flow scoring). */
+  probExpectedStops: number;
+  /** Traffic-control summary (undefined when route.trafficControls is undefined). */
+  controls?: DrivePlan['controls'];
+  /** Per-control full-stop deltas (shared with cue generation). */
+  controlDeltas: ControlStopDelta[];
+}
+
+interface DeterministicPlans {
+  features: RouteFeatures;
+  plan: SpeedPlan;
+  base: SpeedPlan;
 }
 
 const featureCache = new WeakMap<RouteCandidate, RouteFeatures>();
-const analysisCache = new WeakMap<RouteCandidate, Map<string, RouteAnalysis>>();
+const detCache = new WeakMap<RouteCandidate, Map<string, DeterministicPlans>>();
 const vehicleIds = new WeakMap<VehicleProfile, number>();
 let nextVehicleId = 1;
 
@@ -92,45 +109,64 @@ function vehicleKey(v: VehicleProfile): number {
 /** The typical-driver baseline depends only on route + vehicle, not style: compute it once per pair. */
 const baseCache = new WeakMap<RouteCandidate, Map<number, ReturnType<typeof planSpeeds>>>();
 
-/** Plans the route for this vehicle & style (memoised; prices don't affect it). */
-export function analyzeRoute(route: RouteCandidate, vehicle: VehicleProfile, style: DrivingStyle): RouteAnalysis {
+/** Plans the route for this vehicle, style & signal settings (deterministic passes memoised; signals layer cheaply). */
+export function analyzeRoute(
+  route: RouteCandidate,
+  vehicle: VehicleProfile,
+  style: DrivingStyle,
+  signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+): RouteAnalysis {
   const key = `${vehicleKey(vehicle)}|${style.exhilaration}`;
-  let perRoute = analysisCache.get(route);
-  const hit = perRoute?.get(key);
-  if (hit) return hit;
-
-  const features = routeFeatures(route);
+  let perRoute = detCache.get(route);
+  let det = perRoute?.get(key);
   const model = getPhysicsModel(vehicle);
-  const plan = planSpeeds(features.inputs, model, planConfig(style, model));
-  const vk = vehicleKey(vehicle);
-  let perRouteBase = baseCache.get(route);
-  if (!perRouteBase) baseCache.set(route, (perRouteBase = new Map()));
-  let base = perRouteBase.get(vk);
-  if (!base) {
-    base = planSpeeds(features.inputs, model, typicalConfig(model));
-    perRouteBase.set(vk, base);
-    if (perRouteBase.size > 3) perRouteBase.delete(perRouteBase.keys().next().value as number);
+  if (!det) {
+    const features = routeFeatures(route);
+    const plan = planSpeeds(features.inputs, model, planConfig(style, model));
+    const vk = vehicleKey(vehicle);
+    let perRouteBase = baseCache.get(route);
+    if (!perRouteBase) baseCache.set(route, (perRouteBase = new Map()));
+    let base = perRouteBase.get(vk);
+    if (!base) {
+      base = planSpeeds(features.inputs, model, typicalConfig(model));
+      perRouteBase.set(vk, base);
+      if (perRouteBase.size > 3) perRouteBase.delete(perRouteBase.keys().next().value as number);
+    }
+    det = { features, plan, base };
+    if (!perRoute) {
+      perRoute = new Map();
+      detCache.set(route, perRoute);
+    }
+    perRoute.set(key, det);
+    // A few recent styles per route is plenty (slider settles quickly); each analysis holds several MB on long routes.
+    if (perRoute.size > 4) perRoute.delete(perRoute.keys().next().value as string);
   }
-  // The provider's time assumes typical driving; shift it by how much slower/faster the plan is.
+
+  const { features, plan, base } = det;
+  const controlDeltas = computeControlDeltas(route, features.grid, features.stops, plan, base, model);
+  const controlSummary = summarizeControlCosts(route, controlDeltas, signals, plan.config.coastPreference, vehicle);
+
+  const planFuel = plan.totalFuel + controlSummary.probPlanFuel;
+  const baseFuel = Math.max(base.totalFuel + controlSummary.probBaseFuel, planFuel * 0.5);
+  // The provider's time assumes typical driving; shift it by how much slower/faster the plan is, then add expected signal waits.
   const providerTime = route.travelTimeS > 0 ? route.travelTimeS : base.totalTimeS;
-  const travelTimeS = Math.max(plan.totalTimeS * 0.6, providerTime + (plan.totalTimeS - base.totalTimeS));
-  const analysis: RouteAnalysis = {
+  const detTravelTimeS = Math.max(plan.totalTimeS * 0.6, providerTime + (plan.totalTimeS - base.totalTimeS));
+  const travelTimeS = Math.round(detTravelTimeS + controlSummary.probPlanTimeS);
+
+  return {
     route,
     features,
     plan,
     base,
-    planFuel: plan.totalFuel,
-    baseFuel: Math.max(base.totalFuel, plan.totalFuel * 0.5),
-    travelTimeS: Math.round(travelTimeS),
+    planFuel,
+    baseFuel,
+    travelTimeS,
+    probPlanTimeS: controlSummary.probPlanTimeS,
+    probBaseTimeS: controlSummary.probBaseTimeS,
+    probExpectedStops: controlSummary.probExpectedStops,
+    controls: controlSummary.controls,
+    controlDeltas,
   };
-  if (!perRoute) {
-    perRoute = new Map();
-    analysisCache.set(route, perRoute);
-  }
-  perRoute.set(key, analysis);
-  // A few recent styles per route is plenty (slider settles quickly); each analysis holds several MB on long routes.
-  if (perRoute.size > 4) perRoute.delete(perRoute.keys().next().value as string);
-  return analysis;
 }
 
 export function buildDrivePlan(
@@ -138,8 +174,7 @@ export function buildDrivePlan(
   vehicle: VehicleProfile,
   style: DrivingStyle,
   prices: Prices,
-  // TODO(traffic controls): model stop signs + red lights with these settings.
-  _signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+  signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
 ): DrivePlan {
   if (!route.points || route.points.length < 2) {
     const empty = { mpg: 0, costUsd: 0, co2Kg: 0 };
@@ -152,9 +187,20 @@ export function buildDrivePlan(
       baselineEstimate: empty,
       travelTimeS: route.travelTimeS,
       summary: ['This route has no geometry, so no drive plan could be built.'],
+      ...(route.trafficControls !== undefined && {
+        controls: {
+          signals: 0,
+          stopSigns: 0,
+          yields: 0,
+          pedestrianSignals: 0,
+          expectedRedLights: 0,
+          expectedFuel: 0,
+          expectedTimeS: 0,
+        },
+      }),
     };
   }
-  const a = analyzeRoute(route, vehicle, style);
+  const a = analyzeRoute(route, vehicle, style, signals);
   const { grid } = a.features;
   const model = getPhysicsModel(vehicle);
   const ctx = cueContext(vehicle, model, style, a.plan.config);
@@ -172,12 +218,13 @@ export function buildDrivePlan(
     plan: a.plan,
     base: a.base,
     ctx,
+    signals,
+    controlDeltas: a.controlDeltas,
   });
   // Cue savings are simulated on the lab-level curve; report them in the same real-world terms as the estimates.
-  const k = realWorldFactor(vehicle);
-  const cues = k === 1 ? rawCues : rawCues.map((c) => (c.savedFuel ? { ...c, savedFuel: Math.round((c.savedFuel / k) * 10000) / 10000 } : c));
+  const cues = rawCues.map((c) => (c.savedFuel ? { ...c, savedFuel: round4(modelUnitsToRealWorld(vehicle, c.savedFuel)) } : c));
 
-  const summary = buildSummary(a, vehicle, estimate, baselineEstimate, cues);
+  const summary = buildSummary(a, vehicle, estimate, baselineEstimate, cues, signals);
   const electric = isElectric(vehicle);
   const infoCue: DrivingCue = {
     id: 'info-start',
@@ -199,6 +246,7 @@ export function buildDrivePlan(
     baselineEstimate,
     travelTimeS: a.travelTimeS,
     summary,
+    ...(a.controls !== undefined && { controls: a.controls }),
   };
 }
 
@@ -219,12 +267,48 @@ function buildProfile(a: RouteAnalysis): SpeedProfilePoint[] {
   return out;
 }
 
+function controlsSummaryBullet(
+  c: NonNullable<DrivePlan['controls']>,
+  vehicle: VehicleProfile,
+  signals: SignalSettings,
+): string | undefined {
+  const totalLights = c.signals + c.pedestrianSignals;
+  const parts: string[] = [];
+  if (totalLights > 0) {
+    const uniformPct =
+      c.pedestrianSignals === 0
+        ? Math.round(signals.redChance * 100)
+        : c.signals === 0
+          ? Math.round(signals.pedestrianRedChance * 100)
+          : signals.redChance > 0
+            ? Math.round(signals.redChance * 100)
+            : undefined;
+    const rateNote = uniformPct !== undefined ? ` at ${uniformPct}%` : '';
+    parts.push(`${totalLights} light${totalLights === 1 ? '' : 's'} (≈${c.expectedRedLights.toFixed(1)} red${rateNote})`);
+  }
+  if (c.stopSigns > 0) parts.push(`${c.stopSigns} stop sign${c.stopSigns === 1 ? '' : 's'}`);
+  if (c.yields > 0) parts.push(`${c.yields} yield${c.yields === 1 ? '' : 's'}`);
+  if (parts.length === 0) return undefined;
+
+  const joined =
+    parts.length === 1
+      ? parts[0]
+      : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+  const gal = litersToGallons(c.expectedFuel);
+  const fuelStr = isElectric(vehicle)
+    ? `${c.expectedFuel >= 1 ? c.expectedFuel.toFixed(1) : c.expectedFuel.toFixed(2)} kWh`
+    : `${gal < 0.01 && gal > 0 ? gal.toFixed(3) : gal.toFixed(2)} gal`;
+  const timeStr = c.expectedTimeS >= 45 ? formatDuration(c.expectedTimeS) : c.expectedTimeS >= 1 ? `${c.expectedTimeS} s` : '0 min';
+  return `${joined} cost ≈${fuelStr} and ${timeStr}.`;
+}
+
 function buildSummary(
   a: RouteAnalysis,
   vehicle: VehicleProfile,
   est: ReturnType<typeof fuelEstimate>,
   base: ReturnType<typeof fuelEstimate>,
   cues: DrivingCue[],
+  signals: SignalSettings,
 ): string[] {
   const electric = isElectric(vehicle);
   const unit = electric ? 'MPGe' : 'MPG';
@@ -253,6 +337,11 @@ function buildSummary(
       `${coastCues || zones} ${electric ? 'glide' : 'coast'} zone${(coastCues || zones) === 1 ? '' : 's'}: ${metersToMiles(coastM).toFixed(1)} mi ${electric ? 'at zero power' : vehicle.powertrain === 'hybrid' || vehicle.powertrain === 'plugin-hybrid' ? 'with the engine off' : 'on fuel cut-off'}.`,
     );
 
+  if (a.controls) {
+    const bullet = controlsSummaryBullet(a.controls, vehicle, signals);
+    if (bullet) out.push(bullet);
+  }
+
   const route = a.route;
   if (route.trafficDelayS >= 60) {
     const worst = [...route.traffic].sort((x, y) => y.delaySeconds - x.delaySeconds)[0];
@@ -264,7 +353,7 @@ function buildSummary(
   const gain = climbs.reduce((s, h) => s + h.deltaM, 0);
   if (gain >= 30) out.push(`${Math.round(gain * 3.28084).toLocaleString('en-US')} ft of climbing: follow the hill cues, and let gravity help on the way down.`);
 
-  const dt = a.plan.totalTimeS - a.base.totalTimeS;
+  const dt = a.plan.totalTimeS + a.probPlanTimeS - (a.base.totalTimeS + a.probBaseTimeS);
   const mins = Math.round(Math.abs(dt) / 60);
   out.push(
     `About ${formatDuration(a.travelTimeS)} door to door${mins >= 1 ? `, ${mins} min ${dt > 0 ? 'more' : 'less'} than a typical driver` : ', the same as a typical driver'}.`,

@@ -4,7 +4,9 @@
  * hills, traffic and (at spirited/exhilarating) fun-but-legal technique.
  */
 import { pointAtDistance } from '../../shared/geo';
-import type { CueKind, DrivingCue, Maneuver, RouteCandidate, TrafficSeverity } from '../../shared/types';
+import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey, stopChance } from '../../shared/signals';
+import type { CueKind, DrivingCue, Maneuver, RouteCandidate, SignalSettings, TrafficControlKind, TrafficSeverity } from '../../shared/types';
+import { ANTICIPATION_DISCOUNT, type ControlStopDelta } from './controls';
 import type { Hill, PlannedStop, SlowPoint, TwistySection } from './features';
 import { M_ACCEL, M_BRAKE, M_COAST, M_CRUISE, modeRuns, type SpeedPlan } from './profile';
 import { kindAt, gridIndex, type RouteGrid } from './sampling';
@@ -38,6 +40,8 @@ export interface CueInputs {
   plan: SpeedPlan;
   base: SpeedPlan;
   ctx: CueContext;
+  signals?: SignalSettings;
+  controlDeltas?: ControlStopDelta[];
 }
 
 interface RawCue extends DrivingCue {
@@ -94,7 +98,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     detail: string,
     extra: Partial<DrivingCue> & { endIdx?: number; critical?: boolean; exempt?: boolean } = {},
   ) => {
-    const at = D[Math.max(0, Math.min(n - 1, idx))];
+    const at = extra.atDistanceM ?? D[Math.max(0, Math.min(n - 1, idx))];
     const p = route.points.length ? pointAtDistance(route.points, at) : { lat: grid.lat[idx], lng: grid.lng[idx] };
     const { endIdx, critical, exempt, ...rest } = extra;
     cues.push({
@@ -121,6 +125,12 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     const stop = near(inp.stops, e, 3, 3);
     if (stop) {
       if (stop.arrival) return { text: 'your destination', stop };
+      if (stop.control?.kind === 'stop-sign') {
+        return { text: stop.control.crossStreet ? `the stop sign at ${stop.control.crossStreet}` : 'the stop sign', stop };
+      }
+      if (stop.control?.kind === 'all-way-stop') {
+        return { text: stop.control.crossStreet ? `the all-way stop at ${stop.control.crossStreet}` : 'the all-way stop', stop };
+      }
       const st = streetOf(stop.maneuver);
       return { text: st ? `the stop for ${st}` : 'the stop ahead', stop };
     }
@@ -197,7 +207,8 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       if (fromStop && s === 0) title = `Pull away ${adverb(ctx)} to ${target} mph`;
       else if (fromStop) {
         const st = stop && !stop.arrival ? streetOf(stop.maneuver) : undefined;
-        title = `Pull away ${adverb(ctx)}${st ? ` onto ${st}` : ''} to ${target} mph`;
+        const prep = stop?.control && stop.maneuver.type === 'straight' ? 'from' : 'onto';
+        title = `Pull away ${adverb(ctx)}${st ? ` ${prep} ${st}` : ''} to ${target} mph`;
       } else if (slow) {
         const st = streetOf(slow.maneuver);
         title = ctx.fun
@@ -330,8 +341,12 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       const title = coastAfter
         ? `Brake ${how} to ${mph(vAfter)} mph, then coast ${/^(back|and) /.test(reason.text) ? reason.text : `to ${reason.text}`}`
         : reason.stop
-          ? `Brake ${how} to a stop for ${reason.text.replace(/^the stop for /, '')}`
-          : `Brake ${how} to ${mph(v[e])} mph for ${reason.text.replace(/^back down to \d+ mph$/, 'the slower stretch')}`;
+          ? reason.text === 'the stop ahead'
+            ? `Brake ${how} to a stop`
+            : `Brake ${how} to a stop for ${reason.text.replace(/^the stop for /, '')}`
+          : reason.text === 'and over the crest'
+            ? `Brake ${how} to ${mph(v[e])} mph over the crest`
+            : `Brake ${how} to ${mph(v[e])} mph for ${reason.text.replace(/^back down to \d+ mph$/, 'the slower stretch')}`;
       const why = descent
         ? 'Coasting can’t shed speed on this downhill. '
         : ctx.cfg.coastPreference >= 0.6 && coastM < 60
@@ -357,7 +372,64 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       continue;
     }
     const instr = m.instruction ? m.instruction.replace(/^\w/, (c) => c.toLowerCase()) : 'continue';
+    if (st.control && (st.control.kind === 'stop-sign' || st.control.kind === 'all-way-stop')) {
+      const place = st.control.crossStreet ? ` at ${st.control.crossStreet}` : '';
+      const turnSuffix = m.type !== 'straight' ? `, then ${instr}` : '';
+      const title =
+        st.control.kind === 'all-way-stop'
+          ? `All-way stop${place}: full stop, take turns${turnSuffix}`
+          : `Stop sign${place}: full stop${turnSuffix}`;
+      push('stop', st.idx, title, controlStopDetail(ctx, st), {
+        targetSpeedMs: 0,
+        control: st.control.kind,
+      });
+      continue;
+    }
     push('stop', st.idx, `Stop, then ${instr}`, stopDetail(ctx, st), { targetSpeedMs: 0 });
+  }
+
+  // ---- Traffic lights, pedestrian signals & yields ---------------------------
+  const signals = inp.signals ?? DEFAULT_SIGNAL_SETTINGS;
+  const probControls =
+    inp.controlDeltas?.filter((d) => !d.drawnAsStop) ??
+    (route.trafficControls ?? [])
+      .filter((c) => c.kind !== 'stop-sign' && c.kind !== 'all-way-stop')
+      .map((control) => ({
+        control,
+        idx: gridIndex(grid, Math.max(0, Math.min(grid.lengthM, control.distanceM))),
+        planFuel: 0,
+        planTimeS: 0,
+        baseFuel: 0,
+        baseTimeS: 0,
+        drawnAsStop: false,
+      }));
+  for (const d of probControls) {
+    const c = d.control;
+    const at = Math.max(0, Math.min(grid.lengthM, c.distanceM));
+    // Skip lights/yields on a stretch that already has a stop or brake cue at the same spot.
+    const coveredByStopOrBrake = cues.some(
+      (existing) =>
+        (existing.kind === 'stop' || existing.kind === 'brake') &&
+        (Math.abs(existing.atDistanceM - at) <= 80 ||
+          (existing.endDistanceM !== undefined && existing.atDistanceM <= at + 20 && existing.endDistanceM >= at - 20)),
+    );
+    if (coveredByStopOrBrake) continue;
+
+    const p = stopChance(c, signals);
+    const lim = limit[Math.max(0, Math.min(n - 1, d.idx))];
+    const anticipation = 1 - ANTICIPATION_DISCOUNT * ctx.cfg.coastPreference * (1 - p);
+    const savedQty = p * (d.baseFuel - anticipation * d.planFuel);
+    const savedFuel = savedQty > 1e-4 ? Math.round(savedQty * 10000) / 10000 : undefined;
+    const { title, detail } = probabilisticControlText(ctx, c.kind, c.crossStreet, p, lim);
+    const latLng = Number.isFinite(c.lat) && Number.isFinite(c.lng) ? { lat: c.lat, lng: c.lng } : pointAtDistance(route.points, at);
+    push('coast', d.idx, title, detail, {
+      atDistanceM: at,
+      lat: latLng.lat,
+      lng: latLng.lng,
+      savedFuel,
+      control: c.kind,
+      ...(isLight(c.kind) ? { controlKey: signalKey(latLng) } : {}),
+    });
   }
 
   // ---- Hills ---------------------------------------------------------------------
@@ -388,14 +460,15 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
         if (ctx.kind === 'ev') parts.push('Keep the power meter steady rather than chasing speed.');
         if (ctx.kind === 'hybrid') parts.push('The engine will run; keep the meter out of the Power zone.');
       } else {
-        const g = climbGear(ctx, vBase);
+        const vClimb = vBase >= 2 ? vBase : Math.max(vBase, plan.want[Math.min(h.endIdx, h.startIdx + 1)]);
+        const g = climbGear(ctx, vClimb);
         const gearTip =
           ctx.kind !== 'ice'
             ? ''
             : g && ctx.vehicle.transmission === 'manual'
               ? `: ${ordinal(g.gear)} gear keeps ~${rpmText(g.rpm)} for response`
               : ': let the gearbox hold a lower gear (Sport mode) for response';
-        const hold = Math.min(lim, vBase);
+        const hold = Math.min(lim, vClimb);
         target = hold;
         parts.push(`Hold ${mph(hold)} mph up the climb${gearTip}. Ease off before the crest and let the car roll over it.`);
       }
@@ -522,6 +595,81 @@ function stopDetail(ctx: CueContext, st: PlannedStop): string {
   else parts.push('Idle without revving; a long wait burns fuel for nothing.');
   if (st.dwellS > 0 && ctx.fun) parts.push('When it’s clear, pull away briskly but smoothly: no wheelspin, no racing the car beside you.');
   return parts.join(' ');
+}
+
+function controlStopDetail(ctx: CueContext, st: PlannedStop): string {
+  const parts: string[] = [];
+  if (ctx.kind === 'ev') parts.push('Ease to zero power early and let regen bring you to a complete stop at the line.');
+  else if (ctx.kind === 'hybrid') parts.push('Lift off early so regen slows you smoothly to a full stop at the line.');
+  else parts.push('Lift off early in gear (fuel cut-off) and coast smoothly to a full stop at the line.');
+
+  if (st.control?.kind === 'all-way-stop') parts.push('Take turns in order of arrival.');
+  if (ctx.kind === 'hybrid') parts.push('The engine shuts off at the line; pull away on battery.');
+  else if (ctx.kind === 'ev') parts.push('Hold on the brake (or Auto Hold); waiting uses almost nothing.');
+  else if (ctx.vehicle.startStop) parts.push('Auto start-stop cuts the engine while you stop; keep the brake held.');
+  else parts.push('Come to a complete stop without revving.');
+  if (!ctx.fun) parts.push(`When clear, pull away ${adverb(ctx)}.`);
+  else parts.push('When clear, pull away briskly but smoothly: no wheelspin and stay within the posted limit.');
+  return parts.join(' ');
+}
+
+function probabilisticControlText(
+  ctx: CueContext,
+  kind: TrafficControlKind,
+  crossStreet: string | undefined,
+  p: number,
+  limitMs: number,
+): { title: string; detail: string } {
+  const pctRed = Math.round(p * 100);
+  const place = crossStreet ? ` at ${crossStreet}` : '';
+  const lim = mph(limitMs);
+
+  const glideOrCoast =
+    ctx.kind === 'ev'
+      ? 'ease to zero power and glide'
+      : ctx.kind === 'hybrid'
+        ? 'lift off early for light regen'
+        : 'lift off early in gear (fuel cut-off) and coast';
+
+  if (kind === 'yield') {
+    const title = `Yield${place}: scan early, carry momentum if clear`;
+    const detail = ctx.fun
+      ? `Check cross traffic early; ${glideOrCoast} if someone is coming, or merge cleanly without exceeding the ${lim} mph limit.`
+      : `Scan the cross street early (~${pctRed}% chance of stopping) and ${glideOrCoast} so you can merge smoothly without a full stop if clear.`;
+    return { title, detail };
+  }
+
+  if (kind === 'pedestrian-signal') {
+    const title = `Crosswalk signal${place} (stops ~${pctRed}% of the time): watch for pedestrians`;
+    const detail = ctx.fun
+      ? `Watch the crosswalk ahead and ${glideOrCoast} if active—never push through a flashing or yellow crosswalk, and stay at or below ${lim} mph.`
+      : `Scan the crosswalk ahead; if active, ${glideOrCoast} to a clean stop for pedestrians.`;
+    return { title, detail };
+  }
+
+  // Traffic light ('signal')
+  const title =
+    p <= 0
+      ? `Light${place} (usually green): maintain steady pace`
+      : `Light${place} (red ~${pctRed}% of the time): ${ctx.fun ? 'read early, stop cleanly if needed' : 'lift early if stale'}`;
+
+  if (ctx.fun) {
+    return {
+      title,
+      detail: `Watch the light ahead: if it turns yellow or red, ${glideOrCoast}, then brake smoothly to a clean stop—never run a yellow or red, and stay within the ${lim} mph limit.`,
+    };
+  }
+  const idleNote =
+    ctx.kind === 'ev' || ctx.kind === 'hybrid'
+      ? 'If you do stop, waiting uses almost nothing.'
+      : ctx.vehicle.startStop
+        ? 'If red, auto start-stop saves fuel while you wait.'
+        : 'If red, stop gently and idle without revving.';
+  const timingTip =
+    p <= 0
+      ? `Maintain a steady pace within ${lim} mph; ${glideOrCoast} if the signal changes.`
+      : `If it’s red or stale green, ${glideOrCoast} so it can turn green before you have to stop. ${idleNote}`;
+  return { title, detail: timingTip };
 }
 
 function arrivalDetail(ctx: CueContext): string {

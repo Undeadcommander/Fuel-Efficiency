@@ -57,9 +57,10 @@ export function funBreakdown(a: RouteAnalysis): FunBreakdown {
     elevationChangeM *= 0.5; // unsmoothed noise
   }
   const roadShare = roadM / grid.lengthM;
-  const stopsPer10Km = (stops.filter((s) => !s.arrival).length / km) * 10;
+  const stopsPer10Km = ((stops.filter((s) => !s.arrival).length + a.probExpectedStops) / km) * 10;
   const route = a.route;
-  const delayFraction = route.travelTimeS > 0 ? route.trafficDelayS / route.travelTimeS : 0;
+  const delayS = Number.isFinite(route.trafficDelayS) ? route.trafficDelayS : 0;
+  const delayFraction = route.travelTimeS > 0 ? delayS / route.travelTimeS : 0;
 
   const curv = 1 - Math.exp(-turningDegPerKm / 150);
   const tw = clamp01(twistyM / grid.lengthM);
@@ -93,13 +94,12 @@ export function scoreRoutes(
   vehicle: VehicleProfile,
   style: DrivingStyle,
   prices: Prices,
-  // TODO(traffic controls): pass through to the plan model.
-  _signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+  signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
 ): ScoredRoute[] {
   const usable = candidates.filter((r) => r.points && r.points.length >= 2);
   if (usable.length === 0) return [];
   const rows: Row[] = usable.map((route) => {
-    const analysis = analyzeRoute(route, vehicle, style);
+    const analysis = analyzeRoute(route, vehicle, style, signals);
     const fuel = fuelEstimate(vehicle, analysis.planFuel, analysis.features.grid.lengthM, prices);
     const { grid } = analysis.features;
     let motorway = 0;
