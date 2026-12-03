@@ -19,6 +19,7 @@ import {
   signalKey,
   STOP_DWELL_S,
   stopChance,
+  stopWaitS,
   YIELD_STOP_CHANCE,
 } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
@@ -32,7 +33,7 @@ import type {
   VehicleProfile,
 } from '../../shared/types';
 import { litersToGallons, mphToMs } from '../../shared/units';
-import { getPhysicsModel } from '../physics';
+import { getPhysicsModel, stoppedFuel } from '../physics';
 import { analyzeRoute, buildDrivePlan, routeFeatures } from '../routePlan';
 import { scoreRoutes } from '../routeScoring';
 import { buildVehicleProfile } from '../vehicleProfile';
@@ -318,21 +319,25 @@ describe('traffic controls & probabilistic signal model', () => {
         expect(drawnStopDeltas.length).toBeGreaterThan(0);
         expect(probDeltas.length).toBeGreaterThan(0);
 
+        // Expected cost per intersection = chance × anticipation × (maneuver + wait × idle rate).
+        const idleRate = stoppedFuel(model, 1);
         let expectedProbFuel = 0;
         let expectedProbTime = 0;
         for (const d of probDeltas) {
           const p = stopChance(d.control, signals);
           const anticipation = 1 - ANTICIPATION_DISCOUNT * a.plan.config.coastPreference * (1 - p);
-          expectedProbFuel += p * anticipation * d.planFuel;
-          expectedProbTime += p * anticipation * d.planTimeS;
+          const wait = d.site.inJam ? 0 : stopWaitS(d.control, signals);
+          expectedProbFuel += p * anticipation * (Math.max(0, d.planFuel) + wait * idleRate);
+          expectedProbTime += p * anticipation * (Math.max(0, d.planTimeS) + wait);
         }
 
         expect(a.planFuel).toBeCloseTo(a.plan.totalFuel + expectedProbFuel, 10);
         expect(a.probPlanTimeS).toBeCloseTo(expectedProbTime, 10);
 
-        const providerTime = route.travelTimeS > 0 ? route.travelTimeS : a.base.totalTimeS;
-        const detTravelTimeS = Math.max(a.plan.totalTimeS * 0.6, providerTime + (a.plan.totalTimeS - a.base.totalTimeS));
-        expect(a.travelTimeS).toBe(Math.round(detTravelTimeS + expectedProbTime));
+        // ETA = provider time shifted by (plan at the user's settings − typical driver at the defaults).
+        expect(a.planTimeS).toBeCloseTo(a.plan.totalTimeS + expectedProbTime, 10);
+        const providerTime = route.travelTimeS > 0 ? route.travelTimeS : a.typicalTimeS;
+        expect(a.travelTimeS).toBe(Math.round(Math.max(a.planTimeS * 0.6, providerTime + (a.planTimeS - a.typicalTimeS))));
       }
 
       // Stop-signs-only route must add zero probabilistic fuel/time on top of plan.totalFuel/totalTimeS.
@@ -874,14 +879,15 @@ describe('traffic controls & probabilistic signal model', () => {
       expect(gasBullet).toMatch(/red at 40%/);
       expect(gasBullet).toMatch(/2 stop signs/);
       expect(gasBullet).toMatch(/gal/);
-      expect(gasBullet).toMatch(/(min|s)\./);
+      expect(gasBullet).toMatch(/stops and lights take ≈\d+ (min|s) of the trip/);
+      expect(gasBullet).toMatch(/incl\. ≈\d+ (min|s) idling \(\d\.\d+ gal\)\.$/);
 
       const evPlan = buildDrivePlan(SAMPLE_ECO_ROUTE, MODEL3_2022, ECO_STYLE, PRICES, DEFAULT_SIGNAL_SETTINGS);
       const evBullet = evPlan.summary.find((s) => /light/i.test(s) && /stop sign/i.test(s));
       expect(evBullet).toBeDefined();
       expect(evBullet).toMatch(/7 lights/);
       expect(evBullet).toMatch(/kWh/);
-      expect(evBullet).toMatch(/(min|s)\./);
+      expect(evBullet).toMatch(/stops and lights take ≈\d+ (min|s) of the trip/);
     });
 
     it('never suggests exceeding the speed limit or running a yellow or red light across all fixture vehicles and styles', () => {

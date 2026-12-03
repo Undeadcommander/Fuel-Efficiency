@@ -10,11 +10,14 @@
  * for highways/tolls they asked to avoid.
  */
 import { styleToWeights } from '../shared/style';
-import { DEFAULT_SIGNAL_SETTINGS } from '../shared/signals';
+import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import type { DrivingStyle, FuelEstimate, Prices, RouteCandidate, ScoredRoute, SignalSettings, VehicleProfile } from '../shared/types';
 import { formatDuration, metersToFeet, metersToMiles, msToMph } from '../shared/units';
+import { siteExpectation } from './cues/controls';
 import { displayQuantity, fuelEstimate, isElectric } from './cues/estimate';
-import { kindAt } from './cues/sampling';
+import { validControls } from './cues/features';
+import { kindAt, type RouteGrid } from './cues/sampling';
+import { getPhysicsModel, stoppedFuel } from './physics';
 import { placeFromDescription } from './cues/text';
 import { analyzeRoute, type RouteAnalysis } from './routePlan';
 
@@ -87,6 +90,66 @@ interface Row {
   fun: FunBreakdown;
   motorwayShare: number;
   tollShare: number;
+  /** Control costs were estimated from sibling routes (this route's lookup failed). */
+  imputed: boolean;
+}
+
+/** Road buckets for control density: towns vs open road. Motorways have no at-grade controls. */
+type DensityBucket = 'urban' | 'rural';
+const bucketAt = (grid: RouteGrid, i: number): DensityBucket | undefined => {
+  const k = kindAt(grid, i);
+  return k === 'urban' ? 'urban' : k === 'rural' || k === 'unpaved' ? 'rural' : undefined;
+};
+
+function bucketKm(grid: RouteGrid): Record<DensityBucket, number> {
+  const km = { urban: 0, rural: 0 };
+  for (let i = 0; i < grid.n - 1; i++) {
+    const b = bucketAt(grid, i);
+    if (b) km[b] += (grid.dist[i + 1] - grid.dist[i]) / 1000;
+  }
+  return km;
+}
+
+interface ControlRate {
+  /** Expected control fuel (model units), ETA shift (s) and stops per km. */
+  fuel: number;
+  timeS: number;
+  stops: number;
+}
+
+/**
+ * Control cost per km (by road bucket) on the candidates whose controls are known: expected fuel at the user's
+ * settings, ETA shift vs the provider's typical delays (plan at the user's settings − typical driver at the
+ * defaults, as in analyzeRoute), and expected stops. Intersections at a provider turn are left out: a route
+ * without control data already stops at its turns.
+ */
+function controlRates(rows: Row[], signals: SignalSettings, vehicle: VehicleProfile): Record<DensityBucket, ControlRate> | undefined {
+  const idleRate = stoppedFuel(getPhysicsModel(vehicle), 1);
+  const sum = { urban: { fuel: 0, timeS: 0, stops: 0, km: 0 }, rural: { fuel: 0, timeS: 0, stops: 0, km: 0 } };
+  let known = 0;
+  for (const r of rows) {
+    if (validControls(r.route) === undefined) continue;
+    known++;
+    const a = r.analysis;
+    const { grid } = a.features;
+    const km = bucketKm(grid);
+    sum.urban.km += km.urban;
+    sum.rural.km += km.rural;
+    for (const d of a.controlDeltas) {
+      if (d.site.atManeuver) continue;
+      const b = bucketAt(grid, Math.min(grid.n - 2, d.idx));
+      if (!b) continue;
+      const e = siteExpectation(d, signals, a.plan.config.coastPreference, idleRate);
+      const typical = siteExpectation(d, DEFAULT_SIGNAL_SETTINGS, a.plan.config.coastPreference, idleRate);
+      sum[b].fuel += e.planFuel;
+      sum[b].timeS += e.planTimeS - typical.baseTimeS;
+      sum[b].stops += e.p;
+    }
+  }
+  if (known === 0) return undefined;
+  const rate = (s: { fuel: number; timeS: number; stops: number; km: number }): ControlRate =>
+    s.km > 0.05 ? { fuel: s.fuel / s.km, timeS: s.timeS / s.km, stops: s.stops / s.km } : { fuel: 0, timeS: 0, stops: 0 };
+  return { urban: rate(sum.urban), rural: rate(sum.rural) };
 }
 
 export function scoreRoutes(
@@ -94,8 +157,9 @@ export function scoreRoutes(
   vehicle: VehicleProfile,
   style: DrivingStyle,
   prices: Prices,
-  signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+  signalsIn: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
 ): ScoredRoute[] {
+  const signals = signalsIn === DEFAULT_SIGNAL_SETTINGS ? signalsIn : sanitizeSignalSettings(signalsIn);
   const usable = candidates.filter((r) => r.points && r.points.length >= 2);
   if (usable.length === 0) return [];
   const rows: Row[] = usable.map((route) => {
@@ -119,8 +183,29 @@ export function scoreRoutes(
       fun: funBreakdown(analysis),
       motorwayShare: motorway / grid.lengthM,
       tollShare: toll / grid.lengthM,
+      imputed: false,
     };
   });
+
+  // Mixed candidates: a route whose control lookup failed would look light-free and win as the red chance rises.
+  // Give it the known siblings' control costs per km of similar road (towns / open road) instead.
+  if (rows.some((r) => validControls(r.route) === undefined)) {
+    const rates = controlRates(rows, signals, vehicle);
+    if (rates) {
+      for (const r of rows) {
+        if (validControls(r.route) !== undefined) continue;
+        const km = bucketKm(r.analysis.features.grid);
+        const fuel = rates.urban.fuel * km.urban + rates.rural.fuel * km.rural;
+        const timeS = rates.urban.timeS * km.urban + rates.rural.timeS * km.rural;
+        const stops = rates.urban.stops * km.urban + rates.rural.stops * km.rural;
+        r.fuel = fuelEstimate(vehicle, r.analysis.planFuel + fuel, r.analysis.features.grid.lengthM, prices);
+        r.qty = Math.max(1e-6, displayQuantity(vehicle, r.fuel));
+        r.timeS = Math.round(Math.max(r.timeS * 0.6, r.timeS + timeS));
+        r.fun = funBreakdown({ ...r.analysis, probExpectedStops: r.analysis.probExpectedStops + stops });
+        r.imputed = true;
+      }
+    }
+  }
 
   const t = clamp01(style.exhilaration / 100);
   const w = styleToWeights(style);
@@ -199,7 +284,9 @@ export function scoreRoutes(
       else if (r.fun.elevationChangeM >= 60) reasons.push(`Most engaging: ${Math.round(metersToFeet(r.fun.elevationChangeM) / 10) * 10} ft of elevation change`);
       else reasons.push('Most engaging roads of the options');
     }
-    reasons.push(...penalties);
+    // Caveats and penalties always make the cut; the descriptive reasons fill the remaining slots.
+    const tail = [...(r.imputed ? ['Stop/light data missing; estimated from similar roads'] : []), ...penalties];
+    const shown = [...reasons.slice(0, Math.max(1, 5 - tail.length)), ...tail];
     return {
       route: r.route,
       fuel: r.fuel,
@@ -208,7 +295,7 @@ export function scoreRoutes(
       efficiencyScore: Math.round(100 * clamp01(1 - 1.5 * (r.qty / qMin - 1))),
       totalScore: Math.round(total * 1000) / 10,
       rank: i + 1,
-      reasons: reasons.slice(0, 5),
+      reasons: shown.slice(0, 5),
     };
   });
 }
