@@ -31,7 +31,7 @@ import type {
 } from '../../src/shared/types';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
 import { addElevation } from '../lib/elevation';
-import { addTrafficControls } from '../lib/trafficControls';
+import { addTrafficControls, TRAFFIC_CONTROLS_WARNING } from '../lib/trafficControls';
 import { fetchOsrmRoutes, followPathWithOsrm, normalizeOsrmRoute, type NormalizedOsrm } from '../lib/osrm';
 import {
   curviness,
@@ -222,18 +222,33 @@ function isStyle(s: unknown): s is DrivingStyle {
 
 class NoRouteError extends Error {}
 
-/** Rough in-memory size of a response (points dominate). */
-const approxResponseBytes = (r: RouteResponse) =>
-  2_048 +
+/**
+ * In-memory size of a cached response, calibrated with Node 24 heap snapshots
+ * (--expose-gc, heapUsed): a RoutePoint with elevation costs ~128 B including
+ * its array slot, section/maneuver/control objects ~200-250 B. The old
+ * estimate (96 B per point) was low, and the dedupe grids that a module-level
+ * WeakMap used to keep alive with each cached response (~250 B per point) are
+ * now scoped to one request (routingShared.dedupeRoutes).
+ */
+export const approxResponseBytes = (r: RouteResponse) =>
+  4_096 +
+  r.warnings.reduce((s, w) => s + 64 + w.length * 2, 0) +
   r.candidates.reduce(
     (s, c) =>
       s +
-      c.points.length * 96 +
-      (c.maneuvers.length + c.traffic.length + c.speedLimits.length) * 160 +
-      (c.trafficControls?.length ?? 0) * 96,
+      1_024 +
+      c.points.length * 132 +
+      (c.maneuvers.length + c.traffic.length + c.speedLimits.length + c.roadSections.length) * 240 +
+      (c.trafficControls?.length ?? 0) * 180,
     0,
   );
-const routeCache = new TtlLru<RouteResponse>(100, 60_000, 96 * 1024 * 1024, approxResponseBytes);
+/**
+ * Memory budget for one 128 MB Worker isolate: route responses 24 MB, map tiles
+ * 24 MB, Overpass chunks 12 MB (trafficControls.ts), elevation samples (elevation.ts).
+ */
+const ROUTE_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const TILE_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const routeCache = new TtlLru<RouteResponse>(100, 60_000, ROUTE_CACHE_MAX_BYTES, approxResponseBytes);
 const routeInflight = new SharedInflight<RouteResponse>();
 /** Responses with partial/missing elevation or traffic controls: cached only briefly so a retry can fill them in. */
 const partialResponse = new WeakSet<RouteResponse>();
@@ -579,9 +594,11 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
   }
 
   const realRoutes = keptBuilt.filter((b) => !b.synthetic).map((b) => b.candidate);
+  // Traffic controls get a ~5 s budget, stretched to elevation's (up to 8 s) only while elevation is still running.
+  const elevationDone = addElevation(kept, { signal });
   const [elevationWarning, controlsWarning] = await Promise.all([
-    addElevation(kept, { signal }),
-    realRoutes.length ? addTrafficControls(realRoutes, { signal }) : Promise.resolve(undefined),
+    elevationDone,
+    realRoutes.length ? addTrafficControlsSafely(realRoutes, signal, elevationDone) : Promise.resolve(undefined),
   ]);
   if (signal.aborted) throw new UpstreamError('route planning was cancelled', 'routes');
   if (elevationWarning) warnings.add(elevationWarning);
@@ -590,6 +607,17 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
   const response: RouteResponse = { candidates: kept, fetchedAt: new Date().toISOString(), trafficSource, warnings: [...warnings] };
   if (elevationWarning || controlsWarning) partialResponse.add(response);
   return response;
+}
+
+/** Stop signs/lights are an enhancement: whatever goes wrong, the route request still succeeds. */
+async function addTrafficControlsSafely(routes: RouteCandidate[], signal: AbortSignal, extendWhile: Promise<unknown>): Promise<string | undefined> {
+  try {
+    return await addTrafficControls(routes, { signal, extendWhile });
+  } catch (err) {
+    console.error('[routes] traffic controls failed:', err instanceof Error ? err.message : 'unknown error');
+    for (const r of routes) delete r.trafficControls;
+    return TRAFFIC_CONTROLS_WARNING;
+  }
 }
 
 routingRouter.post('/routes', async (req: Request, res: Response) => {
@@ -838,7 +866,7 @@ routingRouter.get('/geocode/timezone', (req: Request, res: Response) => {
 // ---------------------------------------------------------------------------
 
 const TILE_LAYERS: readonly TileLayer[] = ['basemap', 'basemap-night', 'traffic-flow', 'traffic-incidents'];
-const tileCache = new TtlLru<{ body: Buffer; contentType: string }>(4000, 24 * 3600_000, 96 * 1024 * 1024, (v) => v.body.length);
+const tileCache = new TtlLru<{ body: Buffer; contentType: string }>(4000, 24 * 3600_000, TILE_CACHE_MAX_BYTES, (v) => 256 + v.body.length);
 const tileInflight = new Map<string, Promise<{ body: Buffer; contentType: string }>>();
 
 export function parseTile(params: Record<string, string | undefined>): { layer: TileLayer; z: number; x: number; y: number } | undefined {

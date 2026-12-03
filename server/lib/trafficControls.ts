@@ -1,12 +1,60 @@
 /**
  * WORKSTREAM B: OpenStreetMap traffic controls (stop signs, traffic lights, yields).
  *
- * Queries the public Overpass API around non-motorway stretches of each route
- * candidate, matches nodes to the route polyline by proximity + parent-way
- * bearing + direction tags, clusters dual-carriageway signals per intersection,
- * and enriches `RouteCandidate.trafficControls`.
+ * Queries the public Overpass API around the non-motorway stretches of the
+ * route candidates, matches nodes to each route polyline by proximity +
+ * parent-way bearing + direction tags, clusters dual-carriageway signals per
+ * intersection, and fills `RouteCandidate.trafficControls`.
  *
- * Designed to run in both Node and Cloudflare Workers (plain fetch only).
+ * Designed to run in both Node and Cloudflare Workers: plain fetch only, all
+ * module state is per isolate and bounded (see "Memory" below).
+ *
+ * Corridor planning (one deduplicated corridor for all candidates)
+ *  - Alternatives share most of their roads. Each candidate's non-motorway
+ *    geometry is sampled every COVER_SAMPLE_M and checked against (a) the
+ *    corridors of cached chunks (global spatial index) and (b) the corridors
+ *    already planned for higher-ranked candidates in this request. Only the
+ *    uncovered stretches become new Overpass "pieces", and pieces of several
+ *    candidates are packed into shared calls. Five similar candidates cost
+ *    about as many calls as one or two, and a later request reuses any cached
+ *    corridor even when candidate order or chunk boundaries change.
+ *  - Coverage guarantee: a chunk asks for nodes within AROUND_RADIUS_M (25 m)
+ *    of its simplified polyline. A route sample within COVER_TOL_M (9 m) of it,
+ *    plus half the sample spacing (4 m), plus the match radius (12 m) is 25 m,
+ *    so every node the matcher could use for that route is in the chunk.
+ *
+ * Caps (decided for long trips)
+ *  - At most MAX_OVERPASS_CALLS (8) new calls per request, each <= CHUNK_MAX_M
+ *    (30 km) and <= CHUNK_MAX_POINTS (150) polyline points: up to ~240 km of new
+ *    non-motorway corridor per request (less on winding roads). This is the only
+ *    budget; cached corridor is free.
+ *  - Candidates are planned whole, in rank order (the caller sorts fixed/eco/
+ *    fastest first). A candidate that doesn't fit is skipped by design and gets
+ *    `undefined` with TRAFFIC_CONTROLS_SKIPPED_WARNING; leftover budget warms the
+ *    cache for the first skipped one, so retries converge (each retry only pays
+ *    for corridor that is still missing).
+ *  - Long trips are mostly motorway with short town stretches: chunking works on
+ *    contiguous non-motorway spans, and spans shorter than MIN_INTERIOR_SPAN_M
+ *    between two motorway sections (interchange connectors) are skipped.
+ *  - CPU guard: a candidate with more than MAX_CANDIDATE_QUERY_M (600 km) of
+ *    non-motorway road is skipped without planning.
+ *
+ * Fetching
+ *  - Up to MAX_ACTIVE_PER_ENDPOINT concurrent calls per available endpoint,
+ *    started at most once per PACE_MS per endpoint, spread by current load.
+ *  - Each call fails over to the next endpoint on error and is hedged to the
+ *    next endpoint after HEDGE_AFTER_MS, so one hung endpoint costs ~2.5 s, not
+ *    the full timeout. Order and circuit breaker are per endpoint.
+ *  - Breaker events (60 s cool-down): HTTP 429/5xx, time-outs, unreachable,
+ *    non-JSON bodies (HTML served with 200) and `remark` runtime errors
+ *    (time-out / out of memory, also served with 200). Local pacer rejections
+ *    and caller cancellations never count.
+ *  - Budget: SOFT_DEADLINE_MS (5 s) for the stage, extended up to DEADLINE_MS
+ *    (8 s) only while the caller's other work (elevation) is still running.
+ *    At the deadline we stop waiting, but calls already in flight keep going
+ *    (bounded by CHUNK_TASK_MAX_MS) and warm the cache. Shared in-flight calls
+ *    are aborted only when every waiting request has gone away.
+ *
  * Failures never throw: affected candidates keep `trafficControls = undefined`
  * and the caller gets a single warning instead.
  */
@@ -19,37 +67,75 @@ import type {
   TrafficControl,
   TrafficControlKind,
 } from '../../src/shared/types';
-import { fetchJson, hashString, MinInterval, normalizeRef, roadKindAt, shortRoadName, TtlLru, UpstreamError } from './routingShared';
+import {
+  MinInterval,
+  normalizeRef,
+  roadKindAt,
+  SharedInflight,
+  shortRoadName,
+  TtlLru,
+  UpstreamError,
+  USER_AGENT,
+} from './routingShared';
 
-const PRIMARY_OVERPASS = 'https://overpass-api.de/api/interpreter';
-const MIRROR_OVERPASS = 'https://overpass.private.coffee/api/interpreter';
-const ENDPOINTS = [PRIMARY_OVERPASS, MIRROR_OVERPASS] as const;
+/** Overpass endpoints in order of preference. Each has its own pacing and breaker. */
+export const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass.openstreetmap.fr/api/interpreter',
+] as const;
 
-const CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
-const CACHE_MAX_ENTRIES = 5_000;
-const CACHE_MAX_BYTES = 32 * 1024 * 1024;
-const BREAKER_COOLDOWN_MS = 60_000;
-const DEADLINE_MS = 8_000;
-const REQUEST_TIMEOUT_MS = 7_500;
+// Timing
 const PACE_MS = 1_000;
+const MAX_ACTIVE_PER_ENDPOINT = 2;
+const REQUEST_TIMEOUT_MS = 7_000;
+const OVERPASS_QUERY_TIMEOUT_S = 7;
+const HEDGE_AFTER_MS = 2_500;
+const CHUNK_TASK_MAX_MS = 15_000;
+const SOFT_DEADLINE_MS = 5_000;
+const DEADLINE_MS = 8_000;
+const BREAKER_COOLDOWN_MS = 60_000;
+/** Parallel chunk fetches when a custom fetcher is injected (tests). */
+const MAX_PARALLEL_CUSTOM = 6;
 
-const MAX_NON_MOTORWAY_M = 250_000;
-const MAX_OVERPASS_CALLS = 6;
-const CHUNK_MAX_M = 20_000;
-const CHUNK_MAX_POINTS = 100;
+// Corridor & caps
+const MAX_OVERPASS_CALLS = 8;
+const CHUNK_MAX_M = 30_000;
+const CHUNK_MAX_POINTS = 150;
+const MAX_CANDIDATE_QUERY_M = 600_000;
+const MIN_INTERIOR_SPAN_M = 150;
 const SIMPLIFY_TOLERANCE_M = 8;
-const AROUND_RADIUS_M = 20;
+const AROUND_RADIUS_M = 25;
+const COVER_SAMPLE_M = 8;
+const COVER_TOL_M = 9;
+const COVER_PAD_M = 40;
+const UNCOVERED_MERGE_GAP_M = 250;
 
+// Cache (memory budget for a 128 MB Worker isolate; see approxChunkBytes)
+const CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
+const CACHE_MAX_ENTRIES = 2_000;
+const CACHE_MAX_BYTES = 12 * 1024 * 1024;
+
+// Matching
 const MAX_MATCH_DIST_M = 12;
+/** Service roads (driveways, parking aisles, frontage lanes) must be this close to count as the route's road. */
+const SERVICE_MAX_MATCH_DIST_M = 4;
 const MAX_BEARING_DIFF_DEG = 35;
 const MAX_DIR_BEARING_DIFF_DEG = 45;
 const START_EXCLUSION_M = 15;
 const CLUSTER_RADIUS_M = 35;
 const PASS_SEPARATION_M = 40;
 const TURN_STOP_RADIUS_M = 30;
+const APPROACH_LOOKBACK_M = 30;
 
 export const TRAFFIC_CONTROLS_WARNING =
   'Stop signs and traffic lights could not be loaded for this route; stop estimates use turn data only.';
+export const TRAFFIC_CONTROLS_SKIPPED_WARNING =
+  'Stop signs and traffic lights were skipped on some long stretches to keep planning fast; stop estimates there use turn data only. Refresh to load more.';
+
+/** `traffic_signals=*` values that are not a stop-and-wait intersection light. */
+const NON_INTERSECTION_SIGNALS = new Set(['level_crossing', 'emergency', 'ramp_meter', 'blinker']);
+const OVERPASS_FAILURE_REMARK = /runtime error|timed out|out of memory/i;
 
 // ---------------------------------------------------------------------------
 // Overpass types
@@ -75,82 +161,414 @@ export type OverpassElement = OverpassNode | OverpassWay;
 
 export interface OverpassResponse {
   elements?: OverpassElement[];
+  remark?: string;
 }
 
 export type OverpassFetcher = (query: string, signal?: AbortSignal) => Promise<OverpassResponse>;
 
-interface ParsedChunk {
+export interface ParsedChunk {
   nodes: OverpassNode[];
   ways: OverpassWay[];
+  /** Query polyline pieces as flat [lat, lng, lat, lng, ...] (indexed for corridor coverage). */
+  corridor: Float64Array[];
+  /** Estimated heap bytes, including this chunk's share of the corridor index. */
+  bytes: number;
 }
 
 // ---------------------------------------------------------------------------
-// Cache, pacing & circuit breaker
+// Corridor index: which cached/planned query polylines cover a point
 // ---------------------------------------------------------------------------
 
-const approxChunkBytes = (c: ParsedChunk) =>
-  256 + c.nodes.length * 160 + c.ways.reduce((s, w) => s + 128 + (w.geometry?.length ?? 0) * 24 + (w.nodes?.length ?? 0) * 8, 0);
+const M_PER_DEG = 111_195.08;
+const DEG = Math.PI / 180;
+const CELL_DEG = 0.004; // ~445 m north-south
+const cellKeyOf = (lat: number, lng: number) => Math.floor(lat / CELL_DEG) * 100_000 + Math.floor(lng / CELL_DEG);
 
-const chunkCache = new TtlLru<ParsedChunk>(CACHE_MAX_ENTRIES, CACHE_TTL_MS, CACHE_MAX_BYTES, approxChunkBytes);
-const endpointBlockedUntil = new Map<string, number>();
-const endpointPace = new Map<string, MinInterval>(ENDPOINTS.map((u) => [u, new MinInterval(PACE_MS)]));
-const inflightChunks = new Map<string, Promise<ParsedChunk | undefined>>();
-
-let currentPaceMs = PACE_MS;
-
-/** Test hook: clears cached chunks, circuit breakers, and resets pacer queues. */
-export function resetTrafficControlsState(opts: { paceMs?: number } = {}): void {
-  chunkCache.clear();
-  endpointBlockedUntil.clear();
-  inflightChunks.clear();
-  currentPaceMs = opts.paceMs ?? PACE_MS;
-  for (const u of ENDPOINTS) endpointPace.set(u, new MinInterval(currentPaceMs));
+/** Distance in meters from (lat, lng) to segment `seg` of a flat [lat, lng, ...] polyline. */
+function segDistM(lat: number, lng: number, a: Float64Array, seg: number): number {
+  const kx = M_PER_DEG * Math.cos(lat * DEG);
+  const i = seg * 2;
+  const ax = (a[i + 1] - lng) * kx;
+  const ay = (a[i] - lat) * M_PER_DEG;
+  const dx = (a[i + 3] - a[i + 1]) * kx;
+  const dy = (a[i + 2] - a[i]) * M_PER_DEG;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
+  return Math.hypot(ax + t * dx, ay + t * dy);
 }
 
-export const defaultOverpassFetcher: OverpassFetcher = async (query, signal) => {
-  let lastErr: unknown;
-  const now = Date.now();
-  let triedAny = false;
+interface CorridorSlot {
+  key: string;
+  token: unknown;
+  pieces: readonly Float64Array[];
+  cells: number[];
+  registrations: number;
+}
 
-  for (const endpoint of ENDPOINTS) {
-    if (signal?.aborted) throw new UpstreamError('Overpass request was cancelled', 'Overpass');
-    if ((endpointBlockedUntil.get(endpoint) ?? 0) > now) continue;
-    triedAny = true;
-    try {
-      await endpointPace.get(endpoint)!.wait(signal);
-      const body = await fetchJson<OverpassResponse>(endpoint, {
-        provider: 'Overpass',
-        timeoutMs: REQUEST_TIMEOUT_MS,
-        signal,
-        init: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ data: query }).toString(),
-        },
-      });
-      if (!body || !Array.isArray(body.elements)) {
-        throw new UpstreamError('Overpass returned an unexpected response', 'Overpass');
+interface CorridorHit {
+  key: string;
+  slot: number;
+  ref: number;
+}
+
+/** Grid of polyline segments (cell ~450 m) answering "is this point within X m of a corridor?". */
+class CorridorIndex {
+  private readonly cells = new Map<number, number[]>();
+  private readonly slots: Array<CorridorSlot | undefined> = [];
+  private readonly slotByKey = new Map<string, number>();
+  private readonly freeSlots: number[] = [];
+  registrations = 0;
+
+  get size(): number {
+    return this.slotByKey.size;
+  }
+
+  /** Registers `pieces` under `key`; returns the number of cell registrations. */
+  add(key: string, token: unknown, pieces: readonly Float64Array[]): number {
+    this.remove(key);
+    const slot = this.freeSlots.pop() ?? this.slots.length;
+    const used = new Set<number>();
+    let registrations = 0;
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const a = pieces[pi];
+      for (let i = 0; i + 3 < a.length; i += 2) {
+        const ref = pi * 65_536 + i / 2;
+        const lat1 = a[i];
+        const lng1 = a[i + 1];
+        const dLat = a[i + 2] - lat1;
+        const dLng = a[i + 3] - lng1;
+        const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dLat), Math.abs(dLng)) / (CELL_DEG / 2)));
+        let prev = NaN;
+        for (let s = 0; s <= steps; s++) {
+          const c = cellKeyOf(lat1 + (dLat * s) / steps, lng1 + (dLng * s) / steps);
+          if (c === prev) continue;
+          prev = c;
+          let list = this.cells.get(c);
+          if (!list) this.cells.set(c, (list = []));
+          list.push(slot, ref);
+          used.add(c);
+          registrations++;
+        }
       }
-      return body;
-    } catch (err) {
-      if (
-        err instanceof UpstreamError &&
-        (err.status === 429 ||
-          err.status === 502 ||
-          err.status === 503 ||
-          err.status === 504 ||
-          (err.status === undefined && /unreachable/i.test(err.message)))
-      ) {
-        endpointBlockedUntil.set(endpoint, Date.now() + BREAKER_COOLDOWN_MS);
-      }
-      lastErr = err;
     }
+    this.slots[slot] = { key, token, pieces, cells: [...used], registrations };
+    this.slotByKey.set(key, slot);
+    this.registrations += registrations;
+    return registrations;
   }
 
-  if (!triedAny) {
-    throw new UpstreamError('Overpass API rate limit cool-down', 'Overpass', 429);
+  /** Removes `key` (only when it still holds `token`, if one is given). */
+  remove(key: string, token?: unknown): void {
+    const slot = this.slotByKey.get(key);
+    if (slot === undefined) return;
+    const s = this.slots[slot]!;
+    if (token !== undefined && s.token !== token) return;
+    for (const c of s.cells) {
+      const list = this.cells.get(c);
+      if (!list) continue;
+      const kept: number[] = [];
+      for (let i = 0; i < list.length; i += 2) if (list[i] !== slot) kept.push(list[i], list[i + 1]);
+      if (kept.length) this.cells.set(c, kept);
+      else this.cells.delete(c);
+    }
+    this.registrations -= s.registrations;
+    this.slots[slot] = undefined;
+    this.freeSlots.push(slot);
+    this.slotByKey.delete(key);
   }
-  throw lastErr instanceof Error ? lastErr : new UpstreamError('Overpass request failed', 'Overpass');
+
+  clear(): void {
+    this.cells.clear();
+    this.slots.length = 0;
+    this.slotByKey.clear();
+    this.freeSlots.length = 0;
+    this.registrations = 0;
+  }
+
+  /** A corridor within `tolM` of the point, preferring `hint` (the previous sample's hit). */
+  find(lat: number, lng: number, tolM: number, accept: (key: string) => boolean, hint?: CorridorHit): CorridorHit | undefined {
+    if (hint) {
+      const s = this.slots[hint.slot];
+      if (s && s.key === hint.key) {
+        const pi = Math.floor(hint.ref / 65_536);
+        const seg = hint.ref % 65_536;
+        const a = s.pieces[pi];
+        const nSeg = a.length / 2 - 1;
+        for (let k = Math.max(0, seg - 1); k <= Math.min(nSeg - 1, seg + 2); k++) {
+          if (segDistM(lat, lng, a, k) <= tolM) return { key: s.key, slot: hint.slot, ref: pi * 65_536 + k };
+        }
+      }
+    }
+    const ci = Math.floor(lat / CELL_DEG);
+    const cj = Math.floor(lng / CELL_DEG);
+    for (let di = -1; di <= 1; di++) {
+      for (let dj = -1; dj <= 1; dj++) {
+        const list = this.cells.get((ci + di) * 100_000 + (cj + dj));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i += 2) {
+          const s = this.slots[list[i]];
+          if (!s || !accept(s.key)) continue;
+          const ref = list[i + 1];
+          if (segDistM(lat, lng, s.pieces[Math.floor(ref / 65_536)], ref % 65_536) <= tolM) {
+            return { key: s.key, slot: list[i], ref };
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Cache, endpoints, pacing & circuit breaker
+// ---------------------------------------------------------------------------
+
+/*
+ * Heap cost, measured with Node 24 (--expose-gc, heapUsed + arrayBuffers) on
+ * parsed, sanitized chunks: ~150 B per control node (with its few kept tags),
+ * ~330 B per way + ~90 B per kept geometry vertex (vertex object + node id),
+ * corridor polylines at 16 B per point + ~100 B per piece, and ~40 B per index
+ * cell registration. The old estimate (24 B per vertex) was ~2.5-3x low.
+ */
+const NODE_BYTES = 160;
+const WAY_BYTES = 340;
+const WAY_VERTEX_BYTES = 96;
+const CORRIDOR_PIECE_BYTES = 120;
+const CORRIDOR_POINT_BYTES = 16;
+const INDEX_REGISTRATION_BYTES = 40;
+const CHUNK_BASE_BYTES = 400;
+
+function chunkDataBytes(c: Pick<ParsedChunk, 'nodes' | 'ways' | 'corridor'>): number {
+  let b = CHUNK_BASE_BYTES + c.nodes.length * NODE_BYTES;
+  for (const w of c.ways) b += WAY_BYTES + (w.geometry?.length ?? 0) * WAY_VERTEX_BYTES;
+  for (const p of c.corridor) b += CORRIDOR_PIECE_BYTES + (p.length / 2) * CORRIDOR_POINT_BYTES;
+  return b;
+}
+
+const corridorIndex = new CorridorIndex();
+const chunkCache = new TtlLru<ParsedChunk>(CACHE_MAX_ENTRIES, CACHE_TTL_MS, CACHE_MAX_BYTES, (c) => c.bytes, (key, value) =>
+  corridorIndex.remove(key, value),
+);
+let sharedChunks = new SharedInflight<ParsedChunk>();
+/** Bumped by reset so background fetches from an earlier generation never write into the cache. */
+let generation = 0;
+/** Aborted by reset: stops background warming and hedges of an earlier generation. */
+let lifetime = new AbortController();
+
+interface EndpointState {
+  url: string;
+  rank: number;
+  pace: MinInterval;
+  active: number;
+  blockedUntil: number;
+}
+
+const makeEndpoints = (paceMs: number): EndpointState[] =>
+  OVERPASS_ENDPOINTS.map((url, rank) => ({ url, rank, pace: new MinInterval(paceMs), active: 0, blockedUntil: 0 }));
+
+let endpoints = makeEndpoints(PACE_MS);
+
+/** Test hook: clears cached chunks, the corridor index, circuit breakers, in-flight work and pacer queues. */
+export function resetTrafficControlsState(opts: { paceMs?: number } = {}): void {
+  generation++;
+  lifetime.abort();
+  lifetime = new AbortController();
+  chunkCache.clear();
+  corridorIndex.clear();
+  sharedChunks = new SharedInflight<ParsedChunk>();
+  endpoints = makeEndpoints(opts.paceMs ?? PACE_MS);
+}
+
+/** Diagnostics (tests, memory checks). */
+export function trafficControlsCacheStats(): { entries: number; bytes: number; indexed: number; registrations: number } {
+  return { entries: chunkCache.size, bytes: chunkCache.byteSize, indexed: corridorIndex.size, registrations: corridorIndex.registrations };
+}
+
+/** Endpoint breaker state (tests). */
+export function overpassEndpointStatus(now = Date.now()): Array<{ url: string; blocked: boolean; active: number }> {
+  return endpoints.map((e) => ({ url: e.url, blocked: e.blockedUntil > now, active: e.active }));
+}
+
+const availableEndpoints = (now = Date.now()) => endpoints.filter((e) => e.blockedUntil <= now);
+
+function allBlockedError(): UpstreamError {
+  return new UpstreamError('Overpass API rate limit cool-down', 'Overpass', 429, 'ALL_BLOCKED');
+}
+
+const isAllBlocked = (err: unknown) => err instanceof UpstreamError && err.providerCode === 'ALL_BLOCKED';
+
+/** True for failures that say "this endpoint is unhealthy right now" (never for local pacing or our own cancellation). */
+export function isOverpassBreakerEvent(err: unknown): boolean {
+  if (!(err instanceof UpstreamError) || err.provider !== 'Overpass') return false;
+  if (err.providerCode === 'CANCELLED' || err.providerCode === 'ALL_BLOCKED') return false;
+  if (err.status === 429 || (err.status !== undefined && err.status >= 500)) return true;
+  return err.providerCode === 'TIMEOUT' || err.providerCode === 'UNREACHABLE' || err.providerCode === 'BAD_BODY' || err.providerCode === 'REMARK';
+}
+
+/** Rejects as soon as `signal` aborts, even when `p` ignores the signal. */
+function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** One POST to one endpoint, with its own time-out. Validates the body before anyone can cache it. */
+async function fetchOverpassOnce(url: string, query: string, signal: AbortSignal): Promise<OverpassResponse> {
+  const ac = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, REQUEST_TIMEOUT_MS);
+  const onAbort = () => ac.abort();
+  if (signal.aborted) ac.abort();
+  else signal.addEventListener('abort', onAbort, { once: true });
+
+  let status = 0;
+  let text = '';
+  try {
+    const res = await raceAbort(
+      fetch(url, {
+        method: 'POST',
+        signal: ac.signal,
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ data: query }).toString(),
+      }),
+      ac.signal,
+    );
+    status = res.status;
+    text = await raceAbort(res.text(), ac.signal);
+  } catch (err) {
+    if (timedOut) {
+      throw new UpstreamError(`Overpass did not answer within ${Math.round(REQUEST_TIMEOUT_MS / 1000)} s`, 'Overpass', undefined, 'TIMEOUT');
+    }
+    if (signal.aborted) throw new UpstreamError('Overpass request was cancelled', 'Overpass', undefined, 'CANCELLED');
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new UpstreamError(`Overpass is unreachable (${reason.replace(/https?:\/\/\S+/g, '[url]')})`, 'Overpass', undefined, 'UNREACHABLE');
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+  }
+
+  if (status < 200 || status >= 300) {
+    throw new UpstreamError(`Overpass returned HTTP ${status}`, 'Overpass', status, undefined, text.slice(0, 200));
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // Overpass serves some overload/error pages as HTML with status 200.
+    throw new UpstreamError('Overpass returned a page that is not JSON', 'Overpass', status, 'BAD_BODY');
+  }
+  if (!body || typeof body !== 'object' || !Array.isArray((body as OverpassResponse).elements)) {
+    throw new UpstreamError('Overpass returned an unexpected response', 'Overpass', status, 'BAD_BODY');
+  }
+  const remark = (body as { remark?: unknown }).remark;
+  if (typeof remark === 'string' && OVERPASS_FAILURE_REMARK.test(remark)) {
+    // Time-outs and out-of-memory come back as 200 with partial elements and a remark: treat as a failure.
+    throw new UpstreamError('Overpass could not finish the query', 'Overpass', status, 'REMARK', remark.slice(0, 200));
+  }
+  return body as OverpassResponse;
+}
+
+async function attemptEndpoint(ep: EndpointState, query: string, signal: AbortSignal, onSent: () => void): Promise<OverpassResponse> {
+  ep.active++;
+  try {
+    await ep.pace.wait(signal); // pacer rejections have provider 'pacer' and never trip the breaker
+    onSent();
+    return await fetchOverpassOnce(ep.url, query, signal);
+  } catch (err) {
+    if (isOverpassBreakerEvent(err)) ep.blockedUntil = Math.max(ep.blockedUntil, Date.now() + BREAKER_COOLDOWN_MS);
+    throw err;
+  } finally {
+    ep.active--;
+  }
+}
+
+/**
+ * Default fetcher: least-loaded available endpoint first (ties by preference),
+ * fail over on error, hedge to the next endpoint after HEDGE_AFTER_MS. A losing
+ * attempt that was already sent keeps running until it answers or times out,
+ * so a hung endpoint is noticed (and its breaker opened) without anyone waiting.
+ */
+export const defaultOverpassFetcher: OverpassFetcher = (query, signal) => {
+  const order = availableEndpoints().sort((a, b) => a.active - b.active || a.rank - b.rank);
+  if (!order.length) return Promise.reject(allBlockedError());
+  if (signal?.aborted) return Promise.reject(new UpstreamError('Overpass request was cancelled', 'Overpass', undefined, 'CANCELLED'));
+
+  return new Promise<OverpassResponse>((resolve, reject) => {
+    let next = 0;
+    let running = 0;
+    let settled = false;
+    let lastErr: unknown;
+    let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+    const attempts: Array<{ ac: AbortController; sent: boolean }> = [];
+
+    const finish = (done: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hedgeTimer);
+      signal?.removeEventListener('abort', onAbort);
+      for (const a of attempts) if (!a.sent) a.ac.abort(); // free reserved pacer slots
+      done();
+    };
+    const onAbort = () => {
+      for (const a of attempts) a.ac.abort();
+      finish(() => reject(new UpstreamError('Overpass request was cancelled', 'Overpass', undefined, 'CANCELLED')));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const launch = () => {
+      if (settled) return;
+      clearTimeout(hedgeTimer);
+      hedgeTimer = undefined;
+      let ep: EndpointState | undefined;
+      while (next < order.length && !ep) {
+        const candidate = order[next++];
+        if (candidate.blockedUntil <= Date.now()) ep = candidate;
+      }
+      if (!ep) {
+        if (running === 0) finish(() => reject(lastErr instanceof Error ? lastErr : allBlockedError()));
+        return;
+      }
+      const attempt = { ac: new AbortController(), sent: false };
+      attempts.push(attempt);
+      running++;
+      // The hedge clock starts when the request is actually sent, not while it waits for its pacing slot.
+      const onSent = () => {
+        attempt.sent = true;
+        if (!settled && next < order.length && attempts[attempts.length - 1] === attempt) hedgeTimer = setTimeout(launch, HEDGE_AFTER_MS);
+      };
+      attemptEndpoint(ep, query, attempt.ac.signal, onSent).then(
+        (body) => {
+          running--;
+          finish(() => resolve(body));
+        },
+        (err) => {
+          running--;
+          lastErr = err;
+          launch();
+        },
+      );
+    };
+    launch();
+  });
 };
 
 // ---------------------------------------------------------------------------
@@ -181,6 +599,15 @@ export function nonMotorwaySpans(route: Pick<RouteCandidate, 'roadSections' | 'l
   return out;
 }
 
+/** Non-motorway spans worth querying: drops short connectors sandwiched between two motorway sections. */
+export function queryableSpans(route: Pick<RouteCandidate, 'roadSections' | 'lengthM'>): Span[] {
+  const len = route.lengthM;
+  return nonMotorwaySpans(route).filter((s) => {
+    const interior = s.start > 0.5 && s.end < len - 0.5;
+    return !interior || s.end - s.start >= MIN_INTERIOR_SPAN_M;
+  });
+}
+
 function extractSpanPoints(points: RoutePoint[], startM: number, endM: number): LatLng[] {
   if (points.length < 2 || endM <= startM) return [];
   const out: LatLng[] = [pointAtDistance(points, startM)];
@@ -202,7 +629,6 @@ export function simplifyPolyline(points: readonly LatLng[], toleranceM = SIMPLIF
   keep[0] = 1;
   keep[n - 1] = 1;
 
-  const M_PER_DEG = 111_195.08;
   const stack: Array<[number, number]> = [[0, n - 1]];
 
   while (stack.length > 0) {
@@ -210,7 +636,7 @@ export function simplifyPolyline(points: readonly LatLng[], toleranceM = SIMPLIF
     if (hi - lo <= 1) continue;
     const a = points[lo];
     const b = points[hi];
-    const cosLat = Math.cos((((a.lat + b.lat) * 0.5) * Math.PI) / 180);
+    const cosLat = Math.cos((a.lat + b.lat) * 0.5 * DEG);
     const kx = M_PER_DEG * cosLat;
     const dx = (b.lng - a.lng) * kx;
     const dy = (b.lat - a.lat) * M_PER_DEG;
@@ -267,12 +693,20 @@ function splitPolylineChunks(points: readonly LatLng[]): LatLng[][] {
   return chunks;
 }
 
-/** Snaps polyline pieces to ~11 m (1e-4 deg) and hashes them so shared geometry hits the same cache entry. */
+/** FNV-1a with a caller-chosen basis (two bases give a 64-bit key). */
+function fnv1a(s: string, basis: number): string {
+  let h = basis >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/** Snaps polyline pieces to ~11 m (1e-4 deg) and hashes them so identical geometry hits the same cache entry. */
 function chunkCacheKey(pieces: readonly LatLng[][]): string {
-  const snapped = pieces
-    .map((pts) => pts.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(';'))
-    .join('|');
-  return `tc:${hashString(snapped)}`;
+  const snapped = pieces.map((pts) => pts.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(';')).join('|');
+  return `tc:${fnv1a(snapped, 2166136261)}${fnv1a(snapped, 0x811c9dc5 ^ 0x5bd1e995)}:${snapped.length}`;
 }
 
 export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly (readonly LatLng[])[]): string {
@@ -283,13 +717,15 @@ export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly 
   const aroundLines = pieces.map(
     (pts) => `  node(around:${AROUND_RADIUS_M},${pts.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',')});`,
   );
+  const notOtherSignals = `["traffic_signals"!~"^(${[...NON_INTERSECTION_SIGNALS].join('|')})$"]`;
   return [
-    '[out:json][timeout:10];',
+    `[out:json][timeout:${OVERPASS_QUERY_TIMEOUT_S}];`,
     '(',
     ...aroundLines,
     ')->.n;',
     '(',
-    '  node.n["highway"~"^(traffic_signals|stop|give_way)$"];',
+    `  node.n["highway"="traffic_signals"]${notOtherSignals};`,
+    '  node.n["highway"~"^(stop|give_way)$"];',
     '  node.n["highway"="crossing"]["crossing"="traffic_signals"];',
     '  node.n["highway"="crossing"]["crossing:signals"="yes"];',
     ')->.c;',
@@ -299,14 +735,133 @@ export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly 
   ].join('\n');
 }
 
-function parseOverpassResponse(resp: OverpassResponse): ParsedChunk {
-  const nodes: OverpassNode[] = [];
-  const ways: OverpassWay[] = [];
-  for (const el of resp.elements ?? []) {
-    if (el.type === 'node' && Number.isFinite(el.lat) && Number.isFinite(el.lon)) nodes.push(el);
-    else if (el.type === 'way') ways.push(el);
+// ---------------------------------------------------------------------------
+// Parsing & sanitizing (nothing reaches the cache unvalidated)
+// ---------------------------------------------------------------------------
+
+const NODE_TAG_KEYS = [
+  'highway',
+  'stop',
+  'direction',
+  'stop:direction',
+  'traffic_signals',
+  'traffic_signals:direction',
+  'crossing',
+  'crossing:signals',
+] as const;
+const WAY_TAG_KEYS = ['highway', 'oneway', 'junction', 'name', 'ref', 'service'] as const;
+/** Geometry kept on each side of a control node: enough for the >= 10 m bearing walk in wayBearingsAt. */
+const WAY_TRIM_MARGIN_M = 30;
+
+const isFiniteNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+const validLat = (x: unknown): x is number => isFiniteNumber(x) && Math.abs(x) <= 90;
+const validLon = (x: unknown): x is number => isFiniteNumber(x) && Math.abs(x) <= 180;
+
+function pickTags(raw: unknown, keys: readonly string[]): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  let out: Record<string, string> | undefined;
+  for (const k of keys) {
+    const v = src[k];
+    if (typeof v === 'string' && v.length > 0 && v.length <= 200) (out ??= {})[k] = v;
   }
-  return { nodes, ways };
+  return out;
+}
+
+/** Keeps only the part of a way that matchControls can use: >= 30 m of geometry around each control node. */
+function trimWay(nodes: number[], geometry: Array<{ lat: number; lon: number }>, controlIds: ReadonlySet<number>) {
+  let lo = -1;
+  let hi = -1;
+  for (let i = 0; i < nodes.length; i++) {
+    if (!controlIds.has(nodes[i])) continue;
+    if (lo < 0) lo = i;
+    hi = i;
+  }
+  if (lo < 0) return undefined;
+  const ll = (g: { lat: number; lon: number }): LatLng => ({ lat: g.lat, lng: g.lon });
+  let a = lo;
+  while (a > 0 && haversineM(ll(geometry[a - 1]), ll(geometry[lo])) < WAY_TRIM_MARGIN_M) a--;
+  if (a > 0) a--; // include the first vertex at/after the margin
+  let b = hi;
+  while (b < geometry.length - 1 && haversineM(ll(geometry[hi]), ll(geometry[b + 1])) < WAY_TRIM_MARGIN_M) b++;
+  if (b < geometry.length - 1) b++;
+  if (a === 0 && b === geometry.length - 1) return { nodes, geometry };
+  return { nodes: nodes.slice(a, b + 1), geometry: geometry.slice(a, b + 1) };
+}
+
+/**
+ * Validates and compacts an Overpass response: drops elements with bad ids,
+ * coordinates, geometry entries or tags; keeps only the tags matching uses;
+ * drops non-control nodes and non-vehicular ways; trims long ways to the
+ * stretches around control nodes. Throws only if the top-level shape is wrong.
+ */
+export function parseOverpassResponse(resp: unknown, corridor: Float64Array[] = []): ParsedChunk {
+  const elements = (resp as OverpassResponse | undefined)?.elements;
+  if (!Array.isArray(elements)) throw new UpstreamError('Overpass returned an unexpected response', 'Overpass', undefined, 'BAD_BODY');
+  const remark = (resp as OverpassResponse).remark;
+  if (typeof remark === 'string' && OVERPASS_FAILURE_REMARK.test(remark)) {
+    // Partial result of a timed-out / out-of-memory query: never cache it as complete.
+    throw new UpstreamError('Overpass could not finish the query', 'Overpass', 200, 'REMARK', remark.slice(0, 200));
+  }
+
+  const nodes: OverpassNode[] = [];
+  const rawWays: Array<{ id: number; nodes?: number[]; geometry: Array<{ lat: number; lon: number }>; tags: Record<string, string> }> = [];
+
+  for (const el of elements as unknown[]) {
+    if (!el || typeof el !== 'object') continue;
+    const e = el as Record<string, unknown>;
+    if (!isFiniteNumber(e.id)) continue;
+    if (e.type === 'node') {
+      if (!validLat(e.lat) || !validLon(e.lon)) continue;
+      const tags = pickTags(e.tags, NODE_TAG_KEYS);
+      if (!isControlNode(tags)) continue;
+      nodes.push({ type: 'node', id: e.id, lat: e.lat, lon: e.lon, tags });
+    } else if (e.type === 'way') {
+      const tags = pickTags(e.tags, WAY_TAG_KEYS);
+      if (!tags?.highway || NON_VEHICULAR_HIGHWAY.has(tags.highway)) continue;
+      if (!Array.isArray(e.geometry)) continue;
+      const rawGeom = e.geometry as unknown[];
+      const rawNodes = Array.isArray(e.nodes) && e.nodes.length === rawGeom.length ? (e.nodes as unknown[]) : undefined;
+      const geometry: Array<{ lat: number; lon: number }> = [];
+      const ids: number[] = [];
+      let idsOk = Boolean(rawNodes);
+      for (let i = 0; i < rawGeom.length; i++) {
+        const g = rawGeom[i] as { lat?: unknown; lon?: unknown } | null;
+        if (!g || typeof g !== 'object' || !validLat(g.lat) || !validLon(g.lon)) continue; // drop the pair together
+        geometry.push({ lat: g.lat, lon: g.lon });
+        if (rawNodes) {
+          const nid = rawNodes[i];
+          if (isFiniteNumber(nid)) ids.push(nid);
+          else idsOk = false;
+        }
+      }
+      if (geometry.length < 2) continue;
+      rawWays.push({ id: e.id, geometry, tags, ...(idsOk ? { nodes: ids } : {}) });
+    }
+  }
+
+  const controlIds = new Set(nodes.map((n) => n.id));
+  const ways: OverpassWay[] = [];
+  for (const w of rawWays) {
+    if (w.nodes) {
+      const trimmed = trimWay(w.nodes, w.geometry, controlIds);
+      if (!trimmed) continue; // way touches no kept control node
+      ways.push({ type: 'way', id: w.id, nodes: trimmed.nodes, geometry: trimmed.geometry, tags: w.tags });
+    } else {
+      ways.push({ type: 'way', id: w.id, geometry: w.geometry, tags: w.tags });
+    }
+  }
+
+  const chunk: ParsedChunk = { nodes, ways, corridor, bytes: 0 };
+  chunk.bytes = chunkDataBytes(chunk);
+  return chunk;
+}
+
+function storeChunk(key: string, chunk: ParsedChunk): void {
+  // Index first: if the cache rejects/evicts the entry right away, onEvict removes it again.
+  const registrations = corridorIndex.add(key, chunk, chunk.corridor);
+  chunk.bytes = chunkDataBytes(chunk) + registrations * INDEX_REGISTRATION_BYTES;
+  chunkCache.set(key, chunk);
 }
 
 // ---------------------------------------------------------------------------
@@ -327,6 +882,21 @@ const NON_VEHICULAR_HIGHWAY = new Set([
   'elevator',
 ]);
 
+/** Road class rank, lower = more important (used for stop=minor). */
+const HIGHWAY_RANK: Record<string, number> = {
+  motorway: 1,
+  trunk: 2,
+  primary: 3,
+  secondary: 4,
+  tertiary: 5,
+  unclassified: 6,
+  residential: 7,
+  living_street: 8,
+  service: 9,
+  track: 10,
+};
+const highwayRank = (way: OverpassWay) => HIGHWAY_RANK[(way.tags?.highway ?? '').replace(/_link$/, '')] ?? 7;
+
 const CARDINAL_DEG: Record<string, number> = {
   n: 0,
   nne: 22.5,
@@ -345,6 +915,7 @@ const CARDINAL_DEG: Record<string, number> = {
   nw: 315,
   nnw: 337.5,
 };
+const WORD_DIRECTION: Record<string, string> = { north: 'n', south: 's', east: 'e', west: 'w' };
 
 const CONTROL_PRIORITY: Record<TrafficControlKind, number> = {
   signal: 5,
@@ -354,13 +925,14 @@ const CONTROL_PRIORITY: Record<TrafficControlKind, number> = {
   'pedestrian-signal': 1,
 };
 
-const M_PER_DEG = 111_195.08;
-
 /** Smallest unsigned angular difference in degrees [0, 180]. */
 export function angleDiffDeg(a: number, b: number): number {
   const d = Math.abs(a - b) % 360;
   return d > 180 ? 360 - d : d;
 }
+
+/** Difference between a road axis (either travel direction) and a bearing, [0, 90]. */
+const axisDiffDeg = (wayBrg: number, brg: number) => Math.min(angleDiffDeg(wayBrg, brg), angleDiffDeg((wayBrg + 180) % 360, brg));
 
 interface ParentWayRef {
   way: OverpassWay;
@@ -432,6 +1004,14 @@ function wayBearingsAt(way: OverpassWay, index: number): number[] {
   return angleDiffDeg(inBrg, outBrg) > 45 ? [tangent, inBrg, outBrg] : [tangent];
 }
 
+/** True when vertex `index` is an end of the (non-closed) way. */
+function isWayEnd(ref: ParentWayRef): boolean {
+  const n = ref.way.geometry!.length;
+  const ids = ref.way.nodes;
+  if (ids && ids.length > 2 && ids[0] === ids[ids.length - 1]) return false; // closed loop
+  return ref.index === 0 || ref.index === n - 1;
+}
+
 interface RouteProjection {
   distanceM: number;
   perpDistM: number;
@@ -439,28 +1019,53 @@ interface RouteProjection {
   bearings: number[];
 }
 
+/** Segment index of a route, bucketed by ~110 m cells (built once per matchControls call). */
+type RouteGrid = Map<number, number[]>;
+const ROUTE_CELL_DEG = 0.001;
+const ROUTE_STEP_DEG = 0.0002;
+const routeCell = (lat: number, lng: number) => Math.floor(lat / ROUTE_CELL_DEG) * 400_000 + Math.floor(lng / ROUTE_CELL_DEG);
+
+function buildRouteGrid(points: readonly RoutePoint[]): RouteGrid {
+  const grid: RouteGrid = new Map();
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const dLat = b.lat - a.lat;
+    const dLng = b.lng - a.lng;
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dLat), Math.abs(dLng)) / ROUTE_STEP_DEG));
+    let prev = NaN;
+    for (let s = 0; s <= steps; s++) {
+      const c = routeCell(a.lat + (dLat * s) / steps, a.lng + (dLng * s) / steps);
+      if (c === prev) continue;
+      prev = c;
+      const list = grid.get(c);
+      if (!list) grid.set(c, [i]);
+      else if (list[list.length - 1] !== i) list.push(i);
+    }
+  }
+  return grid;
+}
+
 /** Finds each distinct pass of `routePoints` within `MAX_MATCH_DIST_M` of `p`. */
-function projectOntoRoute(p: LatLng, routePoints: readonly RoutePoint[]): RouteProjection[] {
+function projectOntoRoute(p: LatLng, routePoints: readonly RoutePoint[], grid: RouteGrid): RouteProjection[] {
   if (routePoints.length < 2) return [];
-  const cosLat = Math.cos((p.lat * Math.PI) / 180);
+  const cosLat = Math.cos(p.lat * DEG);
   const kx = M_PER_DEG * cosLat;
-  const padLat = 0.00025; // ~28 m quick bbox reject
-  const padLng = 0.00025 / Math.max(0.2, cosLat);
+
+  const segs = new Set<number>();
+  const ci = Math.floor(p.lat / ROUTE_CELL_DEG);
+  const cj = Math.floor(p.lng / ROUTE_CELL_DEG);
+  for (let di = -1; di <= 1; di++) {
+    for (let dj = -1; dj <= 1; dj++) {
+      for (const i of grid.get((ci + di) * 400_000 + (cj + dj)) ?? []) segs.add(i);
+    }
+  }
+  if (!segs.size) return [];
 
   const hits: Array<{ distanceM: number; perpDistM: number; bearing: number }> = [];
-
-  for (let i = 0; i < routePoints.length - 1; i++) {
+  for (const i of [...segs].sort((x, y) => x - y)) {
     const a = routePoints[i];
     const b = routePoints[i + 1];
-    if (
-      p.lat < Math.min(a.lat, b.lat) - padLat ||
-      p.lat > Math.max(a.lat, b.lat) + padLat ||
-      p.lng < Math.min(a.lng, b.lng) - padLng ||
-      p.lng > Math.max(a.lng, b.lng) + padLng
-    ) {
-      continue;
-    }
-
     const ax = (a.lng - p.lng) * kx;
     const ay = (a.lat - p.lat) * M_PER_DEG;
     const bx = (b.lng - p.lng) * kx;
@@ -502,27 +1107,27 @@ function projectOntoRoute(p: LatLng, routePoints: readonly RoutePoint[]): RouteP
   });
 }
 
+/** Numeric degrees, cardinal abbreviations (N, SSW) and words (south, north-east, northbound). */
 function parseBearingValue(token: string): number | undefined {
   if (/^-?\d+(?:\.\d+)?$/.test(token)) {
     const n = Number(token);
     if (Number.isFinite(n)) return ((n % 360) + 360) % 360;
   }
-  return CARDINAL_DEG[token];
+  let t = token.replace(/[\s_-]/g, '').replace(/bound$/, '');
+  for (const [word, abbr] of Object.entries(WORD_DIRECTION)) t = t.split(word).join(abbr);
+  return CARDINAL_DEG[t];
 }
 
-function directionMatches(
-  rawTag: string | undefined,
-  travelAlongWay: 'forward' | 'backward',
-  routeBearing: number,
-): boolean {
-  if (!rawTag) return true;
-  const tokens = rawTag
+const directionTokens = (rawTag: string | undefined) =>
+  (rawTag ?? '')
     .toLowerCase()
     .split(';')
     .map((s) => s.trim())
     .filter(Boolean);
-  if (!tokens.length) return true;
 
+function directionMatches(rawTag: string | undefined, travelAlongWay: 'forward' | 'backward', routeBearing: number): boolean {
+  const tokens = directionTokens(rawTag);
+  if (!tokens.length) return true;
   for (const t of tokens) {
     if (t === 'both' || t === 'all') return true;
     if (t === 'forward' && travelAlongWay === 'forward') return true;
@@ -533,10 +1138,20 @@ function directionMatches(
   return false;
 }
 
+/** A compass/degree direction token that points along `routeBearing` (ties a control to the route's approach). */
+function bearingTagMatches(rawTag: string | undefined, routeBearing: number): boolean {
+  return directionTokens(rawTag).some((t) => {
+    const deg = parseBearingValue(t);
+    return deg !== undefined && angleDiffDeg(deg, routeBearing) <= MAX_DIR_BEARING_DIFF_DEG;
+  });
+}
+
 function onewayAllows(way: OverpassWay, travelAlongWay: 'forward' | 'backward'): boolean {
   const ow = way.tags?.oneway?.trim().toLowerCase();
   if (ow === 'yes' || ow === 'true' || ow === '1') return travelAlongWay === 'forward';
   if (ow === '-1' || ow === 'reverse') return travelAlongWay === 'backward';
+  const junction = way.tags?.junction;
+  if (ow !== 'no' && (junction === 'roundabout' || junction === 'circular')) return travelAlongWay === 'forward';
   return true;
 }
 
@@ -549,7 +1164,7 @@ function wayDisplayName(way: OverpassWay): string | undefined {
 }
 
 function isSignalControlNode(tags: Record<string, string>): boolean {
-  if (tags.highway === 'traffic_signals') return true;
+  if (tags.highway === 'traffic_signals') return !NON_INTERSECTION_SIGNALS.has(tags.traffic_signals ?? '');
   if (tags.highway === 'crossing' && (tags.crossing === 'traffic_signals' || tags['crossing:signals'] === 'yes')) return true;
   return false;
 }
@@ -557,8 +1172,8 @@ function isSignalControlNode(tags: Record<string, string>): boolean {
 function isControlNode(tags: Record<string, string> | undefined): boolean {
   if (!tags) return false;
   const hw = tags.highway;
-  if (hw === 'traffic_signals' || hw === 'stop' || hw === 'give_way') return true;
-  return hw === 'crossing' && (tags.crossing === 'traffic_signals' || tags['crossing:signals'] === 'yes');
+  if (hw === 'stop' || hw === 'give_way') return true;
+  return isSignalControlNode(tags);
 }
 
 function classifyControl(tags: Record<string, string>, hasCrossingWay: boolean): TrafficControlKind | undefined {
@@ -576,6 +1191,59 @@ function classifyControl(tags: Record<string, string>, hasCrossingWay: boolean):
   return undefined;
 }
 
+const isServiceWay = (way: OverpassWay) => way.tags?.highway === 'service';
+
+/** Route bearing over the last ~30 m before `distanceM` (the approach direction). */
+function approachBearing(points: RoutePoint[], distanceM: number, fallback: number): number {
+  if (distanceM < 10) return fallback;
+  const a = pointAtDistance(points, Math.max(0, distanceM - APPROACH_LOOKBACK_M));
+  const b = pointAtDistance(points, distanceM);
+  return haversineM(a, b) >= 5 ? bearingDeg(a, b) : fallback;
+}
+
+/**
+ * A two-way stop or yield on an intersection node (shared with a crossing road)
+ * says nothing about WHICH approach must stop. Attribute it to the route only
+ * when (1) a compass/degree direction tag points along the route's approach,
+ * (2) `stop=minor` and the route's road is the lower class, or (3) the route's
+ * road ends at the node (T-junction stem) while a crossing road runs through.
+ * A route that runs straight through, including past a crossing street that
+ * terminates there, is not stopped by it.
+ */
+function priorityControlAppliesToRoute(
+  tags: Record<string, string>,
+  dirTag: string | undefined,
+  approachBrg: number,
+  parents: ReadonlyArray<{ ref: ParentWayRef; bearings: number[] }>,
+): boolean {
+  let approach: { ref: ParentWayRef; bearings: number[] } | undefined;
+  let bestDiff = Infinity;
+  for (const pb of parents) {
+    for (const b of pb.bearings) {
+      const d = axisDiffDeg(b, approachBrg);
+      if (d <= MAX_BEARING_DIFF_DEG && d < bestDiff) {
+        bestDiff = d;
+        approach = pb;
+      }
+    }
+  }
+  if (!approach) return false;
+  const approachWay = approach.ref.way;
+  const crossing = parents.filter(
+    (pb) => pb.ref.way.id !== approachWay.id && pb.bearings.length > 0 && pb.bearings.every((b) => axisDiffDeg(b, approachBrg) > MAX_BEARING_DIFF_DEG),
+  );
+  if (!crossing.length) return true; // not an intersection along our approach
+  if (bearingTagMatches(dirTag, approachBrg)) return true;
+  if (tags.stop === 'minor') return highwayRank(approachWay) > Math.max(...crossing.map((c) => highwayRank(c.ref.way)));
+  const continues = parents.some(
+    (pb) => pb.ref.way.id !== approachWay.id && pb.bearings.length > 0 && !crossing.includes(pb),
+  );
+  const approachEnds = isWayEnd(approach.ref) && !continues;
+  // The crossing road runs through: one way with the node mid-way, or two pieces meeting here.
+  const crossThrough = crossing.length >= 2 || crossing.some((c) => !isWayEnd(c.ref));
+  return approachEnds && crossThrough;
+}
+
 /**
  * Matches raw Overpass nodes and parent ways to a route candidate.
  * Pure function exported for unit tests.
@@ -587,6 +1255,7 @@ export function matchControls(
 ): TrafficControl[] {
   if (route.points.length < 2 || !nodes.length) return [];
 
+  const grid = buildRouteGrid(route.points);
   const waysByNode = indexParentWays(nodes, ways);
   const rawMatches: TrafficControl[] = [];
 
@@ -596,12 +1265,21 @@ export function matchControls(
     const parentRefs = waysByNode.get(node.id);
     if (!parentRefs?.length) continue;
 
-    const passes = projectOntoRoute({ lat: node.lat, lng: node.lon }, route.points);
+    const passes = projectOntoRoute({ lat: node.lat, lng: node.lon }, route.points, grid);
     if (!passes.length) continue;
+
+    const parentBearings = parentRefs.map((ref) => ({
+      ref,
+      way: ref.way,
+      bearings: wayBearingsAt(ref.way, ref.index),
+    }));
 
     for (const pass of passes) {
       if (pass.distanceM < START_EXCLUSION_M) continue;
       if (roadKindAt(route.roadSections, pass.distanceM) === 'motorway') continue;
+
+      // A driveway / parking aisle / frontage lane next to the route is not the route's road unless the node is right on it.
+      const eligible = pass.perpDistM > SERVICE_MAX_MATCH_DIST_M ? parentBearings.filter((pb) => !isServiceWay(pb.way)) : parentBearings;
 
       let bestAlign:
         | {
@@ -613,13 +1291,8 @@ export function matchControls(
           }
         | undefined;
 
-      const parentBearings = parentRefs.map((ref) => ({
-        way: ref.way,
-        bearings: wayBearingsAt(ref.way, ref.index),
-      }));
-
       for (const routeBrg of pass.bearings) {
-        for (const pb of parentBearings) {
+        for (const pb of eligible) {
           for (const wBrg of pb.bearings) {
             const diffFwd = angleDiffDeg(wBrg, routeBrg);
             const diffBwd = angleDiffDeg((wBrg + 180) % 360, routeBrg);
@@ -649,14 +1322,16 @@ export function matchControls(
       // Any vehicular parent way whose bearing is NOT along the matched route bearing is a crossing street.
       const crossingWays = parentBearings.filter((pb) => {
         if (pb.way.id === bestAlign!.way.id || !pb.bearings.length) return false;
-        return pb.bearings.every((wBrg) => {
-          const d = Math.min(angleDiffDeg(wBrg, bestAlign!.routeBrg), angleDiffDeg((wBrg + 180) % 360, bestAlign!.routeBrg));
-          return d > MAX_BEARING_DIFF_DEG;
-        });
+        return pb.bearings.every((wBrg) => axisDiffDeg(wBrg, bestAlign!.routeBrg) > MAX_BEARING_DIFF_DEG);
       });
 
       const kind = classifyControl(tags!, crossingWays.length > 0);
       if (!kind) continue;
+
+      if ((kind === 'stop-sign' || kind === 'yield') && crossingWays.length > 0) {
+        const appr = approachBearing(route.points, pass.distanceM, bestAlign.routeBrg);
+        if (!priorityControlAppliesToRoute(tags!, dirTag, appr, parentBearings)) continue;
+      }
 
       const crossStreet = crossingWays.map((cw) => wayDisplayName(cw.way)).find(Boolean);
       rawMatches.push({
@@ -673,10 +1348,19 @@ export function matchControls(
   rawMatches.sort((a, b) => a.distanceM - b.distanceM);
 
   // Cluster controls within ~35 m along the route (dual-carriageway signals -> 1 intersection control).
+  // The cluster reports the chosen (strongest) node's own position and distance, so pin and distance agree.
   const clustered: TrafficControl[] = [];
   let clusterStart = rawMatches[0].distanceM;
   let best = rawMatches[0];
   let crossStreet = rawMatches[0].crossStreet;
+  const flush = () =>
+    clustered.push({
+      lat: best.lat,
+      lng: best.lng,
+      distanceM: best.distanceM,
+      kind: best.kind,
+      ...(crossStreet ? { crossStreet } : {}),
+    });
 
   for (let i = 1; i < rawMatches.length; i++) {
     const c = rawMatches[i];
@@ -688,25 +1372,13 @@ export function matchControls(
         crossStreet = c.crossStreet;
       }
     } else {
-      clustered.push({
-        lat: best.lat,
-        lng: best.lng,
-        distanceM: clusterStart,
-        kind: best.kind,
-        ...(crossStreet ? { crossStreet } : {}),
-      });
+      flush();
       clusterStart = c.distanceM;
       best = c;
       crossStreet = c.crossStreet;
     }
   }
-  clustered.push({
-    lat: best.lat,
-    lng: best.lng,
-    distanceM: clusterStart,
-    kind: best.kind,
-    ...(crossStreet ? { crossStreet } : {}),
-  });
+  flush();
 
   return clustered;
 }
@@ -741,154 +1413,390 @@ export function applyControlStopsToManeuvers(route: RouteCandidate): void {
 }
 
 interface ChunkSpec {
+  id: number;
+  pieces: LatLng[][];
+  pts: number;
+  lenM: number;
   key: string;
   query: string;
+  corridor: Float64Array[];
+}
+
+interface CandidatePlan {
+  route: RouteCandidate;
+  status: 'empty' | 'planned' | 'skipped';
+  /** Planned chunk ids (this request) this candidate needs. */
+  chunkIds: Set<number>;
+  /** Cached chunks (captured now, so eviction during the request can't lose them). */
+  cached: Map<string, ParsedChunk>;
+}
+
+const toFlat = (pts: readonly LatLng[]) => {
+  const a = new Float64Array(pts.length * 2);
+  pts.forEach((p, i) => {
+    a[i * 2] = p.lat;
+    a[i * 2 + 1] = p.lng;
+  });
+  return a;
+};
+
+const polylineLengthM = (pts: readonly LatLng[]) => {
+  let m = 0;
+  for (let i = 1; i < pts.length; i++) m += haversineM(pts[i - 1], pts[i]);
+  return m;
+};
+
+/**
+ * Samples the route's spans and returns the stretches not yet covered by a
+ * cached or planned corridor, plus what covered the rest.
+ */
+function coverRoute(
+  route: RouteCandidate,
+  spans: Span[],
+  local: CorridorIndex,
+  acceptCached: (key: string) => boolean,
+): { uncovered: Span[]; localKeys: Set<string>; cachedKeys: Set<string> } {
+  const localKeys = new Set<string>();
+  const cachedKeys = new Set<string>();
+  const raw: Span[] = [];
+  const always = () => true;
+  let hintLocal: CorridorHit | undefined;
+  let hintCached: CorridorHit | undefined;
+
+  for (const span of spans) {
+    let runStart: number | undefined;
+    let runEnd = 0;
+    const closeRun = () => {
+      if (runStart === undefined) return;
+      raw.push({ start: Math.max(span.start, runStart - COVER_PAD_M), end: Math.min(span.end, runEnd + COVER_PAD_M) });
+      runStart = undefined;
+    };
+    const steps = Math.max(1, Math.ceil((span.end - span.start) / COVER_SAMPLE_M));
+    for (let s = 0; s <= steps; s++) {
+      const d = span.start + ((span.end - span.start) * s) / steps;
+      const p = pointAtDistance(route.points, d);
+      let hit = local.find(p.lat, p.lng, COVER_TOL_M, always, hintLocal);
+      if (hit) {
+        hintLocal = hit;
+        localKeys.add(hit.key);
+      } else {
+        hit = corridorIndex.find(p.lat, p.lng, COVER_TOL_M, acceptCached, hintCached);
+        if (hit) {
+          hintCached = hit;
+          cachedKeys.add(hit.key);
+        }
+      }
+      if (hit) {
+        closeRun();
+        continue;
+      }
+      runStart ??= d;
+      runEnd = d;
+    }
+    closeRun();
+  }
+
+  return { uncovered: mergeSpans(raw), localKeys, cachedKeys };
+}
+
+function mergeSpans(list: Span[]): Span[] {
+  const sorted = list.filter((s) => s.end > s.start).sort((a, b) => a.start - b.start);
+  const out: Span[] = [];
+  for (const s of sorted) {
+    const last = out.at(-1);
+    if (last && s.start <= last.end + UNCOVERED_MERGE_GAP_M) last.end = Math.max(last.end, s.end);
+    else out.push({ ...s });
+  }
+  return out;
+}
+
+/** Simplified, length/point-capped query pieces for the given stretches of a route. */
+function piecesFor(route: RouteCandidate, stretches: Span[]): Array<{ pts: LatLng[]; lenM: number }> {
+  const pieces: Array<{ pts: LatLng[]; lenM: number }> = [];
+  for (const st of stretches) {
+    const raw = extractSpanPoints(route.points, st.start, st.end);
+    if (raw.length < 2) continue;
+    for (const pts of splitPolylineChunks(simplifyPolyline(raw, SIMPLIFY_TOLERANCE_M))) {
+      pieces.push({ pts, lenM: polylineLengthM(pts) });
+    }
+  }
+  return pieces;
+}
+
+const DEADLINE = Symbol('deadline');
+
+/** Stage deadline: soft budget, extended (up to the hard budget) while `extendWhile` is pending. */
+function createDeadline(hardMs: number, softMs: number, extendWhile: Promise<unknown> | undefined, signal: AbortSignal | undefined) {
+  let fired = false;
+  let resolveFn!: (v: typeof DEADLINE) => void;
+  const promise = new Promise<typeof DEADLINE>((r) => (resolveFn = r));
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const fire = () => {
+    if (fired) return;
+    fired = true;
+    timers.forEach(clearTimeout);
+    signal?.removeEventListener('abort', fire);
+    resolveFn(DEADLINE);
+  };
+  const start = Date.now();
+  timers.push(setTimeout(fire, hardMs));
+  if (softMs < hardMs) {
+    let extending = Boolean(extendWhile);
+    timers.push(
+      setTimeout(() => {
+        if (!extending) fire();
+      }, softMs),
+    );
+    const settle = () => {
+      extending = false;
+      if (Date.now() - start >= softMs) fire();
+    };
+    extendWhile?.then(settle, settle);
+  }
+  if (signal?.aborted) fire();
+  else signal?.addEventListener('abort', fire, { once: true });
+  return {
+    promise,
+    get fired() {
+      return fired;
+    },
+    cancel: () => {
+      timers.forEach(clearTimeout);
+      signal?.removeEventListener('abort', fire);
+    },
+  };
+}
+
+export interface TrafficControlsOptions {
+  fetcher?: OverpassFetcher;
+  /** Caller's cancellation (aborts shared fetches only when every waiting request is gone). */
+  signal?: AbortSignal;
+  /** Hard budget for the stage (default 8 s). */
+  deadlineMs?: number;
+  /** Budget once `extendWhile` has settled (default 5 s, never above deadlineMs). */
+  softDeadlineMs?: number;
+  /** Other work the caller is waiting for anyway (elevation): the soft budget is waived while it runs. */
+  extendWhile?: Promise<unknown>;
 }
 
 /**
  * Populates `route.trafficControls` on each candidate (mutates the routes).
- * Returns a single warning string if any candidate failed or exceeded caps.
+ * Routes are expected in rank order (most important first). Returns one
+ * warning when any candidate failed (TRAFFIC_CONTROLS_WARNING) or was skipped
+ * by the per-request budget (TRAFFIC_CONTROLS_SKIPPED_WARNING). Never throws.
  */
-export async function addTrafficControls(
-  routes: RouteCandidate[],
-  opts: { fetcher?: OverpassFetcher; signal?: AbortSignal; deadlineMs?: number } = {},
-): Promise<string | undefined> {
+export async function addTrafficControls(routes: RouteCandidate[], opts: TrafficControlsOptions = {}): Promise<string | undefined> {
   if (!routes.length) return undefined;
-
   const fetcher = opts.fetcher ?? defaultOverpassFetcher;
-  const deadline = AbortSignal.timeout(opts.deadlineMs ?? DEADLINE_MS);
-  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
+  const hardMs = opts.deadlineMs ?? DEADLINE_MS;
+  const softMs = Math.min(hardMs, opts.softDeadlineMs ?? SOFT_DEADLINE_MS);
 
-  const plans = routes.map((route) => {
-    const spans = nonMotorwaySpans(route);
-    const nonMotorwayM = spans.reduce((s, x) => s + (x.end - x.start), 0);
-    const pieces: Array<{ pts: LatLng[]; lenM: number }> = [];
-    for (const span of spans) {
-      const raw = extractSpanPoints(route.points, span.start, span.end);
-      if (raw.length < 2) continue;
-      const simple = simplifyPolyline(raw, SIMPLIFY_TOLERANCE_M);
-      for (const pts of splitPolylineChunks(simple)) {
-        let lenM = 0;
-        for (let i = 1; i < pts.length; i++) lenM += haversineM(pts[i - 1], pts[i]);
-        pieces.push({ pts, lenM });
-      }
-    }
-    // Pack a route's non-motorway pieces (e.g. urban start + urban end around a motorway) into shared Overpass calls.
-    const chunks: ChunkSpec[] = [];
-    let group: LatLng[][] = [];
-    let groupPts = 0;
-    let groupLenM = 0;
-    const flush = () => {
-      if (!group.length) return;
-      chunks.push({ key: chunkCacheKey(group), query: buildOverpassQuery(group) });
-      group = [];
-      groupPts = 0;
-      groupLenM = 0;
-    };
+  // ---- 1. Plan one deduplicated corridor, candidates in rank order -------------------------------
+  const local = new CorridorIndex();
+  const chunks: ChunkSpec[] = [];
+  const plans: CandidatePlan[] = [];
+  const cachedSeen = new Map<string, ParsedChunk | undefined>();
+  const acceptCached = (key: string) => {
+    if (!cachedSeen.has(key)) cachedSeen.set(key, chunkCache.get(key));
+    return cachedSeen.get(key) !== undefined;
+  };
+  let open: ChunkSpec | undefined;
+  let firstSkipped: RouteCandidate | undefined;
+
+  const callsUsed = () => chunks.length;
+  /** Packs pieces into the open chunk / new chunks; returns the chunk ids used. */
+  const pack = (pieces: Array<{ pts: LatLng[]; lenM: number }>, maxCalls: number): Set<number> | undefined => {
+    const before = { len: chunks.length, openPieces: open?.pieces.length ?? 0, openPts: open?.pts ?? 0, openLen: open?.lenM ?? 0, open };
+    const ids = new Set<number>();
     for (const piece of pieces) {
-      if (group.length > 0 && (groupPts + piece.pts.length > CHUNK_MAX_POINTS || groupLenM + piece.lenM > CHUNK_MAX_M)) {
-        flush();
+      if (!open || open.pieces.length === 0 || open.pts + piece.pts.length > CHUNK_MAX_POINTS || open.lenM + piece.lenM > CHUNK_MAX_M) {
+        if (!open || open.pieces.length > 0) {
+          open = { id: chunks.length, pieces: [], pts: 0, lenM: 0, key: '', query: '', corridor: [] };
+          chunks.push(open);
+        }
       }
-      group.push(piece.pts);
-      groupPts += piece.pts.length;
-      groupLenM += piece.lenM;
+      open.pieces.push(piece.pts);
+      open.pts += piece.pts.length;
+      open.lenM += piece.lenM;
+      ids.add(open.id);
     }
-    flush();
-    return { route, nonMotorwayM, chunks, skipped: false };
+    if (callsUsed() > maxCalls) {
+      // Roll back: the candidate doesn't fit as a whole.
+      chunks.length = before.len;
+      open = before.open;
+      if (open) {
+        open.pieces.length = before.openPieces;
+        open.pts = before.openPts;
+        open.lenM = before.openLen;
+      }
+      return undefined;
+    }
+    return ids;
+  };
+
+  for (const route of routes) {
+    const plan: CandidatePlan = { route, status: 'empty', chunkIds: new Set(), cached: new Map() };
+    plans.push(plan);
+    const spans = queryableSpans(route);
+    const totalM = spans.reduce((s, x) => s + (x.end - x.start), 0);
+    if (!spans.length || route.points.length < 2) continue;
+    if (totalM > MAX_CANDIDATE_QUERY_M) {
+      plan.status = 'skipped';
+      continue;
+    }
+    const cover = coverRoute(route, spans, local, acceptCached);
+    const pieces = piecesFor(route, cover.uncovered);
+    const ids = pack(pieces, MAX_OVERPASS_CALLS);
+    if (!ids) {
+      plan.status = 'skipped';
+      firstSkipped ??= route;
+      continue;
+    }
+    plan.status = 'planned';
+    for (const id of ids) plan.chunkIds.add(id);
+    for (const k of cover.localKeys) plan.chunkIds.add(Number(k));
+    for (const k of cover.cachedKeys) plan.cached.set(k, cachedSeen.get(k)!);
+    for (const id of ids) local.add(String(id), undefined, chunks[id].pieces.map(toFlat));
+  }
+
+  // Leftover budget warms the cache for the first candidate that didn't fit, so a retry can complete it.
+  if (firstSkipped && callsUsed() < MAX_OVERPASS_CALLS) {
+    const spans = queryableSpans(firstSkipped);
+    const cover = coverRoute(firstSkipped, spans, local, acceptCached);
+    open = undefined; // warm-up pieces get their own chunks (fetched last)
+    for (const piece of piecesFor(firstSkipped, cover.uncovered)) {
+      if (!pack([piece], MAX_OVERPASS_CALLS)) break;
+    }
+  }
+
+  for (const c of chunks) {
+    c.key = chunkCacheKey(c.pieces);
+    c.query = buildOverpassQuery(c.pieces);
+    c.corridor = c.pieces.map(toFlat);
+  }
+
+  // ---- 2. Fetch new chunks (rank order, concurrent, bounded) -------------------------------------
+  const results = new Map<string, ParsedChunk>();
+  const queue = chunks.filter((c) => {
+    const hit = chunkCache.get(c.key);
+    if (hit) results.set(c.key, hit);
+    return !hit;
   });
 
-  // Enforce per-request caps (~250 km non-motorway, <= 6 Overpass calls) while sharing chunks across candidates.
-  let totalNonMotorwayM = 0;
-  let plannedCalls = 0;
-  const queuedKeys = new Set<string>();
-  const toFetch: ChunkSpec[] = [];
+  if (queue.length) {
+    const clientSignal = opts.signal ?? new AbortController().signal;
+    const deadline = createDeadline(hardMs, softMs, opts.extendWhile, opts.signal);
+    const parallel = opts.fetcher
+      ? MAX_PARALLEL_CUSTOM
+      : Math.max(1, availableEndpoints().length * MAX_ACTIVE_PER_ENDPOINT);
+    let stop = false;
+    const gen = generation;
 
-  for (const p of plans) {
-    if (!p.chunks.length) continue;
-    const missingForPlan = p.chunks.filter((c) => chunkCache.get(c.key) === undefined && !queuedKeys.has(c.key));
-    if (
-      totalNonMotorwayM + p.nonMotorwayM > MAX_NON_MOTORWAY_M ||
-      plannedCalls + missingForPlan.length > MAX_OVERPASS_CALLS
-    ) {
-      p.skipped = true;
-      continue;
-    }
-    totalNonMotorwayM += p.nonMotorwayM;
-    plannedCalls += missingForPlan.length;
-    for (const c of missingForPlan) {
-      queuedKeys.add(c.key);
-      toFetch.push(c);
-    }
-  }
-
-  // Fetch missing chunks sequentially (polite pacing + early stop on deadline or open circuit breakers).
-  const fetched = new Map<string, ParsedChunk>();
-  for (const chunk of toFetch) {
-    if (signal.aborted) break;
-    const cached = chunkCache.get(chunk.key);
-    if (cached) {
-      fetched.set(chunk.key, cached);
-      continue;
-    }
-    try {
-      let pending = inflightChunks.get(chunk.key);
-      if (!pending) {
-        pending = fetcher(chunk.query, signal)
-          .then((resp) => {
-            const parsed = parseOverpassResponse(resp);
-            chunkCache.set(chunk.key, parsed);
-            return parsed;
-          })
-          .finally(() => {
-            inflightChunks.delete(chunk.key);
-          });
-        inflightChunks.set(chunk.key, pending);
+    const runChunk = (spec: ChunkSpec) => async (shared: AbortSignal): Promise<ParsedChunk> => {
+      // Bounded even if the fetcher ignores its signal: background warming never runs past CHUNK_TASK_MAX_MS.
+      const ac = new AbortController();
+      const onAbort = () => ac.abort();
+      const life = lifetime.signal;
+      if (shared.aborted || life.aborted) ac.abort();
+      shared.addEventListener('abort', onAbort, { once: true });
+      life.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(() => ac.abort(), CHUNK_TASK_MAX_MS);
+      try {
+        const resp = await raceAbort(fetcher(spec.query, ac.signal), ac.signal);
+        const parsed = parseOverpassResponse(resp, spec.corridor);
+        if (gen === generation) storeChunk(spec.key, parsed);
+        return parsed;
+      } finally {
+        clearTimeout(timer);
+        shared.removeEventListener('abort', onAbort);
+        life.removeEventListener('abort', onAbort);
       }
-      const res = await pending;
-      if (res) fetched.set(chunk.key, res);
-    } catch {
-      // Never throw; if all Overpass endpoints are in cool-down, stop trying remaining chunks.
-      const now = Date.now();
-      if (!opts.fetcher && ENDPOINTS.every((e) => (endpointBlockedUntil.get(e) ?? 0) > now)) break;
-    }
+    };
+
+    const worker = async () => {
+      while (!stop && !deadline.fired && queue.length) {
+        const spec = queue.shift()!;
+        const hit = chunkCache.get(spec.key);
+        if (hit) {
+          results.set(spec.key, hit);
+          continue;
+        }
+        const pending = sharedChunks.run(spec.key, clientSignal, runChunk(spec));
+        pending.catch(() => undefined); // we may stop waiting before it settles
+        const out = await Promise.race([
+          pending.then(
+            (v) => ({ ok: true as const, v }),
+            (e: unknown) => ({ ok: false as const, e }),
+          ),
+          deadline.promise,
+        ]);
+        if (out === DEADLINE) {
+          stop = true;
+          break;
+        }
+        if (out.ok) {
+          results.set(spec.key, out.v);
+        } else if (isAllBlocked(out.e)) {
+          stop = true;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, worker));
+    deadline.cancel();
   }
 
-  let degraded = false;
-  for (const p of plans) {
-    if (p.skipped) {
-      delete p.route.trafficControls;
-      degraded = true;
+  // ---- 3. Match per candidate (a failure only affects that candidate) -----------------------------
+  let failed = 0;
+  let skipped = 0;
+  // Warnings follow candidate outcomes (a failed warm-up chunk alone is not worth one).
+  const chunkById = (id: number) => chunks[id];
+  for (const plan of plans) {
+    const route = plan.route;
+    if (plan.status === 'empty') {
+      route.trafficControls = [];
       continue;
     }
-    if (!p.chunks.length) {
-      p.route.trafficControls = [];
+    if (plan.status === 'skipped') {
+      delete route.trafficControls;
+      skipped++;
       continue;
     }
-    const resolved: ParsedChunk[] = [];
+    const data: ParsedChunk[] = [...plan.cached.values()];
+    const usedKeys = [...plan.cached.keys()];
     let complete = true;
-    for (const c of p.chunks) {
-      const data = chunkCache.get(c.key) ?? fetched.get(c.key);
-      if (!data) {
+    for (const id of plan.chunkIds) {
+      const key = chunkById(id).key;
+      const d = results.get(key);
+      if (!d) {
         complete = false;
         break;
       }
-      resolved.push(data);
+      data.push(d);
+      usedKeys.push(key);
     }
     if (!complete) {
-      delete p.route.trafficControls;
-      degraded = true;
+      delete route.trafficControls;
+      failed++;
       continue;
     }
-
-    const nodeMap = new Map<number, OverpassNode>();
-    const wayMap = new Map<number, OverpassWay>();
-    for (const chunk of resolved) {
-      for (const n of chunk.nodes) nodeMap.set(n.id, n);
-      for (const w of chunk.ways) wayMap.set(w.id, w);
+    try {
+      const nodeMap = new Map<number, OverpassNode>();
+      const wayMap = new Map<string, OverpassWay>();
+      for (const chunk of data) {
+        for (const n of chunk.nodes) nodeMap.set(n.id, n);
+        for (const w of chunk.ways) wayMap.set(`${w.id}/${w.nodes?.[0] ?? w.geometry?.[0]?.lat}/${w.geometry?.length}`, w);
+      }
+      route.trafficControls = matchControls(route, [...nodeMap.values()], [...wayMap.values()]);
+      applyControlStopsToManeuvers(route);
+    } catch {
+      // Bad data must never fail the route request: this candidate becomes "unknown" and its chunks are refetched next time.
+      delete route.trafficControls;
+      failed++;
+      for (const k of usedKeys) chunkCache.delete(k);
     }
-    p.route.trafficControls = matchControls(p.route, [...nodeMap.values()], [...wayMap.values()]);
-    applyControlStopsToManeuvers(p.route);
   }
 
-  return degraded ? TRAFFIC_CONTROLS_WARNING : undefined;
+  if (failed) return TRAFFIC_CONTROLS_WARNING;
+  if (skipped) return TRAFFIC_CONTROLS_SKIPPED_WARNING;
+  return undefined;
 }
