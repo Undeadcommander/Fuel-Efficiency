@@ -13,6 +13,10 @@
  * Lights, crosswalk lights and yields are expected costs: stopChance × (a + b), with an anticipation
  * discount for drivers who coast toward a stale green (p < 1). Inside queuing/stationary jams the provider's
  * delay already includes queueing, so a light there costs only its (small) maneuver part.
+ * Close lights (dense grids): when a light's slow-down / pull-away window overlaps the previous light's, a stop
+ * there right after a stop at the previous one starts from the pull-away, not from cruise. Part (a) is reduced by
+ * the previous light's stop chance × that overlap (simulated once per plan, so sliders still don't re-simulate).
+ * Without it every stop on a 130 m grid was costed from full cruise, overstating stop costs on dense grids.
  */
 import { isLight, RED_WAIT_RANGE_S, signalKey, STOP_DWELL_S, stopChance, stopWaitS } from '../../shared/signals';
 import type { DrivePlan, RouteCandidate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
@@ -48,6 +52,15 @@ export interface ControlStopDelta {
   drawnAsStop: boolean;
   /** The intersection this delta describes (one delta per intersection). */
   site: ControlSite;
+  /**
+   * The previous light/yield whose stop-and-pull-away window overlaps this one (dense grids). When both stop, this
+   * stop starts from that pull-away instead of full cruise and costs the *PairFuel / *PairTimeS less.
+   */
+  prevSite?: ControlSite;
+  planPairFuel?: number;
+  planPairTimeS?: number;
+  basePairFuel?: number;
+  basePairTimeS?: number;
 }
 
 export interface ControlSummaryResult {
@@ -91,33 +104,48 @@ export function simulateLocalStop(
 ): { fuel: number; timeS: number } {
   if (idx <= 0 || idx >= grid.n - 1 || speedPlan.v[idx] < 0.3) return { fuel: 0, timeS: 0 };
   controlSimStats.simulations++;
-  const cfg = speedPlan.config;
+  const env = stopEnvelope(grid, speedPlan, model, idx);
+  const r = priceWindow(grid, speedPlan, model, env.iStart, env.iEnd, (i) => env.v[i - env.iStart]);
+  // Not clipped: the physics makes a full stop cost more than cruising through (tests pin this down);
+  // callers that need a non-negative expectation clamp.
+  return { fuel: r.fuel + stoppedFuel(model, dwellS), timeS: r.timeS + dwellS };
+}
 
+/** Speeds over [iStart, iEnd] for one extra full stop at `idx`: slow to 0 and pull away, merging back into the plan. */
+interface StopEnvelope {
+  iStart: number;
+  iEnd: number;
+  /** Speed at sample iStart + k. */
+  v: Float64Array;
+}
+
+function stopEnvelope(grid: RouteGrid, speedPlan: SpeedPlan, model: PhysicsModel, idx: number): StopEnvelope {
+  const cfg = speedPlan.config;
   // Backward pass from v = 0 at idx until merging back into speedPlan.v.
-  const backSpeeds: number[] = [0];
+  const back: number[] = [0];
   let vn = 0;
   let iStart = idx;
   for (let i = idx - 1; i >= 0; i--) {
     const capI = speedPlan.v[i];
     if (capI <= vn + 1e-6) {
       iStart = i;
-      backSpeeds.push(capI);
+      back.push(capI);
       break;
     }
     const ds = grid.dist[i + 1] - grid.dist[i];
     const { vb } = stepDecelSpeed(model, cfg, vn, capI, 0, grid.grade[i], ds);
     if (vb >= capI) {
       iStart = i;
-      backSpeeds.push(capI);
+      back.push(capI);
       break;
     }
-    backSpeeds.push(vb);
+    back.push(vb);
     vn = vb;
     if (i === 0) iStart = 0;
   }
 
   // Forward pass from v = 0 at idx until merging back into speedPlan.v.
-  const fwdSpeeds: number[] = [0];
+  const fwd: number[] = [0];
   let vi = 0;
   let iEnd = idx;
   for (let i = idx; i < grid.n - 1; i++) {
@@ -125,36 +153,44 @@ export function simulateLocalStop(
     const next = forwardStepSpeed(model, cfg, vi, ds, grid.grade[i]);
     const target = speedPlan.v[i + 1];
     if (next >= target - 1e-6 || target < 0.3) {
-      fwdSpeeds.push(target);
+      fwd.push(target);
       iEnd = i + 1;
       break;
     }
-    fwdSpeeds.push(next);
+    fwd.push(next);
     vi = next;
     if (i === grid.n - 2) iEnd = grid.n - 1;
   }
 
-  let newFuel = stoppedFuel(model, dwellS);
-  let newTime = dwellS;
-  for (let i = iStart; i < idx; i++) {
-    const v0 = backSpeeds[idx - i];
-    const v1 = backSpeeds[idx - i - 1];
-    const ds = grid.dist[i + 1] - grid.dist[i];
-    const r = stepFuel(model, v0, v1, ds, grid.grade[i]);
-    newFuel += r.fuel;
-    newTime += r.dt;
-  }
-  for (let i = idx; i < iEnd; i++) {
-    const v0 = fwdSpeeds[i - idx];
-    const v1 = fwdSpeeds[i - idx + 1];
+  const v = new Float64Array(iEnd - iStart + 1);
+  for (let i = iStart; i <= idx; i++) v[i - iStart] = back[idx - i];
+  for (let i = idx; i <= iEnd; i++) v[i - iStart] = fwd[i - idx];
+  return { iStart, iEnd, v };
+}
+
+/** Fuel and time of driving speeds `speedAt(i)` over [iStart, iEnd] minus the plan over the same stretch (dwell excluded). */
+function priceWindow(
+  grid: RouteGrid,
+  speedPlan: SpeedPlan,
+  model: PhysicsModel,
+  iStart: number,
+  iEnd: number,
+  speedAt: (i: number) => number,
+): { fuel: number; timeS: number } {
+  const cfg = speedPlan.config;
+  let newFuel = 0;
+  let newTime = 0;
+  let v0 = speedAt(iStart);
+  for (let i = iStart; i < iEnd; i++) {
+    const v1 = speedAt(i + 1);
     const ds = grid.dist[i + 1] - grid.dist[i];
     const aStep = ds > 0 ? (v1 * v1 - v0 * v0) / (2 * ds) : 0;
     const rpm = aStep >= 0.25 ? accelRpm(model, (v0 + v1) / 2, cfg.shiftRpm) : undefined;
     const r = stepFuel(model, v0, v1, ds, grid.grade[i], rpm);
     newFuel += r.fuel;
     newTime += r.dt;
+    v0 = v1;
   }
-
   let baseFuel = speedPlan.cumFuel[iEnd] - speedPlan.cumFuel[iStart];
   let baseTime = speedPlan.cumTime[iEnd] - speedPlan.cumTime[iStart];
   for (let k = iStart + 1; k <= iEnd; k++) {
@@ -163,9 +199,39 @@ export function simulateLocalStop(
       baseTime -= speedPlan.dwell[k];
     }
   }
-  // Not clipped: the physics makes a full stop cost more than cruising through (tests pin this down);
-  // callers that need a non-negative expectation clamp.
   return { fuel: newFuel - baseFuel, timeS: newTime - baseTime };
+}
+
+/**
+ * Overlap of two extra stops whose slow-down / pull-away windows touch (lights closer together than the car needs
+ * to stop and get back to speed): single-stop cost A + single-stop cost B − cost of stopping at both. A stop
+ * right after another starts from the slow pull-away, not from full cruise, so the pair costs less than the sum.
+ * Returns 0 when the windows don't overlap.
+ */
+function pairOverlap(
+  grid: RouteGrid,
+  speedPlan: SpeedPlan,
+  model: PhysicsModel,
+  a: StopEnvelope,
+  b: StopEnvelope,
+  costA: { fuel: number; timeS: number },
+  costB: { fuel: number; timeS: number },
+): { fuel: number; timeS: number } {
+  if (a.iEnd <= b.iStart) return { fuel: 0, timeS: 0 };
+  controlSimStats.simulations++;
+  const iStart = Math.min(a.iStart, b.iStart);
+  const iEnd = Math.max(a.iEnd, b.iEnd);
+  const both = priceWindow(grid, speedPlan, model, iStart, iEnd, (i) => {
+    let s = speedPlan.v[i];
+    if (i >= a.iStart && i <= a.iEnd) s = Math.min(s, a.v[i - a.iStart]);
+    if (i >= b.iStart && i <= b.iEnd) s = Math.min(s, b.v[i - b.iStart]);
+    return s;
+  });
+  const clampTo = (x: number, hi: number) => Math.max(0, Math.min(Math.max(0, hi), x));
+  return {
+    fuel: clampTo(costA.fuel + costB.fuel - both.fuel, Math.min(costA.fuel, costB.fuel)),
+    timeS: clampTo(costA.timeS + costB.timeS - both.timeS, Math.min(costA.timeS, costB.timeS)),
+  };
 }
 
 /**
@@ -249,6 +315,11 @@ function measureBakedStopCost(
 interface SiteCosts {
   fuel: Float64Array;
   time: Float64Array;
+  /** Index of the previous probabilistic site whose stop window overlaps this one (-1: none). */
+  prev: Int32Array;
+  /** Overlap with `prev` (see pairOverlap): saved when both stop. */
+  pairFuel: Float64Array;
+  pairTime: Float64Array;
 }
 
 const siteCostCache = new WeakMap<SpeedPlan, { sites: ControlSite[]; costs: SiteCosts }>();
@@ -260,12 +331,18 @@ function siteManeuverCosts(grid: RouteGrid, sites: ControlSite[], stops: Planned
   if (hit && hit.sites === sites) return hit.costs;
   const fuel = new Float64Array(sites.length);
   const time = new Float64Array(sites.length);
+  const prev = new Int32Array(sites.length).fill(-1);
+  const pairFuel = new Float64Array(sites.length);
+  const pairTime = new Float64Array(sites.length);
   const stopAt = new Map<number, PlannedStop>();
   for (const st of stops) if (!st.arrival) stopAt.set(st.idx, st);
   const measured = new Set<number>();
+  let last: { k: number; env: StopEnvelope; cost: { fuel: number; timeS: number } } | undefined;
   sites.forEach((site, k) => {
     if (site.absorbed) return;
     if (site.certain) {
+      // A certain stop is already in the plan: a light after it is simulated from that stop's pull-away.
+      last = undefined;
       if (measured.has(site.idx)) return;
       measured.add(site.idx);
       const stop = stopAt.get(site.idx);
@@ -276,11 +353,23 @@ function siteManeuverCosts(grid: RouteGrid, sites: ControlSite[], stops: Planned
       time[k] = c.timeS - dwell;
       return;
     }
-    const c = simulateLocalStop(grid, plan, model, site.idx, 0);
+    const idx = site.idx;
+    if (idx <= 0 || idx >= grid.n - 1 || plan.v[idx] < 0.3) return;
+    controlSimStats.simulations++;
+    const env = stopEnvelope(grid, plan, model, idx);
+    const c = priceWindow(grid, plan, model, env.iStart, env.iEnd, (i) => env.v[i - env.iStart]);
     fuel[k] = c.fuel;
     time[k] = c.timeS;
+    // Lights closer than one stop-and-pull-away: when both are red, the second stop starts from the pull-away.
+    if (last && last.env.iEnd > env.iStart) {
+      const o = pairOverlap(grid, plan, model, last.env, env, last.cost, c);
+      prev[k] = last.k;
+      pairFuel[k] = o.fuel;
+      pairTime[k] = o.timeS;
+    }
+    last = { k, env, cost: c };
   });
-  const costs = { fuel, time };
+  const costs = { fuel, time, prev, pairFuel, pairTime };
   siteCostCache.set(plan, { sites, costs });
   return costs;
 }
@@ -308,16 +397,26 @@ export function computeControlDeltas(
   const { sites } = maneuverConstraints(route, grid);
   const p = siteManeuverCosts(grid, sites, stops, plan, model);
   const b = siteManeuverCosts(grid, sites, stops, base, model);
-  const out: ControlStopDelta[] = sites.map((site, k) => ({
-    control: site.control,
-    idx: site.idx,
-    planFuel: p.fuel[k],
-    planTimeS: p.time[k],
-    baseFuel: b.fuel[k],
-    baseTimeS: b.time[k],
-    drawnAsStop: site.certain || site.absorbed,
-    site,
-  }));
+  const out: ControlStopDelta[] = sites.map((site, k) => {
+    const prev = p.prev[k] >= 0 ? p.prev[k] : b.prev[k];
+    return {
+      control: site.control,
+      idx: site.idx,
+      planFuel: p.fuel[k],
+      planTimeS: p.time[k],
+      baseFuel: b.fuel[k],
+      baseTimeS: b.time[k],
+      drawnAsStop: site.certain || site.absorbed,
+      site,
+      ...(prev >= 0 && {
+        prevSite: sites[prev],
+        planPairFuel: p.prev[k] === prev ? p.pairFuel[k] : 0,
+        planPairTimeS: p.prev[k] === prev ? p.pairTime[k] : 0,
+        basePairFuel: b.prev[k] === prev ? b.pairFuel[k] : 0,
+        basePairTimeS: b.prev[k] === prev ? b.pairTime[k] : 0,
+      }),
+    };
+  });
 
   if (!perBase) {
     perBase = new WeakMap();
@@ -418,15 +517,18 @@ export function siteExpectation(
   const w = p * anticipation(planCoastPref);
   const wb = p * anticipation(baseCoastPref);
   const idle = waitS * idleRate;
+  // Chance the previous close light also stopped the car: then this stop starts from its pull-away (cheaper).
+  const pPrev = d.prevSite ? siteStopChance(d.prevSite, signals) : 0;
+  const maneuver = (cost: number, overlap: number | undefined) => Math.max(0, Math.max(0, cost) - pPrev * Math.max(0, overlap ?? 0));
   return {
     p,
     waitS,
-    planFuel: w * (Math.max(0, d.planFuel) + idle),
-    planTimeS: w * (Math.max(0, d.planTimeS) + waitS),
+    planFuel: w * (maneuver(d.planFuel, d.planPairFuel) + idle),
+    planTimeS: w * (maneuver(d.planTimeS, d.planPairTimeS) + waitS),
     idleS: w * waitS,
     idleFuel: w * idle,
-    baseFuel: wb * (Math.max(0, d.baseFuel) + idle),
-    baseTimeS: wb * (Math.max(0, d.baseTimeS) + waitS),
+    baseFuel: wb * (maneuver(d.baseFuel, d.basePairFuel) + idle),
+    baseTimeS: wb * (maneuver(d.baseTimeS, d.basePairTimeS) + waitS),
   };
 }
 
