@@ -289,19 +289,20 @@ describe('3/10. one intersection = one count, one cost, one cue', () => {
     expect(stopCues).toHaveLength(2);
   });
 
-  it('dense lights dropped by the cue gap keep their saving on the cue that covers them', () => {
+  it('dense lights keep every individual cue (with controlKey) plus a corridor cue', () => {
     const controls: Ctl[] = [];
     for (let d = 600; d < 4400; d += 70) controls.push({ atM: d, kind: 'signal' });
     const r = straight({ id: 'dense-lights', controls });
     const plan = buildDrivePlan(r, CIVIC_2020, ECO, PRICES);
     const a = analyzeRoute(r, CIVIC_2020, ECO);
     expect(plan.controls!.signals).toBe(a.features.sites.length);
-    const lightCues = plan.cues.filter((c) => c.control === 'signal');
-    expect(lightCues.length).toBeLessThan(plan.controls!.signals);
-    // Savings of every intersection still appear on the sheet.
+    const perLightCues = plan.cues.filter((c) => c.control === 'signal' && c.controlKey !== undefined);
+    expect(perLightCues).toHaveLength(plan.controls!.signals);
+    expect(plan.cues.some((c) => c.kind === 'cruise' && c.control === 'signal')).toBe(true);
+    // Savings of every intersection appear on the sheet.
     const sheet = plan.cues.filter((c) => c.kind !== 'info').reduce((s, c) => s + (c.savedFuel ?? 0), 0);
-    const lightOnly = lightCues.reduce((s, c) => s + (c.savedFuel ?? 0), 0);
-    expect(sheet).toBeGreaterThan(lightOnly);
+    const lightOnly = perLightCues.reduce((s, c) => s + (c.savedFuel ?? 0), 0);
+    expect(sheet).toBeGreaterThanOrEqual(lightOnly);
   });
 });
 

@@ -226,7 +226,7 @@ describe('traffic controls & probabilistic signal model', () => {
       expect(zeroPlan.controls!.expectedRedLights).toBeCloseTo(0.8, 2);
 
       const cueByKey = (plan: DrivePlan, key: string) => plan.cues.find((c) => c.controlKey === key)!;
-      expect(cueByKey(basePlan, targetKey).title).toContain('40%');
+      expect(cueByKey(basePlan, targetKey).detail).toContain('40%');
       expect(cueByKey(highPlan, targetKey).title).toContain('90%');
       expect(cueByKey(zeroPlan, targetKey).title).toMatch(/usually green/i);
       expect(cueByKey(highPlan, targetKey).title).not.toBe(cueByKey(basePlan, targetKey).title);
@@ -334,10 +334,10 @@ describe('traffic controls & probabilistic signal model', () => {
         expect(a.planFuel).toBeCloseTo(a.plan.totalFuel + expectedProbFuel, 10);
         expect(a.probPlanTimeS).toBeCloseTo(expectedProbTime, 10);
 
-        // ETA = provider time shifted by (plan at the user's settings − typical driver at the defaults).
+        // ETA = provider time shifted by (plan at the user's settings − at-limit reference at the defaults).
         expect(a.planTimeS).toBeCloseTo(a.plan.totalTimeS + expectedProbTime, 10);
-        const providerTime = route.travelTimeS > 0 ? route.travelTimeS : a.typicalTimeS;
-        expect(a.travelTimeS).toBe(Math.round(Math.max(a.planTimeS * 0.6, providerTime + (a.planTimeS - a.typicalTimeS))));
+        const providerTime = route.travelTimeS > 0 ? route.travelTimeS : a.etaRefTimeS!;
+        expect(a.travelTimeS).toBe(Math.round(Math.max(a.planTimeS * 0.6, providerTime + (a.planTimeS - a.etaRefTimeS!))));
       }
 
       // Stop-signs-only route must add zero probabilistic fuel/time on top of plan.totalFuel/totalTimeS.
@@ -785,12 +785,14 @@ describe('traffic controls & probabilistic signal model', () => {
       expect(controlCues).toHaveLength(5);
 
       for (const cue of controlCues) {
+        const targetAt = cue.endDistanceM ?? cue.atDistanceM;
         const matchingControl = allKindsRoute.trafficControls!.find(
-          (tc) => tc.kind === cue.control && Math.abs(tc.distanceM - cue.atDistanceM) <= 25,
+          (tc) => tc.kind === cue.control && Math.abs(tc.distanceM - targetAt) <= 25,
         );
         expect(matchingControl).toBeDefined();
-
         if (isLight(cue.control!)) {
+          // Light cues are placed at their decision point ahead of the intersection.
+          expect(cue.atDistanceM).toBeLessThan(matchingControl!.distanceM);
           expect(cue.controlKey).toBe(signalKey(matchingControl!));
         } else {
           expect(cue.controlKey).toBeUndefined();
@@ -805,11 +807,11 @@ describe('traffic controls & probabilistic signal model', () => {
       expect(allWayCue.detail).toMatch(/take turns/i);
 
       const signalCue = controlCues.find((c) => c.control === 'signal')!;
-      expect(signalCue.title).toMatch(/40%/);
-      expect(signalCue.title.toLowerCase()).toContain('lift early');
+      expect(signalCue.detail).toMatch(/40%/);
+      expect(signalCue.title.toLowerCase()).toContain('lift off');
     });
 
-    it('skips lights covered by a stop or brake cue at the same spot (no duplicate light cue)', () => {
+    it('handles lights covered by a stop or merged with a brake cue at the same spot (no duplicate cue)', () => {
       // Case A: stop cue at the same spot (e.g., U-turn stop with a co-located signal)
       const coveredByStopRoute = makeStraightRoute({
         id: 'covered-by-stop',
@@ -867,7 +869,11 @@ describe('traffic controls & probabilistic signal model', () => {
       ).toBe(true);
       const brakeCoveredKey = signalKey(coveredByBrakeBase.trafficControls![0]);
       const townKey = signalKey(coveredByBrakeBase.trafficControls![1]);
-      expect(brakeCoveredPlan.cues.some((c) => c.controlKey === brakeCoveredKey)).toBe(false);
+      // The brake cue and the light at 2400 m merge into ONE brake cue keeping controlKey and naming Bottom Ave.
+      const bottomCues = brakeCoveredPlan.cues.filter((c) => c.controlKey === brakeCoveredKey);
+      expect(bottomCues).toHaveLength(1);
+      expect(bottomCues[0].kind).toBe('brake');
+      expect(bottomCues[0].title).toContain('Bottom Ave');
       expect(brakeCoveredPlan.cues.some((c) => c.controlKey === townKey)).toBe(true);
     });
 

@@ -38,6 +38,8 @@ export interface DriverConfig {
   lateralMs2: number;
   /** 0..1, 1 = always coast early. */
   coastPreference: number;
+  /** Extra deceleration (m/s^2) on lift-off (e.g. EV one-pedal regen) before touching the brake. */
+  liftOffRegenMs2?: number;
   brakeDecelMs2: number;
   /** 0..1: momentum before climbs + let speed bleed on climbs. */
   hillStrategy: number;
@@ -51,9 +53,9 @@ export interface DriverConfig {
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
-/** How far over the limit an `allowAboveLimit` driver goes: ~40 % of the offset at <= 30 mph, all of it from 45 mph. */
+/** How far over the limit an `allowAboveLimit` driver goes: ~0.6 mph at 25 mph, ~2 mph at 30 mph, full offset from ~41 mph. */
 export function overLimitMs(cfg: Pick<DriverConfig, 'cruiseOffsetMs'>, limitMs: number): number {
-  return cfg.cruiseOffsetMs * clamp((limitMs - mphToMs(20)) / mphToMs(25), 0.4, 1);
+  return cfg.cruiseOffsetMs * clamp((limitMs - mphToMs(23)) / mphToMs(17.5), 0.1, 1);
 }
 
 export function planConfig(style: DrivingStyle, model: PhysicsModel): DriverConfig {
@@ -81,16 +83,15 @@ export function planConfig(style: DrivingStyle, model: PhysicsModel): DriverConf
 /**
  * A typical (non-coached) driver, used only as the comparison baseline.
  *
- * Calibration: launches at ~1.5 m/s² tapering to ~1.1 (shifting near 2,800 rpm), brakes at ~2.2 m/s² after a
- * short lift-off, and drives ~2 mph over a 25 mph limit up to ~5 mph over on 45+ mph roads. On an FTP-like city
- * route (30 mph, a light every 400 m at the default 40 % red / 30 s wait, a stop sign every 1.6 km) this lands
- * at ~0.95-1.1 × the EPA city rating for the sample EPA cars; on a dense downtown grid (a light every 130 m,
- * ~5 stops per mile) at ~0.65-0.95 × city; the coached plan beats it by ~5-20 % in town
- * (see "typical-driver calibration" in routePlan.test.ts). The older, harsher model (2.4 m/s² launches at
- * ~4,000 rpm, 3 m/s² braking, +5 mph everywhere) put a Civic at 0.6 × its city rating downtown.
+ * Calibration: launches at ~1.4 m/s² tapering down at speed, brakes at ~2.2 m/s², and drives ~0.6 mph over a
+ * 25 mph limit, ~2 mph over 30 mph, up to ~5 mph over on 45+ mph roads. Typical EV drivers lift off into
+ * one-pedal regen (~1.15 m/s² on top of road load) before touching the brake, and typical hybrid drivers use
+ * mild lift-off regen (~0.5 m/s² total).
  */
 export function typicalConfig(model: PhysicsModel): DriverConfig {
   const accel = 1.4;
+  const coastPreference = model.kind === 'ev' ? 0.85 : model.kind === 'hybrid' ? 0.25 : 0.2;
+  const liftOffRegenMs2 = model.kind === 'ev' ? 1.15 : model.kind === 'hybrid' ? 0.25 : 0;
   return {
     label: 'typical',
     accelMs2: accel,
@@ -99,12 +100,26 @@ export function typicalConfig(model: PhysicsModel): DriverConfig {
     cruiseOffsetMs: mphToMs(5),
     ecoBand: 0,
     lateralMs2: 3.2,
-    coastPreference: 0.2,
+    coastPreference,
+    liftOffRegenMs2,
     brakeDecelMs2: 2.2,
     hillStrategy: 0,
     smoothTraffic: false,
     allowAboveLimit: true,
     mergeAccelMs2: 2.4,
+  };
+}
+
+/**
+ * ETA reference driver: same launch, braking and traffic habits as `typicalConfig`,
+ * but cruises AT the posted limit (never above it) so `travelTimeS` tracks provider ETAs.
+ */
+export function etaReferenceConfig(model: PhysicsModel): DriverConfig {
+  return {
+    ...typicalConfig(model),
+    cruiseFraction: 1,
+    cruiseOffsetMs: 0,
+    allowAboveLimit: false,
   };
 }
 
@@ -156,22 +171,52 @@ const MAX_STOP_COAST_M = 250;
 /** Deceleration (m/s², positive) for a backward-pass step toward `anchor` from `capI`. */
 export function stepDecel(
   model: PhysicsModel,
-  cfg: Pick<DriverConfig, 'coastPreference' | 'brakeDecelMs2'>,
+  cfg: Pick<DriverConfig, 'coastPreference' | 'brakeDecelMs2' | 'liftOffRegenMs2'>,
   vn: number,
   capI: number,
   anchor: number,
   grade: number,
-): { d: number; cd: number } {
+): { d: number; cd: number; vSwitch: number; brk: number } {
   const p = clamp(cfg.coastPreference, 0, 1);
   const span = Math.max(0, capI - anchor);
-  const cd = coastDecelMs2(model, Math.max(vn, 0.5), grade);
-  const cdHigh = coastDecelMs2(model, Math.max(capI * 0.85, 0.5), grade);
-  const maxCoastSwitch = anchor < 0.5 ? Math.sqrt(Math.max(0, capI * capI - 2 * Math.max(cdHigh, 0.05) * MAX_STOP_COAST_M)) : 0;
+  const extra = cfg.liftOffRegenMs2 ?? 0;
+  const cd = coastDecelMs2(model, Math.max(vn, 0.5), grade) + extra;
+  const cdHigh = coastDecelMs2(model, Math.max(capI * 0.85, 0.5), grade) + extra;
+  const maxCoastM = clamp(capI * 8.5, 80, MAX_STOP_COAST_M);
+  const maxCoastSwitch =
+    anchor < 0.5 || cdHigh >= 0.05
+      ? Math.sqrt(Math.max(0, capI * capI - 2 * Math.max(cdHigh, 0.05) * maxCoastM))
+      : 0;
   // Stops: brake (or regen) the last ~30 % of the speed rather than crawling up to the line.
-  const minBand = anchor < 0.5 ? Math.max(2.5, 0.3 * span, maxCoastSwitch - anchor) : 0;
+  const minBand =
+    anchor < 0.5 ? Math.max(2.5, 0.3 * span, maxCoastSwitch - anchor) : Math.max(0, maxCoastSwitch - anchor);
   const vSwitch = anchor + Math.max(minBand, (1 - p) * span);
-  const d = vn < vSwitch - 1e-9 || cd < 0.05 ? Math.max(cfg.brakeDecelMs2, cd) : cd;
-  return { d, cd };
+  const brk = Math.max(cfg.brakeDecelMs2, cd);
+  const d = vn < vSwitch - 1e-9 || cd < 0.05 ? brk : cd;
+  return { d, cd, vSwitch, brk };
+}
+
+/**
+ * Backward-pass speed over step `ds` (m), splitting smoothly at `vSwitch` so the
+ * 20 m grid never creates sudden quantization cliffs between coasting and braking.
+ */
+export function stepDecelSpeed(
+  model: PhysicsModel,
+  cfg: Pick<DriverConfig, 'coastPreference' | 'brakeDecelMs2' | 'liftOffRegenMs2'>,
+  vn: number,
+  capI: number,
+  anchor: number,
+  grade: number,
+  ds: number,
+): { vb: number; cd: number } {
+  const { d, cd, vSwitch, brk } = stepDecel(model, cfg, vn, capI, anchor, grade);
+  const vbFull = Math.sqrt(vn * vn + 2 * d * ds);
+  if (cd >= 0.05 && vn < vSwitch - 1e-9 && vbFull > vSwitch) {
+    const dsBrake = (vSwitch * vSwitch - vn * vn) / (2 * brk);
+    const dsCoast = Math.max(0, ds - dsBrake);
+    return { vb: Math.sqrt(vSwitch * vSwitch + 2 * cd * dsCoast), cd };
+  }
+  return { vb: vbFull, cd };
 }
 
 export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverConfig): SpeedPlan {
@@ -329,8 +374,7 @@ export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverC
       anchor = capI;
       continue;
     }
-    const { d, cd } = stepDecel(model, cfg, vn, capI, anchor, grade[i]);
-    const vb = Math.sqrt(vn * vn + 2 * d * step);
+    const { vb, cd } = stepDecelSpeed(model, cfg, vn, capI, anchor, grade[i], step);
     if (vb >= capI) {
       v[i] = capI;
       anchor = capI;

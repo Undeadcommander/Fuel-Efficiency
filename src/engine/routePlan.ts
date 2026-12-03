@@ -18,7 +18,7 @@ import type { ControlSite } from './cues/features';
 import { detectHills, detectTwisty, maneuverConstraints, mergePoints, validControls, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './cues/features';
 import { displayQuantity, fuelEstimate, isElectric, modelUnitsToRealWorld } from './cues/estimate';
 import { generateCues } from './cues/generate';
-import { M_COAST, MODES, modeRuns, planConfig, planSpeeds, typicalConfig, type PlanInputs, type SpeedPlan } from './cues/profile';
+import { M_COAST, MODES, etaReferenceConfig, modeRuns, planConfig, planSpeeds, typicalConfig, type PlanInputs, type SpeedPlan } from './cues/profile';
 import { buildGrid, gridIndex, type RouteGrid } from './cues/sampling';
 import { cueContext, placeFromDescription } from './cues/text';
 import { getPhysicsModel } from './physics';
@@ -45,7 +45,7 @@ export interface RouteAnalysis {
   baseFuel: number;
   /**
    * Door-to-door time, s: the provider's time (which reflects a typical driver at typical intersection delays)
-   * shifted by planTimeS − typicalTimeS.
+   * shifted by planTimeS − etaRefTimeS.
    */
   travelTimeS: number;
   /** Probabilistic expected control time added on top of plan.totalTimeS, s (user's settings). */
@@ -56,6 +56,10 @@ export interface RouteAnalysis {
   planTimeS: number;
   /** Simulated typical-driver time incl. expected control costs at DEFAULT_SIGNAL_SETTINGS, s. */
   typicalTimeS: number;
+  /** Simulated at-limit ETA reference time incl. expected control costs at DEFAULT_SIGNAL_SETTINGS, s. */
+  etaRefTimeS?: number;
+  /** Expected probabilistic control time for the at-limit ETA reference at DEFAULT_SIGNAL_SETTINGS, s. */
+  etaRefProbTimeS?: number;
   /** Expected probabilistic stops (for route flow scoring). */
   probExpectedStops: number;
   /** Traffic-control summary (undefined when route.trafficControls is undefined). */
@@ -68,6 +72,7 @@ interface DeterministicPlans {
   features: RouteFeatures;
   plan: SpeedPlan;
   base: SpeedPlan;
+  etaRef: SpeedPlan;
 }
 
 const featureCache = new WeakMap<RouteCandidate, RouteFeatures>();
@@ -120,8 +125,8 @@ function vehicleKey(v: VehicleProfile): number {
 /** Control costs at DEFAULT_SIGNAL_SETTINGS (the ETA reference), per deltas array: independent of the user's settings. */
 const typicalSummaryCache = new WeakMap<ControlStopDelta[], ReturnType<typeof summarizeControlCosts>>();
 
-/** The typical-driver baseline depends only on route + vehicle, not style: compute it once per pair. */
-const baseCache = new WeakMap<RouteCandidate, Map<number, ReturnType<typeof planSpeeds>>>();
+/** The typical-driver and at-limit ETA-reference baselines depend only on route + vehicle, not style. */
+const baseCache = new WeakMap<RouteCandidate, Map<number, { base: SpeedPlan; etaRef: SpeedPlan }>>();
 
 /** Plans the route for this vehicle, style & signal settings (deterministic passes memoised; signals layer cheaply). */
 export function analyzeRoute(
@@ -141,13 +146,16 @@ export function analyzeRoute(
     const vk = vehicleKey(vehicle);
     let perRouteBase = baseCache.get(route);
     if (!perRouteBase) baseCache.set(route, (perRouteBase = new Map()));
-    let base = perRouteBase.get(vk);
-    if (!base) {
-      base = planSpeeds(features.inputs, model, typicalConfig(model));
-      perRouteBase.set(vk, base);
+    let cachedBase = perRouteBase.get(vk);
+    if (!cachedBase) {
+      cachedBase = {
+        base: planSpeeds(features.inputs, model, typicalConfig(model)),
+        etaRef: planSpeeds(features.inputs, model, etaReferenceConfig(model)),
+      };
+      perRouteBase.set(vk, cachedBase);
       if (perRouteBase.size > 3) perRouteBase.delete(perRouteBase.keys().next().value as number);
     }
-    det = { features, plan, base };
+    det = { features, plan, base: cachedBase.base, etaRef: cachedBase.etaRef };
     if (!perRoute) {
       perRoute = new Map();
       detCache.set(route, perRoute);
@@ -157,24 +165,31 @@ export function analyzeRoute(
     if (perRoute.size > 4) perRoute.delete(perRoute.keys().next().value as string);
   }
 
-  const { features, plan, base } = det;
+  const { features, plan, base, etaRef } = det;
   const controlDeltas = computeControlDeltas(route, features.grid, features.stops, plan, base, model);
-  const controlSummary = summarizeControlCosts(route, controlDeltas, signals, plan.config.coastPreference, vehicle);
+  const controlSummary = summarizeControlCosts(route, controlDeltas, signals, plan.config.coastPreference, vehicle, base.config.coastPreference);
   let typicalSummary = signals === DEFAULT_SIGNAL_SETTINGS ? controlSummary : typicalSummaryCache.get(controlDeltas);
   if (!typicalSummary) {
-    typicalSummary = summarizeControlCosts(route, controlDeltas, DEFAULT_SIGNAL_SETTINGS, plan.config.coastPreference, vehicle);
+    typicalSummary = summarizeControlCosts(route, controlDeltas, DEFAULT_SIGNAL_SETTINGS, plan.config.coastPreference, vehicle, base.config.coastPreference);
     typicalSummaryCache.set(controlDeltas, typicalSummary);
+  }
+
+  const etaDeltas = computeControlDeltas(route, features.grid, features.stops, plan, etaRef, model);
+  let etaSummary = typicalSummaryCache.get(etaDeltas);
+  if (!etaSummary) {
+    etaSummary = summarizeControlCosts(route, etaDeltas, DEFAULT_SIGNAL_SETTINGS, plan.config.coastPreference, vehicle, etaRef.config.coastPreference);
+    typicalSummaryCache.set(etaDeltas, etaSummary);
   }
 
   const planFuel = plan.totalFuel + controlSummary.probPlanFuel;
   const baseFuel = Math.max(base.totalFuel + controlSummary.probBaseFuel, planFuel * 0.5);
-  // The provider's time already reflects a typical driver meeting typical intersection delays (the typical-driver
-  // model at the default red chance and wait). Shift it by how the plan at the user's settings differs from that;
-  // stop signs and lights are treated alike (both sides include every control's expected cost).
+  // The provider's time reflects an at-limit driver meeting typical intersection delays (etaReferenceConfig at
+  // the default red chance and wait). Shift it by how the coached plan differs from that at-limit reference.
   const planTimeS = plan.totalTimeS + controlSummary.probPlanTimeS;
   const typicalTimeS = base.totalTimeS + typicalSummary.probBaseTimeS;
-  const providerTime = Number.isFinite(route.travelTimeS) && route.travelTimeS > 0 ? route.travelTimeS : typicalTimeS;
-  const travelTimeS = Math.round(Math.max(planTimeS * 0.6, providerTime + (planTimeS - typicalTimeS)));
+  const etaRefTimeS = etaRef.totalTimeS + etaSummary.probBaseTimeS;
+  const providerTime = Number.isFinite(route.travelTimeS) && route.travelTimeS > 0 ? route.travelTimeS : etaRefTimeS;
+  const travelTimeS = Math.round(Math.max(planTimeS * 0.6, providerTime + (planTimeS - etaRefTimeS)));
 
   return {
     route,
@@ -188,6 +203,8 @@ export function analyzeRoute(
     probBaseTimeS: controlSummary.probBaseTimeS,
     planTimeS,
     typicalTimeS,
+    etaRefTimeS,
+    etaRefProbTimeS: etaSummary.probBaseTimeS,
     probExpectedStops: controlSummary.probExpectedStops,
     controls: controlSummary.controls,
     controlDeltas,
@@ -387,6 +404,11 @@ function buildSummary(
   const gain = climbs.reduce((s, h) => s + h.deltaM, 0);
   if (gain >= 30) out.push(`${Math.round(gain * 3.28084).toLocaleString('en-US')} ft of climbing: follow the hill cues, and let gravity help on the way down.`);
 
+  const etaExtraS = route.travelTimeS > 0 ? a.travelTimeS - route.travelTimeS : 0;
+  if (etaExtraS > 60) {
+    out.push(etaExtraReasonBullet(a, etaExtraS));
+  }
+
   const dt = a.plan.totalTimeS + a.probPlanTimeS - (a.base.totalTimeS + a.probBaseTimeS);
   const mins = Math.round(Math.abs(dt) / 60);
   out.push(
@@ -401,6 +423,44 @@ function buildSummary(
     if (cruise?.targetSpeedMs) out.push(`Longest cruise: ${Math.round(msToMph(cruise.targetSpeedMs))} mph for ${metersToMiles(cruise.endDistanceM! - cruise.atDistanceM).toFixed(1)} mi.`);
   }
   return out.slice(0, 6);
+}
+
+function etaExtraReasonBullet(a: RouteAnalysis, extraS: number): string {
+  const extraMin = Math.max(1, Math.round(extraS / 60));
+  const { grid } = a.features;
+  const { v, mode } = a.plan;
+  // Find the dominant posted-limit zone where the plan cruises below the limit.
+  const byZone = new Map<number, { distM: number; weightedSpeed: number }>();
+  for (let i = 0; i < grid.n - 1; i++) {
+    if (mode[i] !== 1) continue; // M_CRUISE
+    if (Number.isFinite(grid.trafficSpeed[i])) continue;
+    const limMph = Math.round(msToMph(grid.limit[i]));
+    const speedMph = msToMph(v[i]);
+    if (limMph - speedMph < 1.5) continue;
+    const ds = grid.dist[i + 1] - grid.dist[i];
+    const entry = byZone.get(limMph) ?? { distM: 0, weightedSpeed: 0 };
+    entry.distM += ds;
+    entry.weightedSpeed += speedMph * ds;
+    byZone.set(limMph, entry);
+  }
+  let bestLim = 0;
+  let bestDist = 0;
+  let bestSpeed = 0;
+  for (const [limMph, entry] of byZone) {
+    if (entry.distM > bestDist) {
+      bestDist = entry.distM;
+      bestLim = limMph;
+      bestSpeed = entry.weightedSpeed / entry.distM;
+    }
+  }
+  const extraSignalS = a.probPlanTimeS - (a.etaRefProbTimeS ?? a.probPlanTimeS);
+  if (bestDist >= 200) {
+    return `About ${extraMin} min longer than the traffic ETA because you cruise at ~${Math.round(bestSpeed)} mph in ${bestLim} zones; that's where the fuel savings come from.`;
+  }
+  if (extraSignalS > 45) {
+    return `About ${extraMin} min longer than the traffic ETA due to your red-light settings.`;
+  }
+  return `About ${extraMin} min longer than the traffic ETA from gentler launches and early coasting; that's where the fuel savings come from.`;
 }
 
 const round4 = (x: number) => Math.round(x * 10000) / 10000;

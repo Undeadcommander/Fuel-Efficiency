@@ -3,11 +3,10 @@
  * exactly where and how to accelerate, cruise, coast, brake and stop, plus
  * hills, traffic and (at spirited/exhilarating) fun-but-legal technique.
  */
-import { pointAtDistance } from '../../shared/geo';
 import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey } from '../../shared/signals';
 import type { CueKind, DrivingCue, Maneuver, RouteCandidate, SignalSettings, TrafficControlKind, TrafficSeverity } from '../../shared/types';
 import { mphToMs } from '../../shared/units';
-import { stoppedFuel } from '../physics';
+import { coastDistanceM, coastSpeedAfter, stoppedFuel } from '../physics';
 import { controlKey, siteExpectation, type ControlStopDelta } from './controls';
 import type { Hill, PlannedStop, SlowPoint, TwistySection } from './features';
 import { M_ACCEL, M_BRAKE, M_COAST, M_CRUISE, modeRuns, type SpeedPlan } from './profile';
@@ -16,7 +15,6 @@ import {
   accelerateHow,
   adverb,
   brakeHow,
-  capitalize,
   coastHow,
   cruiseHow,
   dist,
@@ -46,7 +44,8 @@ export interface CueInputs {
   controlDeltas?: ControlStopDelta[];
 }
 
-interface RawCue extends DrivingCue {
+interface RawEntry {
+  cue: DrivingCue;
   priority: number;
   critical: boolean;
   /** Never deduped (pull-away after a stop, info). */
@@ -54,6 +53,65 @@ interface RawCue extends DrivingCue {
   /** A light/yield cue: if it is dropped, its savedFuel moves to the cue that covers it (counts and savings stay consistent). */
   foldSaved: boolean;
 }
+
+interface PrecomputedControl {
+  delta: ControlStopDelta;
+  at: number;
+  lim: number;
+  key: string | undefined;
+  corridor: boolean;
+  matchedIdx: number;
+  turnTag: string | undefined;
+  turnTargetMph: number | undefined;
+  vApproach: number;
+  vDecelApproach: number;
+  grade: number;
+  minGeomCueAtM: number;
+  rawCoastMed: number;
+  rawCoastHigh: number;
+  sightCapM: number;
+  dYield: number;
+  vLineYield: number;
+  latYield: number;
+  lngYield: number;
+  dLow: number;
+  vLineLow: number;
+  latLow: number;
+  lngLow: number;
+  dMed: number;
+  vLineMed: number;
+  latMed: number;
+  lngMed: number;
+  dHigh: number;
+  vLineHigh: number;
+  latHigh: number;
+  lngHigh: number;
+}
+
+interface PrecomputedCueState {
+  route: RouteCandidate;
+  grid: RouteGrid;
+  hills: Hill[];
+  twisty: TwistySection[];
+  stops: PlannedStop[];
+  slows: SlowPoint[];
+  merges: Array<{ idx: number; maneuver: Maneuver }>;
+  base: SpeedPlan;
+  controlDeltas: ControlStopDelta[] | undefined;
+  ctxKind: CueContext['kind'];
+  ctxVehicle: CueContext['vehicle'];
+  ctxModel: CueContext['model'];
+  ctxFun: boolean;
+  ctxT: number;
+  ctxCoastPref: number;
+  ctxHillStrategy: number;
+  ctxAccelIntensity: CueContext['dyn']['accelIntensity'];
+  idleRate: number;
+  baseEntries: RawEntry[];
+  controls: PrecomputedControl[];
+}
+
+const precomputeCache = new WeakMap<SpeedPlan, PrecomputedCueState>();
 
 const PRIORITY: Record<CueKind, number> = {
   stop: 9,
@@ -84,11 +142,24 @@ const SEVERITY_WORD: Record<TrafficSeverity, string> = {
   unknown: 'Slow',
 };
 
-export function generateCues(inp: CueInputs): DrivingCue[] {
+const CORRIDOR_MAX_GAP_M = 410;
+
+function pointAtGrid(grid: RouteGrid, atM: number): { lat: number; lng: number } {
+  if (grid.n <= 1) return { lat: grid.lat[0] ?? 0, lng: grid.lng[0] ?? 0 };
+  const pos = Math.max(0, Math.min(grid.n - 1, atM / grid.step));
+  const i = Math.min(grid.n - 2, Math.floor(pos));
+  const t = Math.max(0, Math.min(1, pos - i));
+  return {
+    lat: grid.lat[i] + (grid.lat[i + 1] - grid.lat[i]) * t,
+    lng: grid.lng[i] + (grid.lng[i + 1] - grid.lng[i]) * t,
+  };
+}
+
+function precomputeCueState(inp: CueInputs): PrecomputedCueState {
   const { route, grid, plan, base, ctx } = inp;
   const { n, dist: D, limit } = grid;
   const v = plan.v;
-  const cues: RawCue[] = [];
+  const entries: RawEntry[] = [];
   let seq = 0;
 
   const saved = (i0: number, i1: number): number | undefined => {
@@ -105,25 +176,33 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     title: string,
     detail: string,
     extra: Partial<DrivingCue> & { endIdx?: number; critical?: boolean; exempt?: boolean; foldSaved?: boolean } = {},
-  ) => {
+  ): DrivingCue => {
     const at = extra.atDistanceM ?? D[Math.max(0, Math.min(n - 1, idx))];
-    const p = route.points.length ? pointAtDistance(route.points, at) : { lat: grid.lat[idx], lng: grid.lng[idx] };
+    const p =
+      extra.lat !== undefined && extra.lng !== undefined
+        ? { lat: extra.lat, lng: extra.lng }
+        : pointAtGrid(grid, at);
     const { endIdx, critical, exempt, foldSaved, ...rest } = extra;
-    cues.push({
+    const endD = endIdx !== undefined && endIdx > idx ? D[Math.min(n - 1, endIdx)] : undefined;
+    const cue: DrivingCue = {
       id: `${kind}-${Math.round(at)}-${seq++}`,
       kind,
       atDistanceM: at,
-      ...(endIdx !== undefined && endIdx > idx ? { endDistanceM: D[Math.min(n - 1, endIdx)] } : {}),
+      ...(endD !== undefined && endD > at + 1 ? { endDistanceM: endD } : {}),
       lat: p.lat,
       lng: p.lng,
       title,
       detail,
       ...rest,
+    };
+    entries.push({
+      cue,
       priority: PRIORITY[kind],
       critical: critical ?? (kind === 'stop' || kind === 'traffic'),
       exempt: exempt ?? false,
       foldSaved: foldSaved ?? false,
     });
+    return cue;
   };
 
   const stopsByIdx = [...inp.stops].sort((a, b) => a.idx - b.idx);
@@ -173,7 +252,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     for (let k = e; k <= Math.min(n - 1, e + 3); k++) if (plan.curveCap[k] < v[startIdx] - 1) return { text: 'the bend' };
     const descent = inp.hills.find((h) => h.kind === 'descent' && Math.abs(h.startIdx - e) <= 15);
     if (descent) return { text: 'and over the crest' };
-    return { text: `back down to ${mph(v[e])} mph` };
+    return { text: mph(v[e]) >= 3 ? `back down to ${mph(v[e])} mph` : 'down for the stop ahead' };
   };
 
   const runs = modeRuns(plan, grid, 60);
@@ -306,6 +385,9 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     }
   }
 
+  // Track deceleration cues by end distance so a light/yield at the same intersection can merge cleanly.
+  const decelCues: Array<{ cue: DrivingCue; entryIdx: number; endM: number; startIdx: number; endIdx: number; reasonText: string; isStop: boolean }> = [];
+
   // ---- Deceleration zones: where to lift off, and brake only if needed -----------
   const seg = (k: number) => D[Math.min(n - 1, k + 1)] - D[k];
   for (let i = 0; i < n - 1; ) {
@@ -335,19 +417,24 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     }
     if (coastM + brakeM < (D[e] - D[s]) * 0.5) continue; // mostly a gentle bleed under throttle (climbs)
     const reason = reasonAt(s, e);
-    const toStop = reason.stop ? ' to a stop' : ` to ${mph(v[e])} mph`;
+    const endMph = mph(v[e]);
+    const toStop = reason.stop || endMph < 3 ? ' to a stop' : ` to ${endMph} mph`;
     const coastEnd = fc >= 0 && fb > fc ? fb : e;
     const coastShed = fc >= 0 ? v[fc] - v[coastEnd] : 0;
+    const isMandatorySign = reason.stop?.control?.kind === 'stop-sign' || reason.stop?.control?.kind === 'all-way-stop';
     if (coastM >= 60 && (fb < 0 || fc < fb) && (coastShed >= 1.3 || fb < 0)) {
       // Coast first, brake (if at all) at the end.
       const lenM = D[coastEnd] - D[fc];
-      const target = /^(back|and) /.test(reason.text) ? reason.text : `to ${reason.text}`;
+      const target = /^(back|and|down) /.test(reason.text) ? reason.text : `to ${reason.text}`;
       const title = ctx.kind === 'ev' ? `Ease to zero power: glide ${dist(lenM)} ${target}` : `Lift off now: coast ${dist(lenM)} ${target}`;
       let detail = coastHow(ctx, v[fc], v[coastEnd]);
       if (fb > fc && v[fb] - v[e] > 0.5) detail += ` Then ${brakeHow(ctx)} from ${mph(v[fb])} mph${toStop}.`;
       else if (reason.stop) detail += ' Finish with a light touch of the brake.';
-      if (!ctx.fun && reason.stop && !reason.stop.arrival) detail += ' Rolling up slowly often means the queue moves before you fully stop.';
-      push('coast', fc, title, detail, { endIdx: e, targetSpeedMs: v[e], savedFuel: saved(fc, e) });
+      if (!ctx.fun && reason.stop && !reason.stop.arrival && !isMandatorySign) {
+        detail += ' Rolling up slowly often means the queue moves before you fully stop.';
+      }
+      const cue = push('coast', fc, title, detail, { endIdx: e, targetSpeedMs: v[e], savedFuel: saved(fc, e) });
+      decelCues.push({ cue, entryIdx: entries.length - 1, endM: D[e], startIdx: fc, endIdx: e, reasonText: reason.text, isStop: Boolean(reason.stop) });
     } else if (fb >= 0 && (brakeM >= 40 || v[fb] - v[e] >= 2)) {
       let brakeEnd = e;
       for (let k = fb; k < e; k++)
@@ -356,18 +443,18 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
           break;
         }
       const descent = grid.grade[fb] < -0.02;
-      const vAfter = v[brakeEnd];
+      const vAfterMph = mph(v[brakeEnd]);
       const how = ctx.fun ? 'smoothly' : 'gently';
-      const coastAfter = brakeEnd < e && D[e] - D[brakeEnd] >= 60;
+      const coastAfter = brakeEnd < e && D[e] - D[brakeEnd] >= 60 && vAfterMph >= 3;
       const title = coastAfter
-        ? `Brake ${how} to ${mph(vAfter)} mph, then coast ${/^(back|and) /.test(reason.text) ? reason.text : `to ${reason.text}`}`
-        : reason.stop
-          ? reason.text === 'the stop ahead'
+        ? `Brake ${how} to ${vAfterMph} mph, then coast ${/^(back|and|down) /.test(reason.text) ? reason.text : `to ${reason.text}`}`
+        : reason.stop || endMph < 3
+          ? reason.text === 'the stop ahead' || endMph < 3
             ? `Brake ${how} to a stop`
             : `Brake ${how} to a stop for ${reason.text.replace(/^the stop for /, '')}`
           : reason.text === 'and over the crest'
-            ? `Brake ${how} to ${mph(v[e])} mph over the crest`
-            : `Brake ${how} to ${mph(v[e])} mph for ${reason.text.replace(/^back down to \d+ mph$/, 'the slower stretch')}`;
+            ? `Brake ${how} to ${endMph} mph over the crest`
+            : `Brake ${how} to ${endMph} mph for ${reason.text.replace(/^back down to \d+ mph$/, 'the slower stretch')}`;
       const why = descent
         ? 'Coasting can’t shed speed on this downhill. '
         : ctx.cfg.coastPreference >= 0.6 && coastM < 60
@@ -377,94 +464,246 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       const technique =
         ctx.fun && cornering
           ? 'Brake progressively in a straight line and finish before you turn in, then roll back on smoothly.'
-          : `${capitalize(brakeHow(ctx))}, early and progressive.`;
+          : ctx.kind === 'ice'
+            ? 'Brake gently, early and progressively.'
+            : `Slow down early and progressively: ${brakeHow(ctx)}.`;
       const then = coastAfter ? ` Then lift off and coast the last ${dist(D[e] - D[brakeEnd])}${toStop}.` : '';
-      push('brake', fb, title, `${why}${technique}${then}`, { endIdx: e, targetSpeedMs: v[e], savedFuel: saved(fb, e) });
+      const cue = push('brake', fb, title, `${why}${technique}${then}`, { endIdx: e, targetSpeedMs: v[e], savedFuel: saved(fb, e) });
+      decelCues.push({ cue, entryIdx: entries.length - 1, endM: D[e], startIdx: fb, endIdx: e, reasonText: reason.text, isStop: Boolean(reason.stop) });
     }
   }
 
   // ---- Stops -----------------------------------------------------------------
+  const stopCues: DrivingCue[] = [];
   for (const st of inp.stops) {
     const m = st.maneuver;
     if (st.arrival) {
-      push('stop', st.idx, `Arrive${m.instruction && !/^arrive$/i.test(m.instruction) ? `: ${m.instruction.replace(/^Arrive (at|in)\s*/i, '')}` : ''}`, arrivalDetail(ctx), {
-        targetSpeedMs: 0,
-      });
+      stopCues.push(
+        push('stop', st.idx, `Arrive${m.instruction && !/^arrive$/i.test(m.instruction) ? `: ${m.instruction.replace(/^Arrive (at|in)\s*/i, '')}` : ''}`, arrivalDetail(ctx), {
+          targetSpeedMs: 0,
+        }),
+      );
       continue;
     }
     const instr = m.instruction ? m.instruction.replace(/^\w/, (c) => c.toLowerCase()) : 'continue';
     if (st.control && (st.control.kind === 'stop-sign' || st.control.kind === 'all-way-stop')) {
       const place = st.control.crossStreet ? ` at ${st.control.crossStreet}` : '';
-      const turnSuffix = m.type !== 'straight' ? `, then ${instr}` : '';
+      const turnAction =
+        m.type === 'straight'
+          ? ''
+          : st.control.crossStreet && instr.toLowerCase().includes(st.control.crossStreet.toLowerCase())
+            ? instr.replace(/\s+(?:onto|on|at|toward)\s+.+$/i, '')
+            : instr;
+      const turnSuffix = turnAction ? `, then ${turnAction}` : '';
       const title =
         st.control.kind === 'all-way-stop'
           ? `All-way stop${place}: full stop, take turns${turnSuffix}`
           : `Stop sign${place}: full stop${turnSuffix}`;
-      push('stop', st.idx, title, controlStopDetail(ctx, st), {
-        targetSpeedMs: 0,
-        control: st.control.kind,
-      });
+      stopCues.push(
+        push('stop', st.idx, title, controlStopDetail(ctx, st), {
+          targetSpeedMs: 0,
+          control: st.control.kind,
+        }),
+      );
       continue;
     }
-    push('stop', st.idx, `Stop, then ${instr}`, stopDetail(ctx, st), { targetSpeedMs: 0 });
+    stopCues.push(push('stop', st.idx, `Stop, then ${instr}`, stopDetail(ctx, st), { targetSpeedMs: 0 }));
   }
 
-  // ---- Traffic lights, pedestrian signals & yields ---------------------------
-  const signals = inp.signals ?? DEFAULT_SIGNAL_SETTINGS;
+  // ---- Traffic lights, pedestrian signals & yields (precompute geometry/physics once per plan) ----
   const idleRate = stoppedFuel(ctx.model, 1);
-  // Stop and brake cues so far, sorted by start, with a running max of their ends: O(log n) coverage checks.
-  const covers = cues.filter((c) => c.kind === 'stop' || c.kind === 'brake').sort((a, b) => a.atDistanceM - b.atDistanceM);
-  const maxEnd: number[] = [];
-  const maxEndAt: number[] = [];
-  covers.forEach((c, k) => {
-    const e = c.endDistanceM ?? -Infinity;
-    const better = k === 0 || e > maxEnd[k - 1];
-    maxEnd.push(better ? e : maxEnd[k - 1]);
-    maxEndAt.push(better ? k : maxEndAt[k - 1]);
-  });
-  /** Index of the last cover starting at or before x (-1 if none). */
-  const lastStartingBy = (x: number) => {
-    let lo = 0;
-    let hi = covers.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (covers[mid].atDistanceM <= x) lo = mid + 1;
-      else hi = mid;
+  const allDeltas = inp.controlDeltas ?? [];
+
+  // Ensure absorbed controls (e.g. a light within 90 m of a stop sign or likelyStop turn) are still named.
+  let stopCursor = 0;
+  for (const d of allDeltas) {
+    if (!d.drawnAsStop || !d.site.absorbed) continue;
+    const name = d.control.crossStreet;
+    if (!name) continue;
+    const at = d.site.distanceM;
+    while (stopCursor < stopCues.length && stopCues[stopCursor].atDistanceM < at - 100) stopCursor++;
+    for (let k = stopCursor; k < stopCues.length && stopCues[k].atDistanceM <= at + 100; k++) {
+      const sc = stopCues[k];
+      if (!sc.title.includes(name) && !sc.detail.includes(name)) {
+        sc.detail += ` (${d.control.kind === 'yield' ? 'Yield' : 'Signal'} at ${name}.)`;
+      }
+      break;
     }
-    return lo - 1;
+  }
+
+  const probDeltas = allDeltas.filter((d) => !d.drawnAsStop);
+
+  // Signalized corridors: >= 3 lights within CORRIDOR_MAX_GAP_M of each other.
+  const inCorridor = new Set<ControlStopDelta>();
+  const lightDeltas = probDeltas.filter((d) => isLight(d.control.kind));
+  let gi = 0;
+  while (gi < lightDeltas.length) {
+    let gj = gi + 1;
+    while (gj < lightDeltas.length && lightDeltas[gj].site.distanceM - lightDeltas[gj - 1].site.distanceM <= CORRIDOR_MAX_GAP_M) gj++;
+    if (gj - gi >= 3) {
+      const group = lightDeltas.slice(gi, gj);
+      for (const item of group) inCorridor.add(item);
+      const first = group[0];
+      const last = group[group.length - 1];
+      const startAtM = Math.max(0, first.site.distanceM - 120);
+      const startIdx = gridIndex(grid, startAtM);
+      const endIdx = last.idx;
+      const lim = minLimit(startIdx, endIdx);
+      const frac = ctx.fun ? 1 : 0.85 + 0.15 * Math.min(1, ctx.t / 0.75);
+      const targetSpeedMs = Math.min(lim, lim * frac);
+      const spanM = Math.max(100, last.site.distanceM - startAtM);
+      const holdMph = mph(targetSpeedMs);
+      const limMph = mph(lim);
+      const title = `${group.length} lights in the next ${dist(spanM)}: hold a steady ~${holdMph} mph instead of sprinting between them`;
+      const how =
+        ctx.kind === 'ev'
+          ? 'Use smooth zero-power glides between blocks.'
+          : ctx.kind === 'hybrid'
+            ? 'Light pedal and gentle regen carry you between blocks.'
+            : 'Light throttle and early fuel cut-off keep you rolling with the wave.';
+      const detail = `Holding ~${holdMph} mph (within the ${limMph} mph limit) means fewer stops, and you arrive at the same time. ${how}`;
+      push('cruise', startIdx, title, detail, {
+        atDistanceM: startAtM,
+        endIdx,
+        endDistanceM: last.site.distanceM,
+        targetSpeedMs,
+        control: 'signal',
+        exempt: true,
+      });
+    }
+    gi = gj;
+  }
+
+  // Precompute grade prefix sum & quantized coast memos once per route × vehicle × style.
+  const gradePrefix = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) gradePrefix[i + 1] = gradePrefix[i] + grid.grade[i];
+  const coastDistMemo = new Map<number, number>();
+  const coastAfterMemo = new Map<number, number>();
+  const fastCoastDist = (v0: number, v1: number, g: number) => {
+    const gKey = Math.max(-500, Math.min(500, Math.round(g * 250))) + 512;
+    const k = (Math.round(v0 * 20) * 4096 + Math.max(0, Math.min(4095, Math.round(v1 * 20)))) * 1024 + gKey;
+    let res = coastDistMemo.get(k);
+    if (res === undefined) {
+      res = coastDistanceM(ctx.model, v0, v1, g);
+      coastDistMemo.set(k, res);
+    }
+    return res;
   };
-  /** A stop or brake cue at the same spot (starting within 80 m, or spanning it). */
-  const coverFor = (at: number): RawCue | undefined => {
-    const k = lastStartingBy(at + 80);
-    if (k >= 0 && covers[k].atDistanceM >= at - 80) return covers[k];
-    const j = lastStartingBy(at + 20);
-    return j >= 0 && maxEnd[j] >= at - 20 ? covers[maxEndAt[j]] : undefined;
+  const fastCoastAfter = (v0: number, dM: number, g: number) => {
+    const gKey = Math.max(-500, Math.min(500, Math.round(g * 250))) + 512;
+    const k = (Math.round(v0 * 20) * 4096 + Math.max(0, Math.min(4095, Math.round(dM)))) * 1024 + gKey;
+    let res = coastAfterMemo.get(k);
+    if (res === undefined) {
+      res = coastSpeedAfter(ctx.model, v0, dM, g);
+      coastAfterMemo.set(k, res);
+    }
+    return res;
   };
-  for (const d of inp.controlDeltas ?? []) {
-    if (d.drawnAsStop) continue;
+  const lookBackSteps = Math.round(240 / grid.step);
+  const gradeBackSteps = Math.round(200 / grid.step);
+
+  // Two-pointer helpers for matching decel cues and upstream stops in O(N).
+  let decelIdx = 0;
+  let upstreamStopPtr = 0;
+  const controls: PrecomputedControl[] = new Array(probDeltas.length);
+
+  for (let pi = 0; pi < probDeltas.length; pi++) {
+    const d = probDeltas[pi];
     const c = d.control;
     const at = d.site.distanceM;
-    const e = siteExpectation(d, signals, ctx.cfg.coastPreference, idleRate);
-    const savedQty = e.baseFuel - e.planFuel;
-    const savedFuel = savedQty > 1e-4 ? Math.round(savedQty * 10000) / 10000 : undefined;
-    // A stop or brake cue already covers this spot: it carries the light's saving instead of a duplicate cue.
-    const cover = coverFor(at);
-    if (cover) {
-      if (savedFuel) cover.savedFuel = Math.round(((cover.savedFuel ?? 0) + savedFuel) * 10000) / 10000;
-      continue;
-    }
     const lim = limit[Math.max(0, Math.min(n - 1, d.idx))];
-    const { title, detail } = probabilisticControlText(ctx, c.kind, c.crossStreet, e.p, lim);
-    const latLng = Number.isFinite(c.lat) && Number.isFinite(c.lng) ? c : pointAtDistance(route.points, at);
-    push('coast', d.idx, title, detail, {
-      atDistanceM: at,
-      lat: latLng.lat,
-      lng: latLng.lng,
-      savedFuel,
-      control: c.kind,
-      foldSaved: true,
-      ...(isLight(c.kind) ? { controlKey: latLng === c ? controlKey(c) : signalKey(latLng) } : {}),
-    });
+    const key = isLight(c.kind)
+      ? Number.isFinite(c.lat) && Number.isFinite(c.lng)
+        ? controlKey(c)
+        : signalKey(pointAtGrid(grid, at))
+      : undefined;
+
+    while (upstreamStopPtr < stopsByIdx.length && stopsByIdx[upstreamStopPtr].distanceM < at - 15) upstreamStopPtr++;
+    const prevStopM = upstreamStopPtr > 0 && !stopsByIdx[upstreamStopPtr - 1].arrival ? stopsByIdx[upstreamStopPtr - 1].distanceM : -Infinity;
+    const prevLightM = pi > 0 ? probDeltas[pi - 1].site.distanceM : -Infinity;
+
+    while (decelIdx < decelCues.length && decelCues[decelIdx].endM < at - 60) decelIdx++;
+    const matchedDecel =
+      decelIdx < decelCues.length && Math.abs(decelCues[decelIdx].endM - at) <= 60 && !decelCues[decelIdx].isStop
+        ? decelCues[decelIdx++]
+        : undefined;
+
+    // Approaching speed and grade before this intersection.
+    const approachStart = Math.max(0, d.idx - lookBackSteps);
+    let vApproach = v[d.idx];
+    for (let k = d.idx - 1; k >= approachStart; k--) {
+      if (v[k] < 0.5) break;
+      if (v[k] > vApproach) vApproach = v[k];
+    }
+    if (vApproach < mphToMs(10)) {
+      vApproach = Math.min(lim, Math.max(vApproach, plan.want[Math.max(0, d.idx - 1)]));
+    }
+    vApproach = Math.min(vApproach, limit[Math.max(0, d.idx - 1)] || lim);
+
+    const gStart = Math.max(0, d.idx - gradeBackSteps);
+    const grade = (gradePrefix[d.idx + 1] - gradePrefix[gStart]) / (d.idx - gStart + 1);
+
+    const minGeomCueAtM = Math.max(15, prevStopM + 60, prevLightM + 15);
+    const geomAvailM = Math.max(20, at - minGeomCueAtM);
+    const corridor = inCorridor.has(d);
+
+    const dYield = Math.min(geomAvailM, 90);
+    const dLow = Math.min(geomAvailM, 55);
+    const rawCoastMed = fastCoastDist(vApproach, Math.min(vApproach * 0.42, mphToMs(11)), grade);
+    const rawCoastHigh = fastCoastDist(vApproach, mphToMs(3), grade);
+    const sightCapM = corridor ? Math.min(180, geomAvailM) : Math.min(260, Math.max(110, vApproach * 13));
+    const dMed = !Number.isFinite(rawCoastMed)
+      ? Math.min(geomAvailM, sightCapM)
+      : Math.max(Math.min(30, geomAvailM), Math.min(rawCoastMed, sightCapM, geomAvailM));
+    const dHigh = !Number.isFinite(rawCoastHigh)
+      ? Math.min(geomAvailM, sightCapM)
+      : Math.max(Math.min(30, geomAvailM), Math.min(rawCoastHigh, sightCapM, geomAvailM));
+
+    const pYield = pointAtGrid(grid, Math.max(0, at - dYield));
+    const pLow = pointAtGrid(grid, Math.max(0, at - dLow));
+    const pMed = pointAtGrid(grid, Math.max(0, at - dMed));
+    const pHigh = pointAtGrid(grid, Math.max(0, at - dHigh));
+
+    const vDecelApproach = matchedDecel
+      ? Math.min(Math.max(vApproach, v[matchedDecel.startIdx]), limit[Math.max(0, matchedDecel.startIdx)] || lim)
+      : vApproach;
+    const turnTag = matchedDecel ? turnTagFromReason(matchedDecel.reasonText) : undefined;
+    const turnTargetMph =
+      matchedDecel && matchedDecel.cue.targetSpeedMs !== undefined ? mph(matchedDecel.cue.targetSpeedMs) : undefined;
+
+    controls[pi] = {
+      delta: d,
+      at,
+      lim,
+      key,
+      corridor,
+      matchedIdx: matchedDecel ? matchedDecel.entryIdx : -1,
+      turnTag,
+      turnTargetMph,
+      vApproach,
+      vDecelApproach,
+      grade,
+      minGeomCueAtM,
+      rawCoastMed,
+      rawCoastHigh,
+      sightCapM,
+      dYield,
+      vLineYield: fastCoastAfter(vApproach, dYield, grade),
+      latYield: pYield.lat,
+      lngYield: pYield.lng,
+      dLow,
+      vLineLow: fastCoastAfter(vApproach, dLow, grade),
+      latLow: pLow.lat,
+      lngLow: pLow.lng,
+      dMed,
+      vLineMed: fastCoastAfter(vApproach, dMed, grade),
+      latMed: pMed.lat,
+      lngMed: pMed.lng,
+      dHigh,
+      vLineHigh: fastCoastAfter(vApproach, dHigh, grade),
+      latHigh: pHigh.lat,
+      lngHigh: pHigh.lng,
+    };
   }
 
   // ---- Hills ---------------------------------------------------------------------
@@ -520,7 +759,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       if (ctx.kind === 'ev' || ctx.kind === 'hybrid')
         detail = `Glide, then use light regen${ctx.kind === 'ev' ? ' (or lift partly)' : ' (B mode if fitted)'} to hold ${mph(lim)} mph: free energy back into the battery. Brake only if regen can't hold the limit.`;
       else
-        detail = `Lift off and stay in gear: fuel cut-off makes this stretch free. Let gravity carry you up to the ${mph(lim)} mph limit, then brake lightly to hold it.`;
+        detail = `Lift off and stay in gear: fuel cut-off makes this stretch free. Stay at or below the ${mph(lim)} mph limit, braking lightly only if needed to hold it.`;
       if (steep) detail += ` Long, steep grade: ${ctx.kind === 'ice' ? 'select a lower gear' : 'lean on regen'} to save your brakes.`;
       push('hill-descent', h.startIdx, `Descent: −${feet(h.deltaM)} over ${dist(len)} (${pct(h.avgGrade)})`, detail, {
         endIdx: h.endIdx,
@@ -604,7 +843,188 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     }
   }
 
-  return dedupe(cues);
+  return {
+    route,
+    grid,
+    hills: inp.hills,
+    twisty: inp.twisty,
+    stops: inp.stops,
+    slows: inp.slows,
+    merges: inp.merges,
+    base,
+    controlDeltas: inp.controlDeltas,
+    ctxKind: ctx.kind,
+    ctxVehicle: ctx.vehicle,
+    ctxModel: ctx.model,
+    ctxFun: ctx.fun,
+    ctxT: ctx.t,
+    ctxCoastPref: ctx.cfg.coastPreference,
+    ctxHillStrategy: ctx.cfg.hillStrategy,
+    ctxAccelIntensity: ctx.dyn.accelIntensity,
+    idleRate,
+    baseEntries: entries,
+    controls,
+  };
+}
+
+export function generateCues(inp: CueInputs): DrivingCue[] {
+  const { plan, base, ctx, grid } = inp;
+  let pre = precomputeCache.get(plan);
+  if (
+    !pre ||
+    pre.route !== inp.route ||
+    pre.grid !== grid ||
+    pre.hills !== inp.hills ||
+    pre.twisty !== inp.twisty ||
+    pre.stops !== inp.stops ||
+    pre.slows !== inp.slows ||
+    pre.merges !== inp.merges ||
+    pre.base !== base ||
+    pre.controlDeltas !== inp.controlDeltas ||
+    pre.ctxKind !== ctx.kind ||
+    pre.ctxVehicle !== ctx.vehicle ||
+    pre.ctxModel !== ctx.model ||
+    pre.ctxFun !== ctx.fun ||
+    pre.ctxT !== ctx.t ||
+    pre.ctxCoastPref !== ctx.cfg.coastPreference ||
+    pre.ctxHillStrategy !== ctx.cfg.hillStrategy ||
+    pre.ctxAccelIntensity !== ctx.dyn.accelIntensity
+  ) {
+    pre = precomputeCueState(inp);
+    precomputeCache.set(plan, pre);
+  }
+
+  const signals = inp.signals ?? DEFAULT_SIGNAL_SETTINGS;
+  const baseCount = pre.baseEntries.length;
+  const entries: RawEntry[] = new Array(baseCount + pre.controls.length);
+  for (let i = 0; i < baseCount; i++) {
+    const b = pre.baseEntries[i];
+    entries[i] = { cue: { ...b.cue }, priority: b.priority, critical: b.critical, exempt: b.exempt, foldSaved: b.foldSaved };
+  }
+  let writeIdx = baseCount;
+  let seq = baseCount;
+  let prevCueAtM = -Infinity;
+
+  for (let pi = 0; pi < pre.controls.length; pi++) {
+    const pc = pre.controls[pi];
+    const c = pc.delta.control;
+    const at = pc.at;
+    const e = siteExpectation(pc.delta, signals, ctx.cfg.coastPreference, pre.idleRate, base.config.coastPreference);
+    const savedQty = e.baseFuel - e.planFuel;
+    const savedFuel = savedQty > 1e-4 ? Math.round(savedQty * 10000) / 10000 : undefined;
+
+    const limitAvailM = Math.max(20, at - (prevCueAtM + 10));
+    let decisionDistM: number;
+    let vLine: number;
+    let lat: number;
+    let lng: number;
+
+    if (c.kind === 'yield') {
+      if (limitAvailM >= pc.dYield) {
+        decisionDistM = pc.dYield;
+        vLine = pc.vLineYield;
+        lat = pc.latYield;
+        lng = pc.lngYield;
+      } else {
+        decisionDistM = limitAvailM;
+        vLine = coastSpeedAfter(ctx.model, pc.vApproach, decisionDistM, pc.grade);
+        const pt = pointAtGrid(grid, Math.max(0, at - decisionDistM));
+        lat = pt.lat;
+        lng = pt.lng;
+      }
+    } else if (e.p <= 0.15) {
+      if (limitAvailM >= pc.dLow) {
+        decisionDistM = pc.dLow;
+        vLine = pc.vLineLow;
+        lat = pc.latLow;
+        lng = pc.lngLow;
+      } else {
+        decisionDistM = limitAvailM;
+        vLine = coastSpeedAfter(ctx.model, pc.vApproach, decisionDistM, pc.grade);
+        const pt = pointAtGrid(grid, Math.max(0, at - decisionDistM));
+        lat = pt.lat;
+        lng = pt.lng;
+      }
+    } else {
+      const preD = e.p >= 0.7 ? pc.dHigh : pc.dMed;
+      if (limitAvailM >= preD) {
+        decisionDistM = preD;
+        vLine = e.p >= 0.7 ? pc.vLineHigh : pc.vLineMed;
+        lat = e.p >= 0.7 ? pc.latHigh : pc.latMed;
+        lng = e.p >= 0.7 ? pc.lngHigh : pc.lngMed;
+      } else {
+        const rawCoast = e.p >= 0.7 ? pc.rawCoastHigh : pc.rawCoastMed;
+        const capM = Math.min(pc.sightCapM, limitAvailM);
+        decisionDistM = !Number.isFinite(rawCoast)
+          ? capM
+          : Math.max(Math.min(30, limitAvailM), Math.min(rawCoast, capM, limitAvailM));
+        vLine = coastSpeedAfter(ctx.model, pc.vApproach, decisionDistM, pc.grade);
+        const pt = pointAtGrid(grid, Math.max(0, at - decisionDistM));
+        lat = pt.lat;
+        lng = pt.lng;
+      }
+    }
+
+    if (pc.matchedIdx >= 0) {
+      const entry = entries[pc.matchedIdx];
+      const dc = entry.cue;
+      const mergedDistM = dc.kind === 'coast' && at - dc.atDistanceM >= 25 ? at - dc.atDistanceM : decisionDistM;
+      const vLineMatched = coastSpeedAfter(ctx.model, pc.vDecelApproach, mergedDistM, pc.grade);
+      const { title, detail } = probabilisticControlText(ctx, c.kind, c.crossStreet, e.p, e.waitS, pc.lim, {
+        decisionDistM: mergedDistM,
+        vApproach: pc.vDecelApproach,
+        vLine: vLineMatched,
+        grade: pc.grade,
+        corridor: pc.corridor,
+        turnTag: pc.turnTag,
+        turnTargetMph: pc.turnTargetMph,
+        isBrakeCue: dc.kind === 'brake',
+        existingBrakeDetail: dc.kind === 'brake' ? dc.detail : undefined,
+      });
+      dc.title = title;
+      dc.detail = detail;
+      dc.control = c.kind;
+      if (pc.key) dc.controlKey = pc.key;
+      entry.exempt = true;
+      entry.foldSaved = true;
+      if (savedFuel) dc.savedFuel = Math.round(((dc.savedFuel ?? 0) + savedFuel) * 10000) / 10000;
+      prevCueAtM = Math.max(prevCueAtM, dc.atDistanceM);
+      continue;
+    }
+
+    const cueAtM = Math.max(0, at - decisionDistM);
+    const { title, detail } = probabilisticControlText(ctx, c.kind, c.crossStreet, e.p, e.waitS, pc.lim, {
+      decisionDistM,
+      vApproach: pc.vApproach,
+      vLine,
+      grade: pc.grade,
+      corridor: pc.corridor,
+    });
+    const cue: DrivingCue = {
+      id: `coast-${Math.round(cueAtM)}-${seq++}`,
+      kind: 'coast',
+      atDistanceM: cueAtM,
+      ...(at > cueAtM + 1 ? { endDistanceM: at } : {}),
+      lat,
+      lng,
+      title,
+      detail,
+      ...(savedFuel !== undefined ? { savedFuel } : {}),
+      control: c.kind,
+      ...(pc.key ? { controlKey: pc.key } : {}),
+    };
+    entries[writeIdx++] = {
+      cue,
+      priority: PRIORITY.coast,
+      critical: false,
+      exempt: true,
+      foldSaved: true,
+    };
+    prevCueAtM = cueAtM;
+  }
+
+  entries.length = writeIdx;
+  return dedupe(entries);
 }
 
 /** Gear (manual) that puts revs near the middle of the band on a climb. */
@@ -639,13 +1059,44 @@ function controlStopDetail(ctx: CueContext, st: PlannedStop): string {
   else parts.push('Lift off early in gear (fuel cut-off) and coast smoothly to a full stop at the line.');
 
   if (st.control?.kind === 'all-way-stop') parts.push('Take turns in order of arrival.');
-  if (ctx.kind === 'hybrid') parts.push('The engine shuts off at the line; pull away on battery.');
+  if (ctx.kind === 'hybrid') parts.push('The engine shuts off at the line.');
   else if (ctx.kind === 'ev') parts.push('Hold on the brake (or Auto Hold); waiting uses almost nothing.');
   else if (ctx.vehicle.startStop) parts.push('Auto start-stop cuts the engine while you stop; keep the brake held.');
   else parts.push('Come to a complete stop without revving.');
-  if (!ctx.fun) parts.push(`When clear, pull away ${adverb(ctx)}.`);
-  else parts.push('When clear, pull away briskly but smoothly: no wheelspin and stay within the posted limit.');
+  const driveMode = ctx.kind === 'hybrid' ? ' on battery' : '';
+  if (!ctx.fun) parts.push(`When clear, pull away ${adverb(ctx)}${driveMode}.`);
+  else parts.push(`When clear, pull away briskly but smoothly${driveMode}: no wheelspin and stay within the posted limit.`);
   return parts.join(' ');
+}
+
+function turnTagFromReason(reasonText: string): string | undefined {
+  if (/roundabout/.test(reasonText)) return 'roundabout';
+  const m = /\b(left turn|right turn|turn)\b/.exec(reasonText);
+  return m ? m[1] : undefined;
+}
+
+function waitAdviceText(ctx: CueContext, waitS: number): string {
+  if (waitS < 60) return '';
+  const sec = Math.round(waitS);
+  if (ctx.kind === 'ev' || ctx.kind === 'hybrid') {
+    return ` Expected wait ~${sec} s: the engine/motor is already off; waiting costs almost nothing.`;
+  }
+  if (ctx.vehicle.startStop) {
+    return ` Expected wait ~${sec} s: let start-stop shut the engine off; don't creep forward (creeping restarts it).`;
+  }
+  return ` Expected wait ~${sec} s: hold the brake and don't creep or rev.`;
+}
+
+interface ControlCueTextOpts {
+  decisionDistM: number;
+  vApproach: number;
+  vLine: number;
+  grade: number;
+  corridor: boolean;
+  turnTag?: string;
+  turnTargetMph?: number;
+  isBrakeCue?: boolean;
+  existingBrakeDetail?: string;
 }
 
 function probabilisticControlText(
@@ -653,11 +1104,19 @@ function probabilisticControlText(
   kind: TrafficControlKind,
   crossStreet: string | undefined,
   p: number,
+  waitS: number,
   limitMs: number,
+  opts: ControlCueTextOpts,
 ): { title: string; detail: string } {
   const pctRed = Math.round(p * 100);
   const place = crossStreet ? ` at ${crossStreet}` : '';
+  const placeWithTurn = opts.turnTag ? `${place} (${opts.turnTag})` : place;
   const lim = mph(limitMs);
+  const distStr = dist(opts.decisionDistM);
+  const fromMph = mph(opts.vApproach);
+  const toMph = mph(opts.vLine);
+  const waitNote = waitAdviceText(ctx, waitS);
+  const funSafety = ctx.fun ? ` Never run a yellow or red, and stay within the ${lim} mph limit.` : '';
 
   const glideOrCoast =
     ctx.kind === 'ev'
@@ -666,46 +1125,126 @@ function probabilisticControlText(
         ? 'lift off early for light regen'
         : 'lift off early in gear (fuel cut-off) and coast';
 
+  const turnFinish =
+    opts.turnTag && opts.turnTargetMph !== undefined && opts.turnTargetMph >= 3
+      ? toMph > opts.turnTargetMph + 2
+        ? ` Then ${brakeHow(ctx)} to ${opts.turnTargetMph} mph for the ${opts.turnTag}.`
+        : ` Roll into the ${opts.turnTag} at ~${opts.turnTargetMph} mph.`
+      : '';
+
   if (kind === 'yield') {
-    const title = `Yield${place}: scan early, carry momentum if clear`;
+    const title = `Yield${placeWithTurn}: scan early, carry momentum if clear`;
     const detail = ctx.fun
-      ? `Check cross traffic early; ${glideOrCoast} if someone is coming, or merge cleanly without exceeding the ${lim} mph limit.`
-      : `Scan the cross street early (~${pctRed}% chance of stopping) and ${glideOrCoast} so you can merge smoothly without a full stop if clear.`;
+      ? `Check cross traffic ~${distStr} out (~${pctRed}% stop chance); ${glideOrCoast} if someone is coming, or merge cleanly without exceeding the ${lim} mph limit.${turnFinish}`
+      : `Scan cross traffic ~${distStr} out (~${pctRed}% chance of stopping); yield if someone is coming, or ${glideOrCoast} to merge smoothly if clear.${turnFinish}`;
     return { title, detail };
   }
 
+  // Merged downhill/steep brake cue at a light or crosswalk light.
+  if (opts.isBrakeCue && opts.existingBrakeDetail) {
+    const label = kind === 'pedestrian-signal' ? 'Crosswalk light' : 'Light';
+    const pctText = eLow(p) ? 'usually green' : `red ~${pctRed}%`;
+    const meta = opts.turnTag ? ` (${opts.turnTag}, ${pctText})` : ` (${pctText})`;
+    const title = `${label}${place}${meta}: brake smoothly${opts.turnTargetMph && opts.turnTargetMph >= 3 ? ` to ${opts.turnTargetMph} mph` : ' for the intersection'}`;
+    const detail = `${opts.existingBrakeDetail} ${kind === 'pedestrian-signal' ? `Stops ~${pctRed}% of the time; watch for pedestrians.` : `Red ~${pctRed}% of the time.`}${funSafety}${waitNote}`;
+    return { title, detail };
+  }
+
+  const downhill = opts.grade <= -0.025 || toMph >= fromMph - 1;
+  const rollExpectation = downhill
+    ? ctx.kind === 'ev'
+      ? `Ease to zero power, then use light regen on this downhill to keep speed controlled within ${lim} mph.`
+      : ctx.kind === 'hybrid'
+        ? `Lift off for regen on this downhill to keep speed controlled within ${lim} mph.`
+        : `Lift off in gear (fuel cut-off) and use light braking on this downhill to keep speed controlled within ${lim} mph.`
+    : toMph < 3
+      ? ctx.kind === 'ev'
+        ? `Ease to zero power: you'll glide from ${fromMph} mph to a gentle stop by the line.`
+        : ctx.kind === 'hybrid'
+          ? `Lift off for light regen: you'll slow from ${fromMph} mph to a gentle stop by the line.`
+          : `Lift off in gear (fuel cut-off): you'll roll from ${fromMph} mph to a gentle stop by the line.`
+      : ctx.kind === 'ev'
+        ? `Ease to zero power: you'll glide from ${fromMph} to ~${toMph} mph by the line.`
+        : ctx.kind === 'hybrid'
+          ? `Lift off for light regen: you'll slow from ${fromMph} to ~${toMph} mph by the line.`
+          : `You'll roll from ${fromMph} to ~${toMph} mph by the line in gear (fuel cut-off).`;
+
+  const corridorRoll =
+    toMph >= 3 && !downhill
+      ? `${ctx.kind === 'ev' ? 'zero-power glide' : ctx.kind === 'hybrid' ? 'light regen' : 'fuel cut-off'} from ${fromMph} to ~${toMph} mph`
+      : ctx.kind === 'ev'
+        ? 'zero-power glide'
+        : ctx.kind === 'hybrid'
+          ? 'light regen'
+          : 'fuel cut-off';
+  const lowerRoll = rollExpectation.charAt(0).toLowerCase() + rollExpectation.slice(1);
+  const stillRedStop = !opts.turnTag && toMph >= 3 && !downhill ? ' Stop at the line if it stays red.' : '';
+
   if (kind === 'pedestrian-signal') {
-    const title = `Crosswalk signal${place} (stops ~${pctRed}% of the time): watch for pedestrians`;
-    const detail = ctx.fun
-      ? `Watch the crosswalk ahead and ${glideOrCoast} if active—never push through a flashing or yellow crosswalk, and stay at or below ${lim} mph.`
-      : `Scan the crosswalk ahead; if active, ${glideOrCoast} to a clean stop for pedestrians.`;
+    if (eHigh(p)) {
+      const title = opts.corridor
+        ? `Crosswalk light${placeWithTurn}: usually active (~${pctRed}%), lift off ~${distStr} out`
+        : `Crosswalk light${placeWithTurn}: usually active (~${pctRed}%), lift off at ~${distStr}`;
+      const detail = opts.corridor
+        ? `Watch for pedestrians (${pctRed}% active); use ${corridorRoll} to a clean stop.${turnFinish}${funSafety}${waitNote}`
+        : `Usually active (~${pctRed}%): watch for pedestrians and plan to stop. ${rollExpectation}${turnFinish}${funSafety}${waitNote}`;
+      return { title, detail };
+    }
+    if (eLow(p)) {
+      const title = opts.corridor
+        ? `Crosswalk light${placeWithTurn}: usually clear, watch crosswalk`
+        : `Crosswalk light${placeWithTurn}: usually clear, hold speed and watch the crosswalk`;
+      const detail = opts.corridor
+        ? `Stops ~${pctRed}% of the time: stay within ${lim} mph, watch for pedestrians, and ${glideOrCoast} if active.${turnFinish}${waitNote}`
+        : `Stops ~${pctRed}% of the time. Hold speed within ${lim} mph and scan the crosswalk; ${glideOrCoast} to a clean stop if a pedestrian is crossing, and never push through a flashing crosswalk.${turnFinish}${waitNote}`;
+      return { title, detail };
+    }
+    const title = opts.corridor
+      ? `Crosswalk light${placeWithTurn}: lift off ~${distStr} out if active`
+      : `Crosswalk light${placeWithTurn}: if active by ~${distStr} out, lift off`;
+    const detail = opts.corridor
+      ? `Stops ~${pctRed}% of the time: watch for pedestrians and use ${corridorRoll} if active, stopping at the line if needed.${turnFinish}${funSafety}${waitNote}`
+      : `Stops ~${pctRed}% of the time. Watch for pedestrians; if active, ${lowerRoll}${!downhill && toMph >= 3 ? ' Stop at the line if needed.' : ''}${turnFinish}${funSafety}${waitNote}`;
     return { title, detail };
   }
 
   // Traffic light ('signal')
-  const title =
-    p <= 0
-      ? `Light${place} (usually green): maintain steady pace`
-      : `Light${place} (red ~${pctRed}% of the time): ${ctx.fun ? 'read early, stop cleanly if needed' : 'lift early if stale'}`;
-
-  if (ctx.fun) {
-    return {
-      title,
-      detail: `Watch the light ahead: if it turns yellow or red, ${glideOrCoast}, then brake smoothly to a clean stop—never run a yellow or red, and stay within the ${lim} mph limit.`,
-    };
+  if (eHigh(p)) {
+    const title = opts.corridor
+      ? `Light${placeWithTurn}: usually red (~${pctRed}%), lift off ~${distStr} out`
+      : `Light${placeWithTurn}: usually red (~${pctRed}%), lift off at ~${distStr}`;
+    const stopFinish = !opts.turnTag && toMph >= 3 && !downhill ? ` Then ${brakeHow(ctx)} to a stop.` : '';
+    const detail = opts.corridor
+      ? `Usually red (~${pctRed}%): plan to stop with ${corridorRoll} to the line.${turnFinish}${funSafety}${waitNote}`
+      : `Usually red (~${pctRed}%): plan to stop. Lift off at ~${distStr} and coast to the line. ${rollExpectation}${stopFinish}${turnFinish}${funSafety}${waitNote}`;
+    return { title, detail };
   }
-  const idleNote =
-    ctx.kind === 'ev' || ctx.kind === 'hybrid'
-      ? 'If you do stop, waiting uses almost nothing.'
-      : ctx.vehicle.startStop
-        ? 'If red, auto start-stop saves fuel while you wait.'
-        : 'If red, stop gently and idle without revving.';
-  const timingTip =
-    p <= 0
-      ? `Maintain a steady pace within ${lim} mph; ${glideOrCoast} if the signal changes.`
-      : `If it’s red or stale green, ${glideOrCoast} so it can turn green before you have to stop. ${idleNote}`;
-  return { title, detail: timingTip };
+
+  if (eLow(p)) {
+    const title = opts.corridor
+      ? `Light${placeWithTurn}: usually green, hold speed`
+      : `Light${placeWithTurn}: usually green, hold your speed and cover the brake`;
+    const turnNote =
+      opts.turnTag && opts.turnTargetMph && opts.turnTargetMph >= 3
+        ? ` Ease off to ${opts.turnTargetMph} mph for the ${opts.turnTag}.`
+        : '';
+    const detail = opts.corridor
+      ? `${pctRed > 0 ? `Red ~${pctRed}%` : 'Rarely red'}; hold speed within ${lim} mph and cover the brake (${glideOrCoast} if it turns).${turnNote}${funSafety}${waitNote}`
+      : `${pctRed > 0 ? `Red ~${pctRed}% of the time. ` : ''}Hold steady at or below the ${lim} mph limit and cover the brake; ${glideOrCoast} if the light changes.${turnNote}${funSafety}${waitNote}`;
+    return { title, detail };
+  }
+
+  const title = opts.corridor
+    ? `Light${placeWithTurn}: lift off by ~${distStr} out if red`
+    : `Light${placeWithTurn}: if it isn't green by ~${distStr} out, lift off`;
+  const detail = opts.corridor
+    ? `Red ~${pctRed}% of the time: use ${corridorRoll}, and stop at the line if it stays red.${turnFinish}${funSafety}${waitNote}`
+    : `Red ~${pctRed}% of the time. ${rollExpectation}${stillRedStop}${turnFinish} If it turns green before the line, roll back on smoothly.${funSafety}${waitNote}`;
+  return { title, detail };
 }
+
+const eHigh = (p: number) => p >= 0.7;
+const eLow = (p: number) => p <= 0.15;
 
 function arrivalDetail(ctx: CueContext): string {
   if (ctx.kind === 'ev') return 'Lift early and let regen bring you in; plug in if you can.';
@@ -713,33 +1252,38 @@ function arrivalDetail(ctx: CueContext): string {
   return 'Coast the last stretch and stop gently.';
 }
 
-function dedupe(cues: RawCue[]): DrivingCue[] {
-  cues.sort((a, b) => a.atDistanceM - b.atDistanceM || b.priority - a.priority);
-  const kept: RawCue[] = [];
-  let last: RawCue | undefined;
+function dedupe(entries: RawEntry[]): DrivingCue[] {
+  entries.sort((a, b) => a.cue.atDistanceM - b.cue.atDistanceM || b.priority - a.priority);
+  const kept: RawEntry[] = [];
+  let last: RawEntry | undefined;
   let lastAt = -1;
-  for (const c of cues) {
-    if (c.exempt || c.kind === 'info') {
-      kept.push(c);
+  let needResort = false;
+  for (const e of entries) {
+    if (e.exempt || e.cue.kind === 'info') {
+      kept.push(e);
       continue;
     }
-    if (!last || c.atDistanceM - last.atDistanceM >= MIN_CUE_GAP_M || (c.critical && last.critical)) {
-      lastAt = kept.push(c) - 1;
-      last = c;
+    if (!last || e.cue.atDistanceM - last.cue.atDistanceM >= MIN_CUE_GAP_M || (e.critical && last.critical)) {
+      lastAt = kept.push(e) - 1;
+      last = e;
       continue;
     }
     // Too close to the previous cue: keep the more important one. A dropped light/yield cue's saving moves to
     // the kept cue, so the cue sheet's savings still add up over every counted intersection.
-    const fold = (from: RawCue, to: RawCue) => {
-      if (from.foldSaved && from.savedFuel) to.savedFuel = Math.round(((to.savedFuel ?? 0) + from.savedFuel) * 10000) / 10000;
+    const fold = (from: RawEntry, to: RawEntry) => {
+      if (from.foldSaved && from.cue.savedFuel) {
+        to.cue.savedFuel = Math.round(((to.cue.savedFuel ?? 0) + from.cue.savedFuel) * 10000) / 10000;
+      }
     };
-    if ((c.critical && !last.critical) || (!last.critical && c.priority > last.priority)) {
-      fold(last, c);
-      kept[lastAt] = c;
-      last = c;
-    } else fold(c, last);
+    if ((e.critical && !last.critical) || (!last.critical && e.priority > last.priority)) {
+      fold(last, e);
+      if (kept.length - 1 > lastAt) needResort = true;
+      kept[lastAt] = e;
+      last = e;
+    } else fold(e, last);
   }
-  // In-place replacement above can put a later cue before an exempt one; restore distance order (stable).
-  kept.sort((a, b) => a.atDistanceM - b.atDistanceM);
-  return kept.map(({ priority: _p, critical: _c, exempt: _e, foldSaved: _f, ...cue }) => cue);
+  if (needResort) kept.sort((a, b) => a.cue.atDistanceM - b.cue.atDistanceM);
+  const out: DrivingCue[] = new Array(kept.length);
+  for (let i = 0; i < kept.length; i++) out[i] = kept[i].cue;
+  return out;
 }

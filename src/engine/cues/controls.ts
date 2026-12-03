@@ -19,7 +19,7 @@ import type { DrivePlan, RouteCandidate, SignalSettings, TrafficControl, Vehicle
 import { accelRpm, coastDecelMs2, getPhysicsModel, maxAccelMs2, stepFuel, stoppedFuel, type PhysicsModel } from '../physics';
 import { isElectric, modelUnitsToRealWorld, round } from './estimate';
 import { maneuverConstraints, turnSpeedFor, validControls, type ControlSite, type PlannedStop } from './features';
-import { stepDecel, type DriverConfig, type SpeedPlan } from './profile';
+import { stepDecelSpeed, type DriverConfig, type SpeedPlan } from './profile';
 import type { RouteGrid } from './sampling';
 
 /**
@@ -105,8 +105,7 @@ export function simulateLocalStop(
       break;
     }
     const ds = grid.dist[i + 1] - grid.dist[i];
-    const { d } = stepDecel(model, cfg, vn, capI, 0, grid.grade[i]);
-    const vb = Math.sqrt(vn * vn + 2 * d * ds);
+    const { vb } = stepDecelSpeed(model, cfg, vn, capI, 0, grid.grade[i], ds);
     if (vb >= capI) {
       iStart = i;
       backSpeeds.push(capI);
@@ -217,8 +216,8 @@ function measureBakedStopCost(
   for (let k = len - 2; k >= 0; k--) {
     const gi = iStart + k;
     const ds = grid.dist[gi + 1] - grid.dist[gi];
-    const { d } = stepDecel(model, cfg, cf[k + 1], cf[k], cf[len - 1], grid.grade[gi]);
-    cf[k] = Math.min(cf[k], Math.sqrt(cf[k + 1] * cf[k + 1] + 2 * d * ds));
+    const { vb } = stepDecelSpeed(model, cfg, cf[k + 1], cf[k], cf[len - 1], grid.grade[gi], ds);
+    cf[k] = Math.min(cf[k], vb);
   }
 
   let cfFuel = 0;
@@ -441,6 +440,7 @@ export function summarizeControlCosts(
   signals: SignalSettings,
   planCoastPref: number,
   vehicle: VehicleProfile,
+  baseCoastPref = TYPICAL_COAST_PREFERENCE,
 ): ControlSummaryResult {
   if (validControls(route) === undefined) {
     return {
@@ -478,7 +478,7 @@ export function summarizeControlCosts(
     else if (kind === 'yield') yields++;
     else pedestrianSignals++;
 
-    const e = siteExpectation(d, signals, planCoastPref, idleRate);
+    const e = siteExpectation(d, signals, planCoastPref, idleRate, baseCoastPref);
     if (isLight(kind)) expectedRedLights += siteStopChance(d.site, signals);
     totalPlanFuel += e.planFuel;
     totalPlanTimeS += e.planTimeS;
