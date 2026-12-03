@@ -181,7 +181,7 @@ function defaultUpstream(): Upstream {
     if (url.hostname === 'photon.komoot.io' && url.pathname === '/reverse') {
       return json({ features: [{ properties: { name: 'Middlefield Road', city: 'Palo Alto', state: 'California', postcode: '94301', countrycode: 'US', type: 'street' } }] });
     }
-    if (url.hostname === 'overpass-api.de' || url.hostname === 'overpass.kumi.systems') {
+    if (url.hostname === 'overpass-api.de' || url.hostname === 'overpass.private.coffee') {
       return json({ elements: [] });
     }
     return new Response('not mocked', { status: 599 });
@@ -353,7 +353,7 @@ describe('POST /api/routes without a TomTom key', () => {
 
     resetTrafficControlsState({ paceMs: 0 });
     upstream = (url, init) =>
-      url.hostname === 'overpass-api.de' || url.hostname === 'overpass.kumi.systems'
+      url.hostname === 'overpass-api.de' || url.hostname === 'overpass.private.coffee'
         ? new Response('overloaded', { status: 504 })
         : base(url, init);
     const v = validateRouteRequest(request());

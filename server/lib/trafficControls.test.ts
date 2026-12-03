@@ -515,7 +515,7 @@ describe('trafficControls', () => {
       expect(warning).toBeUndefined();
       expect(fetchSpy).toHaveBeenCalledTimes(2);
       expect(String(fetchSpy.mock.calls[0][0])).toContain('overpass-api.de');
-      expect(String(fetchSpy.mock.calls[1][0])).toContain('overpass.kumi.systems');
+      expect(String(fetchSpy.mock.calls[1][0])).toContain('overpass.private.coffee');
       expect(route.trafficControls).toHaveLength(1);
       expect(route.trafficControls![0].kind).toBe('stop-sign');
     });

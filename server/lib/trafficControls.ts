@@ -22,7 +22,7 @@ import type {
 import { fetchJson, hashString, MinInterval, normalizeRef, roadKindAt, shortRoadName, TtlLru, UpstreamError } from './routingShared';
 
 const PRIMARY_OVERPASS = 'https://overpass-api.de/api/interpreter';
-const MIRROR_OVERPASS = 'https://overpass.kumi.systems/api/interpreter';
+const MIRROR_OVERPASS = 'https://overpass.private.coffee/api/interpreter';
 const ENDPOINTS = [PRIMARY_OVERPASS, MIRROR_OVERPASS] as const;
 
 const CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
