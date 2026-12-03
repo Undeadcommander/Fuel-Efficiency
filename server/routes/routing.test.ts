@@ -1,0 +1,455 @@
+/**
+ * Router integration tests: the real Express app with every upstream
+ * (TomTom, OSRM, Open-Meteo, OpenTopoData, Photon, Nominatim) mocked at fetch.
+ */
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../app';
+import { CIVIC_2020, MODEL3_2022 } from '../../src/shared/fixtures/vehicles';
+import { destination, haversineM } from '../../src/shared/geo';
+import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
+import type { LatLng, RouteRequest, RouteResponse } from '../../src/shared/types';
+import { resetElevationState } from '../lib/elevation';
+import { validateRouteRequest } from './routing';
+
+const realFetch = globalThis.fetch;
+let server: Server;
+let base = '';
+type Upstream = (url: URL, init?: RequestInit) => Promise<Response> | Response;
+let upstream: Upstream;
+const calls: Array<{ url: URL; init?: RequestInit }> = [];
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+beforeAll(async () => {
+  server = createApp().listen(0);
+  await new Promise<void>((r) => server.once('listening', () => r()));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    if (url.origin === base) return realFetch(input, init);
+    calls.push({ url, init });
+    return upstream(url, init);
+  });
+});
+
+afterAll(() => {
+  vi.restoreAllMocks();
+  server.close();
+});
+
+beforeEach(() => {
+  calls.length = 0;
+  resetElevationState();
+  delete process.env.TOMTOM_API_KEY;
+  upstream = defaultUpstream();
+});
+afterEach(() => {
+  delete process.env.TOMTOM_API_KEY;
+});
+
+// ---------------------------------------------------------------------------
+// Fake providers
+// ---------------------------------------------------------------------------
+
+/** Points along a gently curving path, `offsetM` sideways for distinct alternatives. */
+function path(a: LatLng, b: LatLng, n: number, offsetM = 0): LatLng[] {
+  const out: LatLng[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const p = { lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t };
+    out.push(offsetM ? destination(p, 90, offsetM * Math.sin(Math.PI * t)) : p);
+  }
+  return out;
+}
+
+const lineLength = (pts: LatLng[]) => pts.slice(1).reduce((s, p, i) => s + haversineM(pts[i], p), 0);
+
+function osrmResponse(coordsParam: string, alternatives: number) {
+  const pairs = coordsParam.split(';').map((s) => s.split(',').map(Number));
+  const a = { lat: pairs[0][1], lng: pairs[0][0] };
+  const b = { lat: pairs.at(-1)![1], lng: pairs.at(-1)![0] };
+  const routes = [0, 2500, -3000].slice(0, 1 + alternatives).map((off, k) => {
+    const pts = path(a, b, 60, off);
+    const segs = pts.slice(1).map((p, i) => haversineM(pts[i], p));
+    const total = segs.reduce((s, x) => s + x, 0);
+    const speed = k === 0 ? 26 : 18; // motorway-ish vs arterial
+    const half = segs.slice(0, 30).reduce((s, x) => s + x, 0);
+    return {
+      distance: total,
+      duration: total / speed + 60,
+      geometry: { type: 'LineString', coordinates: pts.map((p) => [p.lng, p.lat]) },
+      legs: [
+        {
+          distance: total,
+          duration: total / speed + 60,
+          summary: '',
+          annotation: { distance: segs, duration: segs.map((d) => d / speed), speed: segs.map(() => speed) },
+          steps: [
+            { distance: half, duration: half / speed, name: 'Main Street', maneuver: { type: 'depart', location: [a.lng, a.lat], bearing_after: 10 } },
+            {
+              distance: total - half,
+              duration: (total - half) / speed,
+              name: k === 0 ? 'Junipero Serra Freeway' : 'Alameda de las Pulgas',
+              ref: k === 0 ? 'I 280' : undefined,
+              maneuver: { type: k === 0 ? 'on ramp' : 'turn', modifier: 'right', location: [pts[30].lng, pts[30].lat] },
+            },
+            { distance: 0, duration: 0, name: '', maneuver: { type: 'arrive', location: [b.lng, b.lat] } },
+          ],
+        },
+      ],
+    };
+  });
+  return { code: 'Ok', routes };
+}
+
+function tomtomResponse(locations: string, routeType: string, maxAlternatives: number, consumption: boolean) {
+  const locs = locations.split(':').map((s) => s.split(',').map(Number));
+  const a = { lat: locs[0][0], lng: locs[0][1] };
+  const b = { lat: locs.at(-1)![0], lng: locs.at(-1)![1] };
+  const offsets = routeType === 'eco' ? [1500] : routeType === 'thrilling' ? [-4000] : [0, 3500, -2200].slice(0, 1 + maxAlternatives);
+  return {
+    formatVersion: '0.0.12',
+    routes: offsets.map((off) => {
+      const pts = path(a, b, 50, off);
+      const len = lineLength(pts);
+      return {
+        summary: {
+          lengthInMeters: Math.round(len),
+          travelTimeInSeconds: Math.round(len / 22) + 180,
+          trafficDelayInSeconds: 180,
+          trafficLengthInMeters: 1200,
+          departureTime: '2026-12-03T17:30:00-08:00',
+          arrivalTime: '2026-12-03T18:05:00-08:00',
+          noTrafficTravelTimeInSeconds: Math.round(len / 22),
+          ...(consumption ? { fuelConsumptionInLiters: 1.4 } : {}),
+        },
+        legs: [{ points: pts.map((p) => ({ latitude: p.lat, longitude: p.lng })) }],
+        sections: [
+          { startPointIndex: 0, endPointIndex: 50, sectionType: 'TRAVEL_MODE' },
+          { startPointIndex: 10, endPointIndex: 40, sectionType: 'MOTORWAY' },
+          { startPointIndex: 0, endPointIndex: 10, sectionType: 'URBAN' },
+          { startPointIndex: 20, endPointIndex: 26, sectionType: 'TRAFFIC', simpleCategory: 'JAM', magnitudeOfDelay: 2, delayInSeconds: 180, effectiveSpeedInKmh: 24 },
+          { startPointIndex: 10, endPointIndex: 40, sectionType: 'SPEED_LIMIT', maxSpeedLimitInKmh: 104.607 },
+          { startPointIndex: 10, endPointIndex: 40, sectionType: 'IMPORTANT_ROAD_STRETCH', importantRoadStretchIndex: 0, roadNumbers: [{ text: off === 0 ? 'US-101' : off > 0 ? 'I-280' : 'CA-35' }] },
+        ],
+        guidance: {
+          instructions: [
+            { routeOffsetInMeters: 0, pointIndex: 0, instructionType: 'LOCATION_DEPARTURE', maneuver: 'DEPART', street: 'University Ave', message: 'Leave from University Ave' },
+            { routeOffsetInMeters: 2000, pointIndex: 10, instructionType: 'TURN', maneuver: 'ENTER_MOTORWAY', roadNumbers: ['US-101'], message: 'Take the motorway' },
+            { routeOffsetInMeters: Math.round(len), pointIndex: 50, instructionType: 'LOCATION_ARRIVAL', maneuver: 'ARRIVE', message: 'You have arrived' },
+          ],
+        },
+      };
+    }),
+  };
+}
+
+function defaultUpstream(): Upstream {
+  return (url) => {
+    if (url.hostname === 'router.project-osrm.org') {
+      const coords = decodeURIComponent(url.pathname.split('/driving/')[1]);
+      return json(osrmResponse(coords, Number(url.searchParams.get('alternatives') ?? 0)));
+    }
+    if (url.hostname === 'api.open-meteo.com') {
+      const n = url.searchParams.get('latitude')!.split(',').length;
+      return json({ elevation: Array.from({ length: n }, (_, i) => 20 + (i % 10)) });
+    }
+    if (url.hostname === 'api.tomtom.com' && url.pathname.includes('/calculateRoute/')) {
+      const locations = decodeURIComponent(url.pathname.split('/calculateRoute/')[1].split('/')[0]);
+      return json(
+        tomtomResponse(
+          locations,
+          url.searchParams.get('routeType')!,
+          Number(url.searchParams.get('maxAlternatives') ?? 0),
+          url.searchParams.has('constantSpeedConsumptionInLitersPerHundredkm'),
+        ),
+      );
+    }
+    if (url.hostname === 'photon.komoot.io' && url.pathname === '/api/') {
+      return json({
+        features: [
+          { geometry: { coordinates: [-79.38, 43.65] }, properties: { osm_id: 1, osm_type: 'R', osm_key: 'place', type: 'city', name: 'Toronto', state: 'Ontario', countrycode: 'CA' } },
+          { geometry: { coordinates: [-80.6, 40.47] }, properties: { osm_id: 2, osm_type: 'R', osm_key: 'place', type: 'city', name: 'Toronto', state: 'Ohio', countrycode: 'US' } },
+        ],
+      });
+    }
+    if (url.hostname === 'photon.komoot.io' && url.pathname === '/reverse') {
+      return json({ features: [{ properties: { name: 'Middlefield Road', city: 'Palo Alto', state: 'California', postcode: '94301', countrycode: 'US', type: 'street' } }] });
+    }
+    return new Response('not mocked', { status: 599 });
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const PALO_ALTO = { lat: 37.4419, lng: -122.143 };
+const SAN_MATEO = { lat: 37.5507, lng: -122.3138 };
+let jitter = 0;
+/** Unique coordinates per test so the server's route cache never answers. */
+const fresh = (p: LatLng) => ({ lat: p.lat + (++jitter % 50) * 1e-5, lng: p.lng });
+
+function request(overrides: Partial<RouteRequest> = {}): RouteRequest {
+  return { waypoints: [fresh(PALO_ALTO), fresh(SAN_MATEO)], vehicle: CIVIC_2020, style: DEFAULT_STYLE, ...overrides };
+}
+
+async function postRoutes(body: unknown) {
+  const res = await realFetch(`${base}/api/routes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return { status: res.status, body: (await res.json()) as RouteResponse & { code?: string; error?: string } };
+}
+
+function expectWellFormed(r: RouteResponse) {
+  expect(r.candidates.length).toBeGreaterThan(0);
+  const ids = new Set(r.candidates.map((c) => c.id));
+  expect(ids.size).toBe(r.candidates.length);
+  for (const c of r.candidates) {
+    expect(c.points.length).toBeGreaterThan(10);
+    expect(c.points.at(-1)!.distanceM).toBeCloseTo(c.lengthM, 6);
+    expect(c.speedLimits[0].startDistanceM).toBe(0);
+    expect(c.speedLimits.at(-1)!.endDistanceM).toBeCloseTo(c.lengthM, 6);
+    expect(c.maneuvers.at(-1)!.type).toBe('arrive');
+    expect(c.travelTimeS).toBeGreaterThanOrEqual(c.noTrafficTravelTimeS);
+    expect(c.label).toBeTruthy();
+    expect(c.points.every((p) => p.elevationM !== undefined)).toBe(true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('validateRouteRequest', () => {
+  it('rejects non-US points with OUTSIDE_US and names the point', () => {
+    const v = validateRouteRequest(request({ waypoints: [{ lat: 42.33, lng: -83.05 }, { lat: 42.3, lng: -83.03 }] }));
+    expect(v).toMatchObject({ ok: false, status: 400, code: 'OUTSIDE_US' });
+    expect(!v.ok && v.error).toMatch(/destination/i);
+    const f = validateRouteRequest(request({ fixedPath: [PALO_ALTO, { lat: 49.28, lng: -123.12 }] }));
+    expect(f).toMatchObject({ ok: false, code: 'OUTSIDE_US' });
+  });
+
+  it('rejects malformed input with BAD_REQUEST', () => {
+    expect(validateRouteRequest(undefined)).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+    expect(validateRouteRequest({ waypoints: [PALO_ALTO] })).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+    expect(validateRouteRequest({ waypoints: [PALO_ALTO, { lat: 'x', lng: 1 }] })).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+    expect(validateRouteRequest(request({ departAt: 'tomorrow-ish' }))).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+  });
+
+  it('treats past departures as "now" with a note and keeps future ones', () => {
+    const now = new Date('2026-12-03T12:00:00Z');
+    const past = validateRouteRequest(request({ departAt: '2026-12-03T10:00:00Z' }), now);
+    expect(past.ok && past.value.departAt).toBeUndefined();
+    expect(past.ok && past.value.notes[0]).toMatch(/past/);
+    const future = validateRouteRequest(request({ departAt: '2026-12-03T18:00:00Z' }), now);
+    expect(future.ok && future.value.departAt).toBe('2026-12-03T18:00:00.000Z');
+  });
+});
+
+describe('POST /api/routes without a TomTom key', () => {
+  it('uses OSRM + simulated traffic + elevation and explains it', async () => {
+    const { status, body } = await postRoutes(request());
+    expect(status).toBe(200);
+    expect(body.trafficSource).toBe('simulated');
+    expect(body.warnings.join(' ')).toMatch(/no TomTom API key/);
+    expectWellFormed(body);
+    expect(body.candidates.every((c) => c.dataSource === 'simulated')).toBe(true);
+    expect(body.candidates.map((c) => c.flavor)).toContain('fastest');
+    expect(body.candidates[0].label).toMatch(/^Via /);
+    expect(calls.some((c) => c.url.hostname === 'api.tomtom.com')).toBe(false);
+    const osrm = calls.find((c) => c.url.hostname === 'router.project-osrm.org')!;
+    expect(osrm.init?.headers).toMatchObject({ 'User-Agent': expect.stringMatching(/^ThrottleCoach\//) });
+  });
+
+  it('falls back to a synthetic estimate when OSRM is down, and never crashes', async () => {
+    const base = defaultUpstream();
+    upstream = (url, init) => (url.hostname === 'router.project-osrm.org' ? new Response('down', { status: 503 }) : base(url, init));
+    const { status, body } = await postRoutes(request({ waypoints: [fresh(PALO_ALTO), fresh({ lat: 37.49, lng: -122.23 }), fresh(SAN_MATEO)] }));
+    expect(status).toBe(200);
+    expect(body.warnings.join(' ')).toMatch(/straight-line estimate/);
+    expectWellFormed(body);
+    expect(body.candidates[0].maneuvers.some((m) => m.type === 'waypoint')).toBe(true);
+  });
+
+  it('reports missing elevation as a warning instead of failing', async () => {
+    const base = defaultUpstream();
+    upstream = (url, init) =>
+      url.hostname === 'api.open-meteo.com' || url.hostname === 'api.opentopodata.org' ? new Response('{}', { status: 500 }) : base(url, init);
+    const { status, body } = await postRoutes(request());
+    expect(status).toBe(200);
+    expect(body.warnings.join(' ')).toMatch(/Elevation data is unavailable/);
+    expect(body.candidates[0].points.some((p) => p.elevationM !== undefined)).toBe(false);
+  });
+
+  it('returns OUTSIDE_US for a Canadian destination', async () => {
+    const { status, body } = await postRoutes(request({ waypoints: [{ lat: 42.3314, lng: -83.0458 }, { lat: 42.3, lng: -83.03 }] }));
+    expect(status).toBe(400);
+    expect(body.code).toBe('OUTSIDE_US');
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('POST /api/routes with TomTom', () => {
+  beforeEach(() => {
+    process.env.TOMTOM_API_KEY = 'test-secret-key';
+  });
+
+  it('requests eco, fastest (+alternatives) and thrilling with traffic, sections and the consumption model', async () => {
+    const { status, body } = await postRoutes(request({ style: withExhilaration(DEFAULT_STYLE, 80) }));
+    expect(status).toBe(200);
+    expect(body.trafficSource).toBe('tomtom-live');
+    expectWellFormed(body);
+    expect(JSON.stringify(body)).not.toContain('test-secret-key');
+
+    const tt = calls.filter((c) => c.url.pathname.includes('/routing/1/calculateRoute/'));
+    expect(tt.map((c) => c.url.searchParams.get('routeType')).sort()).toEqual(['eco', 'fastest', 'thrilling']);
+    for (const c of tt) {
+      const q = c.url.searchParams;
+      expect(q.get('key')).toBe('test-secret-key');
+      expect(q.get('traffic')).toBe('true');
+      expect(q.get('computeTravelTimeFor')).toBe('all');
+      expect(q.get('instructionsType')).toBe('text');
+      expect(q.getAll('sectionType')).toEqual(expect.arrayContaining(['traffic', 'speedLimit', 'motorway', 'urban', 'toll']));
+      expect(q.get('vehicleEngineType')).toBe('combustion');
+      expect(q.get('constantSpeedConsumptionInLitersPerHundredkm')).toMatch(/^\d+,[\d.]+(:\d+,[\d.]+)+$/);
+      expect(q.has('departAt')).toBe(false);
+    }
+    const thrilling = tt.find((c) => c.url.searchParams.get('routeType') === 'thrilling')!.url.searchParams;
+    expect(thrilling.get('hilliness')).toBe('high');
+    expect(thrilling.get('windingness')).toBe('high');
+    expect(tt.find((c) => c.url.searchParams.get('routeType') === 'fastest')!.url.searchParams.get('maxAlternatives')).toBe('2');
+
+    const flavors = body.candidates.map((c) => c.flavor);
+    expect(flavors).toEqual(expect.arrayContaining(['eco', 'fastest', 'thrilling']));
+    expect(body.candidates.every((c) => c.dataSource === 'tomtom')).toBe(true);
+    const eco = body.candidates.find((c) => c.flavor === 'eco')!;
+    expect(eco.providerFuelEstimate?.liters).toBe(1.4);
+    expect(eco.traffic[0]).toMatchObject({ severity: 'queuing', delaySeconds: 180 });
+    expect(new Set(body.candidates.map((c) => c.label)).size).toBe(body.candidates.length);
+  });
+
+  it('uses predicted traffic and the electric model for a future EV trip, honoring avoid prefs', async () => {
+    const departAt = new Date(Date.now() + 3 * 3600_000).toISOString();
+    const style = { ...DEFAULT_STYLE, preferences: { ...DEFAULT_STYLE.preferences, avoidHighways: true, avoidTolls: true } };
+    const { body } = await postRoutes(request({ vehicle: MODEL3_2022, departAt, style }));
+    expect(body.trafficSource).toBe('tomtom-predicted');
+    const q = calls.find((c) => c.url.pathname.includes('/calculateRoute/'))!.url.searchParams;
+    expect(q.get('departAt')).toBe(departAt.replace(/\.\d{3}Z$/, 'Z'));
+    expect(q.get('vehicleEngineType')).toBe('electric');
+    expect(q.has('constantSpeedConsumptionInkWhPerHundredkm')).toBe(true);
+    expect(q.getAll('avoid').sort()).toEqual(['motorways', 'tollRoads']);
+  });
+
+  it('retries without the consumption model when TomTom rejects it', async () => {
+    const base = defaultUpstream();
+    upstream = (url, init) =>
+      url.searchParams.has('constantSpeedConsumptionInLitersPerHundredkm')
+        ? json({ detailedError: { code: 'BAD_INPUT', message: 'Invalid consumption model' } }, 400)
+        : base(url, init);
+    const { status, body } = await postRoutes(request());
+    expect(status).toBe(200);
+    expect(body.trafficSource).toBe('tomtom-live');
+    expect(body.warnings.join(' ')).toMatch(/consumption model/);
+    expect(body.candidates.every((c) => c.providerFuelEstimate === undefined)).toBe(true);
+  });
+
+  it('falls back to OSRM + simulated traffic when TomTom is down', async () => {
+    const base = defaultUpstream();
+    upstream = (url, init) => (url.hostname === 'api.tomtom.com' ? new Response('', { status: 503 }) : base(url, init));
+    const { status, body } = await postRoutes(request());
+    expect(status).toBe(200);
+    expect(body.trafficSource).toBe('simulated');
+    expect(body.warnings.join(' ')).toMatch(/TomTom is unavailable/);
+    expectWellFormed(body);
+  });
+
+  it('answers 422 NO_ROUTE when TomTom says a point is off the road network', async () => {
+    const base = defaultUpstream();
+    upstream = (url, init) =>
+      url.hostname === 'api.tomtom.com'
+        ? json({ detailedError: { code: 'MAP_MATCHING_FAILURE', message: 'Engine error while executing route request: MAP_MATCHING_FAILURE: Destination (37.5, -122.3)' } }, 400)
+        : base(url, init);
+    const { status, body } = await postRoutes(request());
+    expect(status).toBe(422);
+    expect(body.code).toBe('NO_ROUTE');
+    expect(body.error).toMatch(/destination/i);
+  });
+
+  it('follows a fixed path with supporting points (POST) and a single "fixed" candidate', async () => {
+    const fixedPath = path(fresh(PALO_ALTO), SAN_MATEO, 300, 800);
+    const { status, body } = await postRoutes(request({ fixedPath }));
+    expect(status).toBe(200);
+    expect(body.candidates).toHaveLength(1);
+    expect(body.candidates[0].flavor).toBe('fixed');
+    expect(body.candidates[0].label).toMatch(/^Your route/);
+    const post = calls.find((c) => c.init?.method === 'POST')!;
+    const sent = JSON.parse(String(post.init!.body)) as { supportingPoints: Array<{ latitude: number; longitude: number }> };
+    expect(sent.supportingPoints.length).toBeGreaterThan(2);
+    expect(sent.supportingPoints.length).toBeLessThanOrEqual(1500);
+    expect(sent.supportingPoints[0]).toEqual({ latitude: expect.any(Number), longitude: expect.any(Number) });
+  });
+});
+
+describe('geocoding', () => {
+  it('returns US-only Photon results without a key', async () => {
+    const res = await realFetch(`${base}/api/geocode/search?q=toronto`);
+    const body = (await res.json()) as Array<{ label: string; lat: number }>;
+    expect(res.status).toBe(200);
+    expect(body).toHaveLength(1);
+    expect(body[0].label).toBe('Toronto, OH');
+  });
+
+  it('accepts typed coordinates (US only)', async () => {
+    const us = await (await realFetch(`${base}/api/geocode/search?q=${encodeURIComponent('37.44, -122.14')}`)).json();
+    expect(us).toEqual([expect.objectContaining({ kind: 'Coordinates', lat: 37.44, lng: -122.14 })]);
+    const ca = await (await realFetch(`${base}/api/geocode/search?q=${encodeURIComponent('43.65,-79.38')}`)).json();
+    expect(ca).toEqual([]);
+  });
+
+  it('reports 502 when every geocoder is down', async () => {
+    upstream = () => new Response('', { status: 500 });
+    const res = await realFetch(`${base}/api/geocode/search?q=nowhere%20special`);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ code: 'UPSTREAM_FAILED' });
+  });
+
+  it('reverse geocodes with inUnitedStates from the boundary, and degrades to a dropped pin', async () => {
+    const ok = await (await realFetch(`${base}/api/geocode/reverse?lat=37.4419&lng=-122.143`)).json();
+    expect(ok).toMatchObject({ label: 'Middlefield Road, Palo Alto, CA 94301', countryCode: 'US', inUnitedStates: true });
+    upstream = () => new Response('', { status: 500 });
+    const windsor = await (await realFetch(`${base}/api/geocode/reverse?lat=42.3&lng=-83.03`)).json();
+    expect(windsor).toMatchObject({ inUnitedStates: false, label: expect.stringMatching(/^Dropped pin/) });
+    const bad = await realFetch(`${base}/api/geocode/reverse?lat=abc&lng=1`);
+    expect(bad.status).toBe(400);
+  });
+});
+
+describe('tiles', () => {
+  it('404s without a key and validates addresses', async () => {
+    expect((await realFetch(`${base}/api/tiles/basemap/3/1/2.png`)).status).toBe(404);
+    process.env.TOMTOM_API_KEY = 'test-secret-key';
+    expect((await realFetch(`${base}/api/tiles/basemap/3/8/2.png`)).status).toBe(400);
+    expect((await realFetch(`${base}/api/tiles/satellite/3/1/2.png`)).status).toBe(400);
+    expect((await realFetch(`${base}/api/tiles/basemap/23/1/2.png`)).status).toBe(400);
+  });
+
+  it('proxies, caches and never leaks the key', async () => {
+    process.env.TOMTOM_API_KEY = 'test-secret-key';
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    upstream = () => new Response(png, { status: 200, headers: { 'Content-Type': 'image/png' } });
+    const first = await realFetch(`${base}/api/tiles/traffic-flow/12/655/1583.png?theme=dark`);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('content-type')).toBe('image/png');
+    expect(first.headers.get('cache-control')).toBe('public, max-age=60');
+    expect(first.headers.get('x-cache')).toBe('MISS');
+    expect(new Uint8Array(await first.arrayBuffer())).toEqual(png);
+    expect(calls[0].url.pathname).toBe('/traffic/map/4/tile/flow/relative0-dark/12/655/1583.png');
+    const second = await realFetch(`${base}/api/tiles/traffic-flow/12/655/1583.png?theme=dark`);
+    expect(second.headers.get('x-cache')).toBe('HIT');
+    expect(calls).toHaveLength(1);
+    const basemap = await realFetch(`${base}/api/tiles/basemap/5/5/12.png`);
+    expect(basemap.headers.get('cache-control')).toBe('public, max-age=86400');
+  });
+});

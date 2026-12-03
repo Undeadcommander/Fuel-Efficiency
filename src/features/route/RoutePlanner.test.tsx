@@ -1,0 +1,177 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CIVIC_2020 } from '../../shared/fixtures/vehicles';
+import type { LatLng } from '../../shared/types';
+import { useAppStore } from '../../state/store';
+import { importGpxText } from './GpxImport';
+import { usePlannerUi } from './plannerStore';
+
+// The Leaflet map is replaced by buttons that "click" known points.
+let clickTargets: LatLng[] = [];
+vi.mock('../map/RouteMap', () => ({
+  RouteMap: (props: { onMapClick?: (p: LatLng) => void; waypoints?: unknown[] }) => (
+    <div data-testid="map" data-count={props.waypoints?.length}>
+      {clickTargets.map((p, i) => (
+        <button key={i} type="button" onClick={() => props.onMapClick?.(p)}>
+          map-click-{i}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+
+vi.mock('./geocodeApi', () => ({
+  searchAddresses: vi.fn(async (q: string) =>
+    q.toLowerCase().startsWith('1600')
+      ? [
+          { id: 'g1', label: 'Googleplex, 1600 Amphitheatre Pkwy, Mountain View, CA', kind: 'POI', lat: 37.422, lng: -122.084 },
+          { id: 'g2', label: '1600 Pennsylvania Ave NW, Washington, DC', kind: 'Address', lat: 38.8977, lng: -77.0365 },
+        ]
+      : [],
+  ),
+  reverseGeocode: vi.fn(async (p: LatLng) => ({ ...p, label: `Street near ${p.lat.toFixed(2)}`, inUnitedStates: true })),
+}));
+
+const { RoutePlanner } = await import('./RoutePlanner');
+
+const PALO_ALTO = { lat: 37.4419, lng: -122.143 };
+const SAN_MATEO = { lat: 37.5507, lng: -122.3138 };
+const WINDSOR = { lat: 42.3, lng: -83.03 };
+
+const planButton = () => screen.getByRole('button', { name: /plan my drive/i });
+
+beforeEach(() => {
+  clickTargets = [PALO_ALTO, SAN_MATEO];
+  useAppStore.setState({
+    vehicle: CIVIC_2020,
+    waypoints: [],
+    fixedPath: undefined,
+    departAt: undefined,
+    location: { status: 'unknown' },
+    routes: { status: 'idle', scored: [], userSelected: false },
+    planRoutes: vi.fn(async () => undefined),
+  });
+  usePlannerUi.setState({ gpx: undefined, departMode: 'now' });
+});
+afterEach(() => cleanup());
+
+describe('RoutePlanner', () => {
+  it('starts with labeled start/destination inputs and explains why planning is blocked', () => {
+    render(<RoutePlanner />);
+    expect(screen.getByRole('combobox', { name: /start/i })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /destination/i })).toBeInTheDocument();
+    expect(planButton()).toBeDisabled();
+    expect(screen.getByText(/Add a start and a destination/)).toBeInTheDocument();
+  });
+
+  it('fills start then destination from map clicks, refines labels, and plans', async () => {
+    render(<RoutePlanner />);
+    fireEvent.click(screen.getByText('map-click-0'));
+    fireEvent.click(screen.getByText('map-click-1'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /destination/i })).toHaveValue('Street near 37.55'));
+    expect(screen.getByRole('combobox', { name: /start/i })).toHaveValue('Street near 37.44');
+    const wps = useAppStore.getState().waypoints;
+    expect(wps.map((w) => w.kind)).toEqual(['start', 'end']);
+    expect(planButton()).toBeEnabled();
+    fireEvent.click(planButton());
+    expect(useAppStore.getState().planRoutes).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows an inline error for a point outside the US and blocks planning', async () => {
+    clickTargets = [PALO_ALTO, WINDSOR];
+    render(<RoutePlanner />);
+    fireEvent.click(screen.getByText('map-click-0'));
+    fireEvent.click(screen.getByText('map-click-1'));
+    expect(await screen.findByText('Outside the US, not supported')).toBeInTheDocument();
+    expect(planButton()).toBeDisabled();
+    expect(screen.getByText(/Move every point inside the United States/)).toBeInTheDocument();
+  });
+
+  it('shows the unsupported-area banner when the user is outside the US', () => {
+    useAppStore.setState({ location: { status: 'outside-us', position: { lat: 43.65, lng: -79.38 } } });
+    render(<RoutePlanner />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Unsupported area: route planning works only in the United States.');
+  });
+
+  it('shows a gentle message when location is denied', () => {
+    useAppStore.setState({ location: { status: 'denied' } });
+    render(<RoutePlanner />);
+    expect(screen.getByText(/Location access is off/)).toBeInTheDocument();
+  });
+
+  it('selects a typeahead suggestion with the keyboard', async () => {
+    render(<RoutePlanner />);
+    const input = screen.getByRole('combobox', { name: /start/i });
+    fireEvent.change(input, { target: { value: '1600 Amph' } });
+    const list = await screen.findByRole('listbox', { name: /start suggestions/i });
+    expect(within(list).getAllByRole('option')).toHaveLength(2);
+    expect(input).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(useAppStore.getState().waypoints[0]).toMatchObject({ lat: 37.422, lng: -122.084, label: expect.stringMatching(/^Googleplex/) });
+    expect(input).toHaveValue('Googleplex, 1600 Amphitheatre Pkwy, Mountain View, CA');
+  });
+
+  it('shows the empty state outside the listbox', async () => {
+    render(<RoutePlanner />);
+    fireEvent.change(screen.getByRole('combobox', { name: /destination/i }), { target: { value: 'zzzzqqq' } });
+    const msg = await screen.findByText(/No US matches/);
+    expect(msg.closest('[role="listbox"]')).toBeNull();
+    expect(msg).toHaveAttribute('role', 'status');
+  });
+
+  it('adds, reorders and removes stops with buttons', () => {
+    clickTargets = [PALO_ALTO, SAN_MATEO];
+    render(<RoutePlanner />);
+    fireEvent.click(screen.getByText('map-click-0'));
+    fireEvent.click(screen.getByText('map-click-1'));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add stop' }));
+    expect(useAppStore.getState().waypoints.map((w) => w.kind)).toEqual(['start', 'stop', 'end']);
+    fireEvent.click(screen.getByRole('button', { name: 'Move destination up' }));
+    expect(useAppStore.getState().waypoints[1]).toMatchObject(SAN_MATEO);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove destination' }));
+    expect(useAppStore.getState().waypoints).toHaveLength(2);
+  });
+
+  it('switches to a future departure time and rejects a past one', () => {
+    render(<RoutePlanner />);
+    act(() => {
+      fireEvent.click(screen.getByLabelText('Depart at…'));
+    });
+    expect(useAppStore.getState().departAt).toBeTruthy();
+    const picker = screen.getByLabelText('Departure date and time');
+    fireEvent.change(picker, { target: { value: '2020-01-01T08:00' } });
+    expect(screen.getByText(/That time has passed/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Leave now'));
+    expect(useAppStore.getState().departAt).toBeUndefined();
+  });
+
+  it('locks the points while following an imported route, and can remove it', () => {
+    const gpx = `<?xml version="1.0"?><gpx version="1.1"><metadata><name>Commute</name></metadata><trk><trkseg>
+      <trkpt lat="37.4419" lon="-122.143"/><trkpt lat="37.49" lon="-122.22"/><trkpt lat="37.5507" lon="-122.3138"/>
+    </trkseg></trk></gpx>`;
+    const imported = importGpxText(gpx, 'commute.gpx');
+    useAppStore.setState({ fixedPath: imported.points });
+    usePlannerUi.setState({ gpx: imported.meta });
+    render(<RoutePlanner />);
+    expect(screen.getByText('Following your exact route')).toBeInTheDocument();
+    expect(screen.getByText('Commute')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /start/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove imported route' }));
+    expect(useAppStore.getState().fixedPath).toBeUndefined();
+    expect(screen.getByRole('combobox', { name: /start/i })).toBeEnabled();
+  });
+});
+
+describe('importGpxText', () => {
+  it('rejects routes that leave the US', () => {
+    const gpx = `<gpx version="1.1"><trk><trkseg><trkpt lat="42.3314" lon="-83.0458"/><trkpt lat="42.30" lon="-83.03"/></trkseg></trk></gpx>`;
+    expect(() => importGpxText(gpx, 'x.gpx')).toThrow(/leaves the United States/);
+  });
+
+  it('rejects non-GPX files', () => {
+    expect(() => importGpxText('<html></html>', 'x.gpx')).toThrow();
+  });
+});

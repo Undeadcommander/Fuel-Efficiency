@@ -1,0 +1,586 @@
+/**
+ * WORKSTREAM B: helpers shared by the routing providers (TomTom, OSRM,
+ * Open-Meteo, Photon): HTTP with time-outs, small caches, route labels,
+ * de-duplication and section utilities. Nothing here logs URLs, because
+ * TomTom URLs carry the API key.
+ */
+import { haversineM, pointAtDistance } from '../../src/shared/geo';
+import { mphToMs } from '../../src/shared/units';
+import type {
+  LatLng,
+  RoadKind,
+  RoadSection,
+  RouteCandidate,
+  RoutePoint,
+  SpeedLimitSection,
+  VehicleProfile,
+} from '../../src/shared/types';
+
+/** Generic client name for third-party services (no personal details). */
+export const USER_AGENT = 'ThrottleCoach/1.0 (open-source driving coach; server-side requests)';
+
+// ---------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------
+
+export class UpstreamError extends Error {
+  constructor(
+    message: string,
+    readonly provider: string,
+    readonly status?: number,
+    /** Provider error code when one was returned (e.g. TomTom "MAP_MATCHING_FAILURE"). */
+    readonly providerCode?: string,
+    /** Provider error message (never contains our key). */
+    readonly providerMessage?: string,
+  ) {
+    super(message);
+    this.name = 'UpstreamError';
+  }
+}
+
+/** Removes credentials from a URL before it is ever logged or put in an error. */
+export function redactUrl(url: string): string {
+  return url.replace(/([?&](?:key|apiKey|api_key)=)[^&]*/gi, '$1***');
+}
+
+interface FetchOptions {
+  provider: string;
+  timeoutMs: number;
+  init?: RequestInit;
+  signal?: AbortSignal;
+}
+
+async function doFetch(url: string, { provider, timeoutMs, init, signal }: FetchOptions): Promise<Response> {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: combined,
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json', ...(init?.headers as Record<string, string>) },
+    });
+  } catch (err) {
+    if (timeout.aborted) throw new UpstreamError(`${provider} did not answer within ${Math.round(timeoutMs / 1000)} s`, provider);
+    if (signal?.aborted) throw new UpstreamError(`${provider} request was cancelled`, provider);
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new UpstreamError(`${provider} is unreachable (${reason.replace(/https?:\/\/\S+/g, '[url]')})`, provider);
+  }
+}
+
+/** Fetches JSON. Non-2xx responses become UpstreamError with the provider's error code/message when present. */
+export async function fetchJson<T>(url: string, opts: FetchOptions): Promise<T> {
+  const res = await doFetch(url, opts);
+  const text = await res.text();
+  if (!res.ok) {
+    let code: string | undefined;
+    let message: string | undefined;
+    try {
+      const body = JSON.parse(text) as Record<string, unknown>;
+      const detailed = body.detailedError as { code?: string; message?: string } | undefined;
+      const error = body.error as { description?: string } | string | undefined;
+      code = detailed?.code ?? (typeof body.code === 'string' ? body.code : undefined);
+      message =
+        detailed?.message ??
+        (typeof body.message === 'string' ? body.message : undefined) ??
+        (typeof error === 'string' ? error : error?.description);
+    } catch {
+      message = text.slice(0, 200);
+    }
+    throw new UpstreamError(`${opts.provider} returned HTTP ${res.status}`, opts.provider, res.status, code, message);
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new UpstreamError(`${opts.provider} returned invalid JSON`, opts.provider, res.status);
+  }
+}
+
+/** Fetches a binary body (map tiles). */
+export async function fetchBinary(url: string, opts: FetchOptions): Promise<{ body: Buffer; contentType: string }> {
+  const res = await doFetch(url, { ...opts, init: { ...opts.init, headers: { Accept: 'image/*' } } });
+  if (!res.ok) throw new UpstreamError(`${opts.provider} returned HTTP ${res.status}`, opts.provider, res.status);
+  return { body: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get('content-type') ?? 'image/png' };
+}
+
+// ---------------------------------------------------------------------------
+// Caching & concurrency
+// ---------------------------------------------------------------------------
+
+/** Map-backed LRU with per-entry expiry and an optional byte budget. */
+export class TtlLru<V> {
+  private readonly map = new Map<string, { value: V; expires: number; size: number }>();
+  private bytes = 0;
+
+  constructor(
+    private readonly maxEntries: number,
+    private readonly ttlMs: number,
+    private readonly maxBytes = Infinity,
+    private readonly sizeOf: (v: V) => number = () => 0,
+  ) {}
+
+  get(key: string): V | undefined {
+    const hit = this.map.get(key);
+    if (!hit) return undefined;
+    if (hit.expires < Date.now()) {
+      this.delete(key);
+      return undefined;
+    }
+    this.map.delete(key);
+    this.map.set(key, hit);
+    return hit.value;
+  }
+
+  set(key: string, value: V, ttlMs = this.ttlMs): void {
+    this.delete(key);
+    const size = this.sizeOf(value);
+    this.map.set(key, { value, expires: Date.now() + ttlMs, size });
+    this.bytes += size;
+    while (this.map.size > this.maxEntries || this.bytes > this.maxBytes) {
+      const oldest = this.map.keys().next().value;
+      if (oldest === undefined) break;
+      this.delete(oldest);
+    }
+  }
+
+  delete(key: string): void {
+    const hit = this.map.get(key);
+    if (!hit) return;
+    this.bytes -= hit.size;
+    this.map.delete(key);
+  }
+
+  clear(): void {
+    this.map.clear();
+    this.bytes = 0;
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+}
+
+/** Runs `fn` over `items` with at most `limit` in flight; preserves order. */
+export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+/** Spaces calls to a polite provider (e.g. Nominatim: 1 request/second). */
+export class MinInterval {
+  private last = 0;
+  private chain: Promise<void> = Promise.resolve();
+  constructor(private readonly intervalMs: number) {}
+  wait(): Promise<void> {
+    const run = this.chain.then(async () => {
+      const delay = this.last + this.intervalMs - Date.now();
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+      this.last = Date.now();
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Route labels
+// ---------------------------------------------------------------------------
+
+/** A stretch of the route driven on one named/numbered road. */
+export interface RoadStretch {
+  name?: string;
+  /** Road number(s), e.g. "I-280" or "US 101;CA 82". */
+  ref?: string;
+  startDistanceM: number;
+  endDistanceM: number;
+}
+
+const SUFFIXES: Array<[RegExp, string]> = [
+  [/\bBoulevard\b/g, 'Blvd'],
+  [/\bAvenue\b/g, 'Ave'],
+  [/\bStreet\b/g, 'St'],
+  [/\bRoad\b/g, 'Rd'],
+  [/\bDrive\b/g, 'Dr'],
+  [/\bParkway\b/g, 'Pkwy'],
+  [/\bHighway\b/g, 'Hwy'],
+  [/\bFreeway\b/g, 'Fwy'],
+  [/\bExpressway\b/g, 'Expy'],
+  [/\bLane\b/g, 'Ln'],
+  [/\bNorth\b/g, 'N'],
+  [/\bSouth\b/g, 'S'],
+  [/\bEast\b/g, 'E'],
+  [/\bWest\b/g, 'W'],
+];
+
+export function shortRoadName(name: string): string {
+  let s = name.trim();
+  for (const [re, rep] of SUFFIXES) s = s.replace(re, rep);
+  return s;
+}
+
+/** "I 280" / "I-280" / "Interstate 280" -> "I-280"; "US 101" -> "US-101"; "CA 92" -> "CA-92"; "SR 9" -> "SR-9". */
+export function normalizeRef(ref: string): string | undefined {
+  const first = ref.split(/[;,/]/)[0]?.trim();
+  if (!first) return undefined;
+  const m = first.match(/^(Interstate|I|US|U\.S\.|[A-Z]{2}|SR|CR|Hwy|Route)[\s-]*(\d+[A-Z]?)(?:\s*(Business|Bus|Alt|Spur|Bypass))?/i);
+  if (!m) return first.length <= 12 ? first : undefined;
+  let prefix = m[1].toUpperCase().replace(/\./g, '');
+  if (prefix === 'INTERSTATE') prefix = 'I';
+  if (prefix === 'HWY' || prefix === 'ROUTE') prefix = 'SR';
+  return `${prefix}-${m[2].toUpperCase()}${m[3] ? ` ${m[3][0].toUpperCase()}${m[3].slice(1).toLowerCase()}` : ''}`;
+}
+
+/**
+ * Signed direction for a numbered road. Primary Interstates/US routes (1-2
+ * digits) and state routes follow the parity rule (odd = N/S, even = E/W);
+ * 3-digit Interstate/US spurs are signed by their own orientation, so use the
+ * dominant axis of travel (N/S favored, as most diagonal spurs like US-101 or I-405 are signed).
+ */
+export function cardinal(ref: string | undefined, dLat: number, dLngScaled: number): string {
+  const ns = dLat >= 0 ? 'N' : 'S';
+  const ew = dLngScaled >= 0 ? 'E' : 'W';
+  const m = ref?.match(/^([A-Z]+)-(\d+)/);
+  if (m) {
+    const n = Number(m[2]);
+    const spur = (m[1] === 'I' || m[1] === 'US') && m[2].length >= 3;
+    if (!spur) return n % 2 === 1 ? ns : ew;
+  }
+  return Math.abs(dLat) * 1.6 >= Math.abs(dLngScaled) ? ns : ew;
+}
+
+interface RoadShare {
+  key: string;
+  display: string;
+  lengthM: number;
+}
+
+/** Total distance per road, longest first, with a cardinal direction for numbered highways. */
+export function roadShares(stretches: readonly RoadStretch[], points: readonly RoutePoint[]): RoadShare[] {
+  const acc = new Map<string, { display: string; lengthM: number; dLat: number; dLng: number; numbered: boolean }>();
+  for (const s of stretches) {
+    const len = s.endDistanceM - s.startDistanceM;
+    if (!(len > 0)) continue;
+    const ref = s.ref ? normalizeRef(s.ref) : undefined;
+    const name = s.name?.trim() ? shortRoadName(s.name) : undefined;
+    const display = ref ?? name;
+    if (!display) continue;
+    const key = display.toLowerCase();
+    const a = points.length ? pointAtDistance(points as RoutePoint[], s.startDistanceM) : undefined;
+    const b = points.length ? pointAtDistance(points as RoutePoint[], s.endDistanceM) : undefined;
+    const cur = acc.get(key) ?? { display, lengthM: 0, dLat: 0, dLng: 0, numbered: Boolean(ref && /\d/.test(ref)) };
+    cur.lengthM += len;
+    if (a && b) {
+      cur.dLat += b.lat - a.lat;
+      cur.dLng += (b.lng - a.lng) * Math.cos((a.lat * Math.PI) / 180);
+    }
+    acc.set(key, cur);
+  }
+  return [...acc.entries()]
+    .map(([key, v]) => ({
+      key,
+      lengthM: v.lengthM,
+      display: v.numbered ? `${v.display} ${cardinal(v.display, v.dLat, v.dLng)}` : v.display,
+    }))
+    .sort((x, y) => y.lengthM - x.lengthM);
+}
+
+/** "Via I-280 N" or "Via I-280 N & CA-92 W" from the roads that carry most of the distance. */
+export function labelFromShares(shares: readonly RoadShare[], totalM: number, fallback: string): string {
+  const [first, second] = shares;
+  if (!first || totalM <= 0) return fallback;
+  if (first.lengthM / totalM < 0.55 && second && second.lengthM / totalM >= 0.12) return `Via ${first.display} & ${second.display}`;
+  return `Via ${first.display}`;
+}
+
+/**
+ * Makes labels unique within one response: duplicates get the road that best
+ * distinguishes them ("Via I-280 N & Page Mill Rd"), then an ordinal.
+ */
+export function uniquifyLabels(items: Array<{ label: string; shares: RoadShare[] }>): string[] {
+  const labels = items.map((i) => i.label);
+  const groups = new Map<string, number[]>();
+  labels.forEach((l, i) => groups.set(l, [...(groups.get(l) ?? []), i]));
+  for (const idxs of groups.values()) {
+    if (idxs.length < 2) continue;
+    for (const i of idxs) {
+      const others = idxs.filter((j) => j !== i);
+      let best: RoadShare | undefined;
+      let bestGain = 0;
+      for (const s of items[i].shares) {
+        if (labels[i].includes(s.display)) continue;
+        const otherMax = Math.max(0, ...others.map((j) => items[j].shares.find((o) => o.key === s.key)?.lengthM ?? 0));
+        const gain = s.lengthM - otherMax;
+        if (gain > bestGain) {
+          bestGain = gain;
+          best = s;
+        }
+      }
+      if (best && bestGain > 300) labels[i] = `${labels[i]} & ${best.display}`;
+    }
+  }
+  const seen = new Map<string, number>();
+  return labels.map((l) => {
+    const n = (seen.get(l) ?? 0) + 1;
+    seen.set(l, n);
+    return n === 1 ? l : `${l} (${n})`;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Geometry comparison
+// ---------------------------------------------------------------------------
+
+function resample(points: readonly RoutePoint[], stepM: number): LatLng[] {
+  const total = points.at(-1)?.distanceM ?? 0;
+  const out: LatLng[] = [];
+  for (let d = 0; d <= total; d += stepM) out.push(pointAtDistance(points as RoutePoint[], d));
+  if (points.length) out.push(points[points.length - 1]);
+  return out;
+}
+
+/** Fraction of `a` (sampled every 100 m) lying within `toleranceM` of `b`. */
+export function overlapFraction(a: readonly RoutePoint[], b: readonly RoutePoint[], toleranceM = 40): number {
+  if (a.length < 2 || b.length < 2) return 0;
+  const cell = 0.001; // ~100 m
+  const grid = new Map<string, LatLng[]>();
+  for (const p of resample(b, 20)) {
+    const k = `${Math.floor(p.lat / cell)}:${Math.floor(p.lng / cell)}`;
+    const list = grid.get(k);
+    if (list) list.push(p);
+    else grid.set(k, [p]);
+  }
+  const samples = resample(a, 100);
+  let hits = 0;
+  for (const p of samples) {
+    const ci = Math.floor(p.lat / cell);
+    const cj = Math.floor(p.lng / cell);
+    let found = false;
+    for (let di = -1; di <= 1 && !found; di++) {
+      for (let dj = -1; dj <= 1 && !found; dj++) {
+        for (const q of grid.get(`${ci + di}:${cj + dj}`) ?? []) {
+          if (haversineM(p, q) <= toleranceM) {
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+    if (found) hits++;
+  }
+  return hits / samples.length;
+}
+
+/** Near-identical geometry: similar length and >= 95% mutual overlap. */
+export function sameRoute(a: RouteCandidate, b: RouteCandidate): boolean {
+  const ratio = a.lengthM / Math.max(1, b.lengthM);
+  if (ratio < 0.97 || ratio > 1.03) return false;
+  return overlapFraction(a.points, b.points) >= 0.95 && overlapFraction(b.points, a.points) >= 0.95;
+}
+
+/** Drops near-duplicates, keeping the earliest candidate (callers order by flavor priority). */
+export function dedupeRoutes(routes: readonly RouteCandidate[]): RouteCandidate[] {
+  const kept: RouteCandidate[] = [];
+  for (const r of routes) if (!kept.some((k) => sameRoute(k, r))) kept.push(r);
+  return kept;
+}
+
+// ---------------------------------------------------------------------------
+// Sections
+// ---------------------------------------------------------------------------
+
+export interface Interval {
+  start: number;
+  end: number;
+}
+
+/** Merges overlapping/adjacent intervals (gap <= joinM). */
+export function mergeIntervals(list: readonly Interval[], joinM = 1): Interval[] {
+  const sorted = [...list].filter((i) => i.end > i.start).sort((a, b) => a.start - b.start);
+  const out: Interval[] = [];
+  for (const i of sorted) {
+    const last = out.at(-1);
+    if (last && i.start <= last.end + joinM) last.end = Math.max(last.end, i.end);
+    else out.push({ ...i });
+  }
+  return out;
+}
+
+/**
+ * Road sections: first a contiguous partition of the whole route into
+ * motorway > urban > rural (so "the section at distance d" is always defined),
+ * then overlay sections (tunnel / toll / unpaved) that may overlap it.
+ */
+export function buildRoadSections(
+  lengthM: number,
+  kinds: { motorway: Interval[]; urban: Interval[]; tunnel?: Interval[]; toll?: Interval[]; unpaved?: Interval[] },
+): RoadSection[] {
+  const motorway = mergeIntervals(kinds.motorway);
+  const urban = mergeIntervals(kinds.urban);
+  const cuts = new Set<number>([0, lengthM]);
+  for (const i of [...motorway, ...urban]) {
+    cuts.add(Math.max(0, Math.min(lengthM, i.start)));
+    cuts.add(Math.max(0, Math.min(lengthM, i.end)));
+  }
+  const sorted = [...cuts].sort((a, b) => a - b);
+  const inside = (list: Interval[], x: number) => list.some((i) => x >= i.start && x < i.end);
+  const base: RoadSection[] = [];
+  for (let k = 0; k < sorted.length - 1; k++) {
+    const s = sorted[k];
+    const e = sorted[k + 1];
+    if (e - s < 0.5) {
+      // Rounding slivers join the previous section instead of becoming their own.
+      const prev = base.at(-1);
+      if (prev) prev.endDistanceM = e;
+      continue;
+    }
+    const mid = (s + e) / 2;
+    const kind: RoadKind = inside(motorway, mid) ? 'motorway' : inside(urban, mid) ? 'urban' : 'rural';
+    const last = base.at(-1);
+    if (last && last.kind === kind) last.endDistanceM = e;
+    else base.push({ startDistanceM: s, endDistanceM: e, kind });
+  }
+  if (!base.length && lengthM > 0) base.push({ startDistanceM: 0, endDistanceM: lengthM, kind: 'rural' });
+  if (base.length) {
+    base[0].startDistanceM = 0;
+    base[base.length - 1].endDistanceM = lengthM;
+  }
+  const overlays: RoadSection[] = [];
+  for (const kind of ['tunnel', 'toll', 'unpaved'] as const) {
+    for (const i of mergeIntervals(kinds[kind] ?? [])) {
+      overlays.push({ startDistanceM: Math.max(0, i.start), endDistanceM: Math.min(lengthM, i.end), kind });
+    }
+  }
+  return [...base, ...overlays];
+}
+
+/** Road kind of the contiguous partition at distance d. */
+export function roadKindAt(sections: readonly RoadSection[], d: number): RoadKind {
+  for (const s of sections) {
+    if (s.kind !== 'motorway' && s.kind !== 'urban' && s.kind !== 'rural') continue;
+    if (d >= s.startDistanceM && d <= s.endDistanceM) return s.kind;
+  }
+  return 'rural';
+}
+
+/** Conservative US limits used only where the provider has no posted limit. */
+export const DEFAULT_LIMIT_MS: Record<'motorway' | 'urban' | 'rural', number> = {
+  motorway: mphToMs(55),
+  urban: mphToMs(25),
+  rural: mphToMs(45),
+};
+
+/**
+ * Fills gaps in speed-limit coverage with conservative defaults for the road
+ * kind, merges equal neighbors, and returns contiguous 0..lengthM sections.
+ * Returns how many meters were estimated.
+ */
+export function completeSpeedLimits(
+  known: readonly SpeedLimitSection[],
+  roads: readonly RoadSection[],
+  lengthM: number,
+): { sections: SpeedLimitSection[]; estimatedM: number } {
+  const sorted = [...known]
+    .filter((s) => s.endDistanceM > s.startDistanceM && s.limitMs > 0)
+    .sort((a, b) => a.startDistanceM - b.startDistanceM);
+  const out: SpeedLimitSection[] = [];
+  let estimatedM = 0;
+  const push = (s: number, e: number, limitMs: number) => {
+    if (e - s <= 0.01) return;
+    const last = out.at(-1);
+    if (last && Math.abs(last.limitMs - limitMs) < 0.05 && Math.abs(last.endDistanceM - s) < 0.5) last.endDistanceM = e;
+    else out.push({ startDistanceM: s, endDistanceM: e, limitMs });
+  };
+  const fillGap = (s: number, e: number) => {
+    // Split the gap by road kind so each part gets a sensible default.
+    const base = roads.filter((r) => r.kind === 'motorway' || r.kind === 'urban' || r.kind === 'rural');
+    let cursor = s;
+    for (const r of base) {
+      const a = Math.max(cursor, r.startDistanceM);
+      const b = Math.min(e, r.endDistanceM);
+      if (b > a) {
+        if (a > cursor) push(cursor, a, DEFAULT_LIMIT_MS.rural);
+        push(a, b, DEFAULT_LIMIT_MS[r.kind as 'motorway' | 'urban' | 'rural']);
+        cursor = b;
+      }
+    }
+    if (e > cursor) push(cursor, e, DEFAULT_LIMIT_MS.rural);
+    estimatedM += e - s;
+  };
+  let cursor = 0;
+  for (const s of sorted) {
+    const start = Math.max(cursor, s.startDistanceM);
+    const end = Math.min(lengthM, s.endDistanceM);
+    if (end <= start) continue;
+    if (start > cursor + 1) fillGap(cursor, start);
+    push(Math.max(cursor, start), end, s.limitMs);
+    cursor = end;
+  }
+  if (cursor < lengthM - 1) fillGap(cursor, lengthM);
+  if (out.length) out[out.length - 1].endDistanceM = lengthM;
+  return { sections: out, estimatedM };
+}
+
+// ---------------------------------------------------------------------------
+// Rough fuel estimate (only used to name fallback candidates "eco")
+// ---------------------------------------------------------------------------
+
+function consumptionAt(curve: VehicleProfile['constantSpeedConsumption'], speedKmh: number): number {
+  if (!curve.length) return 8;
+  if (speedKmh <= curve[0].speedKmh) return curve[0].per100km;
+  for (let i = 1; i < curve.length; i++) {
+    if (speedKmh <= curve[i].speedKmh) {
+      const a = curve[i - 1];
+      const b = curve[i];
+      const t = (speedKmh - a.speedKmh) / (b.speedKmh - a.speedKmh || 1);
+      return a.per100km + (b.per100km - a.per100km) * t;
+    }
+  }
+  return curve[curve.length - 1].per100km;
+}
+
+/** Steady-speed consumption over the route at ~95% of each section's limit, plus a stop penalty. */
+export function roughFuelUse(route: RouteCandidate, vehicle: VehicleProfile | undefined): number {
+  const curve = vehicle?.constantSpeedConsumption ?? [];
+  let units = 0;
+  for (const s of route.speedLimits) {
+    const km = (s.endDistanceM - s.startDistanceM) / 1000;
+    units += (km * consumptionAt(curve, s.limitMs * 3.6 * 0.95)) / 100;
+  }
+  // Each stop costs roughly the energy of ~250 m at 50 km/h.
+  units += (route.maneuvers.filter((m) => m.likelyStop).length * 0.25 * consumptionAt(curve, 50)) / 100;
+  // Traffic delay idling/creeping: ~0.6 L/h for ICE.
+  units += (route.trafficDelayS / 3600) * (vehicle?.fuel.unit === 'kWh' ? 1.5 : 0.6);
+  return units;
+}
+
+/** Heading change per km (degrees/km), a cheap curviness measure. */
+export function curviness(points: readonly RoutePoint[]): number {
+  const samples = resample(points, 50);
+  let turn = 0;
+  for (let i = 2; i < samples.length; i++) {
+    const b1 = Math.atan2(samples[i - 1].lng - samples[i - 2].lng, samples[i - 1].lat - samples[i - 2].lat);
+    const b2 = Math.atan2(samples[i].lng - samples[i - 1].lng, samples[i].lat - samples[i - 1].lat);
+    let d = Math.abs(b2 - b1);
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    turn += (d * 180) / Math.PI;
+  }
+  const km = (points.at(-1)?.distanceM ?? 0) / 1000;
+  return km > 0 ? turn / km : 0;
+}
+
+/** Stable short hash for cache keys / ids. */
+export function hashString(s: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
