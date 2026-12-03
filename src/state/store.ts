@@ -99,8 +99,11 @@ export interface AppState {
   planRoutes: (opts?: { isRefresh?: boolean; silent?: boolean; fresh?: boolean }) => Promise<void>;
   /** Abort an in-flight plan (user pressed Cancel). */
   cancelPlanning: () => void;
-  /** Re-score and re-plan locally (no network), e.g. after a style change. */
-  restyle: () => void;
+  /**
+   * Re-score and re-plan locally (no network), e.g. after a style change.
+   * `keepSelection` keeps the route on screen even if another now scores higher (per-light edits).
+   */
+  restyle: (opts?: { keepSelection?: boolean }) => void;
   selectRoute: (routeId: string) => void;
 }
 
@@ -151,14 +154,15 @@ export const useAppStore = create<AppState>()(
         if (redChance === undefined) delete overrides[key];
         else overrides[key] = redChance;
         set({ signals: sanitizeSignalSettings({ ...get().signals, overrides }) });
-        get().restyle();
+        // Editing one light on the route you're looking at must not swap that route out from under the editor.
+        get().restyle({ keepSelection: true });
       },
       setSignalWaitOverride: (key, waitS) => {
         const waitOverrides = { ...get().signals.waitOverrides };
         if (waitS === undefined) delete waitOverrides[key];
         else waitOverrides[key] = waitS;
         set({ signals: sanitizeSignalSettings({ ...get().signals, waitOverrides }) });
-        get().restyle();
+        get().restyle({ keepSelection: true });
       },
       clearSignalOverrides: () => {
         set({ signals: { ...get().signals, overrides: {}, waitOverrides: {} } });
@@ -290,12 +294,12 @@ export const useAppStore = create<AppState>()(
         set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', error: undefined } });
       },
 
-      restyle: () => {
+      restyle: (opts) => {
         const { vehicle, style, prices, signals, routes } = get();
         if (!vehicle || !routes.response) return;
         const scored = scoreRoutes(routes.response.candidates, vehicle, style, prices, signals);
-        const selected =
-          (routes.userSelected && scored.find((s) => s.route.id === routes.selectedRouteId)) || scored[0];
+        const keep = routes.userSelected || opts?.keepSelection;
+        const selected = (keep && scored.find((s) => s.route.id === routes.selectedRouteId)) || scored[0];
         set({
           routes: { ...routes, scored, selectedRouteId: selected?.route.id },
           plan: selected ? buildDrivePlan(selected.route, vehicle, style, prices, signals) : undefined,

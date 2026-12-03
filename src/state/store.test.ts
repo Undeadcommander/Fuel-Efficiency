@@ -211,3 +211,16 @@ describe('red-light settings', () => {
     expect(stopChance({ ...light, kind: 'all-way-stop' }, s)).toBe(1);
   });
 });
+
+describe('per-light edits', () => {
+  it('keep the route on screen even when the edit makes another route score higher', async () => {
+    routesMock.mockResolvedValueOnce(fresh());
+    await useAppStore.getState().planRoutes();
+    const shown = useAppStore.getState().routes.selectedRouteId!;
+    const route = useAppStore.getState().routes.scored.find((s) => s.route.id === shown)!.route;
+    for (const c of route.trafficControls ?? []) useAppStore.getState().setSignalOverride(signalKey(c), 1);
+    useAppStore.getState().setSignalWaitOverride(signalKey(route.trafficControls?.[0] ?? { lat: 0, lng: 0 }), 300);
+    expect(useAppStore.getState().routes.selectedRouteId).toBe(shown);
+    expect(useAppStore.getState().plan?.routeId).toBe(shown);
+  });
+});
