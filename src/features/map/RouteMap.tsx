@@ -215,7 +215,7 @@ export function RouteMap({
 
         <Pane name="rm-alt" style={{ zIndex: 410 }}>
           {alternatives.map((r) => (
-            <AltRoute key={r.id} route={r} onSelect={onSelectRoute} />
+            <AltRoute key={`${r.id}-${Boolean(onSelectRoute)}`} route={r} onSelect={onSelectRoute} />
           ))}
         </Pane>
         <Pane name="rm-guide" style={{ zIndex: 415 }}>
@@ -316,8 +316,8 @@ function AltRoute({ route, onSelect }: { route: RouteCandidate; onSelect?: (id: 
       <Polyline positions={positions} {...{ className: 'rm-route rm-route--alt', weight: 5, lineCap: 'round' }} interactive={false} />
       <Polyline
         positions={positions}
-        {...{ className: 'rm-hit', weight: 18, opacity: 0 }}
-        interactive={Boolean(onSelect)}
+        {...{ className: onSelect ? 'rm-hit' : 'rm-hit rm-hit--static', weight: 18, opacity: 0 }}
+        interactive
         eventHandlers={handlers}
       >
         <Tooltip sticky>{onSelect ? `${tip} · click to pick` : tip}</Tooltip>
@@ -345,7 +345,7 @@ function SelectedRoute({ route }: { route: RouteCandidate }) {
           <Polyline key={`${i}-${t.severity}`} positions={line} {...{ className: `rm-traffic rm-traffic--${t.severity}`, weight: 6, lineCap: 'butt' }}>
             <Tooltip sticky>
               {t.description ?? SEVERITY_NAME[t.severity]}
-              {t.delaySeconds >= 30 ? ` · +${formatDuration(t.delaySeconds)}` : ''}
+              {t.delaySeconds >= 30 && !t.description?.includes(' min') ? ` · +${formatDuration(t.delaySeconds)}` : ''}
               {t.averageSpeedMs ? ` · ~${formatMph(t.averageSpeedMs)}` : ''}
             </Tooltip>
           </Polyline>

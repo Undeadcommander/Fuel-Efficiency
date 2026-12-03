@@ -73,6 +73,9 @@
   stroke: var(--route-alt);
   stroke-opacity: 0.9;
 }
+.rm .rm-hit--static.leaflet-interactive {
+  cursor: default;
+}
 .rm .rm-hit {
   stroke: var(--route-alt);
 }

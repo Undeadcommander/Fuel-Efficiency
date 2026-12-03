@@ -258,3 +258,10 @@
     padding: 0 var(--space-2);
   }
 }
+
+/* Long traffic-source labels ("Predicted traffic for Thu, Dec 3, 5:30 PM") must wrap at 360px. */
+.rp-source {
+  white-space: normal;
+  max-width: 100%;
+  line-height: 1.35;
+}

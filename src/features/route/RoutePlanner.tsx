@@ -391,11 +391,11 @@ function SlotBadge({ waypoint, slots, index }: { waypoint: Waypoint; slots: Wayp
 }
 
 export function TrafficSourceBadge({ source, departAt }: { source: TrafficSource; departAt?: string }) {
-  if (source === 'tomtom-live') return <span className="badge ok">● Live traffic (TomTom)</span>;
+  if (source === 'tomtom-live') return <span className="badge ok rp-source">● Live traffic (TomTom)</span>;
   if (source === 'tomtom-predicted')
-    return <span className="badge info">● Predicted traffic{departAt ? ` for ${describeDeparture(departAt)}` : ''} (TomTom)</span>;
+    return <span className="badge info rp-source">● Predicted traffic{departAt ? ` for ${describeDeparture(departAt)}` : ''} (TomTom)</span>;
   return (
-    <span className="badge warn" title="Add a TomTom API key on the server for live traffic">
+    <span className="badge warn rp-source" title="Add a TomTom API key on the server for live traffic">
       ● Simulated traffic
     </span>
   );
