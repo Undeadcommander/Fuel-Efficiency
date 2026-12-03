@@ -1,52 +1,60 @@
 /**
- * WORKSTREAM C: global traffic-light and pedestrian-light red-chance settings.
- * Sliders debounce + commit on release so dragging does not re-plan on every pixel.
+ * WORKSTREAM C: global traffic-light settings: red chance, pedestrian-light chance and the
+ * typical wait at a red. Sliders debounce + commit on release, and number fields commit
+ * after a typing pause or on Enter/blur, so neither re-plans on every pixel or keystroke.
  */
 import { useEffect, useId, useRef, useState } from 'react';
+import { RED_WAIT_RANGE_S } from '../../shared/signals';
 import { useAppStore } from '../../state/store';
+import { DraftNumberInput } from './DraftNumberInput';
+import { overrideCount as countOverrides } from './LightEditor';
 
 const COMMIT_DELAY_MS = 150;
+/** Pause in typing before a number field commits (Enter or leaving the field commits at once). */
+export const TYPING_COMMIT_DELAY_MS = 700;
 
-const clampPct = (n: number) => Math.round(Math.min(100, Math.max(0, n)));
-
-interface ChanceControlProps {
+interface RangeControlProps {
   label: string;
   numberAriaLabel: string;
-  valuePct: number;
-  onCommit: (pct: number) => void;
+  value: number;
+  unit: '%' | 's';
+  /** The slider covers the common range; the number field accepts the full range. */
+  sliderMax: number;
+  inputMax: number;
+  onCommit: (n: number) => void;
   compact?: boolean;
 }
 
-function ChanceControl({ label, numberAriaLabel, valuePct, onCommit, compact = false }: ChanceControlProps) {
+const unitText = (n: number, unit: '%' | 's') => (unit === '%' ? `${n}%` : `${n} s`);
+
+function RangeControl({ label, numberAriaLabel, value, unit, sliderMax, inputMax, onCommit, compact = false }: RangeControlProps) {
   const sliderId = useId();
-  const [draft, setDraft] = useState(valuePct);
-  const [text, setText] = useState(String(valuePct));
+  const [draft, setDraft] = useState(value);
   const timerRef = useRef<number | undefined>(undefined);
-  const lastCommittedRef = useRef(valuePct);
+  const lastCommittedRef = useRef(value);
 
   useEffect(() => {
-    setDraft(valuePct);
-    setText(String(valuePct));
-    lastCommittedRef.current = valuePct;
-  }, [valuePct]);
+    setDraft(value);
+    lastCommittedRef.current = value;
+  }, [value]);
 
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
 
-  const commitNow = (pct: number) => {
+  const clamp = (n: number) => Math.round(Math.min(inputMax, Math.max(0, n)));
+
+  const commitNow = (n: number) => {
     window.clearTimeout(timerRef.current);
-    const next = clampPct(pct);
+    const next = clamp(n);
     setDraft(next);
-    setText(String(next));
     if (next !== lastCommittedRef.current) {
       lastCommittedRef.current = next;
       onCommit(next);
     }
   };
 
-  const scheduleCommit = (pct: number) => {
-    const next = clampPct(pct);
+  const scheduleCommit = (n: number) => {
+    const next = clamp(n);
     setDraft(next);
-    setText(String(next));
     window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => commitNow(next), COMMIT_DELAY_MS);
   };
@@ -55,28 +63,22 @@ function ChanceControl({ label, numberAriaLabel, valuePct, onCommit, compact = f
     <div className={`signal-control ${compact ? 'is-compact' : ''}`}>
       <div className="signal-control-head">
         <label htmlFor={sliderId} className="signal-control-label">
-          {label}: <strong>{draft}%</strong>
+          {label}: <strong>{unitText(draft, unit)}</strong>
         </label>
         <div className="signal-number-wrap">
-          <input
-            type="number"
+          <DraftNumberInput
             className="input signal-number"
             min={0}
-            max={100}
+            max={inputMax}
             step={5}
-            value={text}
+            value={draft}
             aria-label={numberAriaLabel}
-            onChange={(e) => {
-              const raw = e.target.value;
-              setText(raw);
-              if (raw.trim() === '') return;
-              const n = Number(raw);
-              if (Number.isFinite(n)) commitNow(n);
-            }}
-            onBlur={() => setText(String(draft))}
+            debounceMs={TYPING_COMMIT_DELAY_MS}
+            onDraft={setDraft}
+            onCommit={commitNow}
           />
           <span className="subtle signal-pct" aria-hidden>
-            %
+            {unit}
           </span>
         </div>
       </div>
@@ -85,10 +87,10 @@ function ChanceControl({ label, numberAriaLabel, valuePct, onCommit, compact = f
         type="range"
         className="signal-range"
         min={0}
-        max={100}
+        max={sliderMax}
         step={5}
-        value={draft}
-        aria-valuetext={`${draft}%`}
+        value={Math.min(sliderMax, draft)}
+        aria-valuetext={unitText(draft, unit)}
         onChange={(e) => scheduleCommit(Number(e.target.value))}
         onPointerUp={() => commitNow(draft)}
         onMouseUp={() => commitNow(draft)}
@@ -106,7 +108,8 @@ export function SignalSettingsPanel() {
 
   const redPct = Math.round(signals.redChance * 100);
   const pedPct = Math.round(signals.pedestrianRedChance * 100);
-  const overrideCount = Object.keys(signals.overrides).length;
+  const waitS = Math.round(signals.redWaitS);
+  const overrideCount = countOverrides(signals);
 
   return (
     <section className="panel signal-panel stack" aria-labelledby="signal-settings-h">
@@ -120,35 +123,46 @@ export function SignalSettingsPanel() {
               ? 'No per-light overrides'
               : `${overrideCount} per-light ${overrideCount === 1 ? 'override' : 'overrides'}`}
           </span>
-          <button
-            type="button"
-            className="btn sm"
-            disabled={overrideCount === 0}
-            onClick={clearSignalOverrides}
-          >
+          <button type="button" className="btn sm" disabled={overrideCount === 0} onClick={clearSignalOverrides}>
             Reset per-light settings
           </button>
         </div>
       </div>
 
       <div className="signal-controls-grid">
-        <ChanceControl
+        <RangeControl
           label="Lights are red when I arrive"
           numberAriaLabel="Lights are red percentage"
-          valuePct={redPct}
+          value={redPct}
+          unit="%"
+          sliderMax={100}
+          inputMax={100}
           onCommit={(pct) => setSignalChances({ redChance: pct / 100 })}
         />
-        <ChanceControl
+        <RangeControl
+          label="Typical wait at a red light"
+          numberAriaLabel="Typical wait at a red light, seconds"
+          value={waitS}
+          unit="s"
+          sliderMax={180}
+          inputMax={RED_WAIT_RANGE_S.max}
+          onCommit={(s) => setSignalChances({ redWaitS: s })}
+        />
+        <RangeControl
           label="Pedestrian crossing lights"
           numberAriaLabel="Pedestrian crossing lights percentage"
-          valuePct={pedPct}
+          value={pedPct}
+          unit="%"
+          sliderMax={100}
+          inputMax={100}
           onCommit={(pct) => setSignalChances({ pedestrianRedChance: pct / 100 })}
           compact
         />
       </div>
 
       <p className="subtle signal-panel-note">
-        Stop signs always count as a full stop; traffic and pedestrian lights use these chances in the MPG and time estimate.
+        Stop signs always count as a full stop; traffic and pedestrian lights use these chances, and red lights this wait, in the MPG and
+        time estimate. Set a single light from its chip in the cue list or its marker on the map.
       </p>
     </section>
   );

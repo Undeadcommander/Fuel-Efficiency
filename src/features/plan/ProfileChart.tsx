@@ -5,8 +5,8 @@
  * and cue ticks along the bottom. Crosshair + tooltip on hover/keyboard;
  * a table view for screen readers and anyone who prefers numbers.
  */
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import type { DrivingCue, SpeedMode, SpeedProfilePoint } from '../../shared/types';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import type { CueKind, DrivingCue, SpeedMode, SpeedProfilePoint } from '../../shared/types';
 import { metersToFeet, metersToMiles, msToMph } from '../../shared/units';
 import { CUE_META, MODE_META, MODE_ORDER, cueColor, modeColor } from './cueMeta';
 
@@ -66,6 +66,7 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick }: Profile
   const [hover, setHover] = useState<number | undefined>();
   const tipRef = useRef<HTMLDivElement>(null);
   const [tipW, setTipW] = useState(170);
+  const [tableOpen, setTableOpen] = useState(false);
   const titleId = useId();
   useLayoutEffect(() => {
     if (hover !== undefined && tipRef.current) setTipW(tipRef.current.offsetWidth || 170);
@@ -300,22 +301,7 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick }: Profile
           })}
 
           {/* Cue ticks */}
-          {ticks.map((c) => {
-            const px = geo.x(c.atDistanceM);
-            const y = geo.axisY + AXIS_H;
-            const active = c.id === activeCueId;
-            return (
-              <g
-                key={c.id}
-                className={`cue-tick ${active ? 'active' : ''}`}
-                onClick={() => onCueClick?.(c.id)}
-                style={{ color: cueColor(c.kind) }}
-              >
-                <rect x={px - 6} y={y - 2} width={12} height={TICK_ROW} fill="transparent" />
-                <path d={`M${px},${y}L${px + (active ? 6 : 4)},${y + (active ? 11 : 8)}L${px - (active ? 6 : 4)},${y + (active ? 11 : 8)}Z`} fill="currentColor" />
-              </g>
-            );
-          })}
+          <CueTicks ticks={ticks} total={geo.total} plotW={geo.plotW} y={geo.axisY + AXIS_H} activeCueId={activeCueId} onCueClick={onCueClick} />
 
           {/* Active cue marker */}
           {activeCue && (
@@ -372,9 +358,10 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick }: Profile
         )}
       </div>
 
-      <details className="profile-table">
+      <details className="profile-table" onToggle={(e) => setTableOpen(e.currentTarget.open)}>
         <summary>Show the profile as a table</summary>
-        <ProfileTable profile={profile} />
+        {/* Built only while open: a long route's table is hundreds of rows re-rendered on every re-plan. */}
+        {tableOpen && <ProfileTable profile={profile} />}
       </details>
       <span className="sr-only">
         {ticks.length} cues: {Object.entries(countKinds(ticks)).map(([k, n]) => `${n} ${CUE_META[k as keyof typeof CUE_META].label.toLowerCase()}`).join(', ')}.
@@ -382,6 +369,72 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick }: Profile
     </div>
   );
 }
+
+const tickPath = (px: number, y: number, big: boolean) =>
+  `M${px.toFixed(1)},${y}L${(px + (big ? 6 : 4)).toFixed(1)},${y + (big ? 11 : 8)}L${(px - (big ? 6 : 4)).toFixed(1)},${y + (big ? 11 : 8)}Z`;
+
+/**
+ * Cue ticks under the axis: one path per cue kind (not one element per cue: a long route has
+ * 1,000+ cues) and one hit area that picks the nearest tick. Memoized on the tick positions,
+ * so a re-plan that keeps the cues in place does not touch it.
+ */
+const CueTicks = memo(
+  function CueTicks({
+    ticks,
+    total,
+    plotW,
+    y,
+    activeCueId,
+    onCueClick,
+  }: {
+    ticks: DrivingCue[];
+    total: number;
+    plotW: number;
+    y: number;
+    activeCueId?: string;
+    onCueClick?: (cueId: string) => void;
+  }) {
+    const x = (d: number) => M.left + (d / total) * plotW;
+    const byKind = new Map<CueKind, string>();
+    let active: DrivingCue | undefined;
+    for (const c of ticks) {
+      if (c.id === activeCueId) {
+        active = c;
+        continue;
+      }
+      byKind.set(c.kind, (byKind.get(c.kind) ?? '') + tickPath(x(c.atDistanceM), y, false));
+    }
+    const onClick = (e: MouseEvent<SVGRectElement>) => {
+      if (!onCueClick || ticks.length === 0) return;
+      // The hit area spans the plot plus 6 px each side; map the click back to plot distance.
+      const rect = e.currentTarget.getBoundingClientRect();
+      const hitW = plotW + 12;
+      const scale = rect.width > 0 ? hitW / rect.width : 1;
+      const d = (((e.clientX - rect.left) * scale - 6) / plotW) * total;
+      let best = ticks[0];
+      for (const c of ticks) if (Math.abs(c.atDistanceM - d) < Math.abs(best.atDistanceM - d)) best = c;
+      // Only a click near a tick (within ~8 px) counts.
+      if ((Math.abs(best.atDistanceM - d) / total) * plotW <= 8) onCueClick(best.id);
+    };
+    return (
+      <g className="cue-ticks">
+        {[...byKind].map(([kind, d]) => (
+          <path key={kind} d={d} fill="currentColor" style={{ color: cueColor(kind) }} className="cue-tick-marks" />
+        ))}
+        {active && <path d={tickPath(x(active.atDistanceM), y, true)} fill="currentColor" style={{ color: cueColor(active.kind) }} className="cue-tick-active" />}
+        <rect x={M.left - 6} y={y - 2} width={plotW + 12} height={TICK_ROW} fill="transparent" className="cue-tick-hit" onClick={onClick} />
+      </g>
+    );
+  },
+  (a, b) =>
+    a.total === b.total &&
+    a.plotW === b.plotW &&
+    a.y === b.y &&
+    a.activeCueId === b.activeCueId &&
+    a.onCueClick === b.onCueClick &&
+    a.ticks.length === b.ticks.length &&
+    a.ticks.every((t, i) => t.id === b.ticks[i].id && t.kind === b.ticks[i].kind && t.atDistanceM === b.ticks[i].atDistanceM),
+);
 
 function countKinds(cues: DrivingCue[]): Record<string, number> {
   const out: Record<string, number> = {};

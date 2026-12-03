@@ -1,10 +1,12 @@
 /** WORKSTREAM C: driving cues grouped by mile; click to focus a cue on the map and chart. */
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { CueKind, DrivingCue, SignalSettings, TrafficControlKind, VehicleProfile } from '../../shared/types';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import type { CueKind, DrivingCue, SignalSettings, VehicleProfile } from '../../shared/types';
 import { formatMiles, formatMph, metersToMiles } from '../../shared/units';
 import { useAppStore } from '../../state/store';
 import { ControlGlyph } from './ControlGlyph';
 import { CONTROL_META, CUE_META, CUE_ORDER, cueColor } from './cueMeta';
+import { stableCueKeys } from '../map/geometry';
+import { LightEditor, lightSummary, lightValues, type LightValues } from './LightEditor';
 import { cueSavingText } from './planFormat';
 
 export interface CueTimelineProps {
@@ -14,18 +16,36 @@ export interface CueTimelineProps {
   onSelect: (cueId: string) => void;
   signals?: SignalSettings;
   onSignalOverride?: (key: string, redChance: number | undefined) => void;
+  /** Per-light red-wait override (seconds); defaults to the app store. */
+  onSignalWaitOverride?: (key: string, waitS: number | undefined) => void;
 }
 
-export function CueTimeline({ cues, vehicle, activeCueId, onSelect, signals: signalsProp, onSignalOverride }: CueTimelineProps) {
+export function CueTimeline({
+  cues,
+  vehicle,
+  activeCueId,
+  onSelect,
+  signals: signalsProp,
+  onSignalOverride,
+  onSignalWaitOverride,
+}: CueTimelineProps) {
   const storeSignals = useAppStore((s) => s.signals);
   const storeSetOverride = useAppStore((s) => s.setSignalOverride);
+  const storeSetWaitOverride = useAppStore((s) => s.setSignalWaitOverride);
   const signals = signalsProp ?? storeSignals;
   const setOverride = onSignalOverride ?? storeSetOverride;
+  const setWaitOverride = onSignalWaitOverride ?? storeSetWaitOverride;
 
   const [hidden, setHidden] = useState<Set<CueKind>>(() => new Set());
   const listRef = useRef<HTMLOListElement>(null);
 
   const kindsPresent = useMemo(() => CUE_ORDER.filter((k) => cues.some((c) => c.kind === k)), [cues]);
+  // Keyed by kind + position, not id: ids are renumbered on a re-plan, which would remount
+  // an open light editor (losing focus) every time one of its edits commits.
+  const keys = useMemo(() => {
+    const k = stableCueKeys(cues);
+    return new Map(cues.map((c, i) => [c, k[i]] as const));
+  }, [cues]);
   const visible = useMemo(() => cues.filter((c) => !hidden.has(c.kind)), [cues, hidden]);
   const groups = useMemo(() => {
     const out: Array<{ mile: number; cues: DrivingCue[] }> = [];
@@ -96,52 +116,18 @@ export function CueTimeline({ cues, vehicle, activeCueId, onSelect, signals: sig
             <li key={g.mile} className="cue-group">
               <div className="eyebrow cue-mile">{g.mile === 0 ? 'Start · mile 0' : `Mile ${g.mile}`}</div>
               <ol className="cue-list">
-                {g.cues.map((c) => {
-                  const active = c.id === activeCueId;
-                  const saving = cueSavingText(vehicle, c.savedFuel);
-                  const span = c.endDistanceM !== undefined && c.endDistanceM - c.atDistanceM >= 80 ? c.endDistanceM - c.atDistanceM : undefined;
-                  return (
-                    <li
-                      key={c.id}
-                      className={`cue-entry ${active ? 'active' : ''}`}
-                      style={{ ['--item-cue' as string]: cueColor(c.kind) }}
-                    >
-                      <button
-                        type="button"
-                        data-cue-id={c.id}
-                        className={`cue-item ${active ? 'active' : ''}`}
-                        aria-current={active ? 'true' : undefined}
-                        onClick={() => onSelect(c.id)}
-                      >
-                        <span className={`cue-dot ${c.kind}`} aria-hidden>
-                          {c.control ? <ControlGlyph kind={c.control} /> : CUE_META[c.kind].glyph}
-                        </span>
-                        <span className="cue-body">
-                          <span className="cue-title">{c.title}</span>
-                          <span className="cue-meta subtle">
-                            <span className="sr-only">
-                              {CUE_META[c.kind].label} cue{c.control ? ` (${CONTROL_META[c.control].label})` : ''},{' '}
-                            </span>
-                            at mile {metersToMiles(c.atDistanceM).toFixed(1)}
-                            {span ? ` · for ${formatMiles(span)}` : ''}
-                            {c.targetSpeedMs !== undefined && c.kind !== 'stop' ? ` · ${formatMph(c.targetSpeedMs)}` : ''}
-                            {saving ? <span className="badge eco cue-saving">{saving}</span> : null}
-                          </span>
-                          <span className="cue-detail">{c.detail}</span>
-                        </span>
-                      </button>
-                      {c.controlKey && (
-                        <LightOverrideControl
-                          controlKey={c.controlKey}
-                          cueTitle={c.title}
-                          controlKind={c.control}
-                          signals={signals}
-                          onOverride={setOverride}
-                        />
-                      )}
-                    </li>
-                  );
-                })}
+                {g.cues.map((c) => (
+                  <CueRow
+                    key={keys.get(c)}
+                    cue={c}
+                    active={c.id === activeCueId}
+                    saving={cueSavingText(vehicle, c.savedFuel)}
+                    light={c.controlKey ? lightValues(c.controlKey, c.control, signals) : undefined}
+                    onSelect={onSelect}
+                    onOverride={setOverride}
+                    onWaitOverride={setWaitOverride}
+                  />
+                ))}
               </ol>
             </li>
           ))}
@@ -151,91 +137,182 @@ export function CueTimeline({ cues, vehicle, activeCueId, onSelect, signals: sig
   );
 }
 
-function LightOverrideControl({
-  controlKey,
-  cueTitle,
-  controlKind,
-  signals,
-  onOverride,
-}: {
-  controlKey: string;
-  cueTitle: string;
-  controlKind?: TrafficControlKind;
-  signals: SignalSettings;
+const sameValues = (a?: LightValues, b?: LightValues) =>
+  a === b ||
+  (a !== undefined &&
+    b !== undefined &&
+    a.chancePct === b.chancePct &&
+    a.chanceCustom === b.chanceCustom &&
+    a.waitS === b.waitS &&
+    a.waitCustom === b.waitCustom);
+
+/** Same cue as far as the row shows it (a re-plan rebuilds every cue object). */
+export const sameCueContent = (a: DrivingCue, b: DrivingCue) =>
+  a === b ||
+  (a.id === b.id &&
+    a.kind === b.kind &&
+    a.atDistanceM === b.atDistanceM &&
+    a.endDistanceM === b.endDistanceM &&
+    a.title === b.title &&
+    a.detail === b.detail &&
+    a.targetSpeedMs === b.targetSpeedMs &&
+    a.control === b.control &&
+    a.controlKey === b.controlKey);
+
+interface CueRowProps {
+  cue: DrivingCue;
+  active: boolean;
+  saving?: string;
+  light?: LightValues;
+  onSelect: (cueId: string) => void;
   onOverride: (key: string, redChance: number | undefined) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const inputId = useId();
-  const overrideVal = signals.overrides[controlKey];
-  const isCustom = overrideVal !== undefined;
-  const defaultChance = controlKind === 'pedestrian-signal' ? signals.pedestrianRedChance : signals.redChance;
-  const effectivePct = Math.round((isCustom ? overrideVal : defaultChance) * 100);
-  const [text, setText] = useState(String(effectivePct));
+  onWaitOverride: (key: string, waitS: number | undefined) => void;
+}
 
-  useEffect(() => {
-    setText(String(effectivePct));
-  }, [effectivePct]);
+/**
+ * One cue. Memoized on content: a long route has 1,000+ rows (~19k DOM nodes) and a re-plan
+ * usually changes few of them, so unchanged rows are skipped instead of re-rendered.
+ */
+const CueRow = memo(
+  function CueRow({ cue: c, active, saving, light, onSelect, onOverride, onWaitOverride }: CueRowProps) {
+    const span = c.endDistanceM !== undefined && c.endDistanceM - c.atDistanceM >= 80 ? c.endDistanceM - c.atDistanceM : undefined;
+    return (
+      <li className={`cue-entry ${active ? 'active' : ''}`} style={{ ['--item-cue' as string]: cueColor(c.kind) }}>
+        <button
+          type="button"
+          data-cue-id={c.id}
+          className={`cue-item ${active ? 'active' : ''}`}
+          aria-current={active ? 'true' : undefined}
+          onClick={() => onSelect(c.id)}
+        >
+          <span className={`cue-dot ${c.kind}`} aria-hidden>
+            {c.control ? <ControlGlyph kind={c.control} /> : CUE_META[c.kind].glyph}
+          </span>
+          <span className="cue-body">
+            <span className="cue-title">{c.title}</span>
+            <span className="cue-meta subtle">
+              <span className="sr-only">
+                {CUE_META[c.kind].label} cue{c.control ? ` (${CONTROL_META[c.control].label})` : ''},{' '}
+              </span>
+              at mile {metersToMiles(c.atDistanceM).toFixed(1)}
+              {span ? ` · for ${formatMiles(span)}` : ''}
+              {c.targetSpeedMs !== undefined && c.kind !== 'stop' ? ` · ${formatMph(c.targetSpeedMs)}` : ''}
+              {saving ? <span className="badge eco cue-saving">{saving}</span> : null}
+            </span>
+            <span className="cue-detail">{c.detail}</span>
+          </span>
+        </button>
+        {c.controlKey && light && (
+          <LightChip controlKey={c.controlKey} cueTitle={c.title} values={light} onOverride={onOverride} onWaitOverride={onWaitOverride} />
+        )}
+      </li>
+    );
+  },
+  (a, b) =>
+    a.active === b.active &&
+    a.saving === b.saving &&
+    a.onSelect === b.onSelect &&
+    a.onOverride === b.onOverride &&
+    a.onWaitOverride === b.onWaitOverride &&
+    sameValues(a.light, b.light) &&
+    sameCueContent(a.cue, b.cue),
+);
 
-  return (
-    <div className="cue-light-actions">
-      <button
-        type="button"
-        className={`chip cue-light-chip ${isCustom ? 'is-custom' : ''}`}
-        aria-expanded={open}
-        aria-label={`Red light chance for ${cueTitle}: ${effectivePct}%${isCustom ? ' (custom)' : ''}`}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {isCustom ? `Red ${effectivePct}% · custom` : `Red ~${effectivePct}%`}
-      </button>
+/** The per-light chip ("Red ~40% · 30 s") and its inline editor. Re-renders only when its light changes. */
+const LightChip = memo(
+  function LightChip({
+    controlKey,
+    cueTitle,
+    values,
+    onOverride,
+    onWaitOverride,
+  }: {
+    controlKey: string;
+    cueTitle: string;
+    values: LightValues;
+    onOverride: (key: string, redChance: number | undefined) => void;
+    onWaitOverride: (key: string, waitS: number | undefined) => void;
+  }) {
+    const [open, setOpen] = useState(false);
+    const chipRef = useRef<HTMLButtonElement>(null);
+    const inputRef = useRef<HTMLInputElement>(null);
+    const focusOnOpen = useRef(false);
+    const custom = values.chanceCustom || values.waitCustom;
+    const summary = lightSummary(values);
+    const visibleText = custom ? `${summary} · custom` : summary;
 
-      {open && (
-        <div
-          className="cue-light-editor row wrap gap-sm"
-          role="group"
-          aria-label={`Edit red chance for ${cueTitle}`}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setOpen(false);
+    useEffect(() => {
+      if (open && focusOnOpen.current) inputRef.current?.focus();
+      focusOnOpen.current = false;
+    }, [open]);
+
+    /** Closing never strands keyboard focus on <body>: it goes back to the chip. */
+    const close = () => {
+      setOpen(false);
+      chipRef.current?.focus();
+    };
+
+    return (
+      <div className="cue-light-actions">
+        <button
+          ref={chipRef}
+          type="button"
+          className={`chip cue-light-chip ${custom ? 'is-custom' : ''}`}
+          aria-expanded={open}
+          aria-label={`${visibleText}: light settings for ${cueTitle}`}
+          onClick={(e) => {
+            // Opening from the keyboard (detail 0) moves focus into the editor.
+            focusOnOpen.current = !open && e.detail === 0;
+            setOpen((v) => !v);
           }}
         >
-          <label htmlFor={inputId} className="subtle">
-            Red chance (%)
-          </label>
-          <input
-            id={inputId}
-            type="number"
-            className="input cue-light-input"
-            min={0}
-            max={100}
-            step={5}
-            value={text}
-            onChange={(e) => {
-              const raw = e.target.value;
-              setText(raw);
-              if (raw.trim() === '') return;
-              const n = Number(raw);
-              if (Number.isFinite(n)) {
-                const clamped = Math.round(Math.min(100, Math.max(0, n)));
-                onOverride(controlKey, clamped / 100);
+          <span className={values.chanceCustom ? 'cue-light-val is-set' : 'cue-light-val'}>
+            Red {values.chanceCustom ? '' : '~'}
+            {values.chancePct}%
+          </span>
+          {values.waitS !== undefined && (
+            <>
+              {' · '}
+              <span className={values.waitCustom ? 'cue-light-val is-set' : 'cue-light-val'}>{values.waitS} s</span>
+            </>
+          )}
+          {custom && <span className="cue-light-tag"> · custom</span>}
+        </button>
+
+        {open && (
+          <div
+            className="cue-light-editor stack"
+            role="group"
+            aria-label={`Edit light settings for ${cueTitle}`}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                close();
               }
             }}
-            onBlur={() => setText(String(effectivePct))}
-          />
-          <button
-            type="button"
-            className="btn sm ghost"
-            disabled={!isCustom}
-            onClick={() => {
-              onOverride(controlKey, undefined);
-              setOpen(false);
-            }}
           >
-            Use default
-          </button>
-          <button type="button" className="btn sm" onClick={() => setOpen(false)}>
-            Done
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
+            <LightEditor
+              controlKey={controlKey}
+              values={values}
+              name={cueTitle}
+              onChance={onOverride}
+              onWait={onWaitOverride}
+              firstInputRef={inputRef}
+            />
+            <div className="row">
+              <button type="button" className="btn sm" onClick={close}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  },
+  (a, b) =>
+    a.controlKey === b.controlKey &&
+    a.cueTitle === b.cueTitle &&
+    a.onOverride === b.onOverride &&
+    a.onWaitOverride === b.onWaitOverride &&
+    sameValues(a.values, b.values),
+);

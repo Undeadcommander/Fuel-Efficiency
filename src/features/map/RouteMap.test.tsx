@@ -13,6 +13,17 @@ vi.mock('./mapEnv', async (orig) => ({
 
 const { RouteMap } = await import('./RouteMap');
 
+const Leaflet = (await import('leaflet')).default;
+let lastMap: import('leaflet').Map | undefined;
+Leaflet.Map.addInitHook(function (this: import('leaflet').Map) {
+  lastMap = this;
+});
+/** The Leaflet map behind the most recently rendered RouteMap. */
+function mapOf(): import('leaflet').Map {
+  if (!lastMap) throw new Error('no map');
+  return lastMap;
+}
+
 const initialStore = useAppStore.getState();
 
 beforeEach(() => {
@@ -61,9 +72,11 @@ describe('RouteMap (contract used by the plan view)', () => {
     expect(screen.getByText(/Queuing/)).toBeInTheDocument();
     expect(screen.getByText('Coast')).toBeInTheDocument();
 
-    // Cue markers are focusable, titled, colored by kind, and report clicks.
+    // Cue markers are titled, colored by kind, and report clicks. They are not tab stops
+    // (a long route has hundreds); the cue list is the keyboard path.
     const coast = screen.getByTitle('Coast: Lift off early');
     expect(coast.querySelector('.rm-cue--coast.is-active')).not.toBeNull();
+    expect(coast).not.toHaveAttribute('tabindex');
     fireEvent.click(screen.getByTitle('Accelerate: Merge briskly'));
     expect(onCueClick).toHaveBeenCalledWith('c2');
 
@@ -102,7 +115,7 @@ describe('RouteMap (contract used by the plan view)', () => {
     expect(container.querySelectorAll('.leaflet-marker-icon .rm-ctrl--pedestrian-signal')).toHaveLength(1);
     expect(container.querySelectorAll('.leaflet-marker-icon .rm-ctrl--yield')).toHaveLength(0);
 
-    expect(screen.getByTitle('Traffic light at Alma St · Red ~40%')).toBeInTheDocument();
+    expect(screen.getByTitle('Traffic light at Alma St · Red ~40% · 30 s')).toBeInTheDocument();
     expect(screen.getByTitle('Stop sign at Waverley St')).toBeInTheDocument();
     expect(screen.getByTitle('4-way stop at Elm St')).toBeInTheDocument();
     expect(screen.getByTitle('Pedestrian light · Red ~15%')).toBeInTheDocument();
@@ -124,25 +137,121 @@ describe('RouteMap (contract used by the plan view)', () => {
     );
     await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
 
-    const marker = screen.getByTitle('Traffic light at Alma St · Red ~40%');
+    const marker = screen.getByTitle('Traffic light at Alma St · Red ~40% · 30 s');
     fireEvent.click(marker);
 
-    const input = await screen.findByLabelText('Set %');
+    const input = await screen.findByLabelText('Red chance %');
     expect(input).toHaveValue(40);
-    const useDefaultBtn = screen.getByRole('button', { name: 'Use default' });
+    // In Leaflet's popup pane, above the cue markers (not the lower rm-controls pane).
+    expect(input.closest('.leaflet-popup-pane')).not.toBeNull();
+    const useDefaultBtn = screen.getByRole('button', { name: 'Use default red chance for Traffic light at Alma St' });
     expect(useDefaultBtn).toBeDisabled();
 
+    // Typing alone does not re-plan; Enter commits once.
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '8' } });
     fireEvent.change(input, { target: { value: '85' } });
+    expect(onSignalOverride).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSignalOverride).toHaveBeenCalledTimes(1);
     expect(onSignalOverride).toHaveBeenCalledWith(almaKey, 0.85);
     expect(useAppStore.getState().signals.overrides[almaKey]).toBe(0.85);
     expect(screen.getByText('(custom)')).toBeInTheDocument();
     expect(useDefaultBtn).toBeEnabled();
+
+    expect(screen.getByTitle('Traffic light at Alma St · Red 85% · 30 s (custom)')).toBeInTheDocument();
 
     fireEvent.click(useDefaultBtn);
     expect(onSignalOverride).toHaveBeenCalledWith(almaKey, undefined);
     expect(useAppStore.getState().signals.overrides[almaKey]).toBeUndefined();
     expect(screen.getByText('(default)')).toBeInTheDocument();
     expect(useDefaultBtn).toBeDisabled();
+    expect(input).toHaveFocus();
+
+    // The wait field sets and clears a per-light wait override.
+    const wait = screen.getByLabelText('Wait (s)');
+    expect(wait).toHaveValue(30);
+    fireEvent.focus(wait);
+    fireEvent.change(wait, { target: { value: '90' } });
+    fireEvent.blur(wait);
+    expect(useAppStore.getState().signals.waitOverrides[almaKey]).toBe(90);
+    expect(screen.getByTitle('Traffic light at Alma St · Red ~40% · 90 s (custom)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Use default wait for Traffic light at Alma St' }));
+    expect(useAppStore.getState().signals.waitOverrides[almaKey]).toBeUndefined();
+  });
+
+  it('keeps an open control popup through pans/zooms and focuses it when opened from the keyboard', async () => {
+    const { container } = render(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const marker = screen.getByTitle('Traffic light at Alma St · Red ~40% · 30 s');
+    // Control markers stay keyboard reachable (they are capped at a few dozen).
+    expect(marker).toHaveAttribute('tabindex', '0');
+    fireEvent.keyPress(marker, { key: 'Enter', code: 'Enter', keyCode: 13, charCode: 13 });
+    const input = await screen.findByLabelText('Red chance %');
+    await waitFor(() => expect(input).toHaveFocus());
+
+    // A view change (as autopan triggers) must not remount the marker and close its popup.
+    const icons = [...container.querySelectorAll('.leaflet-marker-icon')];
+    mapOf().fire('zoomend').fire('moveend');
+    await waitFor(() => expect(screen.getByLabelText('Red chance %')).toBe(input));
+    expect([...container.querySelectorAll('.leaflet-marker-icon')]).toEqual(icons);
+  });
+
+  it('maps a popup to the nearest cue when one setting key covers two lights', async () => {
+    const alma = SAMPLE_ECO_ROUTE.trafficControls!.find((c) => c.crossStreet === 'Alma St')!;
+    const key = signalKey(alma);
+    // The route comes back through the same intersection 400 m later (same ~11 m key).
+    const twin = { ...alma, distanceM: alma.distanceM + 400 };
+    const route = {
+      ...SAMPLE_ECO_ROUTE,
+      trafficControls: [...SAMPLE_ECO_ROUTE.trafficControls!, twin].sort((a, b) => a.distanceM - b.distanceM),
+    };
+    expect(signalKey(twin)).toBe(key);
+    const lightCues: DrivingCue[] = [
+      { id: 'first', kind: 'brake', atDistanceM: alma.distanceM - 50, lat: alma.lat, lng: alma.lng, title: 'First pass', detail: '', control: 'signal', controlKey: key },
+      { id: 'second', kind: 'brake', atDistanceM: twin.distanceM - 40, lat: twin.lat, lng: twin.lng, title: 'Second pass', detail: '', control: 'signal', controlKey: key },
+    ];
+    const onCueClick = vi.fn();
+    const { container } = render(<RouteMap routes={[route]} selectedRouteId="sample-eco" cues={lightCues} onCueClick={onCueClick} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+
+    const markers = screen.getAllByTitle('Traffic light at Alma St · Red ~40% · 30 s');
+    expect(markers).toHaveLength(2);
+    fireEvent.click(markers[1]);
+    expect(await screen.findByText(/Shared with 1 nearby light/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show in cue list' }));
+    expect(onCueClick).toHaveBeenLastCalledWith('second');
+  });
+
+  it('does not touch unchanged markers on a re-plan (memoized positions, handlers and components)', async () => {
+    const L = Leaflet;
+    const setLatLng = vi.spyOn(L.Marker.prototype, 'setLatLng');
+    const off = vi.spyOn(L.Marker.prototype, 'off');
+    const onCueClick = vi.fn();
+    const props = { routes: [SAMPLE_ECO_ROUTE], selectedRouteId: 'sample-eco', onCueClick };
+    const { container, rerender } = render(<RouteMap {...props} cues={cues} signalSettings={DEFAULT_SIGNAL_SETTINGS} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    setLatLng.mockClear();
+    off.mockClear();
+
+    // A re-plan: new cue objects with the same content, new (unrelated) settings object.
+    rerender(<RouteMap {...props} cues={cues.map((c) => ({ ...c }))} signalSettings={{ ...DEFAULT_SIGNAL_SETTINGS, overrides: {} }} />);
+    expect(setLatLng).not.toHaveBeenCalled();
+    expect(off).not.toHaveBeenCalled();
+
+    // One light's override changes: only that marker updates (its icon), nothing is re-bound.
+    const alma = SAMPLE_ECO_ROUTE.trafficControls!.find((c) => c.crossStreet === 'Alma St')!;
+    const setIcon = vi.spyOn(L.Marker.prototype, 'setIcon');
+    rerender(
+      <RouteMap {...props} cues={cues.map((c) => ({ ...c }))} signalSettings={{ ...DEFAULT_SIGNAL_SETTINGS, overrides: { [signalKey(alma)]: 0.9 } }} />,
+    );
+    expect(setIcon).toHaveBeenCalledTimes(1);
+    expect(setLatLng).not.toHaveBeenCalled();
+    expect(off).not.toHaveBeenCalled();
+    expect(screen.getByTitle('Traffic light at Alma St · Red 90% · 30 s (custom)')).toBeInTheDocument();
+    setLatLng.mockRestore();
+    off.mockRestore();
+    setIcon.mockRestore();
   });
 
   it('updates control markers when switching routes and unmounts cleanly', async () => {

@@ -1,7 +1,7 @@
 /** WORKSTREAM C: headline numbers for the selected plan vs a typical driver. */
 import type { DrivePlan, VehicleProfile } from '../../shared/types';
-import { formatDuration, formatGallons, formatKwh, formatUsd } from '../../shared/units';
-import { clockTime, isElectricVehicle, mpgText, savedQuantity } from './planFormat';
+import { formatDuration, formatUsd } from '../../shared/units';
+import { clockTime, isElectricVehicle, mpgText, savedQuantity, smallDurationText, smallFuelText } from './planFormat';
 
 export function PlanKpis({
   plan,
@@ -24,6 +24,11 @@ export function PlanKpis({
   const better = plan.estimate.mpg >= plan.baselineEstimate.mpg;
   const controls = plan.controls;
   const totalLights = controls ? controls.signals + controls.pedestrianSignals : 0;
+  // EVs and start-stop engines burn next to nothing while stopped: say "~0", not "<0.01".
+  const engineOffAtStops = electric || Boolean(vehicle?.startStop);
+  // Nothing to say when the route never idles (or the engine reports no idle figures).
+  const hasIdle =
+    controls !== undefined && Number.isFinite(controls.expectedIdleS) && Number.isFinite(controls.idleFuel) && (controls.expectedIdleS > 0 || controls.idleFuel > 0);
 
   return (
     <div className="stack">
@@ -53,7 +58,7 @@ export function PlanKpis({
       </div>
 
       {controls ? (
-        <div className="plan-controls-summary row wrap between gap-sm" aria-label="Traffic controls summary">
+        <div className="plan-controls-summary row wrap between gap-sm" role="group" aria-label="Traffic controls summary">
           <span className="plan-controls-counts">
             <strong>
               {totalLights} {totalLights === 1 ? 'light' : 'lights'} · {controls.stopSigns}{' '}
@@ -67,10 +72,18 @@ export function PlanKpis({
             )}
           </span>
           <span className="plan-controls-cost muted">
-            ≈{Number(controls.expectedRedLights.toFixed(1))} red lights expected · Stops cost ≈{' '}
-            {electric ? formatKwh(controls.expectedFuel) : formatGallons(controls.expectedFuel)} ·{' '}
-            {formatDuration(controls.expectedTimeS)}
+            ≈{Number(controls.expectedRedLights.toFixed(1))} red lights expected · Stops cost ≈ {smallFuelText(vehicle, controls.expectedFuel)} ·{' '}
+            {smallDurationText(controls.expectedTimeS)}
           </span>
+          {hasIdle && (
+            <span className="plan-controls-idle muted">
+              Idling at stops ≈ {smallDurationText(controls.expectedIdleS)} ·{' '}
+              {smallFuelText(vehicle, controls.idleFuel, engineOffAtStops)}
+              {engineOffAtStops && controls.expectedIdleS > 0 ? (
+                <span className="subtle"> ({electric ? 'no engine to idle' : 'engine stops at lights'})</span>
+              ) : null}
+            </span>
+          )}
         </div>
       ) : (
         <p className="subtle plan-controls-note">Stop sign &amp; light data unavailable for this route.</p>

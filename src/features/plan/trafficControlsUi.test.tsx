@@ -12,7 +12,7 @@ import { CueSheet } from './CueSheet';
 import { CueTimeline } from './CueTimeline';
 import { PlanKpis } from './PlanKpis';
 import { RouteComparison } from './RouteComparison';
-import { SignalSettingsPanel } from './SignalSettingsPanel';
+import { SignalSettingsPanel, TYPING_COMMIT_DELAY_MS } from './SignalSettingsPanel';
 
 const initialStore = useAppStore.getState();
 
@@ -104,7 +104,7 @@ function makeControlCues(): DrivingCue[] {
 
 beforeEach(() => {
   useAppStore.setState(initialStore, true);
-  useAppStore.setState({ signals: { ...DEFAULT_SIGNAL_SETTINGS, overrides: {} } });
+  useAppStore.setState({ signals: { ...DEFAULT_SIGNAL_SETTINGS, overrides: {}, waitOverrides: {} } });
 });
 
 afterEach(() => {
@@ -153,17 +153,93 @@ describe('SignalSettingsPanel', () => {
     expect(useAppStore.getState().signals.pedestrianRedChance).toBe(0.3);
   });
 
-  it('commits number input percentages directly to useAppStore', () => {
+  it('commits a typed number once after a pause, not on every keystroke', () => {
+    vi.useFakeTimers();
     render(<SignalSettingsPanel />);
+    const commits: number[] = [];
+    const unsub = useAppStore.subscribe((st, prev) => {
+      if (st.signals !== prev.signals) commits.push(st.signals.redChance);
+    });
 
     const redNumber = screen.getByRole('spinbutton', { name: 'Lights are red percentage' });
+    fireEvent.focus(redNumber);
+    for (const v of ['1', '10', '100']) fireEvent.change(redNumber, { target: { value: v } });
+    expect(commits).toEqual([]);
+    act(() => {
+      vi.advanceTimersByTime(TYPING_COMMIT_DELAY_MS);
+    });
+    expect(commits).toEqual([1]);
+    // Leaving the field (or Enter) after that commit does not commit again.
+    fireEvent.keyDown(redNumber, { key: 'Enter' });
+    fireEvent.blur(redNumber);
+    expect(commits).toEqual([1]);
+
+    // Enter commits at once.
     const pedNumber = screen.getByRole('spinbutton', { name: 'Pedestrian crossing lights percentage' });
-
-    fireEvent.change(redNumber, { target: { value: '75' } });
-    expect(useAppStore.getState().signals.redChance).toBe(0.75);
-
+    fireEvent.focus(pedNumber);
     fireEvent.change(pedNumber, { target: { value: '25' } });
+    fireEvent.keyDown(pedNumber, { key: 'Enter' });
     expect(useAppStore.getState().signals.pedestrianRedChance).toBe(0.25);
+    unsub();
+  });
+
+  it('keeps a decimal the user is typing even after it commits', () => {
+    vi.useFakeTimers();
+    render(<SignalSettingsPanel />);
+    const redNumber = screen.getByRole('spinbutton', { name: 'Lights are red percentage' });
+    fireEvent.focus(redNumber);
+    fireEvent.change(redNumber, { target: { value: '4' } });
+    fireEvent.change(redNumber, { target: { value: '4.5' } });
+    act(() => {
+      vi.advanceTimersByTime(TYPING_COMMIT_DELAY_MS);
+    });
+    expect(useAppStore.getState().signals.redChance).toBe(0.05);
+    // The store now says 5 %, but the focused field still shows what was typed.
+    expect(redNumber).toHaveValue(4.5);
+    fireEvent.blur(redNumber);
+    expect(redNumber).toHaveValue(5);
+  });
+
+  it('sets the typical red-light wait through setSignalChances (slider and number)', () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(useAppStore.getState(), 'setSignalChances');
+    useAppStore.setState({ setSignalChances: spy });
+    render(<SignalSettingsPanel />);
+
+    const waitSlider = screen.getByRole('slider', { name: /Typical wait at a red light/i });
+    const waitNumber = screen.getByRole('spinbutton', { name: 'Typical wait at a red light, seconds' });
+    expect(waitSlider).toHaveValue('30');
+    expect(waitSlider).toHaveAttribute('max', '180');
+    expect(waitNumber).toHaveValue(30);
+    expect(waitNumber).toHaveAttribute('max', '300');
+
+    fireEvent.focus(waitNumber);
+    fireEvent.change(waitNumber, { target: { value: '240' } });
+    fireEvent.keyDown(waitNumber, { key: 'Enter' });
+    expect(spy).toHaveBeenCalledWith({ redWaitS: 240 });
+    expect(useAppStore.getState().signals.redWaitS).toBe(240);
+    fireEvent.blur(waitNumber);
+    // Past the slider's range: the slider pins at its max, the label shows the real value.
+    expect(waitSlider).toHaveValue('180');
+    expect(screen.getByText('240 s')).toBeInTheDocument();
+
+    // Out-of-range input is clamped to RED_WAIT_RANGE_S (0-300).
+    fireEvent.focus(waitNumber);
+    fireEvent.change(waitNumber, { target: { value: '900' } });
+    fireEvent.blur(waitNumber);
+    expect(useAppStore.getState().signals.redWaitS).toBe(300);
+
+    fireEvent.focus(waitNumber);
+    fireEvent.change(waitNumber, { target: { value: '-15' } });
+    fireEvent.blur(waitNumber);
+    expect(spy).toHaveBeenLastCalledWith({ redWaitS: 0 });
+    expect(useAppStore.getState().signals.redWaitS).toBe(0);
+    expect(waitNumber).toHaveValue(0);
+
+    fireEvent.change(waitSlider, { target: { value: '45' } });
+    fireEvent.pointerUp(waitSlider);
+    expect(spy).toHaveBeenLastCalledWith({ redWaitS: 45 });
+    expect(useAppStore.getState().signals.redWaitS).toBe(45);
   });
 
   it('shows override count and clears all overrides when Reset per-light settings is clicked', () => {
@@ -185,8 +261,16 @@ describe('SignalSettingsPanel', () => {
     rerender(<SignalSettingsPanel />);
     expect(screen.getByText('2 per-light overrides')).toBeInTheDocument();
 
+    // Wait overrides count too; a light with both kinds counts once.
+    act(() => {
+      useAppStore.getState().setSignalWaitOverride('37.4500,-122.1700', 60);
+      useAppStore.getState().setSignalWaitOverride('37.4600,-122.1800', 90);
+    });
+    expect(screen.getByText('3 per-light overrides')).toBeInTheDocument();
+
     fireEvent.click(resetBtn);
     expect(useAppStore.getState().signals.overrides).toEqual({});
+    expect(useAppStore.getState().signals.waitOverrides).toEqual({});
     expect(screen.getByText('No per-light overrides')).toBeInTheDocument();
     expect(resetBtn).toBeDisabled();
   });
@@ -236,6 +320,69 @@ describe('PlanKpis traffic controls summary', () => {
     expect(evSummary).toHaveTextContent('4 lights · 1 stop sign');
     expect(evSummary).toHaveTextContent('≈1.6 red lights expected');
     expect(evSummary).toHaveTextContent('Stops cost ≈ 1.4 kWh · 2 min');
+  });
+
+  it('shows idle time and fuel at stops for gas (gal) and EV (kWh, ~0)', () => {
+    const gasPlan = makePlan({
+      controls: {
+        signals: 6,
+        pedestrianSignals: 1,
+        stopSigns: 2,
+        yields: 1,
+        expectedRedLights: 2.6,
+        expectedFuel: 0.7570823568,
+        expectedTimeS: 400,
+        expectedIdleS: 240,
+        idleFuel: 0.11356235352, // 0.03 gal
+      },
+    });
+    const { rerender } = render(<PlanKpis plan={gasPlan} vehicle={{ ...CIVIC_2020, startStop: false }} />);
+    const summary = screen.getByRole('group', { name: 'Traffic controls summary' });
+    expect(summary).toHaveTextContent('Idling at stops ≈ 4 min · 0.03 gal');
+    expect(summary).toHaveTextContent('Stops cost ≈ 0.20 gal · 7 min');
+
+    const evPlan = makePlan({
+      estimate: { kWh: 3.1, mpg: 132, costUsd: 0.53, co2Kg: 1.1 },
+      baselineEstimate: { kWh: 4.0, mpg: 102, costUsd: 0.68, co2Kg: 1.5 },
+      controls: { ...gasPlan.controls!, expectedFuel: 1.4, idleFuel: 0.001 },
+    });
+    rerender(<PlanKpis plan={evPlan} vehicle={MODEL3_2022} />);
+    expect(screen.getByRole('group', { name: 'Traffic controls summary' })).toHaveTextContent('Idling at stops ≈ 4 min · ~0 kWh');
+
+    // Start-stop gas engine: negligible idle fuel reads "~0 gal".
+    const ssPlan = makePlan({ controls: { ...gasPlan.controls!, idleFuel: 0.002 } });
+    rerender(<PlanKpis plan={ssPlan} vehicle={{ ...CIVIC_2020, startStop: true }} />);
+    expect(screen.getByRole('group', { name: 'Traffic controls summary' })).toHaveTextContent('Idling at stops ≈ 4 min · ~0 gal');
+  });
+
+  it('shows tiny stop totals as "<0.01 gal" / "<1 min" instead of zeros', () => {
+    const plan = makePlan({
+      controls: {
+        signals: 1,
+        pedestrianSignals: 0,
+        stopSigns: 0,
+        yields: 0,
+        expectedRedLights: 0.1,
+        expectedFuel: 0.01,
+        expectedTimeS: 12,
+        expectedIdleS: 8,
+        idleFuel: 0.003,
+      },
+    });
+    render(<PlanKpis plan={plan} vehicle={{ ...CIVIC_2020, startStop: false }} />);
+    const summary = screen.getByRole('group', { name: 'Traffic controls summary' });
+    expect(summary).toHaveTextContent('Stops cost ≈ <0.01 gal · <1 min');
+    expect(summary).toHaveTextContent('Idling at stops ≈ <1 min · <0.01 gal');
+    expect(summary).not.toHaveTextContent('0.00 gal');
+    expect(summary).not.toHaveTextContent('0 min');
+  });
+
+  it('omits the idle line when the route never idles', () => {
+    const plan = makePlan({
+      controls: { signals: 0, pedestrianSignals: 0, stopSigns: 1, yields: 0, expectedRedLights: 0, expectedFuel: 0.02, expectedTimeS: 9, expectedIdleS: 0, idleFuel: 0 },
+    });
+    render(<PlanKpis plan={plan} vehicle={CIVIC_2020} />);
+    expect(screen.getByRole('group', { name: 'Traffic controls summary' })).not.toHaveTextContent('Idling');
   });
 
   it('renders an unavailable note when plan.controls is undefined', () => {
@@ -295,37 +442,120 @@ describe('CueTimeline & CueSheet traffic controls', () => {
     expect(rows[5].textContent).toContain('▽ Yield');
   });
 
-  it('edits and resets per-light red chance from the inline cue chip', () => {
+  it('edits and resets per-light red chance from the inline cue chip, committing on Enter/blur only', () => {
     const cues = makeControlCues();
     const signalCue = cues.find((c) => c.id === 'cue-signal')!;
     const key = signalCue.controlKey!;
+    const commits: unknown[] = [];
+    const unsub = useAppStore.subscribe((st, prev) => {
+      if (st.signals !== prev.signals) commits.push(st.signals.overrides[key]);
+    });
 
     render(<CueTimeline cues={cues} vehicle={CIVIC_2020} onSelect={() => undefined} />);
 
-    const chip = screen.getByRole('button', { name: `Red light chance for ${signalCue.title}: 40%` });
-    expect(chip).toHaveTextContent('Red ~40%');
+    // The accessible name starts with the chip's visible text.
+    const chip = screen.getByRole('button', { name: `Red ~40% · 30 s: light settings for ${signalCue.title}` });
+    expect(chip).toHaveTextContent('Red ~40% · 30 s');
     expect(chip).not.toHaveClass('is-custom');
 
     fireEvent.click(chip);
-    const editor = screen.getByRole('group', { name: `Edit red chance for ${signalCue.title}` });
+    const editor = screen.getByRole('group', { name: `Edit light settings for ${signalCue.title}` });
     const input = within(editor).getByLabelText('Red chance (%)');
-    const useDefaultBtn = within(editor).getByRole('button', { name: 'Use default' });
+    const useDefaultBtn = within(editor).getByRole('button', { name: `Use default red chance for ${signalCue.title}` });
     expect(useDefaultBtn).toBeDisabled();
 
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '8' } });
     fireEvent.change(input, { target: { value: '80' } });
+    expect(commits).toEqual([]);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(commits).toEqual([0.8]);
     expect(useAppStore.getState().signals.overrides[key]).toBe(0.8);
 
-    const updatedChip = screen.getByRole('button', { name: `Red light chance for ${signalCue.title}: 80% (custom)` });
-    expect(updatedChip).toHaveTextContent('Red 80% · custom');
+    const updatedChip = screen.getByRole('button', { name: `Red 80% · 30 s · custom: light settings for ${signalCue.title}` });
+    expect(updatedChip).toHaveTextContent('Red 80% · 30 s · custom');
     expect(updatedChip).toHaveClass('is-custom');
     expect(useDefaultBtn).toBeEnabled();
 
+    // "Use default" clears it and keeps focus in the editor (the button disables itself).
     fireEvent.click(useDefaultBtn);
     expect(useAppStore.getState().signals.overrides[key]).toBeUndefined();
-    expect(screen.queryByRole('group', { name: `Edit red chance for ${signalCue.title}` })).not.toBeInTheDocument();
-    const resetChip = screen.getByRole('button', { name: `Red light chance for ${signalCue.title}: 40%` });
-    expect(resetChip).toHaveTextContent('Red ~40%');
+    expect(input).toHaveFocus();
+    const resetChip = screen.getByRole('button', { name: `Red ~40% · 30 s: light settings for ${signalCue.title}` });
     expect(resetChip).not.toHaveClass('is-custom');
+    unsub();
+  });
+
+  it('sets and clears a per-light wait from the chip editor', () => {
+    const cues = makeControlCues();
+    const signalCue = cues.find((c) => c.id === 'cue-signal')!;
+    const key = signalCue.controlKey!;
+    render(<CueTimeline cues={cues} vehicle={CIVIC_2020} onSelect={() => undefined} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /light settings for Ease off for Alma St light/ }));
+    const editor = screen.getByRole('group', { name: `Edit light settings for ${signalCue.title}` });
+    const wait = within(editor).getByLabelText('Wait at this light (s)');
+    expect(wait).toHaveValue(30);
+    fireEvent.focus(wait);
+    fireEvent.change(wait, { target: { value: '75' } });
+    fireEvent.blur(wait);
+    expect(useAppStore.getState().signals.waitOverrides[key]).toBe(75);
+    expect(screen.getByRole('button', { name: `Red ~40% · 75 s · custom: light settings for ${signalCue.title}` })).toBeInTheDocument();
+
+    fireEvent.click(within(editor).getByRole('button', { name: `Use default wait for ${signalCue.title}` }));
+    expect(useAppStore.getState().signals.waitOverrides[key]).toBeUndefined();
+    expect(wait).toHaveFocus();
+    expect(wait).toHaveValue(30);
+
+    // Crosswalk lights have no user wait (fixed dwell): no wait field, no seconds on the chip.
+    const pedChip = screen.getByRole('button', { name: 'Red ~15%: light settings for Watch crosswalk light' });
+    fireEvent.click(pedChip);
+    const pedEditor = screen.getByRole('group', { name: 'Edit light settings for Watch crosswalk light' });
+    expect(within(pedEditor).queryByLabelText('Wait at this light (s)')).toBeNull();
+  });
+
+  it('returns focus to the chip when the editor closes (Done, Escape) and saves an edit on Done', () => {
+    const cues = makeControlCues();
+    const signalCue = cues.find((c) => c.id === 'cue-signal')!;
+    render(<CueTimeline cues={cues} vehicle={CIVIC_2020} onSelect={() => undefined} />);
+    const chip = () => screen.getByRole('button', { name: /light settings for Ease off for Alma St light/ });
+
+    // Keyboard activation (detail 0) moves focus into the editor.
+    fireEvent.click(chip(), { detail: 0 });
+    let editor = screen.getByRole('group', { name: `Edit light settings for ${signalCue.title}` });
+    const input = within(editor).getByLabelText('Red chance (%)');
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: '65' } });
+    fireEvent.click(within(editor).getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('group', { name: `Edit light settings for ${signalCue.title}` })).toBeNull();
+    expect(useAppStore.getState().signals.overrides[signalCue.controlKey!]).toBe(0.65);
+    expect(chip()).toHaveFocus();
+
+    fireEvent.click(chip());
+    editor = screen.getByRole('group', { name: `Edit light settings for ${signalCue.title}` });
+    const input2 = within(editor).getByLabelText('Red chance (%)');
+    fireEvent.focus(input2);
+    fireEvent.change(input2, { target: { value: '10' } });
+    // Escape cancels the unsaved edit and closes.
+    fireEvent.keyDown(input2, { key: 'Escape' });
+    expect(screen.queryByRole('group', { name: `Edit light settings for ${signalCue.title}` })).toBeNull();
+    expect(useAppStore.getState().signals.overrides[signalCue.controlKey!]).toBe(0.65);
+    expect(chip()).toHaveFocus();
+  });
+
+  it('keeps an open chip editor (and its focus) across a re-plan that renumbers cue ids', () => {
+    const cues = makeControlCues();
+    const signalCue = cues.find((c) => c.id === 'cue-signal')!;
+    const { rerender } = render(<CueTimeline cues={cues} vehicle={CIVIC_2020} onSelect={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: /light settings for Ease off for Alma St light/ }), { detail: 0 });
+    const input = screen.getByLabelText('Red chance (%)');
+    expect(input).toHaveFocus();
+
+    const replanned = cues.map((c, i) => ({ ...c, id: `${c.id}-v2-${i}` }));
+    rerender(<CueTimeline cues={replanned} vehicle={CIVIC_2020} onSelect={() => undefined} />);
+    expect(screen.getByRole('group', { name: `Edit light settings for ${signalCue.title}` })).toBeInTheDocument();
+    expect(screen.getByLabelText('Red chance (%)')).toBe(input);
+    expect(input).toHaveFocus();
   });
 });
 

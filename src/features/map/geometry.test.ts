@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE } from '../../shared/fixtures/routes';
 import { haversineM } from '../../shared/geo';
-import type { TrafficControl } from '../../shared/types';
-import { boundsOf, isFiniteLatLng, selectControlsForDisplay, sliceRoute, thinForDisplay } from './geometry';
+import type { DrivingCue, TrafficControl } from '../../shared/types';
+import {
+  boundsOf,
+  controlMarkerKey,
+  isFiniteLatLng,
+  selectControlsForDisplay,
+  selectCuesForDisplay,
+  sliceRoute,
+  stableCueKeys,
+  thinForDisplay,
+} from './geometry';
 
 describe('map geometry', () => {
   it('slices a route between two distances with interpolated ends', () => {
@@ -79,6 +88,77 @@ describe('map geometry', () => {
       const wideBounds = { south: 37.0, north: 38.0, west: -123.0, east: -121.0 };
       const capped = selectControlsForDisplay(controls, 14, wideBounds);
       expect(capped).toHaveLength(80);
+    });
+  });
+
+  describe('stable marker keys', () => {
+    const controls: TrafficControl[] = Array.from({ length: 200 }, (_, i) => ({
+      kind: i % 3 === 0 ? 'stop-sign' : 'signal',
+      lat: 37 + i * 0.001,
+      lng: -122 - i * 0.001,
+      distanceM: i * 100,
+    }));
+
+    it('keys a control by route + kind + position, independent of the displayed subset', () => {
+      const viewA = { south: 37.0, north: 37.08, west: -122.08, east: -122.0 };
+      const viewB = { south: 37.03, north: 37.12, west: -122.12, east: -122.03 };
+      const a = selectControlsForDisplay(controls, 14, viewA);
+      const b = selectControlsForDisplay(controls, 14, viewB);
+      const shared = a.filter((c) => b.includes(c));
+      expect(shared.length).toBeGreaterThan(5);
+      // Its index in each subset differs, its key does not.
+      for (const c of shared) expect(a.indexOf(c)).not.toBe(b.indexOf(c));
+      const keysA = new Map(a.map((c) => [c, controlMarkerKey('r1', c)]));
+      for (const c of shared) expect(controlMarkerKey('r1', c)).toBe(keysA.get(c));
+      expect(new Set(controls.map((c) => controlMarkerKey('r1', c))).size).toBe(controls.length);
+      expect(controlMarkerKey('r2', controls[0])).not.toBe(controlMarkerKey('r1', controls[0]));
+    });
+
+    it('always keeps the control with an open popup, even when panned past it or thinned out', () => {
+      const open = controls[57];
+      const keep = (c: TrafficControl) => controlMarkerKey('r1', c) === controlMarkerKey('r1', open);
+      const view = { south: 37.1, north: 37.15, west: -122.15, east: -122.1 };
+      expect(selectControlsForDisplay(controls, 14, view)).not.toContain(open);
+      expect(selectControlsForDisplay(controls, 14, view, 40, 80, keep)).toContain(open);
+      const overview = selectControlsForDisplay(controls, 9, undefined, 40, 80, keep);
+      expect(overview).toContain(open);
+      expect(overview.map((c) => c.distanceM)).toEqual([...overview.map((c) => c.distanceM)].sort((x, y) => x - y));
+    });
+
+    it('keys cues by kind + position so renumbered ids keep their keys', () => {
+      const cues = [
+        { kind: 'coast', atDistanceM: 100.2 },
+        { kind: 'brake', atDistanceM: 300 },
+        { kind: 'brake', atDistanceM: 300.1 },
+      ] as DrivingCue[];
+      expect(stableCueKeys(cues)).toEqual(['coast@100', 'brake@300', 'brake@300#1']);
+    });
+  });
+
+  describe('selectCuesForDisplay', () => {
+    const cues: DrivingCue[] = Array.from({ length: 3000 }, (_, i) => ({
+      id: `c${i}`,
+      kind: i % 10 === 0 ? 'stop' : 'cruise',
+      atDistanceM: i * 100,
+      lat: 37 + i * 0.0005,
+      lng: -122,
+      title: '',
+      detail: '',
+    }));
+
+    it('caps markers at overview zoom, prefers important cues, and keeps the active one', () => {
+      const out = selectCuesForDisplay(cues, 8, undefined, 'c1234');
+      expect(out.length).toBeLessThanOrEqual(61);
+      expect(out.some((c) => c.id === 'c1234')).toBe(true);
+      expect(out.filter((c) => c.kind === 'stop').length).toBeGreaterThan(50);
+    });
+
+    it('shows only cues in view when zoomed in, capped', () => {
+      const view = { south: 37.1, north: 37.2, west: -122.1, east: -121.9 };
+      const out = selectCuesForDisplay(cues, 14, view);
+      expect(out.length).toBeLessThanOrEqual(120);
+      expect(out.every((c) => c.lat >= 37.1 && c.lat <= 37.2)).toBe(true);
+      expect(selectCuesForDisplay(cues.slice(0, 20), 8)).toHaveLength(20);
     });
   });
 });

@@ -51,6 +51,9 @@
 .plan-controls-note {
   margin: 0;
 }
+.plan-controls-idle {
+  flex-basis: 100%;
+}
 
 /* ---------- Traffic-light settings ---------- */
 .signal-panel {
@@ -62,7 +65,7 @@
 }
 .signal-controls-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-3) var(--space-5);
   align-items: end;
 }
@@ -353,11 +356,8 @@
   stroke-width: 2;
   opacity: 0.85;
 }
-.profile-svg .cue-tick {
+.profile-svg .cue-tick-hit {
   cursor: pointer;
-}
-.profile-svg .cue-tick:hover path {
-  opacity: 0.8;
 }
 .profile-tooltip {
   position: absolute;
@@ -444,6 +444,13 @@
   overflow-y: auto;
   padding: 2px 4px 2px 2px;
 }
+/* A long route lists 1,000+ cues: skip layout/paint for mile groups scrolled out of view. */
+.cue-group {
+  /* In the flex-column scroller a skipped group would otherwise shrink to 0 px. */
+  flex-shrink: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
 .cue-mile {
   position: sticky;
   top: 0;
@@ -496,9 +503,24 @@
   gap: var(--space-2);
 }
 .cue-light-chip {
+  position: relative;
   cursor: pointer;
   font: inherit;
   font-size: 0.78rem;
+  min-height: var(--space-6);
+}
+/* 44 px touch target without making the visible chip (or the row) taller. */
+.cue-light-chip::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: calc(var(--space-6) + var(--space-3));
+  transform: translateY(-50%);
+}
+.cue-light-val.is-set {
+  font-weight: 650;
 }
 .cue-light-chip.is-custom {
   background: var(--info-soft);
@@ -511,12 +533,8 @@
   background: var(--surface);
   border: 1px solid var(--border);
   width: 100%;
-  max-width: 340px;
-}
-.cue-light-input {
-  width: 72px;
-  min-height: 30px;
-  padding: 0 var(--space-2);
+  max-width: 380px;
+  gap: var(--space-2);
 }
 @media (max-width: 480px) {
   .cue-light-actions {
