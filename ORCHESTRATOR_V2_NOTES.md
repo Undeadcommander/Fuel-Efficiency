@@ -20,6 +20,11 @@ asking how V2 should be used.
    may spawn **Claude Haiku 5.5** subagents for easy work and speed. Reviewers run in worktrees and only
    report. The parent verifies every finding and fixes it.
 
+6. **Heartbeats** (user direction, 2026-12-03): heartbeat every running delegate 30 min after it starts, then
+   every 15 min until it finishes. Use `t3_thread_send` (steer), asking for a short status: items done / in progress,
+   helpers and their models, test state, blockers, remaining effort. Also skim its activity for hung commands. On
+   2026-12-03 a Hydrogen builder sat ~30 min on a hung `npx tsx -e` profiling script until a heartbeat woke it.
+
 Other notes:
 - Codex (GPT-6.1 Terra, used in Haven's audits) was **not authenticated** on 2026-12-02.
 - Browser setup work (e.g. API keys): the parent drives the browser itself. It pauses only for sign-in pages, real
