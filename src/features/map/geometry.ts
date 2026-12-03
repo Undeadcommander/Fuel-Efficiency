@@ -1,6 +1,6 @@
 /** Pure helpers for drawing routes on the map (WORKSTREAM B). */
 import { indexAtDistance, pointAtDistance } from '../../shared/geo';
-import type { LatLng, RouteCandidate, RoutePoint, TrafficControl } from '../../shared/types';
+import type { CueKind, DrivingCue, LatLng, RouteCandidate, RoutePoint, TrafficControl } from '../../shared/types';
 
 export const isFiniteLatLng = (p: Partial<LatLng> | undefined): p is LatLng =>
   Boolean(p && Number.isFinite(p.lat) && Number.isFinite(p.lng));
@@ -74,41 +74,119 @@ export function selectControlsForDisplay(
   bounds?: Bounds,
   maxOverview = 40,
   maxZoomed = 80,
+  /** Always shown when present (e.g. the control whose popup is open), so a pan never drops it. */
+  keep?: (c: TrafficControl) => boolean,
 ): TrafficControl[] {
-  if (!controls || controls.length === 0) return [];
-  const valid = controls.filter(isFiniteLatLng);
-  if (valid.length <= maxOverview) return valid;
-
-  if (zoom >= 13 && bounds) {
-    const inView = valid.filter(
-      (c) => c.lat >= bounds.south && c.lat <= bounds.north && c.lng >= bounds.west && c.lng <= bounds.east,
-    );
-    if (inView.length <= maxZoomed) return inView;
-    return thinEvenly(inView, maxZoomed);
-  }
-
-  return thinBySpacing(valid, maxOverview);
+  return selectAlongRoute(controls, zoom, bounds, maxOverview, maxZoomed, (c) => c.distanceM, (c) => CONTROL_PRIORITY[c.kind], keep);
 }
 
-function thinEvenly(items: readonly TrafficControl[], max: number): TrafficControl[] {
-  if (items.length <= max) return items as TrafficControl[];
-  const out: TrafficControl[] = [];
+const CUE_PRIORITY: Record<CueKind, number> = {
+  stop: 3,
+  traffic: 3,
+  fun: 2,
+  brake: 2,
+  coast: 2,
+  'hill-climb': 1,
+  'hill-descent': 1,
+  accelerate: 1,
+  info: 1,
+  cruise: 0,
+};
+
+/**
+ * Same thinning for cue markers (a long route can have thousands of cues; each marker is
+ * a DOM subtree). The active cue is always kept.
+ */
+export function selectCuesForDisplay(
+  cues: readonly DrivingCue[] | undefined,
+  zoom: number,
+  bounds?: Bounds,
+  activeCueId?: string,
+  maxOverview = 60,
+  maxZoomed = 120,
+): DrivingCue[] {
+  return selectAlongRoute(
+    cues,
+    zoom,
+    bounds,
+    maxOverview,
+    maxZoomed,
+    (c) => c.atDistanceM,
+    (c) => CUE_PRIORITY[c.kind] ?? 0,
+    activeCueId ? (c) => c.id === activeCueId : undefined,
+  );
+}
+
+function selectAlongRoute<T extends LatLng>(
+  items: readonly T[] | undefined,
+  zoom: number,
+  bounds: Bounds | undefined,
+  maxOverview: number,
+  maxZoomed: number,
+  dist: (t: T) => number,
+  priority: (t: T) => number,
+  keep?: (t: T) => boolean,
+): T[] {
+  if (!items || items.length === 0) return [];
+  const valid = items.filter(isFiniteLatLng);
+  if (valid.length <= maxOverview) return valid;
+
+  let out: T[];
+  if (zoom >= 13 && bounds) {
+    const inView = valid.filter((c) => c.lat >= bounds.south && c.lat <= bounds.north && c.lng >= bounds.west && c.lng <= bounds.east);
+    out = inView.length <= maxZoomed ? inView : thinEvenly(inView, maxZoomed);
+  } else {
+    out = thinBySpacing(valid, maxOverview, dist, priority);
+  }
+  if (keep) {
+    const kept = valid.filter((c) => keep(c) && !out.includes(c));
+    if (kept.length) out = [...out, ...kept].sort((a, b) => dist(a) - dist(b));
+  }
+  return out;
+}
+
+function thinEvenly<T>(items: readonly T[], max: number): T[] {
+  if (items.length <= max) return items as T[];
+  const out: T[] = [];
   const step = (items.length - 1) / (max - 1);
   for (let i = 0; i < max; i++) out.push(items[Math.round(i * step)]);
   return out;
 }
 
-function thinBySpacing(items: readonly TrafficControl[], max: number): TrafficControl[] {
-  if (items.length <= max) return items as TrafficControl[];
-  const totalDist = Math.max(1, items[items.length - 1].distanceM - items[0].distanceM);
+function thinBySpacing<T>(items: readonly T[], max: number, dist: (t: T) => number, priority: (t: T) => number): T[] {
+  if (items.length <= max) return items as T[];
+  const d0 = dist(items[0]);
+  const totalDist = Math.max(1, dist(items[items.length - 1]) - d0);
   const bucketSize = totalDist / max;
-  const buckets = new Map<number, TrafficControl>();
+  const buckets = new Map<number, T>();
   for (const c of items) {
-    const idx = Math.min(max - 1, Math.floor((c.distanceM - items[0].distanceM) / bucketSize));
+    const idx = Math.min(max - 1, Math.floor((dist(c) - d0) / bucketSize));
     const prev = buckets.get(idx);
-    if (!prev || CONTROL_PRIORITY[c.kind] > CONTROL_PRIORITY[prev.kind]) {
+    if (!prev || priority(c) > priority(prev)) {
       buckets.set(idx, c);
     }
   }
-  return [...buckets.values()].sort((a, b) => a.distanceM - b.distanceM);
+  return [...buckets.values()].sort((a, b) => dist(a) - dist(b));
+}
+
+/**
+ * React key for a control marker that does not depend on which subset is on screen
+ * (an index-based key remounts every marker, and closes its popup, on each pan/zoom).
+ */
+export function controlMarkerKey(routeId: string, c: Pick<TrafficControl, 'kind' | 'lat' | 'lng' | 'distanceM'>): string {
+  return `${routeId}|${c.kind}|${c.lat.toFixed(6)},${c.lng.toFixed(6)}|${Math.round(c.distanceM)}`;
+}
+
+/**
+ * Keys for cues that survive a re-plan. Cue ids carry a running sequence number, so one
+ * added or removed cue renumbers every later one; kind + position does not.
+ */
+export function stableCueKeys(cues: readonly Pick<DrivingCue, 'kind' | 'atDistanceM'>[]): string[] {
+  const seen = new Map<string, number>();
+  return cues.map((c) => {
+    const base = `${c.kind}@${Math.round(c.atDistanceM)}`;
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    return n === 0 ? base : `${base}#${n}`;
+  });
 }

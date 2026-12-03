@@ -301,17 +301,6 @@
 .rm-ctrl-status {
   font-size: 0.85rem;
 }
-.rm-ctrl-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-.rm-ctrl-input {
-  width: 68px;
-  min-height: 30px;
-  padding: 0 var(--space-2);
-}
 
 .rm-popup {
   display: flex;

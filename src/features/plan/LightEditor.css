@@ -1,0 +1,29 @@
+/* WORKSTREAM C: per-light editor shared by the cue chip and the map popup. */
+.light-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* Label, field and "Use default" share a line when they fit and wrap when they don't
+   (a narrow map popup or a 360 px phone); the label never shrinks below its text. */
+.light-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+.light-editor-label {
+  flex: 1 0 auto;
+  font-size: 0.85rem;
+}
+.light-editor-input {
+  width: 72px;
+  min-height: 32px;
+  padding: 0 var(--space-2);
+  text-align: right;
+}
+.light-editor-shared {
+  margin: 0;
+  font-size: 0.8rem;
+}

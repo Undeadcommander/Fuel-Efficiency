@@ -13,10 +13,10 @@
  *   onWaypointMove is given), cue markers with popups, active cue pan.
  */
 import L from 'leaflet';
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { MapContainer, Marker, Pane, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
-import { isLight, signalKey, stopChance } from '../../shared/signals';
+import { isLight, signalKey } from '../../shared/signals';
 import { formatMph, formatDuration } from '../../shared/units';
 import type {
   CueKind,
@@ -30,7 +30,18 @@ import type {
   Waypoint,
 } from '../../shared/types';
 import { useAppStore } from '../../state/store';
-import { boundsOf, isFiniteLatLng, selectControlsForDisplay, sliceRoute, thinForDisplay, type Bounds } from './geometry';
+import { LightEditor, lightSummary, lightValues, type LightValues } from '../plan/LightEditor';
+import {
+  boundsOf,
+  controlMarkerKey,
+  isFiniteLatLng,
+  selectControlsForDisplay,
+  selectCuesForDisplay,
+  sliceRoute,
+  stableCueKeys,
+  thinForDisplay,
+  type Bounds,
+} from './geometry';
 import { prefersReducedMotion, useIsDark, useMapProviders } from './mapEnv';
 import './RouteMap.css';
 
@@ -66,6 +77,8 @@ export interface RouteMapProps {
   signalSettings?: SignalSettings;
   /** Per-light override handler for control popups (defaults to app store). */
   onSignalOverride?: (key: string, redChance: number | undefined) => void;
+  /** Per-light red-wait handler (seconds) for control popups (defaults to app store). */
+  onSignalWaitOverride?: (key: string, waitS: number | undefined) => void;
 }
 
 const US_CENTER: LatLng = { lat: 39.5, lng: -98.35 };
@@ -195,11 +208,14 @@ export function RouteMap({
   showLegend = true,
   signalSettings,
   onSignalOverride,
+  onSignalWaitOverride,
 }: RouteMapProps) {
   const storeSignals = useAppStore((s) => s.signals);
   const storeSetOverride = useAppStore((s) => s.setSignalOverride);
+  const storeSetWaitOverride = useAppStore((s) => s.setSignalWaitOverride);
   const signals = signalSettings ?? storeSignals;
   const setOverride = onSignalOverride ?? storeSetOverride;
+  const setWaitOverride = onSignalWaitOverride ?? storeSetWaitOverride;
 
   // On phones the open legend covers most of the map: start it closed there.
   const [legendOpen, setLegendOpen] = useState(() => typeof window === 'undefined' || !window.matchMedia?.('(max-width: 480px)').matches);
@@ -299,6 +315,7 @@ export function RouteMap({
               signals={signals}
               onCueClick={onCueClick}
               onSignalOverride={setOverride}
+              onSignalWaitOverride={setWaitOverride}
             />
           )}
         </Pane>
@@ -495,10 +512,46 @@ function WaypointPin({
   );
 }
 
+/** The current zoom and (padded) bounds, updated after each pan/zoom. */
+function useViewport(): { zoom: number; bounds?: Bounds } {
+  const map = useMap();
+  const [view, setView] = useState(() => readViewport(map));
+  useMapEvents({
+    zoomend: () => setView(readViewport(map)),
+    moveend: () => setView(readViewport(map)),
+  });
+  return view;
+}
+
+/** Leaflet reads `title` only when a marker is created; keep it current without recreating it. */
+function useMarkerTitle(ref: RefObject<L.Marker | null>, title: string) {
+  useEffect(() => {
+    const m = ref.current;
+    if (!m || m.options.title === title) return;
+    m.options.title = title;
+    m.getElement()?.setAttribute('title', title);
+  }, [ref, title]);
+}
+
 function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; activeCueId?: string; onCueClick?: (id: string) => void }) {
   const map = useMap();
+  const view = useViewport();
   const refs = useRef(new Map<string, L.Marker>());
   const active = cues.find((c) => c.id === activeCueId);
+
+  // A long route has thousands of cues; draw a thinned, viewport-aware subset (the active cue always).
+  const displayed = useMemo(
+    () => selectCuesForDisplay(cues, view.zoom, view.bounds, activeCueId),
+    [cues, view.zoom, view.bounds, activeCueId],
+  );
+  const keys = useMemo(() => {
+    const k = stableCueKeys(cues);
+    return new Map(cues.map((c, i) => [c, k[i]] as const));
+  }, [cues]);
+  const register = useCallback((id: string, m: L.Marker | null) => {
+    if (m) refs.current.set(id, m);
+    else if (refs.current.get(id)) refs.current.delete(id);
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -506,47 +559,87 @@ function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; act
     const zoom = Math.max(map.getZoom(), 13);
     if (prefersReducedMotion()) map.setView(target, zoom, { animate: false });
     else map.flyTo(target, zoom, { duration: 0.6 });
-    const marker = refs.current.get(active.id);
-    const t = window.setTimeout(() => marker?.openPopup(), prefersReducedMotion() ? 0 : 650);
+    const t = window.setTimeout(() => refs.current.get(active.id)?.openPopup(), prefersReducedMotion() ? 0 : 650);
     return () => window.clearTimeout(t);
     // Re-run only when the active cue changes.
   }, [active?.id]);
 
   return (
     <>
-      {cues
-        .filter((c) => Number.isFinite(c.lat) && Number.isFinite(c.lng))
-        .map((c) => (
-          <Marker
-            key={c.id}
-            position={[c.lat, c.lng]}
-            icon={cueIcon(c.kind, c.id === activeCueId)}
-            title={`${CUE_NAME[c.kind]}: ${c.title}`}
-            zIndexOffset={c.id === activeCueId ? 900 : 500}
-            ref={(m) => {
-              if (m) refs.current.set(c.id, m);
-              else refs.current.delete(c.id);
-            }}
-            eventHandlers={onCueClick ? { click: () => onCueClick(c.id) } : undefined}
-          >
-            <Popup>
-              <div className="rm-popup">
-                <div className="rm-popup-kind">
-                  <span className={`rm-cue rm-cue--${c.kind} rm-cue--legend`} aria-hidden>
-                    {CUE_GLYPH[c.kind]}
-                  </span>
-                  {CUE_NAME[c.kind]}
-                  {c.targetSpeedMs ? <span className="subtle"> · target {formatMph(c.targetSpeedMs)}</span> : null}
-                </div>
-                <strong>{c.title}</strong>
-                <p>{c.detail}</p>
-              </div>
-            </Popup>
-          </Marker>
-        ))}
+      {displayed.map((c) => (
+        <CueMarker key={keys.get(c)} cue={c} active={c.id === activeCueId} onCueClick={onCueClick} register={register} />
+      ))}
     </>
   );
 }
+
+const sameCue = (a: DrivingCue, b: DrivingCue) =>
+  a === b ||
+  (a.id === b.id &&
+    a.kind === b.kind &&
+    a.lat === b.lat &&
+    a.lng === b.lng &&
+    a.title === b.title &&
+    a.detail === b.detail &&
+    a.targetSpeedMs === b.targetSpeedMs);
+
+/**
+ * One cue marker. Memoized on the cue's content so a re-plan (new cue objects, same cues)
+ * does not touch Leaflet: stable position and handlers mean no setLatLng / off+on churn.
+ * Not a tab stop: hundreds of them would trap keyboard users; the cue list is the keyboard path.
+ */
+const CueMarker = memo(
+  function CueMarker({
+    cue: c,
+    active,
+    onCueClick,
+    register,
+  }: {
+    cue: DrivingCue;
+    active: boolean;
+    onCueClick?: (id: string) => void;
+    register: (id: string, m: L.Marker | null) => void;
+  }) {
+    const markerRef = useRef<L.Marker | null>(null);
+    const position = useMemo<[number, number]>(() => [c.lat, c.lng], [c.lat, c.lng]);
+    const handlers = useMemo(() => (onCueClick ? { click: () => onCueClick(c.id) } : undefined), [onCueClick, c.id]);
+    const setRef = useCallback(
+      (m: L.Marker | null) => {
+        markerRef.current = m;
+        register(c.id, m);
+      },
+      [register, c.id],
+    );
+    const title = `${CUE_NAME[c.kind]}: ${c.title}`;
+    useMarkerTitle(markerRef, title);
+    return (
+      <Marker
+        position={position}
+        icon={cueIcon(c.kind, active)}
+        title={title}
+        keyboard={false}
+        zIndexOffset={active ? 900 : 500}
+        ref={setRef}
+        eventHandlers={handlers}
+      >
+        <Popup>
+          <div className="rm-popup">
+            <div className="rm-popup-kind">
+              <span className={`rm-cue rm-cue--${c.kind} rm-cue--legend`} aria-hidden>
+                {CUE_GLYPH[c.kind]}
+              </span>
+              {CUE_NAME[c.kind]}
+              {c.targetSpeedMs ? <span className="subtle"> · target {formatMph(c.targetSpeedMs)}</span> : null}
+            </div>
+            <strong>{c.title}</strong>
+            <p>{c.detail}</p>
+          </div>
+        </Popup>
+      </Marker>
+    );
+  },
+  (a, b) => a.active === b.active && a.onCueClick === b.onCueClick && a.register === b.register && sameCue(a.cue, b.cue),
+);
 
 /** Keeps Leaflet's size in sync with flex/grid layout changes. */
 function AutoResize() {
@@ -638,6 +731,9 @@ function readViewport(map: L.Map): { zoom: number; bounds?: Bounds } {
   }
 }
 
+/** Lights within this distance (m) of each other that share one key are the "same" light. */
+const SAME_LIGHT_M = 25;
+
 function ControlMarkers({
   routeId,
   controls,
@@ -645,6 +741,7 @@ function ControlMarkers({
   signals,
   onCueClick,
   onSignalOverride,
+  onSignalWaitOverride,
 }: {
   routeId: string;
   controls: TrafficControl[];
@@ -652,141 +749,211 @@ function ControlMarkers({
   signals: SignalSettings;
   onCueClick?: (cueId: string) => void;
   onSignalOverride: (key: string, redChance: number | undefined) => void;
+  onSignalWaitOverride: (key: string, waitS: number | undefined) => void;
 }) {
-  const map = useMap();
-  const [view, setView] = useState(() => readViewport(map));
-  useMapEvents({
-    zoomend: () => setView(readViewport(map)),
-    moveend: () => setView(readViewport(map)),
-  });
+  const view = useViewport();
+  // The marker whose popup is open stays drawn through pans/zooms (autopan included).
+  const [openKey, setOpenKey] = useState<string | undefined>();
+  const onPopup = useCallback((key: string, open: boolean) => setOpenKey((k) => (open ? key : k === key ? undefined : k)), []);
 
   const displayed = useMemo(
-    () => selectControlsForDisplay(controls, view.zoom, view.bounds),
-    [controls, view.zoom, view.bounds],
+    () =>
+      selectControlsForDisplay(
+        controls,
+        view.zoom,
+        view.bounds,
+        undefined,
+        undefined,
+        openKey ? (c) => controlMarkerKey(routeId, c) === openKey : undefined,
+      ),
+    [controls, view.zoom, view.bounds, openKey, routeId],
   );
+
+  // Lights per key over the whole route (one ~11 m key can cover two separate lights).
+  const lightsByKey = useMemo(() => {
+    const m = new Map<string, TrafficControl[]>();
+    for (const c of controls) {
+      if (!isLight(c.kind) || !isFiniteLatLng(c)) continue;
+      const k = signalKey(c);
+      const list = m.get(k);
+      if (list) list.push(c);
+      else m.set(k, [c]);
+    }
+    return m;
+  }, [controls]);
+  const cuesByKey = useMemo(() => {
+    const m = new Map<string, DrivingCue[]>();
+    for (const cue of cues) {
+      if (!cue.controlKey) continue;
+      const list = m.get(cue.controlKey);
+      if (list) list.push(cue);
+      else m.set(cue.controlKey, [cue]);
+    }
+    return m;
+  }, [cues]);
+  // Looked up on click, so re-plans that renumber cue ids do not re-render every light marker.
+  const cuesByKeyRef = useRef(cuesByKey);
+  cuesByKeyRef.current = cuesByKey;
+  const onCueClickRef = useRef(onCueClick);
+  onCueClickRef.current = onCueClick;
+  const showCue = useCallback((key: string, distanceM: number) => {
+    const cue = nearestCue(cuesByKeyRef.current.get(key), distanceM);
+    if (cue) onCueClickRef.current?.(cue.id);
+  }, []);
 
   return (
     <>
-      {displayed.map((c, idx) => {
+      {displayed.map((c) => {
         const light = isLight(c.kind);
         const key = light ? signalKey(c) : '';
-        const isCustom = light && signals.overrides[key] !== undefined;
-        const pct = Math.round(stopChance(c, signals) * 100);
-        const label = CONTROL_NAME[c.kind];
-        const where = c.crossStreet ? ` at ${c.crossStreet}` : '';
-        const title = `${label}${where}${light ? ` · Red ${isCustom ? `${pct}% (custom)` : `~${pct}%`}` : ''}`;
-        const matchingCue = light && onCueClick ? cues.find((cue) => cue.controlKey === key) : undefined;
-
+        const values = light ? lightValues(key, c.kind, signals) : undefined;
+        // Other, separate lights on this route that the same key (setting) covers.
+        const sharedWith = light ? (lightsByKey.get(key) ?? []).filter((o) => o !== c && Math.abs(o.distanceM - c.distanceM) > SAME_LIGHT_M).length : 0;
+        // "Show in cue list" goes to the cue for THIS light: the nearest one with the same key.
+        const hasCue = light && Boolean(onCueClick) && cuesByKey.has(key);
+        const markerKey = controlMarkerKey(routeId, c);
         return (
-          <Marker
-            key={`${routeId}-${c.kind}-${Math.round(c.distanceM)}-${idx}`}
-            position={[c.lat, c.lng]}
-            icon={controlIcon(c.kind, isCustom)}
-            title={title}
-            pane="rm-controls"
-          >
-            <Tooltip direction="top" offset={[0, -10]}>
-              <strong>{label}</strong>
-              {c.crossStreet ? ` · ${c.crossStreet}` : ''}
-              {light ? ` · Red ${isCustom ? `${pct}% (custom)` : `~${pct}%`}` : ''}
-            </Tooltip>
-            <Popup>
-              <ControlPopupContent
-                control={c}
-                signalKeyValue={key}
-                pct={pct}
-                isCustom={isCustom}
-                matchingCueId={matchingCue?.id}
-                onCueClick={onCueClick}
-                onSignalOverride={onSignalOverride}
-              />
-            </Popup>
-          </Marker>
+          <ControlMarker
+            key={markerKey}
+            markerKey={markerKey}
+            control={c}
+            signalKeyValue={key}
+            values={values}
+            sharedWith={sharedWith}
+            hasCue={hasCue}
+            onShowCue={showCue}
+            onSignalOverride={onSignalOverride}
+            onSignalWaitOverride={onSignalWaitOverride}
+            onPopup={onPopup}
+          />
         );
       })}
     </>
   );
 }
 
-function ControlPopupContent({
-  control,
-  signalKeyValue,
-  pct,
-  isCustom,
-  matchingCueId,
-  onCueClick,
-  onSignalOverride,
-}: {
+function nearestCue(list: DrivingCue[] | undefined, distanceM: number): DrivingCue | undefined {
+  let best: DrivingCue | undefined;
+  for (const c of list ?? []) if (!best || Math.abs(c.atDistanceM - distanceM) < Math.abs(best.atDistanceM - distanceM)) best = c;
+  return best;
+}
+
+const sameValues = (a?: LightValues, b?: LightValues) =>
+  a === b ||
+  (a !== undefined &&
+    b !== undefined &&
+    a.chancePct === b.chancePct &&
+    a.chanceCustom === b.chanceCustom &&
+    a.waitS === b.waitS &&
+    a.waitCustom === b.waitCustom);
+
+const sameControl = (a: TrafficControl, b: TrafficControl) =>
+  a === b || (a.kind === b.kind && a.lat === b.lat && a.lng === b.lng && a.distanceM === b.distanceM && a.crossStreet === b.crossStreet);
+
+interface ControlMarkerProps {
+  markerKey: string;
   control: TrafficControl;
   signalKeyValue: string;
-  pct: number;
-  isCustom: boolean;
-  matchingCueId?: string;
-  onCueClick?: (cueId: string) => void;
+  values?: LightValues;
+  sharedWith: number;
+  hasCue: boolean;
+  onShowCue: (signalKey: string, distanceM: number) => void;
   onSignalOverride: (key: string, redChance: number | undefined) => void;
-}) {
-  const inputId = useId();
-  const [text, setText] = useState(String(pct));
-  useEffect(() => setText(String(pct)), [pct]);
-
-  const label = CONTROL_NAME[control.kind];
-  const light = isLight(control.kind);
-
-  return (
-    <div className="rm-popup">
-      <div className="rm-popup-kind">{label}</div>
-      {control.crossStreet && <strong>{control.crossStreet}</strong>}
-      {light ? (
-        <div className="rm-ctrl-editor">
-          <div className="rm-ctrl-status">
-            Red chance: <strong>{pct}%</strong>{' '}
-            <span className="subtle">{isCustom ? '(custom)' : '(default)'}</span>
-          </div>
-          <div className="rm-ctrl-row">
-            <label htmlFor={inputId} className="subtle">
-              Set %
-            </label>
-            <input
-              id={inputId}
-              type="number"
-              className="input rm-ctrl-input"
-              min={0}
-              max={100}
-              step={5}
-              value={text}
-              onChange={(e) => {
-                const raw = e.target.value;
-                setText(raw);
-                if (raw.trim() === '') return;
-                const n = Number(raw);
-                if (Number.isFinite(n)) {
-                  const clamped = Math.round(Math.min(100, Math.max(0, n)));
-                  onSignalOverride(signalKeyValue, clamped / 100);
-                }
-              }}
-              onBlur={() => setText(String(pct))}
-            />
-            <button
-              type="button"
-              className="btn sm ghost"
-              disabled={!isCustom}
-              onClick={() => onSignalOverride(signalKeyValue, undefined)}
-            >
-              Use default
-            </button>
-          </div>
-          {matchingCueId && onCueClick && (
-            <button type="button" className="btn sm" onClick={() => onCueClick(matchingCueId)}>
-              Show in cue list
-            </button>
-          )}
-        </div>
-      ) : (
-        <p>{control.kind === 'yield' ? 'Yields to cross traffic (~25% stop chance).' : 'Always counts as a full stop.'}</p>
-      )}
-    </div>
-  );
+  onSignalWaitOverride: (key: string, waitS: number | undefined) => void;
+  onPopup: (key: string, open: boolean) => void;
 }
+
+/** One control marker; re-renders only when this control's own settings change. */
+const ControlMarker = memo(
+  function ControlMarker({
+    markerKey,
+    control: c,
+    signalKeyValue,
+    values,
+    sharedWith,
+    hasCue,
+    onShowCue,
+    onSignalOverride,
+    onSignalWaitOverride,
+    onPopup,
+  }: ControlMarkerProps) {
+    const markerRef = useRef<L.Marker | null>(null);
+    const position = useMemo<[number, number]>(() => [c.lat, c.lng], [c.lat, c.lng]);
+    const label = CONTROL_NAME[c.kind];
+    const where = c.crossStreet ? ` at ${c.crossStreet}` : '';
+    const custom = Boolean(values && (values.chanceCustom || values.waitCustom));
+    const status = values ? `${lightSummary(values)}${custom ? ' (custom)' : ''}` : '';
+    const title = `${label}${where}${values ? ` · ${status}` : ''}`;
+    useMarkerTitle(markerRef, title);
+
+    const handlers = useMemo<L.LeafletEventHandlerFnMap>(
+      () => ({
+        popupopen: () => onPopup(markerKey, true),
+        popupclose: () => onPopup(markerKey, false),
+        // Enter on a focused marker opens the popup: move focus into it (the first field).
+        keypress: (e) => {
+          const key = (e as L.LeafletKeyboardEvent).originalEvent;
+          if (key.key !== 'Enter' && key.keyCode !== 13) return;
+          window.setTimeout(() => {
+            markerRef.current?.getPopup()?.getElement()?.querySelector<HTMLElement>('input, button:not([disabled])')?.focus();
+          }, 0);
+        },
+      }),
+      [onPopup, markerKey],
+    );
+
+    return (
+      <Marker ref={markerRef} position={position} icon={controlIcon(c.kind, custom)} title={title} pane="rm-controls" eventHandlers={handlers}>
+        <Tooltip direction="top" offset={[0, -10]}>
+          <strong>{label}</strong>
+          {c.crossStreet ? ` · ${c.crossStreet}` : ''}
+          {values ? ` · ${status}` : ''}
+        </Tooltip>
+        {/* Leaflet's popup pane: inheriting the marker's rm-controls pane (z 580) put cue markers (z 600) on top of it. */}
+        <Popup pane="popupPane" autoPanPadding={[24, 24]} minWidth={values ? 220 : 50}>
+          <div className="rm-popup">
+            <div className="rm-popup-kind">{label}</div>
+            {c.crossStreet && <strong>{c.crossStreet}</strong>}
+            {values ? (
+              <div className="rm-ctrl-editor">
+                <div className="rm-ctrl-status">
+                  {lightSummary(values)} <span className="subtle">{custom ? '(custom)' : '(default)'}</span>
+                </div>
+                <LightEditor
+                  compact
+                  controlKey={signalKeyValue}
+                  values={values}
+                  name={`${label}${where}`}
+                  onChance={onSignalOverride}
+                  onWait={onSignalWaitOverride}
+                  sharedWith={sharedWith}
+                />
+                {hasCue && (
+                  <button type="button" className="btn sm" onClick={() => onShowCue(signalKeyValue, c.distanceM)}>
+                    Show in cue list
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p>{c.kind === 'yield' ? 'Yields to cross traffic (~25% stop chance).' : 'Always counts as a full stop.'}</p>
+            )}
+          </div>
+        </Popup>
+      </Marker>
+    );
+  },
+  (a, b) =>
+    a.markerKey === b.markerKey &&
+    a.signalKeyValue === b.signalKeyValue &&
+    a.sharedWith === b.sharedWith &&
+    a.hasCue === b.hasCue &&
+    a.onShowCue === b.onShowCue &&
+    a.onSignalOverride === b.onSignalOverride &&
+    a.onSignalWaitOverride === b.onSignalWaitOverride &&
+    a.onPopup === b.onPopup &&
+    sameControl(a.control, b.control) &&
+    sameValues(a.values, b.values),
+);
 
 function ControlLegendSvg({ kind }: { kind: TrafficControlKind }) {
   switch (kind) {

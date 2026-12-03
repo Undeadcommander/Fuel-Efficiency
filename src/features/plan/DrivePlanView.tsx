@@ -10,6 +10,7 @@ import { RouteMap } from '../map/RouteMap';
 import { CueSheet } from './CueSheet';
 import { CueTimeline } from './CueTimeline';
 import { PlanKpis } from './PlanKpis';
+import { PrintOnly } from './PrintOnly';
 import { ProfileChart } from './ProfileChart';
 import { RouteComparison } from './RouteComparison';
 import { SignalSettingsPanel } from './SignalSettingsPanel';
@@ -33,6 +34,7 @@ export function DrivePlanView() {
   const autoRefresh = useAppStore((s) => s.trafficAutoRefresh);
   const signals = useAppStore((s) => s.signals);
   const setSignalOverride = useAppStore((s) => s.setSignalOverride);
+  const setSignalWaitOverride = useAppStore((s) => s.setSignalWaitOverride);
   const selectRoute = useAppStore((s) => s.selectRoute);
   const planRoutes = useAppStore((s) => s.planRoutes);
   const setStep = useAppStore((s) => s.setStep);
@@ -150,6 +152,7 @@ export function DrivePlanView() {
           showTraffic={response?.trafficSource !== 'simulated'}
           signalSettings={signals}
           onSignalOverride={setSignalOverride}
+          onSignalWaitOverride={setSignalWaitOverride}
           height="clamp(260px, 46vh, 440px)"
         />
       </section>
@@ -174,10 +177,13 @@ export function DrivePlanView() {
           onSelect={setActiveCueId}
           signals={signals}
           onSignalOverride={setSignalOverride}
+          onSignalWaitOverride={setSignalWaitOverride}
         />
       </section>
 
-      <CueSheet plan={plan} route={selected} vehicle={vehicle} levelName={level.name} signals={signals} />
+      <PrintOnly>
+        <CueSheet plan={plan} route={selected} vehicle={vehicle} levelName={level.name} signals={signals} />
+      </PrintOnly>
     </div>
   );
 }
