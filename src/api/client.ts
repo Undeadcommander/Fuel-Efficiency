@@ -74,8 +74,8 @@ export const api = {
     request<VinDecodeResult>(`/api/vehicles/vin/${encodeURIComponent(vin)}`, { signal }),
 
   // Routing
-  routes: (body: RouteRequest, signal?: AbortSignal) =>
-    request<RouteResponse>('/api/routes', { method: 'POST', body: JSON.stringify(body), signal, timeoutMs: 60_000 }),
+  routes: (body: RouteRequest, signal?: AbortSignal, opts?: { fresh?: boolean }) =>
+    request<RouteResponse>(`/api/routes${opts?.fresh ? '?fresh=1' : ''}`, { method: 'POST', body: JSON.stringify(body), signal, timeoutMs: 60_000 }),
   geocode: (q: string, near?: LatLng, signal?: AbortSignal) =>
     request<GeocodeResult[]>(`/api/geocode/search?${qs({ q, lat: near?.lat, lng: near?.lng })}`, { signal }),
   reverseGeocode: (p: LatLng, signal?: AbortSignal) =>

@@ -12,11 +12,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import type { LatLng, TrafficSource, Waypoint } from '../../shared/types';
-import { useAppStore } from '../../state/store';
+import { isPlanStale, useAppStore } from '../../state/store';
 import { RouteMap } from '../map/RouteMap';
 import { AddressInput } from './AddressInput';
 import { defaultDepartTime, departureProblem, describeDeparture, fromZonedInputValue, toZonedInputValue, zoneAbbreviation } from './departure';
 import { useStartTimeZone } from './useStartTimeZone';
+import { haversineM } from '../../shared/geo';
 import { reverseGeocode } from './geocodeApi';
 import { GpxImport, type ImportedPath } from './GpxImport';
 import { usePlannerUi } from './plannerStore';
@@ -77,6 +78,7 @@ export function RoutePlanner() {
   const planRoutes = useAppStore((s) => s.planRoutes);
   const cancelPlanning = useAppStore((s) => s.cancelPlanning);
   const routes = useAppStore((s) => s.routes);
+  const stale = useAppStore(isPlanStale);
   const vehicle = useAppStore((s) => s.vehicle);
   const setStep = useAppStore((s) => s.setStep);
   const { gpx, setGpx, departMode, setDepartMode } = usePlannerUi();
@@ -117,7 +119,9 @@ export function RoutePlanner() {
       ? 'Add a start and a destination (type, click the map, or import a GPX).'
       : outside.length
         ? 'Move every point inside the United States.'
-        : departIssue;
+        : !locked && filled.length >= 2 && filled.every((w) => haversineM(w, filled[0]) < 30)
+          ? 'The start and destination are the same place. Pick a different destination.'
+          : departIssue;
 
   const onImport = ({ points, meta }: ImportedPath) => {
     setFixedPath(points);
@@ -364,7 +368,12 @@ export function RoutePlanner() {
             </span>
           </div>
 
-          {routes.status === 'ready' && routes.response && (
+          {stale && (
+            <div className="alert info" role="status">
+              You changed the trip after planning. Press “Plan my drive” to update the route and the drive plan.
+            </div>
+          )}
+          {routes.status === 'ready' && routes.response && !stale && (
             <div className="stack gap-sm">
               <div className="row wrap gap-sm">
                 <TrafficSourceBadge source={routes.response.trafficSource} departAt={departAt} timeZone={departZone} />

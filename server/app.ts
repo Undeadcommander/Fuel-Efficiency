@@ -1,4 +1,5 @@
 /** Express app factory. PARENT-OWNED. Workstreams only edit their own routers. */
+import compression from 'compression';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,8 @@ import { vehiclesRouter } from './routes/vehicles';
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  // Route responses are 1-3 MB of JSON; gzip cuts them ~5-8x. (PNG tiles are skipped automatically.)
+  app.use(compression());
   app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -37,8 +40,17 @@ export function createApp() {
 
   if (process.env.NODE_ENV === 'production') {
     const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
-    app.use(express.static(dist));
-    app.get(/^(?!\/api).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+    app.use(
+      express.static(dist, {
+        setHeaders(res, filePath) {
+          // Vite's /assets files are content-hashed: cache forever. index.html must always revalidate.
+          if (/[\\/]assets[\\/]/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          else res.setHeader('Cache-Control', 'no-cache');
+        },
+      }),
+    );
+    // `root` keeps this working when the checkout lives under a dot-directory (e.g. ~/.t3/worktrees).
+    app.get(/^(?!\/api).*/, (_req, res) => res.sendFile('index.html', { root: dist, headers: { 'Cache-Control': 'no-cache' } }));
   }
 
   // Last resort: every error (bad JSON body, too-large body, bad URL encoding, bugs) leaves as ApiError JSON,

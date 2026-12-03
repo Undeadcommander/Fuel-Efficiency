@@ -142,6 +142,8 @@ export function RouteMap({
   ariaLabel = 'Route map',
   showLegend = true,
 }: RouteMapProps) {
+  // On phones the open legend covers most of the map: start it closed there.
+  const [legendOpen, setLegendOpen] = useState(() => typeof window === 'undefined' || !window.matchMedia?.('(max-width: 480px)').matches);
   const providers = useMapProviders();
   const dark = useIsDark();
   const [trafficOn, setTrafficOn] = useState(showTraffic);
@@ -256,7 +258,7 @@ export function RouteMap({
       )}
 
       {showLegend && (routes.length > 0 || cues.length > 0 || Boolean(guidePath?.length)) && (
-        <details className="rm-legend" open>
+        <details className="rm-legend" open={legendOpen} onToggle={(e) => setLegendOpen(e.currentTarget.open)}>
           <summary>Legend</summary>
           <ul>
             {selected && (
@@ -484,6 +486,20 @@ function AutoResize() {
 /** Fits the view when the routes change; with only waypoints, moves only if one is off screen. */
 function FitView({ routes, waypoints, guidePath }: { routes: RouteCandidate[]; waypoints: Waypoint[]; guidePath?: LatLng[] }) {
   const map = useMap();
+  // Leaving the step mid-animation used to throw "_leaflet_pos" from Leaflet's zoom-transition handler.
+  // Finish any running animation before the map is torn down (the late timer then no-ops).
+  useEffect(
+    () => () => {
+      const m = map as L.Map & { _animatingZoom?: boolean; _onZoomTransitionEnd?: () => void };
+      try {
+        m.stop();
+        if (m._animatingZoom) m._onZoomTransitionEnd?.();
+      } catch {
+        /* map already removed */
+      }
+    },
+    [map],
+  );
   const routeKey = routes.map((r) => `${r.id}:${Math.round(r.lengthM)}`).join('|');
   const wpKey = waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('|');
   const guideKey = guidePath?.length ? `${guidePath.length}:${guidePath[0].lat}` : '';

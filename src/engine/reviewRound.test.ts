@@ -113,3 +113,26 @@ describe('route scoring is robust to outliers', () => {
     for (const s of scoreRoutes(zero, CIVIC_2020, style(50), DEFAULT_PRICES)) expect(Number.isFinite(s.totalScore)).toBe(true);
   });
 });
+
+describe('plan estimates are in real-world (window-sticker) terms for EPA-built profiles', async () => {
+  const raw = (await import('./vehicleData/fixtures/epa-raw-samples.json')).default as unknown;
+  const { mapEpaRecord } = await import('../../server/lib/fueleconomy');
+  const { buildVehicleProfile } = await import('./vehicleProfile');
+  const records = (Array.isArray(raw) ? raw : Object.values(raw as object)) as Array<Record<string, unknown>>;
+  const cars = records
+    .map((x) => (x.raw ?? x.record ?? x) as Parameters<typeof mapEpaRecord>[0])
+    .filter((r) => /MX-5|Civic|Prius$|F150|Model 3|Camry LE/.test(String((r as { model?: string }).model)))
+    .map((r) => buildVehicleProfile(mapEpaRecord(r)));
+
+  it('found the sample cars', () => expect(cars.length).toBeGreaterThanOrEqual(6));
+
+  it.each(cars.map((v) => [v.label, v] as const))('%s: typical driver near the sticker, coached plan beats it', (_l, v) => {
+    const route = SAMPLE_ROUTE_RESPONSE.candidates[0];
+    const plan = buildDrivePlan(route, v, style(0), DEFAULT_PRICES);
+    const label = v.ratedCombinedMpg;
+    expect(plan.baselineEstimate.mpg).toBeGreaterThan(label * 0.6);
+    expect(plan.baselineEstimate.mpg).toBeLessThan(label * 1.15);
+    expect(plan.estimate.mpg).toBeGreaterThan(plan.baselineEstimate.mpg);
+    expect(plan.estimate.mpg).toBeLessThan(label * 1.5);
+  });
+});

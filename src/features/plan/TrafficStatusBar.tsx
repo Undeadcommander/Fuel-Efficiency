@@ -15,7 +15,10 @@ export interface TrafficStatusBarProps {
 }
 
 export function TrafficStatusBar({ source, fetchedAt, departAt, timeZone, autoRefresh, refreshing, warnings, onRefresh }: TrafficStatusBarProps) {
-  const time = clockTime(fetchedAt);
+  const fetchedClock = clockTime(fetchedAt);
+  // "fetched at" is the viewer's own clock; say so when the route is in another time zone.
+  const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const time = fetchedClock && timeZone && timeZone !== deviceZone ? `${fetchedClock} your time` : fetchedClock;
   let text: string;
   let badge: 'ok' | 'info' | 'warn';
   if (source === 'tomtom-live') {

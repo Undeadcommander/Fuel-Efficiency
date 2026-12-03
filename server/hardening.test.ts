@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from './app';
 import { rateLimit } from './lib/rateLimit';
 import { breakerOpen, MinInterval, resetBreakers, SharedInflight, TtlLru } from './lib/routingShared';
-import { parseLatLng, vehicleProblem } from './routes/routing';
+import { leavesUnitedStates, parseLatLng, validateRouteRequest, vehicleProblem } from './routes/routing';
+import { makeSyntheticRoute } from '../src/shared/fixtures/routes';
 import { CIVIC_2020 } from '../src/shared/fixtures/vehicles';
 
 describe('TtlLru', () => {
@@ -178,5 +179,39 @@ describe('HTTP error shape', () => {
     });
     expect(res.status).toBe(400);
     expect((await res.json()).error).toMatch(/Vehicle data is invalid/);
+  });
+});
+
+describe('US-only geometry', () => {
+  const route = (anchors: Array<[number, number]>) =>
+    makeSyntheticRoute({
+      id: 't',
+      flavor: 'fastest',
+      label: 't',
+      anchors: anchors.map(([lat, lng]) => ({ lat, lng })),
+      hills: [],
+      baseElevationM: 0,
+      speedLimitsMph: [{ untilM: 1e9, mph: 65 }],
+      roads: [{ untilM: 1e9, kind: 'motorway' }],
+      traffic: [],
+      maneuvers: [{ distanceM: 1e9, type: 'arrive', likelyStop: true }],
+      spacingM: 200,
+    });
+
+  it('flags Detroit -> Buffalo through Ontario', () => {
+    expect(leavesUnitedStates(route([[42.3314, -83.0458], [42.30, -83.0], [42.55, -81.5], [42.9, -79.2], [42.8864, -78.8784]]))).toBe(true);
+  });
+
+  it('does not flag an inland US route (Detroit -> Toledo -> Columbus)', () => {
+    expect(leavesUnitedStates(route([[42.3314, -83.0458], [41.6528, -83.5379], [39.9612, -82.9988]]))).toBe(false);
+  });
+
+  it('does not flag long bridges/causeways over water (Lake Pontchartrain Causeway, ~38 km)', () => {
+    expect(leavesUnitedStates(route([[30.36, -90.09], [30.03, -90.15]]))).toBe(false);
+  });
+
+  it('rejects identical start and destination', async () => {
+    const v = validateRouteRequest({ waypoints: [{ lat: 37.44, lng: -122.14 }, { lat: 37.44, lng: -122.14 }] });
+    expect(v.ok).toBe(false);
   });
 });

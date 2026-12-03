@@ -546,13 +546,13 @@ describe('buildRouteQuery', () => {
     expect(thrillingTwistyQ.get('windingness')).toBe('high');
   });
 
-  it('includes avoid params only when preferences request them', () => {
+  it('always avoids border crossings; adds motorway/toll avoidance only when preferences request it', () => {
     const base = buildRouteQuery({
       flavor: 'fastest',
       style: DEFAULT_STYLE,
       includeConsumption: false,
     });
-    expect(base.getAll('avoid')).toEqual([]);
+    expect(base.getAll('avoid')).toEqual(['borderCrossings']);
 
     const both = buildRouteQuery({
       flavor: 'fastest',
@@ -562,7 +562,7 @@ describe('buildRouteQuery', () => {
       },
       includeConsumption: false,
     });
-    expect(both.getAll('avoid')).toEqual(['motorways', 'tollRoads']);
+    expect(both.getAll('avoid')).toEqual(['borderCrossings', 'motorways', 'tollRoads']);
   });
 });
 

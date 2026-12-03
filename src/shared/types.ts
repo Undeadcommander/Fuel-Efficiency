@@ -166,6 +166,12 @@ export interface VehicleProfile {
 
   /** Human-readable notes about every estimated value. */
   assumptions: string[];
+  /**
+   * What `constantSpeedConsumption` represents. 'lab' (default; profiles built from EPA data are calibrated
+   * to raw lab-test results) or 'real-world' (already at window-sticker level, e.g. hand-made fixtures).
+   * Plan estimates convert 'lab' simulations to real-world with the EPA's own adjustment.
+   */
+  curveBasis?: 'lab' | 'real-world'; // added by parent (review round)
 }
 
 // ---------------------------------------------------------------------------

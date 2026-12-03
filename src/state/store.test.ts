@@ -7,7 +7,7 @@ import type { RouteResponse } from '../shared/types';
 const routesMock = vi.fn<(...args: unknown[]) => Promise<RouteResponse>>();
 vi.mock('../api/client', () => ({ api: { routes: (...args: unknown[]) => routesMock(...args) } }));
 
-const { useAppStore, isUsableVehicle, DEFAULT_PRICES } = await import('./store');
+const { useAppStore, isUsableVehicle, isPlanStale, DEFAULT_PRICES } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
 
 function deferred<T>() {
@@ -141,5 +141,27 @@ describe('saved data', () => {
     expect(isUsableVehicle({ ...CIVIC_2020, massKg: -827 })).toBe(false);
     expect(isUsableVehicle({ ...CIVIC_2020, selection: undefined })).toBe(false);
     expect(isUsableVehicle(null)).toBe(false);
+  });
+});
+
+describe('editing the trip after planning', () => {
+  it('marks the plan stale and clears the old traffic notice', async () => {
+    await planOnce();
+    useAppStore.setState({ trafficNotice: { at: 'x', kind: 'route-changed', message: 'old' } });
+    expect(isPlanStale(useAppStore.getState())).toBe(false);
+    const [a] = useAppStore.getState().waypoints;
+    useAppStore.getState().setWaypoints([a, { id: 'c', kind: 'end', label: 'Philadelphia', lat: 39.9526, lng: -75.1652 }]);
+    expect(isPlanStale(useAppStore.getState())).toBe(true);
+    expect(useAppStore.getState().trafficNotice).toBeUndefined();
+    await planOnce();
+    expect(isPlanStale(useAppStore.getState())).toBe(false);
+  });
+
+  it('refuses identical start and destination', async () => {
+    const [a] = useAppStore.getState().waypoints;
+    useAppStore.getState().setWaypoints([a, { ...a, id: 'z', kind: 'end' }]);
+    await useAppStore.getState().planRoutes();
+    expect(useAppStore.getState().routes.error).toMatch(/same place/);
+    expect(routesMock).not.toHaveBeenCalled();
   });
 });

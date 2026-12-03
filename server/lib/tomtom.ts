@@ -201,6 +201,8 @@ export function buildRouteQuery(o: RouteQueryOptions): URLSearchParams {
   q.append('extendedRouteRepresentation', 'distance');
   q.append('extendedRouteRepresentation', 'travelTime');
   for (const s of SECTION_TYPES) q.append('sectionType', s);
+  // The app is US-only: never route through Canada or Mexico when a US road route exists.
+  q.append('avoid', 'borderCrossings');
   if (o.style.preferences.avoidHighways) q.append('avoid', 'motorways');
   if (o.style.preferences.avoidTolls) q.append('avoid', 'tollRoads');
   if (o.maxAlternatives) q.set('maxAlternatives', String(Math.min(5, o.maxAlternatives)));

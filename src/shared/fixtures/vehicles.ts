@@ -32,6 +32,7 @@ export const CIVIC_2020: VehicleProfile = {
   efficientRpm: { min: 1500, max: 2500 },
   constantSpeedConsumption: curve([[20, 5.6], [30, 5.0], [50, 4.6], [70, 4.9], [90, 5.6], [110, 6.6], [130, 8.1]]),
   assumptions: ['Fixture: physics values are typical for a compact sedan.'],
+  curveBasis: 'real-world',
 };
 
 export const PRIUS_2021: VehicleProfile = {
@@ -59,6 +60,7 @@ export const PRIUS_2021: VehicleProfile = {
   efficientRpm: { min: 1200, max: 2400 },
   constantSpeedConsumption: curve([[20, 3.5], [30, 3.6], [50, 3.7], [70, 4.0], [90, 4.5], [110, 5.4], [130, 6.6]]),
   assumptions: ['Fixture: typical hybrid values.'],
+  curveBasis: 'real-world',
 };
 
 export const MODEL3_2022: VehicleProfile = {
@@ -85,6 +87,7 @@ export const MODEL3_2022: VehicleProfile = {
   sweetSpotSpeedMs: { min: 11, max: 22 },
   constantSpeedConsumption: curve([[20, 10.0], [30, 10.5], [50, 11.0], [70, 12.5], [90, 15.0], [110, 18.5], [130, 23.0]]),
   assumptions: ['Fixture: typical EV sedan values; per100km is kWh/100 km.'],
+  curveBasis: 'real-world',
 };
 
 export const F150_2019: VehicleProfile = {
@@ -113,6 +116,7 @@ export const F150_2019: VehicleProfile = {
   efficientRpm: { min: 1400, max: 2200 },
   constantSpeedConsumption: curve([[20, 12.5], [30, 11.5], [50, 10.5], [70, 10.8], [90, 11.8], [110, 13.5], [130, 16.5]]),
   assumptions: ['Fixture: typical full-size pickup values.'],
+  curveBasis: 'real-world',
 };
 
 export const MX5_2020: VehicleProfile = {
@@ -141,6 +145,7 @@ export const MX5_2020: VehicleProfile = {
   efficientRpm: { min: 1800, max: 3000 },
   constantSpeedConsumption: curve([[20, 6.4], [30, 6.0], [50, 5.4], [70, 5.6], [90, 6.2], [110, 7.2], [130, 8.8]]),
   assumptions: ['Fixture: typical light sports car values.'],
+  curveBasis: 'real-world',
 };
 
 export const FIXTURE_VEHICLES: readonly VehicleProfile[] = [CIVIC_2020, PRIUS_2021, MODEL3_2022, F150_2019, MX5_2020];

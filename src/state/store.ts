@@ -12,6 +12,7 @@ import { api } from '../api/client';
 import { buildDrivePlan } from '../engine/routePlan';
 import { scoreRoutes } from '../engine/routeScoring';
 import { DEFAULT_STYLE, withExhilaration } from '../shared/style';
+import { haversineM } from '../shared/geo';
 import { isInUnitedStates } from '../shared/usBoundary';
 import type {
   DrivePlan,
@@ -39,6 +40,8 @@ export interface RoutesState {
   error?: string;
   /** A background traffic refresh failed; the last good plan stays on screen. */
   refreshError?: string;
+  /** planInputsKey() of the inputs this response was planned for (detects edits after planning). */
+  inputsKey?: string;
   lastFetchedAt?: string;
 }
 
@@ -80,7 +83,8 @@ export interface AppState {
   setTrafficAutoRefresh: (on: boolean) => void;
   dismissTrafficNotice: () => void;
   /** Fetch candidates, score them for the current style, build the plan. */
-  planRoutes: (opts?: { isRefresh?: boolean; silent?: boolean }) => Promise<void>;
+  /** `fresh` bypasses the server's short-lived cache (manual "Refresh traffic now"). */
+  planRoutes: (opts?: { isRefresh?: boolean; silent?: boolean; fresh?: boolean }) => Promise<void>;
   /** Abort an in-flight plan (user pressed Cancel). */
   cancelPlanning: () => void;
   /** Re-score and re-plan locally (no network), e.g. after a style change. */
@@ -125,15 +129,16 @@ export const useAppStore = create<AppState>()(
         set({ prices: { ...get().prices, ...prices } });
         get().restyle();
       },
-      setWaypoints: (waypoints) => set({ waypoints }),
-      setFixedPath: (fixedPath) => set({ fixedPath }),
-      setDepartAt: (departAt) => set({ departAt }),
+      // Editing the trip makes any traffic notice about the old plan meaningless.
+      setWaypoints: (waypoints) => set(clearNoticeIfInputsChanged(get(), { waypoints })),
+      setFixedPath: (fixedPath) => set(clearNoticeIfInputsChanged(get(), { fixedPath })),
+      setDepartAt: (departAt) => set(clearNoticeIfInputsChanged(get(), { departAt })),
       setDepartTimeZone: (departTimeZone) => set({ departTimeZone }),
       setLocation: (location) => set({ location }),
       setTrafficAutoRefresh: (trafficAutoRefresh) => set({ trafficAutoRefresh }),
       dismissTrafficNotice: () => set({ trafficNotice: undefined }),
 
-      planRoutes: async ({ isRefresh = false, silent = false } = {}) => {
+      planRoutes: async ({ isRefresh = false, silent = false, fresh = false } = {}) => {
         const { vehicle, style, waypoints, fixedPath, departAt } = get();
         if (!vehicle) {
           set({ routes: { ...get().routes, status: 'error', error: 'Pick your car first.' } });
@@ -142,6 +147,10 @@ export const useAppStore = create<AppState>()(
         const usable = waypoints.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng));
         if (usable.length < 2 && !(fixedPath && fixedPath.length >= 2)) {
           set({ routes: { ...get().routes, status: 'error', error: 'Add a start and a destination.' } });
+          return;
+        }
+        if (!(fixedPath && fixedPath.length >= 2) && usable.length >= 2 && usable.every((p) => haversineM(p, usable[0]) < 30)) {
+          set({ routes: { ...get().routes, status: 'error', error: 'The start and destination are the same place. Pick a different destination.' } });
           return;
         }
         const outside = [...usable, ...(fixedPath ?? [])].some((p) => !isInUnitedStates(p));
@@ -161,6 +170,7 @@ export const useAppStore = create<AppState>()(
         inflight = controller;
         const before = get().routes;
         const prevBest = before.scored[0];
+        const inputsKey = planInputsKey(get());
         set({ routes: { ...before, status: 'loading', error: undefined } });
 
         try {
@@ -169,6 +179,7 @@ export const useAppStore = create<AppState>()(
           const response = await api.routes(
             { waypoints: waypointsForRequest, departAt, vehicle, style, fixedPath },
             controller.signal,
+            { fresh },
           );
           if (controller.signal.aborted) return;
           // Re-read everything the user may have changed while the request was in flight
@@ -191,7 +202,7 @@ export const useAppStore = create<AppState>()(
               trafficNotice = {
                 at,
                 kind: 'route-changed',
-                message: `Traffic changed: "${best.route.label}" is now the best route for your style${keep ? ' (you are still on your chosen route)' : ''}.`,
+                message: `Traffic changed: "${best.route.label}" is now the best route for your style${keep && routeKey(keep) !== routeKey(best) ? ` (you're still on "${keep.route.label}"; tap it to switch)` : ''}.`,
               };
             } else {
               const delta = best.route.trafficDelayS - prevBest.route.trafficDelayS;
@@ -213,6 +224,7 @@ export const useAppStore = create<AppState>()(
               selectedRouteId: selected?.route.id,
               userSelected: Boolean(keep),
               lastFetchedAt: response.fetchedAt,
+              inputsKey,
             },
             plan,
             trafficNotice,
@@ -292,6 +304,23 @@ export const useAppStore = create<AppState>()(
 
 /** Refresh interval for live-traffic re-planning while a plan is on screen. */
 export const TRAFFIC_REFRESH_MS = 5 * 60 * 1000;
+
+/** Identity of the trip inputs a plan was made for (points, imported path, departure). */
+export function planInputsKey(s: Pick<AppState, 'waypoints' | 'fixedPath' | 'departAt'>): string {
+  const pts = s.waypoints.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng)).map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`);
+  const fp = s.fixedPath?.length ? `${s.fixedPath.length}:${s.fixedPath[0].lat.toFixed(5)}:${s.fixedPath[s.fixedPath.length - 1].lng.toFixed(5)}` : '';
+  return `${pts.join(';')}|${fp}|${s.departAt ?? 'now'}`;
+}
+
+/** True when the trip was edited after the current plan was made (the plan no longer matches the map). */
+export function isPlanStale(s: Pick<AppState, 'waypoints' | 'fixedPath' | 'departAt' | 'routes'>): boolean {
+  return Boolean(s.routes.response && s.routes.inputsKey !== undefined && s.routes.inputsKey !== planInputsKey(s));
+}
+
+function clearNoticeIfInputsChanged(s: AppState, patch: Partial<AppState>): Partial<AppState> {
+  const next = { ...s, ...patch };
+  return planInputsKey(next) !== planInputsKey(s) ? { ...patch, trafficNotice: undefined } : patch;
+}
 
 /** Style fields that change what the server fetches (mirrors server thrillLevel + avoid flags). */
 function requestSignature(s: DrivingStyle): string {

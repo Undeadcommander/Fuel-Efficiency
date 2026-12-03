@@ -13,7 +13,7 @@
 import { formatDuration, formatUsd, metersToMiles, msToMph } from '../shared/units';
 import type { DrivePlan, DrivingCue, DrivingStyle, Prices, RouteCandidate, SpeedProfilePoint, VehicleProfile } from '../shared/types';
 import { detectHills, detectTwisty, maneuverConstraints, mergePoints, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './cues/features';
-import { displayQuantity, fuelEstimate, isElectric } from './cues/estimate';
+import { displayQuantity, fuelEstimate, isElectric, realWorldFactor } from './cues/estimate';
 import { generateCues } from './cues/generate';
 import { M_COAST, MODES, modeRuns, planConfig, planSpeeds, typicalConfig, type PlanInputs, type SpeedPlan } from './cues/profile';
 import { buildGrid, gridIndex, type RouteGrid } from './cues/sampling';
@@ -153,7 +153,7 @@ export function buildDrivePlan(route: RouteCandidate, vehicle: VehicleProfile, s
   const estimate = fuelEstimate(vehicle, a.planFuel, grid.lengthM, prices);
   const baselineEstimate = fuelEstimate(vehicle, a.baseFuel, grid.lengthM, prices);
 
-  const cues = generateCues({
+  const rawCues = generateCues({
     route,
     grid,
     hills: a.features.hills,
@@ -165,6 +165,9 @@ export function buildDrivePlan(route: RouteCandidate, vehicle: VehicleProfile, s
     base: a.base,
     ctx,
   });
+  // Cue savings are simulated on the lab-level curve; report them in the same real-world terms as the estimates.
+  const k = realWorldFactor(vehicle);
+  const cues = k === 1 ? rawCues : rawCues.map((c) => (c.savedFuel ? { ...c, savedFuel: Math.round((c.savedFuel / k) * 10000) / 10000 } : c));
 
   const summary = buildSummary(a, vehicle, estimate, baselineEstimate, cues);
   const electric = isElectric(vehicle);

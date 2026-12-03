@@ -125,7 +125,7 @@ describe('DrivePlanView', () => {
     render(<DrivePlanView />);
     expect(screen.getByText(/Simulated traffic/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh traffic now' }));
-    expect(planRoutes).toHaveBeenCalledWith({ isRefresh: true });
+    expect(planRoutes).toHaveBeenCalledWith({ isRefresh: true, fresh: true });
   });
 
   it('shows live traffic time and warnings', () => {

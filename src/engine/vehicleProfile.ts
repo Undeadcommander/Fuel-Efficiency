@@ -688,7 +688,7 @@ export function buildVehicleProfile(record: EpaVehicleRecord): VehicleProfile {
     displacementL: okNum(record.displacementL, 0.3, 12) ? record.displacementL : undefined,
     cylinders: okNum(record.cylinders, 1, 16) ? record.cylinders : undefined,
   };
-  const profile = sanitizeProfile(buildVehicleProfileRaw(fixed));
+  const profile = { ...sanitizeProfile(buildVehicleProfileRaw(fixed)), curveBasis: 'lab' as const };
   if (mpgs.length < 3) profile.assumptions = [...profile.assumptions, 'Some EPA MPG values were missing or invalid and were filled from the others.'];
   return profile;
 }
@@ -703,7 +703,7 @@ export function buildManualProfile(input: ManualVehicleInput): VehicleProfile {
     cityMpg: okNum(input.cityMpg, 1, 500) ? input.cityMpg : undefined,
     highwayMpg: okNum(input.highwayMpg, 1, 500) ? input.highwayMpg : undefined,
   };
-  return sanitizeProfile(buildManualProfileRaw(fixed));
+  return { ...sanitizeProfile(buildManualProfileRaw(fixed)), curveBasis: 'lab' as const };
 }
 
 /** Clamps every physics field into a physically possible range and repairs the consumption curve. */

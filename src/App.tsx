@@ -8,7 +8,7 @@ import { RoutePlanner } from './features/route/RoutePlanner';
 import { VehiclePicker } from './features/vehicle/VehiclePicker';
 import type { HealthResponse } from './shared/api';
 import { levelById } from './shared/style';
-import { TRAFFIC_REFRESH_MS, useAppStore, type Step } from './state/store';
+import { isPlanStale, TRAFFIC_REFRESH_MS, useAppStore, type Step } from './state/store';
 
 const STEPS: Array<{ id: Step; label: string; hint: string }> = [
   { id: 'vehicle', label: 'Your car', hint: 'Any year, make & model' },
@@ -32,7 +32,7 @@ function useTrafficAutoRefresh() {
   const enabled = useAppStore((s) => s.trafficAutoRefresh);
   const step = useAppStore((s) => s.step);
   // Gate on having a plan, not on status: a failed refresh must not stop future refreshes.
-  const hasPlan = useAppStore((s) => Boolean(s.plan && s.routes.response));
+  const hasPlan = useAppStore((s) => Boolean(s.plan && s.routes.response) && !isPlanStale(s));
   const departAt = useAppStore((s) => s.departAt);
   const planRoutes = useAppStore((s) => s.planRoutes);
   useEffect(() => {
@@ -59,7 +59,8 @@ export function App() {
   const step = useAppStore((s) => s.step);
   const setStep = useAppStore((s) => s.setStep);
   const vehicle = useAppStore((s) => s.vehicle);
-  const hasPlan = useAppStore((s) => Boolean(s.plan && s.routes.scored.length));
+  // A plan for an edited trip is not reachable until it is re-planned.
+  const hasPlan = useAppStore((s) => Boolean(s.plan && s.routes.scored.length) && !isPlanStale(s));
   const notice = useAppStore((s) => s.trafficNotice);
   const dismissNotice = useAppStore((s) => s.dismissTrafficNotice);
   const health = useHealth();

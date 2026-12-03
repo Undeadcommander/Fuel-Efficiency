@@ -8,6 +8,7 @@ import {
   mpgeFrom,
   mpgFrom,
 } from '../../shared/units';
+import { labelToRaw, type ModelKind } from '../vehicleData/energyModel';
 
 /** Net-downhill trips can use (almost) nothing; cap the ratio instead of dividing by ~0. */
 export const MPG_CAP = 999;
@@ -19,9 +20,41 @@ export function isElectric(vehicle: VehicleProfile): boolean {
   return vehicle.fuel.unit === 'kWh' || vehicle.fuel.kind === 'electricity';
 }
 
+const modelKind = (v: VehicleProfile): ModelKind =>
+  v.powertrain === 'electric' ? 'ev' : v.powertrain === 'hydrogen' ? 'fuelcell' : v.powertrain === 'hybrid' || v.powertrain === 'plugin-hybrid' ? 'hybrid' : 'ice';
+
+const factorCache = new WeakMap<VehicleProfile, number>();
+
+/**
+ * Lab -> real-world: simulations on a lab-calibrated curve describe ideal test conditions (warm engine,
+ * mild weather, no A/C). The EPA window sticker folds in real conditions; we scale by the same ratio
+ * (sticker combined / raw-lab combined, ~0.7-0.8) so a typical driver lands near the sticker and the
+ * coached plan is shown in real-world terms. Relative savings and route rankings are unchanged.
+ */
+export function realWorldFactor(vehicle: VehicleProfile): number {
+  if (vehicle.curveBasis === 'real-world') return 1;
+  const cached = factorCache.get(vehicle);
+  if (cached !== undefined) return cached;
+  const kind = modelKind(vehicle);
+  let k: number;
+  if (kind === 'ev' || kind === 'fuelcell') k = 0.7;
+  else {
+    const city = vehicle.ratedCityMpg;
+    const hwy = vehicle.ratedHighwayMpg;
+    const label = vehicle.ratedCombinedMpg;
+    if (!(city > 0 && hwy > 0 && label > 0)) k = 0.75;
+    else {
+      const rawCombined = 1 / (0.55 / labelToRaw(city, 'city', kind) + 0.45 / labelToRaw(hwy, 'hwy', kind));
+      k = Math.min(0.95, Math.max(0.55, label / rawCombined));
+    }
+  }
+  factorCache.set(vehicle, k);
+  return k;
+}
+
 /** Converts a fuel quantity in the vehicle's unit into a FuelEstimate over `distanceM`. */
 export function fuelEstimate(vehicle: VehicleProfile, units: number, distanceM: number, prices: Prices): FuelEstimate {
-  const q = Math.max(0, units);
+  const q = Math.max(0, units) / realWorldFactor(vehicle);
   if (isElectric(vehicle)) {
     const kWh = vehicle.fuel.unit === 'kWh' ? q : (q * vehicle.fuel.energyMjPerUnit) / 3.6;
     return {

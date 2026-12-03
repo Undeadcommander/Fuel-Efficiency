@@ -127,6 +127,9 @@ export function validateRouteRequest(body: unknown, now = new Date()): Validatio
     if (!p) return { ok: false, status: 400, code: 'BAD_REQUEST', error: `Point ${i + 1} needs numeric latitude and longitude.` };
     waypoints.push(p);
   }
+  if (!b.fixedPath && waypoints.every((p) => haversineM(p, waypoints[0]) < 30)) {
+    return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'The start and destination are the same place. Pick a different destination.' };
+  }
   const outsideIdx = waypoints.findIndex((p) => !isInUnitedStates(p));
   if (outsideIdx >= 0) {
     const which = outsideIdx === 0 ? 'The start' : outsideIdx === waypoints.length - 1 ? 'The destination' : `Stop ${outsideIdx}`;
@@ -254,6 +257,27 @@ function routeCacheKey(r: ValidRouteRequest): string {
   });
 }
 
+/**
+ * True when a route spends a long continuous stretch (default 50 km) outside the bundled US boundary.
+ * The boundary is simplified and land-only, so bridges and causeways over bays and lakes (up to ~38 km,
+ * e.g. Lake Pontchartrain) and roads hugging the border read as "outside" for short stretches; a real
+ * detour through Canada or Mexico is far longer. TomTom is also asked to avoid border crossings.
+ */
+export function leavesUnitedStates(c: RouteCandidate, minOutsideM = 50_000): boolean {
+  let next = 0;
+  let outsideSince: number | undefined;
+  for (const p of c.points) {
+    if (p.distanceM < next) continue;
+    next = p.distanceM + 1_000;
+    if (isInUnitedStates(p)) outsideSince = undefined;
+    else {
+      outsideSince ??= p.distanceM;
+      if (p.distanceM - outsideSince >= minOutsideM) return true;
+    }
+  }
+  return false;
+}
+
 const FLAVOR_PRIORITY: Record<RouteFlavor, number> = { fixed: 0, eco: 1, fastest: 2, thrilling: 3, shortest: 4 };
 
 interface Built {
@@ -348,7 +372,7 @@ function noRouteMessage(err: unknown): string {
   if (msg && /origin/i.test(msg)) return 'The start is not near a drivable road. Move it onto a street and try again.';
   if (msg && /destination/i.test(msg)) return 'The destination is not near a drivable road. Move it onto a street and try again.';
   if (msg && /waypoint/i.test(msg)) return 'One of the stops is not near a drivable road. Move it onto a street and try again.';
-  return 'No drivable route connects these points. Check that each point is on or near a road.';
+  return 'No drivable route connects these points inside the United States (routes never cross into Canada or Mexico). Check that each point is on or near a road.';
 }
 
 function fixedLabel(n: { candidate: RouteCandidate; stretches: RoadStretch[] }): string {
@@ -518,6 +542,15 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
   }
 
   // De-duplicate near-identical geometries, then make labels unique.
+  // US-only safety net: TomTom is asked to avoid border crossings, fallbacks (OSRM) can't be.
+  // TomTom treats avoid=borderCrossings as a preference: when no US-only road exists (e.g. Seattle -> Anchorage) it still crosses.
+  const crossing = new Set(built.filter((b) => leavesUnitedStates(b.candidate)).map((b) => b.candidate));
+  if (crossing.size && crossing.size < built.length) {
+    built = built.filter((b) => !crossing.has(b.candidate));
+    warnings.add(`Skipped ${crossing.size === 1 ? 'a route option that leaves' : `${crossing.size} route options that leave`} the United States.`);
+  } else if (crossing.size) {
+    warnings.add('The only road route found leaves the United States (for example through Canada). Traffic and coaching outside the US may be less accurate.');
+  }
   const kept = dedupeRoutes(built.map((b) => b.candidate));
   const keptBuilt = built.filter((b) => kept.includes(b.candidate));
   const labels = uniquifyLabels(
@@ -548,7 +581,8 @@ routingRouter.post('/routes', async (req: Request, res: Response) => {
   const v = validateRouteRequest(req.body);
   if (!v.ok) return sendError(res, v.status, v.code, v.error);
   const key = routeCacheKey(v.value);
-  const cached = routeCache.get(key);
+  // "Refresh traffic now" asks for fresh data (?fresh=1); everything else may use the short-lived cache.
+  const cached = req.query.fresh === '1' ? undefined : routeCache.get(key);
   if (cached) return res.json(cached);
   const signal = clientAbort(res);
   const ttl = v.value.departAt ? 10 * 60_000 : 60_000;
@@ -556,7 +590,9 @@ routingRouter.post('/routes', async (req: Request, res: Response) => {
     const response = await routeInflight.run(key, signal, async (shared) => {
       const out = await planRoutes(v.value, shared);
       // Only completed, un-aborted work is cached; partial elevation only briefly.
-      if (!shared.aborted) routeCache.set(key, out, partialElevation.has(out) ? 10_000 : ttl);
+      // Degraded answers (fallback routing while TomTom is configured, partial elevation) are kept only briefly.
+      const degraded = partialElevation.has(out) || (out.trafficSource === 'simulated' && tomtomConfigured());
+      if (!shared.aborted) routeCache.set(key, out, degraded ? 10_000 : ttl);
       return out;
     });
     if (signal.aborted || res.headersSent) return;

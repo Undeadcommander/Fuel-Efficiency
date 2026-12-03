@@ -35,7 +35,7 @@ export function DrivePlanView() {
   const setStep = useAppStore((s) => s.setStep);
 
   const [activeCueId, setActiveCueId] = useState<string | undefined>();
-  const refresh = useCallback(() => void planRoutes({ isRefresh: true }), [planRoutes]);
+  const refresh = useCallback(() => void planRoutes({ isRefresh: true, fresh: true }), [planRoutes]);
 
   // A new plan (route switch, style change, traffic refresh) gets fresh cue ids.
   useEffect(() => {

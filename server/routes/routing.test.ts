@@ -339,7 +339,7 @@ describe('POST /api/routes with TomTom', () => {
     expect(q.get('departAt')).toBe(departAt.replace(/\.\d{3}Z$/, 'Z'));
     expect(q.get('vehicleEngineType')).toBe('electric');
     expect(q.has('constantSpeedConsumptionInkWhPerHundredkm')).toBe(true);
-    expect(q.getAll('avoid').sort()).toEqual(['motorways', 'tollRoads']);
+    expect(q.getAll('avoid').sort()).toEqual(['borderCrossings', 'motorways', 'tollRoads']);
   });
 
   it('retries without the consumption model when TomTom rejects it', async () => {
