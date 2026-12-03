@@ -1,0 +1,281 @@
+/**
+ * fueleconomy.gov REST client (https://www.fueleconomy.gov/feg/ws/). WORKSTREAM A.
+ *
+ * - Menus: vehicle/menu/{year,make,model,options}. `menuItem` is an array, a
+ *   single object (one entry), or the whole body is `null` (empty menu).
+ * - Records: vehicle/{id}, a flat object whose values are all strings.
+ *
+ * Also exports the small upstream toolkit (timeouts, retries, TTL cache,
+ * UpstreamError) that server/lib/vpic.ts shares.
+ */
+import type { VehicleOption } from '../../src/shared/api';
+import type { EpaVehicleRecord } from '../../src/shared/types';
+
+export const FUELECONOMY_BASE = 'https://www.fueleconomy.gov/ws/rest';
+/** Generic client id: never include personal details here. */
+export const USER_AGENT = 'ThrottleCoach/1.0 (fuel-economy coaching app)';
+export const UPSTREAM_TIMEOUT_MS = 8000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+// ---------------------------------------------------------------------------
+// Upstream toolkit
+// ---------------------------------------------------------------------------
+
+/** An upstream failure, already mapped to the HTTP status + ApiError code we return. */
+export class UpstreamError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = 'UpstreamError';
+  }
+}
+
+/** Tiny TTL cache that also de-duplicates concurrent lookups of the same key. */
+export class TtlCache<V> {
+  private readonly entries = new Map<string, { expires: number; value: Promise<V> }>();
+
+  constructor(
+    private readonly ttlMs: number,
+    private readonly maxEntries = 2000,
+  ) {}
+
+  get(key: string, load: () => Promise<V>): Promise<V> {
+    const now = Date.now();
+    const hit = this.entries.get(key);
+    if (hit && hit.expires > now) return hit.value;
+    if (hit) this.entries.delete(key);
+
+    const value = load();
+    this.entries.set(key, { expires: now + this.ttlMs, value });
+    // Never cache failures.
+    value.catch(() => {
+      if (this.entries.get(key)?.value === value) this.entries.delete(key);
+    });
+    if (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) this.entries.delete(oldest);
+    }
+    return value;
+  }
+
+  clear() {
+    this.entries.clear();
+  }
+
+  get size() {
+    return this.entries.size;
+  }
+}
+
+export interface FetchJsonOptions {
+  /** Name shown in error messages, e.g. "fueleconomy.gov". */
+  service: string;
+  timeoutMs?: number;
+  /** Extra attempts after a timeout, network error or 5xx. */
+  retries?: number;
+}
+
+/**
+ * GET a JSON document with a per-attempt timeout and a retry for transient
+ * failures. Resolves `null` for an empty body or a literal `null`.
+ * 404 -> UpstreamError(404, NOT_FOUND); everything else -> 502 UPSTREAM_FAILED.
+ */
+export async function fetchJson(url: string, opts: FetchJsonOptions): Promise<unknown> {
+  const { service, timeoutMs = UPSTREAM_TIMEOUT_MS, retries = 1 } = opts;
+  let lastError: UpstreamError | undefined;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(url, {
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
+        signal: controller.signal,
+      });
+      text = res.ok ? (await res.text()).trim() : '';
+    } catch {
+      // Network failure or our timeout: transient, so try again.
+      lastError = new UpstreamError(
+        controller.signal.aborted ? `${service} did not respond in time` : `Could not reach ${service}`,
+        502,
+        'UPSTREAM_FAILED',
+      );
+      continue;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.status === 404) throw new UpstreamError(`${service} has no such record`, 404, 'NOT_FOUND');
+    if (!res.ok) {
+      lastError = new UpstreamError(`${service} returned HTTP ${res.status}`, 502, 'UPSTREAM_FAILED');
+      if (res.status >= 500) continue;
+      throw lastError;
+    }
+    if (!text || text === 'null') return null;
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new UpstreamError(`${service} sent a response we could not read`, 502, 'UPSTREAM_FAILED');
+    }
+  }
+  throw lastError ?? new UpstreamError(`Could not reach ${service}`, 502, 'UPSTREAM_FAILED');
+}
+
+// ---------------------------------------------------------------------------
+// Menus
+// ---------------------------------------------------------------------------
+
+export interface MenuItem {
+  text: string;
+  value: string;
+}
+
+/** `{menuItem: [...]}`, `{menuItem: {...}}` and `null` all become MenuItem[]. */
+export function normalizeMenu(body: unknown): MenuItem[] {
+  if (!body || typeof body !== 'object') return [];
+  const raw = (body as { menuItem?: unknown }).menuItem;
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : [];
+  const items: MenuItem[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { text, value } = entry as { text?: unknown; value?: unknown };
+    if (text === undefined || value === undefined || text === null || value === null) continue;
+    items.push({ text: String(text).trim(), value: String(value).trim() });
+  }
+  return items;
+}
+
+const menuCache = new TtlCache<MenuItem[]>(DAY_MS);
+const recordCache = new TtlCache<EpaVehicleRecord>(DAY_MS);
+
+/** For tests. */
+export function clearFueleconomyCaches() {
+  menuCache.clear();
+  recordCache.clear();
+}
+
+function menu(path: string, params: Record<string, string | number> = {}): Promise<MenuItem[]> {
+  const query = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString();
+  const url = `${FUELECONOMY_BASE}/vehicle/menu/${path}${query ? `?${query}` : ''}`;
+  return menuCache.get(url, async () => normalizeMenu(await fetchJson(url, { service: 'fueleconomy.gov' })));
+}
+
+const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
+
+/** Model years, newest first. */
+export async function getYears(): Promise<number[]> {
+  const items = await menu('year');
+  const years = items.map((i) => Number(i.value)).filter((y) => Number.isInteger(y) && y > 1900);
+  return [...new Set(years)].sort((a, b) => b - a);
+}
+
+export async function getMakes(year: number): Promise<string[]> {
+  const items = await menu('make', { year });
+  return [...new Set(items.map((i) => i.value).filter(Boolean))].sort(collator.compare);
+}
+
+export async function getModels(year: number, make: string): Promise<string[]> {
+  const items = await menu('model', { year, make });
+  return [...new Set(items.map((i) => i.value).filter(Boolean))].sort(collator.compare);
+}
+
+export async function getOptions(year: number, make: string, model: string): Promise<VehicleOption[]> {
+  const items = await menu('options', { year, make, model });
+  return items
+    .map((i) => ({ id: Number(i.value), label: i.text }))
+    .filter((o) => Number.isInteger(o.id) && o.id > 0 && o.label.length > 0);
+}
+
+// ---------------------------------------------------------------------------
+// Vehicle records
+// ---------------------------------------------------------------------------
+
+type RawRecord = Record<string, unknown>;
+
+const str = (raw: RawRecord, key: string): string => {
+  const v = raw[key];
+  return v === undefined || v === null ? '' : String(v).trim();
+};
+const optStr = (raw: RawRecord, key: string): string | undefined => str(raw, key) || undefined;
+const num = (raw: RawRecord, key: string): number | undefined => {
+  const s = str(raw, key);
+  if (!s) return undefined;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : undefined;
+};
+/** Leading number in strings like "25", "11/12", "~30". */
+const leadingNumber = (s: string): number | undefined => {
+  const m = /(\d+(?:\.\d+)?)/.exec(s);
+  return m ? Number(m[1]) : undefined;
+};
+const positive = (n: number | undefined): number | undefined => (n !== undefined && n > 0 ? n : undefined);
+const flag = (raw: RawRecord, key: string, yes: string[]): boolean => yes.includes(str(raw, key).toUpperCase());
+
+/** Map a raw fueleconomy.gov record (all-string fields) to our normalized record. */
+export function mapEpaRecord(raw: RawRecord): EpaVehicleRecord {
+  const id = num(raw, 'id');
+  const year = num(raw, 'year');
+  if (!id || !year) throw new UpstreamError('fueleconomy.gov sent an incomplete vehicle record', 502, 'UPSTREAM_FAILED');
+
+  const atvType = optStr(raw, 'atvType');
+  const isPhev = /plug-in/i.test(atvType ?? '') || (str(raw, 'fuelType2') === 'Electricity' && atvType !== 'EV');
+  const isEv = atvType === 'EV' || str(raw, 'fuelType1') === 'Electricity';
+
+  // EVs: `range` is the electric range. PHEVs: `rangeA` is the electric (all-electric) range.
+  const evRangeMi = isEv ? positive(num(raw, 'range')) : isPhev ? positive(leadingNumber(str(raw, 'rangeA'))) : undefined;
+  // combE is kWh/100 mi for EVs and PHEVs only (fuel-cell cars reuse it for a miles-per-kg figure).
+  const kwhPer100Mi = isEv || isPhev ? positive(num(raw, 'combE')) : undefined;
+  const co2 = num(raw, 'co2TailpipeGpm');
+
+  const record: EpaVehicleRecord = {
+    id,
+    year,
+    make: str(raw, 'make'),
+    model: str(raw, 'model'),
+    baseModel: optStr(raw, 'baseModel'),
+    vehicleClass: str(raw, 'VClass'),
+    fuelType: str(raw, 'fuelType') || str(raw, 'fuelType1'),
+    atvType,
+    cityMpg: num(raw, 'city08') ?? 0,
+    highwayMpg: num(raw, 'highway08') ?? 0,
+    combinedMpg: num(raw, 'comb08') ?? 0,
+    cylinders: positive(num(raw, 'cylinders')),
+    displacementL: positive(num(raw, 'displ')),
+    transmission: str(raw, 'trany'),
+    drive: str(raw, 'drive'),
+    turbo: flag(raw, 'tCharger', ['T', 'TRUE', 'Y', 'YES']),
+    supercharged: flag(raw, 'sCharger', ['S', 'SC', 'TRUE', 'Y', 'YES']),
+    startStop: flag(raw, 'startStop', ['Y', 'YES', 'TRUE']),
+    engineDescription: optStr(raw, 'eng_dscr'),
+    evMotor: optStr(raw, 'evMotor'),
+    evRangeMi,
+    kwhPer100Mi,
+    // Zero tailpipe CO2 is real for EVs and fuel-cell cars; elsewhere 0 means "not reported".
+    co2GramsPerMile: co2 !== undefined && co2 >= 0 && (co2 > 0 || isEv || /fcv/i.test(atvType ?? '')) ? co2 : undefined,
+  };
+
+  // Optional extras (added by workstream A, see src/shared/types.ts).
+  const cityA = positive(num(raw, 'cityA08'));
+  const hwyA = positive(num(raw, 'highwayA08'));
+  const combA = positive(num(raw, 'combA08'));
+  if (isPhev && cityA && hwyA && combA) record.electricMpge = { city: cityA, highway: hwyA, combined: combA };
+  if (isPhev) record.phevBlended = str(raw, 'phevBlended').toLowerCase() === 'true';
+  if (flag(raw, 'cylDeact', ['Y', 'YES', 'TRUE'])) record.cylinderDeactivation = true;
+
+  return record;
+}
+
+export async function getVehicle(id: number): Promise<EpaVehicleRecord> {
+  return recordCache.get(String(id), async () => {
+    const body = await fetchJson(`${FUELECONOMY_BASE}/vehicle/${id}`, { service: 'fueleconomy.gov' });
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new UpstreamError(`No vehicle with id ${id} on fueleconomy.gov`, 404, 'NOT_FOUND');
+    }
+    return mapEpaRecord(body as RawRecord);
+  });
+}

@@ -1,0 +1,245 @@
+/* Coaching report + level chart (workstream A). Tokens only. */
+
+.cp-headline {
+  font-size: 1.3rem;
+}
+.cp-overview {
+  color: var(--text-2);
+  max-width: 75ch;
+}
+.cp-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.cp-kpis .kpi {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  min-width: 0;
+}
+.cp-kpis .kpi-value {
+  font-variant-numeric: normal;
+}
+.cp-guides h3 {
+  font-size: 0.95rem;
+}
+.cp-guides p {
+  color: var(--text-2);
+}
+
+/* Metric toggle */
+.cp-segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.cp-segmented button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.cp-segmented button.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Tips */
+.cp-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.cp-group-title {
+  margin: var(--space-2) 0 0;
+}
+.cp-tips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.cp-tip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--eco);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  min-width: 0;
+}
+.cp-tip-fun {
+  border-left-color: var(--fun);
+}
+.cp-tip-braking,
+.cp-tip-coasting {
+  border-left-color: var(--cue-coast);
+}
+.cp-tip-acceleration {
+  border-left-color: var(--cue-accelerate);
+}
+.cp-tip-hills {
+  border-left-color: var(--cue-hill-climb);
+}
+.cp-tip-maintenance,
+.cp-tip-climate {
+  border-left-color: var(--cue-info);
+}
+.cp-tip-title {
+  font-size: 0.95rem;
+}
+.cp-tip-body {
+  color: var(--text-2);
+  font-size: 0.9rem;
+}
+
+/* Level chart */
+.lc {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.lc-title {
+  font-size: 0.8125rem;
+  color: var(--text-2);
+}
+.lc-plot {
+  position: relative;
+  width: 100%;
+  min-height: 210px;
+}
+.lc-plot svg {
+  display: block;
+  overflow: visible;
+}
+.lc-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.lc-axis {
+  stroke: var(--text-3);
+  stroke-width: 1;
+}
+.lc-tick,
+.lc-cat {
+  fill: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.lc-cat.selected {
+  fill: var(--text);
+  font-weight: 700;
+}
+.lc-value {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+}
+.lc-hit {
+  fill: transparent;
+}
+.lc-mark {
+  fill: var(--eco);
+  opacity: 0.38;
+  transition: opacity 0.15s;
+}
+.lc-bar {
+  cursor: pointer;
+  outline: none;
+}
+.lc-bar.selected .lc-mark {
+  opacity: 1;
+}
+.lc-bar.hover .lc-mark {
+  opacity: 0.75;
+}
+.lc-bar.selected.hover .lc-mark {
+  opacity: 1;
+}
+.lc-bar:focus-visible .lc-hit {
+  fill: color-mix(in srgb, var(--focus) 10%, transparent);
+  stroke: var(--focus);
+  stroke-width: 2;
+}
+.lc-tooltip {
+  position: absolute;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  font-size: 0.8125rem;
+  color: var(--text-2);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 2;
+}
+.lc-tooltip strong {
+  color: var(--text);
+  font-size: 0.95rem;
+}
+.lc-tooltip-sub {
+  color: var(--text-3);
+  font-size: 0.75rem;
+}
+.lc-table > summary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  color: var(--text-2);
+  font-weight: 600;
+}
+.lc-table table {
+  width: 100%;
+  min-width: 420px;
+  border-collapse: collapse;
+  margin-top: var(--space-2);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.lc-table th,
+.lc-table td {
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+}
+.lc-table th:first-child {
+  text-align: left;
+}
+.lc-table thead th {
+  font-size: 0.75rem;
+  color: var(--text-3);
+}
+.lc-table tr.selected th,
+.lc-table tr.selected td {
+  font-weight: 700;
+  background: var(--surface-2);
+}
+
+@media (max-width: 860px) {
+  .cp-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cp-tips {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

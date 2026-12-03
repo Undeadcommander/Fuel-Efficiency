@@ -1,11 +1,104 @@
 /**
- * WORKSTREAM A owns this file. STUB: replace with the fueleconomy.gov + NHTSA
- * vPIC proxy described in src/shared/api.ts.
+ * /api/vehicles: fueleconomy.gov menus + records and NHTSA VIN decoding. WORKSTREAM A.
+ * Contract: src/shared/api.ts. Errors use the ApiError JSON shape.
  */
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import type { ApiError } from '../../src/shared/api';
+import { UpstreamError, getMakes, getModels, getOptions, getVehicle, getYears } from '../lib/fueleconomy';
+import { decodeVin, normalizeVin, vinFormatProblem } from '../lib/vpic';
 
 export const vehiclesRouter = Router();
 
-vehiclesRouter.use((_req, res) => {
-  res.status(501).json({ error: 'Vehicle lookup not implemented yet', code: 'NOT_IMPLEMENTED' });
+class BadRequest extends Error {}
+
+const FIRST_EPA_YEAR = 1984;
+const MAX_TEXT = 100;
+
+function queryText(req: Request, name: string): string {
+  const raw = req.query[name];
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!value) throw new BadRequest(`Missing "${name}"`);
+  if (value.length > MAX_TEXT) throw new BadRequest(`"${name}" is too long`);
+  // Control characters never appear in EPA menus.
+  if (/[\u0000-\u001f]/.test(value)) throw new BadRequest(`"${name}" contains invalid characters`);
+  return value;
+}
+
+function queryYear(req: Request): number {
+  const raw = queryText(req, 'year');
+  const year = Number(raw);
+  const max = new Date().getFullYear() + 2;
+  if (!/^\d{4}$/.test(raw) || year < FIRST_EPA_YEAR || year > max) {
+    throw new BadRequest(`"year" must be a model year between ${FIRST_EPA_YEAR} and ${max}`);
+  }
+  return year;
+}
+
+type Handler = (req: Request, res: Response) => Promise<unknown>;
+/** Sends the handler's result as JSON with a cache header; errors go to the error middleware. */
+const json =
+  (handler: Handler, maxAgeS = 3600) =>
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = await handler(req, res);
+      res.set('Cache-Control', `public, max-age=${maxAgeS}`).json(body);
+    } catch (err) {
+      next(err);
+    }
+  };
+
+vehiclesRouter.get(
+  '/years',
+  json(() => getYears()),
+);
+
+vehiclesRouter.get(
+  '/makes',
+  json((req) => getMakes(queryYear(req))),
+);
+
+vehiclesRouter.get(
+  '/models',
+  json((req) => getModels(queryYear(req), queryText(req, 'make'))),
+);
+
+vehiclesRouter.get(
+  '/options',
+  json((req) => getOptions(queryYear(req), queryText(req, 'make'), queryText(req, 'model'))),
+);
+
+vehiclesRouter.get(
+  '/vin/:vin',
+  json(async (req) => {
+    const vin = normalizeVin(String(req.params.vin ?? ''));
+    const problem = vinFormatProblem(vin);
+    if (problem) throw new BadRequest(problem);
+    return decodeVin(vin);
+  }),
+);
+
+vehiclesRouter.get(
+  '/:id',
+  json(async (req) => {
+    const raw = String(req.params.id ?? '');
+    const id = Number(raw);
+    if (!/^\d{1,9}$/.test(raw) || id <= 0) throw new BadRequest('Vehicle id must be a positive whole number');
+    return getVehicle(id);
+  }),
+);
+
+// Router-level error handler: every failure leaves as ApiError JSON.
+vehiclesRouter.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  let status = 500;
+  let body: ApiError = { error: 'Something went wrong looking up vehicles', code: 'INTERNAL' };
+  if (err instanceof BadRequest) {
+    status = 400;
+    body = { error: err.message, code: 'BAD_REQUEST' };
+  } else if (err instanceof UpstreamError) {
+    status = err.status;
+    body = { error: err.message, code: err.code };
+  } else {
+    console.error('[vehicles]', err);
+  }
+  res.status(status).set('Cache-Control', 'no-store').json(body);
 });
