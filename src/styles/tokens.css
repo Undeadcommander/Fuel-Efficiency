@@ -49,16 +49,20 @@
   --info: #1c64c4;
   --info-soft: #dde9fb;
 
-  /* Driving-cue palette (map markers, cue list, chart bands share these) */
-  --cue-accelerate: #2f9e44;
-  --cue-cruise: #0f766e;
-  --cue-coast: #1c7ed6;
-  --cue-brake: #e8a10c;
-  --cue-stop: #c92a2a;
-  --cue-hill-climb: #7048e8;
-  --cue-hill-descent: #4c6ef5;
-  --cue-traffic: #e03131;
-  --cue-fun: #d9480f;
+  /* Driving-cue palette (map markers, cue list, chart bands share these).
+     Validated with the dataviz validator in CUE_ORDER (src/features/plan/cueMeta.ts):
+     adjacent pairs pass CVD + normal-vision floors in light (#fff) and dark (#121c19).
+     Climb/descent share violet and are told apart by glyph. Light-mode contrast
+     WARNs (coast, brake, traffic, fun) are relieved by glyphs, labels and the table view. */
+  --cue-accelerate: #008a17;
+  --cue-cruise: #257de0;
+  --cue-coast: #00b894;
+  --cue-brake: #f2a600;
+  --cue-stop: #ec4647;
+  --cue-hill-climb: #6a4ce2;
+  --cue-hill-descent: #6a4ce2;
+  --cue-traffic: #f47230;
+  --cue-fun: #ee7fac;
   --cue-info: #6b7c77;
 
   /* Traffic severity */
@@ -102,15 +106,15 @@
     --info: #74b0ff;
     --info-soft: #11264a;
 
-    --cue-accelerate: #51cf66;
-    --cue-cruise: #2dd4bf;
-    --cue-coast: #4dabf7;
-    --cue-brake: #fcc419;
-    --cue-stop: #ff6b6b;
-    --cue-hill-climb: #9775fa;
-    --cue-hill-descent: #748ffc;
-    --cue-traffic: #ff8787;
-    --cue-fun: #ff8a4c;
+    --cue-accelerate: #0aac23;
+    --cue-cruise: #338ced;
+    --cue-coast: #00a888;
+    --cue-brake: #d28e05;
+    --cue-stop: #e5484d;
+    --cue-hill-climb: #9887ef;
+    --cue-hill-descent: #9887ef;
+    --cue-traffic: #e76624;
+    --cue-fun: #e24d8b;
     --cue-info: #869892;
     --route-selected: #2dd4bf;
     --route-alt: #5d716b;
@@ -144,15 +148,15 @@
   --danger-soft: #3d1414;
   --info: #74b0ff;
   --info-soft: #11264a;
-  --cue-accelerate: #51cf66;
-  --cue-cruise: #2dd4bf;
-  --cue-coast: #4dabf7;
-  --cue-brake: #fcc419;
-  --cue-stop: #ff6b6b;
-  --cue-hill-climb: #9775fa;
-  --cue-hill-descent: #748ffc;
-  --cue-traffic: #ff8787;
-  --cue-fun: #ff8a4c;
+  --cue-accelerate: #0aac23;
+  --cue-cruise: #338ced;
+  --cue-coast: #00a888;
+  --cue-brake: #d28e05;
+  --cue-stop: #e5484d;
+  --cue-hill-climb: #9887ef;
+  --cue-hill-descent: #9887ef;
+  --cue-traffic: #e76624;
+  --cue-fun: #e24d8b;
   --cue-info: #869892;
   --route-selected: #2dd4bf;
   --route-alt: #5d716b;

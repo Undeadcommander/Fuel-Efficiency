@@ -14,7 +14,8 @@ export const CUE_META: Record<CueKind, { label: string; glyph: string }> = {
   info: { label: 'Info', glyph: 'i' },
 };
 
-export const CUE_ORDER: CueKind[] = ['accelerate', 'cruise', 'coast', 'brake', 'stop', 'hill-climb', 'hill-descent', 'traffic', 'fun', 'info'];
+/** Legend/filter order. 'info' (neutral gray) separates traffic from fun so no two warm hues sit adjacent. */
+export const CUE_ORDER: CueKind[] = ['accelerate', 'cruise', 'coast', 'brake', 'stop', 'hill-climb', 'hill-descent', 'traffic', 'info', 'fun'];
 
 /** Speed modes reuse the cue palette so bands, markers and list agree. */
 export const MODE_META: Record<SpeedMode, { label: string; glyph: string; token: string }> = {
