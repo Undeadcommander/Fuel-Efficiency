@@ -31,6 +31,7 @@ import type {
 } from '../../src/shared/types';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
 import { addElevation } from '../lib/elevation';
+import { addTrafficControls } from '../lib/trafficControls';
 import { fetchOsrmRoutes, followPathWithOsrm, normalizeOsrmRoute, type NormalizedOsrm } from '../lib/osrm';
 import {
   curviness,
@@ -223,11 +224,19 @@ class NoRouteError extends Error {}
 
 /** Rough in-memory size of a response (points dominate). */
 const approxResponseBytes = (r: RouteResponse) =>
-  2_048 + r.candidates.reduce((s, c) => s + c.points.length * 96 + (c.maneuvers.length + c.traffic.length + c.speedLimits.length) * 160, 0);
+  2_048 +
+  r.candidates.reduce(
+    (s, c) =>
+      s +
+      c.points.length * 96 +
+      (c.maneuvers.length + c.traffic.length + c.speedLimits.length) * 160 +
+      (c.trafficControls?.length ?? 0) * 96,
+    0,
+  );
 const routeCache = new TtlLru<RouteResponse>(100, 60_000, 96 * 1024 * 1024, approxResponseBytes);
 const routeInflight = new SharedInflight<RouteResponse>();
-/** Responses whose elevation came back partial/missing: cached only briefly so a retry can fill it in. */
-const partialElevation = new WeakSet<RouteResponse>();
+/** Responses with partial/missing elevation or traffic controls: cached only briefly so a retry can fill them in. */
+const partialResponse = new WeakSet<RouteResponse>();
 const sha1 = (s: string) => createHash('sha1').update(s).digest('base64url');
 
 function routeCacheKey(r: ValidRouteRequest): string {
@@ -284,6 +293,7 @@ interface Built {
   candidate: RouteCandidate;
   stretches: RoadStretch[];
   estimatedLimitM: number;
+  synthetic?: boolean;
 }
 
 function straightLineM(points: LatLng[]): number {
@@ -486,7 +496,7 @@ function syntheticFromPath(anchors: LatLng[], flavor: RouteFlavor, label: string
   // makeSyntheticRoute stamps a flat elevation; drop it so real elevation (or none) is used.
   for (const p of candidate.points) delete p.elevationM;
   candidate.lengthM = candidate.points.at(-1)?.distanceM ?? candidate.lengthM;
-  return { candidate, stretches: [], estimatedLimitM: candidate.lengthM };
+  return { candidate, stretches: [], estimatedLimitM: candidate.lengthM, synthetic: true };
 }
 
 export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Promise<RouteResponse> {
@@ -568,12 +578,17 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
     );
   }
 
-  const elevationWarning = await addElevation(kept, { signal });
+  const realRoutes = keptBuilt.filter((b) => !b.synthetic).map((b) => b.candidate);
+  const [elevationWarning, controlsWarning] = await Promise.all([
+    addElevation(kept, { signal }),
+    realRoutes.length ? addTrafficControls(realRoutes, { signal }) : Promise.resolve(undefined),
+  ]);
   if (signal.aborted) throw new UpstreamError('route planning was cancelled', 'routes');
   if (elevationWarning) warnings.add(elevationWarning);
+  if (controlsWarning) warnings.add(controlsWarning);
 
   const response: RouteResponse = { candidates: kept, fetchedAt: new Date().toISOString(), trafficSource, warnings: [...warnings] };
-  if (elevationWarning) partialElevation.add(response);
+  if (elevationWarning || controlsWarning) partialResponse.add(response);
   return response;
 }
 
@@ -589,9 +604,9 @@ routingRouter.post('/routes', async (req: Request, res: Response) => {
   try {
     const response = await routeInflight.run(key, signal, async (shared) => {
       const out = await planRoutes(v.value, shared);
-      // Only completed, un-aborted work is cached; partial elevation only briefly.
-      // Degraded answers (fallback routing while TomTom is configured, partial elevation) are kept only briefly.
-      const degraded = partialElevation.has(out) || (out.trafficSource === 'simulated' && tomtomConfigured());
+      // Only completed, un-aborted work is cached; partial elevation/controls only briefly.
+      // Degraded answers (fallback routing while TomTom is configured, partial elevation/controls) are kept only briefly.
+      const degraded = partialResponse.has(out) || (out.trafficSource === 'simulated' && tomtomConfigured());
       if (!shared.aborted) routeCache.set(key, out, degraded ? 10_000 : ttl);
       return out;
     });

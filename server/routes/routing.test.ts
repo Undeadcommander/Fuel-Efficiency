@@ -11,7 +11,8 @@ import { destination, haversineM } from '../../src/shared/geo';
 import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
 import type { LatLng, RouteRequest, RouteResponse } from '../../src/shared/types';
 import { resetElevationState } from '../lib/elevation';
-import { validateRouteRequest } from './routing';
+import { resetTrafficControlsState } from '../lib/trafficControls';
+import { planRoutes, validateRouteRequest } from './routing';
 
 const realFetch = globalThis.fetch;
 let server: Server;
@@ -43,6 +44,7 @@ afterAll(() => {
 beforeEach(() => {
   calls.length = 0;
   resetElevationState();
+  resetTrafficControlsState({ paceMs: 0 });
   delete process.env.TOMTOM_API_KEY;
   upstream = defaultUpstream();
 });
@@ -179,6 +181,9 @@ function defaultUpstream(): Upstream {
     if (url.hostname === 'photon.komoot.io' && url.pathname === '/reverse') {
       return json({ features: [{ properties: { name: 'Middlefield Road', city: 'Palo Alto', state: 'California', postcode: '94301', countrycode: 'US', type: 'street' } }] });
     }
+    if (url.hostname === 'overpass-api.de' || url.hostname === 'overpass.kumi.systems') {
+      return json({ elements: [] });
+    }
     return new Response('not mocked', { status: 599 });
   };
 }
@@ -271,6 +276,8 @@ describe('POST /api/routes without a TomTom key', () => {
     expect(body.warnings.join(' ')).toMatch(/straight-line estimate/);
     expectWellFormed(body);
     expect(body.candidates[0].maneuvers.some((m) => m.type === 'waypoint')).toBe(true);
+    expect(body.candidates[0].trafficControls).toBeUndefined();
+    expect(calls.some((c) => c.url.hostname.includes('overpass'))).toBe(false);
   });
 
   it('reports missing elevation as a warning instead of failing', async () => {
@@ -281,6 +288,80 @@ describe('POST /api/routes without a TomTom key', () => {
     expect(status).toBe(200);
     expect(body.warnings.join(' ')).toMatch(/Elevation data is unavailable/);
     expect(body.candidates[0].points.some((p) => p.elevationM !== undefined)).toBe(false);
+  });
+
+  it('populates trafficControls from Overpass and warns without failing when Overpass is down', async () => {
+    const a = fresh(PALO_ALTO);
+    const b = fresh(SAN_MATEO);
+    // In osrmResponse, alternative k=1 (offset 2500 m, 18 m/s) is non-motorway and its turn-right at pts[30] starts with likelyStop=false.
+    const pts = path(a, b, 60, 2500);
+    const sigPt = pts[15];
+    const stopPt = pts[30];
+    const base = defaultUpstream();
+    upstream = (url, init) => {
+      if (url.hostname === 'overpass-api.de') {
+        return json({
+          elements: [
+            { type: 'node', id: 1001, lat: sigPt.lat, lon: sigPt.lng, tags: { highway: 'traffic_signals' } },
+            {
+              type: 'way',
+              id: 2001,
+              nodes: [1000, 1001, 1002],
+              geometry: [
+                { lat: pts[14].lat, lon: pts[14].lng },
+                { lat: sigPt.lat, lon: sigPt.lng },
+                { lat: pts[16].lat, lon: pts[16].lng },
+              ],
+              tags: { highway: 'secondary', name: 'El Camino Real' },
+            },
+            {
+              type: 'way',
+              id: 2002,
+              nodes: [1010, 1001, 1011],
+              geometry: [
+                { lat: sigPt.lat, lon: sigPt.lng - 0.001 },
+                { lat: sigPt.lat, lon: sigPt.lng },
+                { lat: sigPt.lat, lon: sigPt.lng + 0.001 },
+              ],
+              tags: { highway: 'residential', name: 'Page Mill Road' },
+            },
+            { type: 'node', id: 1003, lat: stopPt.lat, lon: stopPt.lng, tags: { highway: 'stop' } },
+            {
+              type: 'way',
+              id: 2003,
+              nodes: [1002, 1003, 1004],
+              geometry: [
+                { lat: pts[29].lat, lon: pts[29].lng },
+                { lat: stopPt.lat, lon: stopPt.lng },
+                { lat: pts[31].lat, lon: pts[31].lng },
+              ],
+              tags: { highway: 'residential', name: 'Alameda de las Pulgas' },
+            },
+          ],
+        });
+      }
+      return base(url, init);
+    };
+    const ok = await postRoutes(request({ waypoints: [a, b] }));
+    expect(ok.status).toBe(200);
+    const arterial = ok.body.candidates.find((c) => c.id === 'osm-1')!;
+    expect(arterial.trafficControls).toEqual([
+      expect.objectContaining({ kind: 'signal', crossStreet: 'Page Mill Rd' }),
+      expect.objectContaining({ kind: 'stop-sign' }),
+    ]);
+    expect(arterial.maneuvers.find((m) => m.type === 'turn-right')?.likelyStop).toBe(true);
+
+    resetTrafficControlsState({ paceMs: 0 });
+    upstream = (url, init) =>
+      url.hostname === 'overpass-api.de' || url.hostname === 'overpass.kumi.systems'
+        ? new Response('overloaded', { status: 504 })
+        : base(url, init);
+    const v = validateRouteRequest(request());
+    if (!v.ok) throw new Error('expected valid request');
+    const degraded = await planRoutes(v.value, new AbortController().signal);
+    expect(degraded.warnings.join(' ')).toMatch(/Stop signs and traffic lights could not be loaded/);
+    expect(degraded.candidates.find((c) => c.id === 'osm-1')?.trafficControls).toBeUndefined();
+    expect(degraded.candidates.find((c) => c.id === 'osm-2')?.trafficControls).toBeUndefined();
   });
 
   it('returns OUTSIDE_US for a Canadian destination', async () => {
