@@ -198,6 +198,10 @@ describe('red-light settings', () => {
       ...DEFAULT_SIGNAL_SETTINGS,
       overrides: { '1.0000,-2.0000': 0.3 },
     });
+    expect(sanitizeSignalSettings({ redWaitS: 9999, waitOverrides: { '1.0000,-2.0000': 45, '1.0000,2.0000': -1 } })).toMatchObject({
+      redWaitS: DEFAULT_SIGNAL_SETTINGS.redWaitS,
+      waitOverrides: { '1.0000,-2.0000': 45 },
+    });
     const light = { kind: 'signal' as const, lat: 1, lng: -2 };
     const s = { ...DEFAULT_SIGNAL_SETTINGS, overrides: { '1.0000,-2.0000': 0.3 } };
     expect(stopChance(light, s)).toBe(0.3);

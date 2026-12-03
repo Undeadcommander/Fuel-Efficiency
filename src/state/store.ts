@@ -79,10 +79,13 @@ export interface AppState {
   setExhilaration: (exhilaration: number) => void;
   setStylePreferences: (prefs: Partial<DrivingStyle['preferences']>) => void;
   setPrices: (prices: Partial<Prices>) => void;
-  /** Change the default red-light chances (0..1). */
-  setSignalChances: (chances: Partial<Pick<SignalSettings, 'redChance' | 'pedestrianRedChance'>>) => void;
+  /** Change the default red-light chances (0..1) and/or the average red-light wait (s). */
+  setSignalChances: (chances: Partial<Pick<SignalSettings, 'redChance' | 'pedestrianRedChance' | 'redWaitS'>>) => void;
   /** Set one light's red chance (0..1) by signalKey(); `undefined` removes the override. */
   setSignalOverride: (key: string, redChance: number | undefined) => void;
+  /** Set one light's red wait (s) by signalKey(); `undefined` removes the override. */
+  setSignalWaitOverride: (key: string, waitS: number | undefined) => void;
+  /** Clears both per-light red-chance and red-wait overrides. */
   clearSignalOverrides: () => void;
   setWaypoints: (waypoints: Waypoint[]) => void;
   setFixedPath: (path: LatLng[] | undefined) => void;
@@ -150,8 +153,15 @@ export const useAppStore = create<AppState>()(
         set({ signals: sanitizeSignalSettings({ ...get().signals, overrides }) });
         get().restyle();
       },
+      setSignalWaitOverride: (key, waitS) => {
+        const waitOverrides = { ...get().signals.waitOverrides };
+        if (waitS === undefined) delete waitOverrides[key];
+        else waitOverrides[key] = waitS;
+        set({ signals: sanitizeSignalSettings({ ...get().signals, waitOverrides }) });
+        get().restyle();
+      },
       clearSignalOverrides: () => {
-        set({ signals: { ...get().signals, overrides: {} } });
+        set({ signals: { ...get().signals, overrides: {}, waitOverrides: {} } });
         get().restyle();
       },
       // Editing the trip makes any traffic notice about the old plan meaningless.

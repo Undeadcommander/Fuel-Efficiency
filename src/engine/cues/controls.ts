@@ -397,6 +397,9 @@ export function summarizeControlCosts(
       expectedRedLights: round(expectedRedLights, 2),
       expectedFuel: round(realWorldFuel, isElectric(vehicle) ? 3 : 4),
       expectedTimeS: Math.round(totalPlanTimeS),
+      // TODO(fix round): split idle out of the stop cost and honour the user's red-light wait.
+      expectedIdleS: 0,
+      idleFuel: 0,
     },
   };
 }

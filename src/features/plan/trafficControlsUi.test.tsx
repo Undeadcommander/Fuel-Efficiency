@@ -204,6 +204,8 @@ describe('PlanKpis traffic controls summary', () => {
         expectedRedLights: 2.6,
         expectedFuel: 0.7570823568,
         expectedTimeS: 180,
+        expectedIdleS: 60,
+        idleFuel: 0.01,
       },
     });
 
@@ -225,6 +227,8 @@ describe('PlanKpis traffic controls summary', () => {
         expectedRedLights: 1.6,
         expectedFuel: 1.4,
         expectedTimeS: 120,
+        expectedIdleS: 60,
+        idleFuel: 0.01,
       },
     });
     rerender(<PlanKpis plan={evPlan} vehicle={MODEL3_2022} />);

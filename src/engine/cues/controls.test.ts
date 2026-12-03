@@ -95,7 +95,7 @@ function fuelQty(vehicle: VehicleProfile, plan: DrivePlan): number {
 }
 
 function sigSettings(redChance: number, overrides: Record<string, number> = {}, pedestrianRedChance = 0.15): SignalSettings {
-  return { redChance, pedestrianRedChance, overrides };
+  return { redChance, pedestrianRedChance, overrides, redWaitS: 30, waitOverrides: {} };
 }
 
 function assertPlanFiniteAndNonNegative(plan: DrivePlan, vehicle: VehicleProfile) {
@@ -518,6 +518,8 @@ describe('traffic controls & probabilistic signal model', () => {
         expectedRedLights: 0,
         expectedFuel: 0,
         expectedTimeS: 0,
+        expectedIdleS: 0,
+        idleFuel: 0,
       });
     });
 

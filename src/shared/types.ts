@@ -479,6 +479,10 @@ export interface SignalSettings {
   pedestrianRedChance: number;
   /** Per-light overrides, keyed by signalKey(control) from src/shared/signals.ts. */
   overrides: Record<string, number>;
+  /** Average wait at a red traffic light, seconds (user input). */
+  redWaitS: number;
+  /** Per-light red-wait overrides in seconds, keyed by signalKey(control). */
+  waitOverrides: Record<string, number>;
 }
 
 export interface ScoredRoute {
@@ -523,5 +527,9 @@ export interface DrivePlan {
     /** Expected fuel and time spent stopping and pulling away at controls (incl. idling at reds). */
     expectedFuel: number;
     expectedTimeS: number;
+    /** Expected time spent stopped with the engine/motor idling at controls, s (part of expectedTimeS). */
+    expectedIdleS: number;
+    /** Fuel burned while idling at controls, vehicle units (part of expectedFuel; ~0 for EVs and start-stop). */
+    idleFuel: number;
   }; // added by parent (traffic controls)
 }

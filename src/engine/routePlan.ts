@@ -196,6 +196,8 @@ export function buildDrivePlan(
           expectedRedLights: 0,
           expectedFuel: 0,
           expectedTimeS: 0,
+          expectedIdleS: 0,
+          idleFuel: 0,
         },
       }),
     };

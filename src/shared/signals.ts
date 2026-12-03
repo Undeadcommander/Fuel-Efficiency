@@ -7,12 +7,15 @@
 import type { LatLng, SignalSettings, TrafficControl, TrafficControlKind } from './types';
 
 /** US urban arterials: a light is red (or turns red before you get there) roughly 40 % of the time. */
-export const DEFAULT_SIGNAL_SETTINGS: SignalSettings = { redChance: 0.4, pedestrianRedChance: 0.15, overrides: {} };
+export const DEFAULT_SIGNAL_SETTINGS: SignalSettings = { redChance: 0.4, pedestrianRedChance: 0.15, overrides: {}, redWaitS: 30, waitOverrides: {} };
+
+/** Allowed range for a user-set red-light wait, s. */
+export const RED_WAIT_RANGE_S = { min: 0, max: 300 } as const;
 
 /** Chance a yield sign makes you stop (cross traffic present). */
 export const YIELD_STOP_CHANCE = 0.25;
 
-/** Typical wait when you do stop, s (a red light, a stop sign, a yield with traffic). */
+/** Typical wait when you do stop, s (a red light, a stop sign, a yield with traffic). Lights use the user's redWaitS instead. */
 export const STOP_DWELL_S: Record<TrafficControlKind, number> = {
   signal: 30,
   'pedestrian-signal': 15,
@@ -50,17 +53,32 @@ export function stopChance(c: Pick<TrafficControl, 'kind' | 'lat' | 'lng'>, s: S
   }
 }
 
+/** Expected wait (s) when this control does stop you: the user's red-light wait (or per-light override) for lights. */
+export function stopWaitS(c: Pick<TrafficControl, 'kind' | 'lat' | 'lng'>, s: SignalSettings = DEFAULT_SIGNAL_SETTINGS): number {
+  if (c.kind !== 'signal') return STOP_DWELL_S[c.kind];
+  const o = s.waitOverrides?.[signalKey(c)];
+  const w = o !== undefined ? o : s.redWaitS;
+  return Number.isFinite(w) ? Math.min(RED_WAIT_RANGE_S.max, Math.max(RED_WAIT_RANGE_S.min, w)) : STOP_DWELL_S.signal;
+}
+
 /** Validate settings from storage or input; anything malformed falls back to the defaults. */
 export function sanitizeSignalSettings(v: unknown): SignalSettings {
   const o = (v && typeof v === 'object' ? v : {}) as Partial<SignalSettings>;
   const ok = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1;
-  const overrides: Record<string, number> = {};
-  if (o.overrides && typeof o.overrides === 'object') {
-    for (const [k, x] of Object.entries(o.overrides).slice(0, 2000)) if (/^-?\d+\.\d{4},-?\d+\.\d{4}$/.test(k) && ok(x)) overrides[k] = x;
-  }
+  const okWait = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= RED_WAIT_RANGE_S.min && x <= RED_WAIT_RANGE_S.max;
+  const keyed = (src: unknown, valid: (x: unknown) => x is number) => {
+    const out: Record<string, number> = {};
+    if (src && typeof src === 'object') {
+      for (const [k, x] of Object.entries(src).slice(0, 2000)) if (/^-?\d+\.\d{4},-?\d+\.\d{4}$/.test(k) && valid(x)) out[k] = x;
+    }
+    return out;
+  };
+  const overrides = keyed(o.overrides, ok);
   return {
     redChance: ok(o.redChance) ? o.redChance : DEFAULT_SIGNAL_SETTINGS.redChance,
     pedestrianRedChance: ok(o.pedestrianRedChance) ? o.pedestrianRedChance : DEFAULT_SIGNAL_SETTINGS.pedestrianRedChance,
     overrides,
+    redWaitS: okWait(o.redWaitS) ? o.redWaitS : DEFAULT_SIGNAL_SETTINGS.redWaitS,
+    waitOverrides: keyed(o.waitOverrides, okWait),
   };
 }
