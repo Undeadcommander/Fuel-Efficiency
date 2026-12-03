@@ -45,6 +45,16 @@ export interface VinDecodeResult {
   cylinders?: number;
   fuelType?: string;
   driveType?: string;
+  horsepower?: number; // added by A (vehicle & coach)
+  /** NHTSA body class, e.g. "Sedan/Saloon", "Pickup". */
+  bodyClass?: string; // added by A (vehicle & coach)
+  /** NHTSA electrification, e.g. "BEV (Battery Electric Vehicle)", "Strong HEV (Hybrid Electric Vehicle)". */
+  electrificationLevel?: string; // added by A (vehicle & coach)
+  transmissionStyle?: string; // added by A (vehicle & coach)
+  transmissionSpeeds?: number; // added by A (vehicle & coach)
+  turbo?: boolean; // added by A (vehicle & coach)
+  /** Plain-English decode caveats, e.g. a failed check digit or no EPA match. */
+  warnings?: string[]; // added by A (vehicle & coach)
 }
 
 export type VehicleRecordResponse = EpaVehicleRecord;

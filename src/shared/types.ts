@@ -99,6 +99,12 @@ export interface EpaVehicleRecord {
   /** EV/PHEV electric consumption, kWh per 100 miles (combined). */
   kwhPer100Mi?: number;
   co2GramsPerMile?: number;
+  /** PHEV electric-only MPGe (EPA cityA08/highwayA08/combA08). For PHEVs the MPG fields above are gas-only. */
+  electricMpge?: { city: number; highway: number; combined: number }; // added by A (vehicle & coach)
+  /** PHEV: the engine may start during EV-mode driving (e.g. under hard acceleration). */
+  phevBlended?: boolean; // added by A (vehicle & coach)
+  /** Engine shuts off cylinders at light load (EPA cylDeact). */
+  cylinderDeactivation?: boolean; // added by A (vehicle & coach)
 }
 
 /**
