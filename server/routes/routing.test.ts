@@ -11,7 +11,25 @@ import { destination, haversineM } from '../../src/shared/geo';
 import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
 import type { LatLng, RouteRequest, RouteResponse } from '../../src/shared/types';
 import { resetElevationState } from '../lib/elevation';
-import { resetTrafficControlsState } from '../lib/trafficControls';
+import { resetTrafficControlsState, TRAFFIC_CONTROLS_WARNING } from '../lib/trafficControls';
+
+/** Lets a test make addTrafficControls throw, to prove the route request survives it. */
+const tcHooks = vi.hoisted(() => ({ throwNext: false }));
+vi.mock('../lib/trafficControls', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../lib/trafficControls')>();
+  return {
+    ...mod,
+    addTrafficControls: async (...args: Parameters<typeof mod.addTrafficControls>) => {
+      if (tcHooks.throwNext) {
+        tcHooks.throwNext = false;
+        throw new Error('injected traffic-controls failure');
+      }
+      return mod.addTrafficControls(...args);
+    },
+  };
+});
+
+const isOverpass = (host: string) => /(^|\.)overpass/.test(host);
 import { planRoutes, validateRouteRequest } from './routing';
 
 const realFetch = globalThis.fetch;
@@ -181,7 +199,7 @@ function defaultUpstream(): Upstream {
     if (url.hostname === 'photon.komoot.io' && url.pathname === '/reverse') {
       return json({ features: [{ properties: { name: 'Middlefield Road', city: 'Palo Alto', state: 'California', postcode: '94301', countrycode: 'US', type: 'street' } }] });
     }
-    if (url.hostname === 'overpass-api.de' || url.hostname === 'overpass.private.coffee') {
+    if (isOverpass(url.hostname)) {
       return json({ elements: [] });
     }
     return new Response('not mocked', { status: 599 });
@@ -299,7 +317,7 @@ describe('POST /api/routes without a TomTom key', () => {
     const stopPt = pts[30];
     const base = defaultUpstream();
     upstream = (url, init) => {
-      if (url.hostname === 'overpass-api.de') {
+      if (isOverpass(url.hostname)) {
         return json({
           elements: [
             { type: 'node', id: 1001, lat: sigPt.lat, lon: sigPt.lng, tags: { highway: 'traffic_signals' } },
@@ -353,7 +371,7 @@ describe('POST /api/routes without a TomTom key', () => {
 
     resetTrafficControlsState({ paceMs: 0 });
     upstream = (url, init) =>
-      url.hostname === 'overpass-api.de' || url.hostname === 'overpass.private.coffee'
+      isOverpass(url.hostname)
         ? new Response('overloaded', { status: 504 })
         : base(url, init);
     const v = validateRouteRequest(request());
@@ -362,6 +380,73 @@ describe('POST /api/routes without a TomTom key', () => {
     expect(degraded.warnings.join(' ')).toMatch(/Stop signs and traffic lights could not be loaded/);
     expect(degraded.candidates.find((c) => c.id === 'osm-1')?.trafficControls).toBeUndefined();
     expect(degraded.candidates.find((c) => c.id === 'osm-2')?.trafficControls).toBeUndefined();
+  });
+
+  it('still answers with a warning when the traffic-controls stage throws', async () => {
+    tcHooks.throwNext = true;
+    const v = validateRouteRequest(request());
+    if (!v.ok) throw new Error('expected valid request');
+    const body = await planRoutes(v.value, new AbortController().signal);
+    expect(body.warnings).toContain(TRAFFIC_CONTROLS_WARNING);
+    expect(body.candidates.every((c) => c.trafficControls === undefined)).toBe(true);
+  });
+
+  it('treats an Overpass timed-out remark (HTTP 200) as a failure: warning, nothing cached', async () => {
+    const base = defaultUpstream();
+    upstream = (url, init) =>
+      isOverpass(url.hostname)
+        ? json({ elements: [], remark: 'runtime error: Query timed out in "query" at line 3 after 8 seconds.' })
+        : base(url, init);
+    const v = validateRouteRequest(request());
+    if (!v.ok) throw new Error('expected valid request');
+    const out = await planRoutes(v.value, new AbortController().signal);
+    expect(out.warnings).toContain(TRAFFIC_CONTROLS_WARNING);
+    expect(out.candidates.some((c) => c.trafficControls === undefined)).toBe(true);
+  });
+
+  it('a hung Overpass costs ~5 s once elevation is done, and up to elevation time (<= 8 s) while it runs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const base = defaultUpstream();
+      let elevationDelay = 0;
+      upstream = (url, init) => {
+        if (isOverpass(url.hostname)) {
+          return new Promise<Response>((_resolve, reject) =>
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true }),
+          );
+        }
+        if (url.hostname === 'api.open-meteo.com' && elevationDelay) {
+          const delay = elevationDelay;
+          elevationDelay = 0; // only the first batch is slow, so elevation ends at ~6.5 s
+          return new Promise<Response>((r) => setTimeout(() => r(base(url, init) as Response), delay));
+        }
+        return base(url, init);
+      };
+      const run = async () => {
+        const v = validateRouteRequest(request());
+        if (!v.ok) throw new Error('expected valid request');
+        const start = Date.now();
+        let done = false;
+        const p = planRoutes(v.value, new AbortController().signal).finally(() => (done = true));
+        for (let i = 0; i < 2_000 && !done; i++) await vi.advanceTimersByTimeAsync(25);
+        return { out: await p, ms: Date.now() - start };
+      };
+      const fast = await run();
+      expect(fast.out.warnings).toContain(TRAFFIC_CONTROLS_WARNING);
+      expect(fast.ms).toBeGreaterThanOrEqual(5_000);
+      expect(fast.ms).toBeLessThan(5_200);
+
+      resetTrafficControlsState({ paceMs: 0 });
+      resetElevationState();
+      elevationDelay = 6_500;
+      const slowElevation = await run();
+      expect(slowElevation.ms).toBeGreaterThanOrEqual(6_500);
+      expect(slowElevation.ms).toBeLessThan(6_700);
+      console.info('[planRoutes with hung Overpass, fake clock]', JSON.stringify({ elevationDone: fast.ms, elevation6500ms: slowElevation.ms }));
+    } finally {
+      resetTrafficControlsState({ paceMs: 0 });
+      vi.useRealTimers();
+    }
   });
 
   it('returns OUTSIDE_US for a Canadian destination', async () => {

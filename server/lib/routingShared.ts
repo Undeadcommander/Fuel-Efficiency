@@ -150,6 +150,8 @@ export class TtlLru<V> {
     private readonly ttlMs: number,
     private readonly maxBytes = Infinity,
     private readonly sizeOf: (v: V) => number = () => 0,
+    /** Called whenever an entry leaves the cache (replaced, expired, evicted, deleted or cleared). */
+    private readonly onEvict?: (key: string, value: V) => void,
   ) {}
 
   get(key: string): V | undefined {
@@ -182,6 +184,7 @@ export class TtlLru<V> {
     if (!hit) return;
     this.bytes -= hit.size;
     this.map.delete(key);
+    this.onEvict?.(key, hit.value);
   }
 
   /** Drops expired entries (at most every 5 s) so idle-but-expired values don't pin memory. */
@@ -196,8 +199,10 @@ export class TtlLru<V> {
   }
 
   clear(): void {
+    const entries = this.onEvict ? [...this.map] : [];
     this.map.clear();
     this.bytes = 0;
+    for (const [k, v] of entries) this.onEvict!(k, v.value);
   }
 
   get size(): number {
@@ -460,11 +465,22 @@ function resample(points: readonly RoutePoint[], stepM: number): LatLng[] {
 
 const CELL = 0.001; // ~100 m
 const cellKey = (ci: number, cj: number) => ci * 400_000 + cj; // |cj| < 180_000 keeps keys unique
-const gridCache = new WeakMap<readonly RoutePoint[], Map<number, LatLng[]>>();
-const sampleCache = new WeakMap<readonly RoutePoint[], LatLng[]>();
 
-function gridOf(points: readonly RoutePoint[]): Map<number, LatLng[]> {
-  let grid = gridCache.get(points);
+/**
+ * Resampled geometry reused while comparing several routes. Scoped to one
+ * comparison pass (never module-level): the grids are about twice the size of
+ * the route itself, and a module-level WeakMap kept them alive for as long as
+ * a cached response held the points array.
+ */
+export interface OverlapScratch {
+  grids: Map<readonly RoutePoint[], Map<number, LatLng[]>>;
+  samples: Map<readonly RoutePoint[], LatLng[]>;
+}
+
+const newScratch = (): OverlapScratch => ({ grids: new Map(), samples: new Map() });
+
+function gridOf(points: readonly RoutePoint[], scratch: OverlapScratch): Map<number, LatLng[]> {
+  let grid = scratch.grids.get(points);
   if (grid) return grid;
   grid = new Map();
   for (const p of resample(points, 20)) {
@@ -473,21 +489,26 @@ function gridOf(points: readonly RoutePoint[]): Map<number, LatLng[]> {
     if (list) list.push(p);
     else grid.set(k, [p]);
   }
-  gridCache.set(points, grid);
+  scratch.grids.set(points, grid);
   return grid;
 }
 
-function samplesOf(points: readonly RoutePoint[]): LatLng[] {
-  let s = sampleCache.get(points);
-  if (!s) sampleCache.set(points, (s = resample(points, 100)));
+function samplesOf(points: readonly RoutePoint[], scratch: OverlapScratch): LatLng[] {
+  let s = scratch.samples.get(points);
+  if (!s) scratch.samples.set(points, (s = resample(points, 100)));
   return s;
 }
 
 /** Fraction of `a` (sampled every 100 m) lying within `toleranceM` of `b`. */
-export function overlapFraction(a: readonly RoutePoint[], b: readonly RoutePoint[], toleranceM = 40): number {
+export function overlapFraction(
+  a: readonly RoutePoint[],
+  b: readonly RoutePoint[],
+  toleranceM = 40,
+  scratch: OverlapScratch = newScratch(),
+): number {
   if (a.length < 2 || b.length < 2) return 0;
-  const grid = gridOf(b);
-  const samples = samplesOf(a);
+  const grid = gridOf(b, scratch);
+  const samples = samplesOf(a, scratch);
   let hits = 0;
   for (const p of samples) {
     const ci = Math.floor(p.lat / CELL);
@@ -509,19 +530,20 @@ export function overlapFraction(a: readonly RoutePoint[], b: readonly RoutePoint
 }
 
 /** Near-identical geometry: similar length and >= 95% mutual overlap. */
-export function sameRoute(a: RouteCandidate, b: RouteCandidate): boolean {
+export function sameRoute(a: RouteCandidate, b: RouteCandidate, scratch: OverlapScratch = newScratch()): boolean {
   const ratio = a.lengthM / Math.max(1, b.lengthM);
   if (ratio < 0.97 || ratio > 1.03) return false;
   // Cheap reject: start/end and midpoint must be close before resampling.
   const mid = (r: RouteCandidate) => pointAtDistance(r.points, r.lengthM / 2);
   if (haversineM(mid(a), mid(b)) > Math.max(2_000, 0.1 * a.lengthM)) return false;
-  return overlapFraction(a.points, b.points) >= 0.95 && overlapFraction(b.points, a.points) >= 0.95;
+  return overlapFraction(a.points, b.points, 40, scratch) >= 0.95 && overlapFraction(b.points, a.points, 40, scratch) >= 0.95;
 }
 
 /** Drops near-duplicates, keeping the earliest candidate (callers order by flavor priority). */
 export function dedupeRoutes(routes: readonly RouteCandidate[]): RouteCandidate[] {
   const kept: RouteCandidate[] = [];
-  for (const r of routes) if (!kept.some((k) => sameRoute(k, r))) kept.push(r);
+  const scratch = newScratch();
+  for (const r of routes) if (!kept.some((k) => sameRoute(k, r, scratch))) kept.push(r);
   return kept;
 }
 
