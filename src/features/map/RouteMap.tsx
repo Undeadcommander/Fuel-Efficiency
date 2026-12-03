@@ -13,12 +13,24 @@
  *   onWaypointMove is given), cue markers with popups, active cue pan.
  */
 import L from 'leaflet';
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { MapContainer, Marker, Pane, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
+import { isLight, signalKey, stopChance } from '../../shared/signals';
 import { formatMph, formatDuration } from '../../shared/units';
-import type { CueKind, DrivingCue, LatLng, RouteCandidate, TrafficSeverity, Waypoint } from '../../shared/types';
-import { boundsOf, isFiniteLatLng, sliceRoute, thinForDisplay } from './geometry';
+import type {
+  CueKind,
+  DrivingCue,
+  LatLng,
+  RouteCandidate,
+  SignalSettings,
+  TrafficControl,
+  TrafficControlKind,
+  TrafficSeverity,
+  Waypoint,
+} from '../../shared/types';
+import { useAppStore } from '../../state/store';
+import { boundsOf, isFiniteLatLng, selectControlsForDisplay, sliceRoute, thinForDisplay, type Bounds } from './geometry';
 import { prefersReducedMotion, useIsDark, useMapProviders } from './mapEnv';
 import './RouteMap.css';
 
@@ -50,6 +62,10 @@ export interface RouteMapProps {
   ariaLabel?: string;
   /** Show the legend (default true). */
   showLegend?: boolean;
+  /** Red-light settings for control popups/tooltips (defaults to app store). */
+  signalSettings?: SignalSettings;
+  /** Per-light override handler for control popups (defaults to app store). */
+  onSignalOverride?: (key: string, redChance: number | undefined) => void;
 }
 
 const US_CENTER: LatLng = { lat: 39.5, lng: -98.35 };
@@ -89,21 +105,57 @@ const SEVERITY_NAME: Record<TrafficSeverity, string> = {
   unknown: 'Traffic',
 };
 
+const CONTROL_NAME: Record<TrafficControlKind, string> = {
+  signal: 'Traffic light',
+  'stop-sign': 'Stop sign',
+  'all-way-stop': '4-way stop',
+  yield: 'Yield sign',
+  'pedestrian-signal': 'Pedestrian light',
+};
+
 const iconCache = new Map<string, L.DivIcon>();
-function divIcon(key: string, html: string, size: number): L.DivIcon {
+function divIcon(key: string, html: string, width: number, height = width): L.DivIcon {
   let icon = iconCache.get(key);
   if (!icon) {
     icon = L.divIcon({
       className: 'rm-icon',
       html,
-      iconSize: [size, size],
-      iconAnchor: [size / 2, size / 2],
-      popupAnchor: [0, -size / 2],
-      tooltipAnchor: [size / 2, 0],
+      iconSize: [width, height],
+      iconAnchor: [width / 2, height / 2],
+      popupAnchor: [0, -height / 2],
+      tooltipAnchor: [width / 2, 0],
     });
     iconCache.set(key, icon);
   }
   return icon;
+}
+
+function controlSvg(kind: TrafficControlKind, small = false): string {
+  const s = small ? 14 : 20;
+  switch (kind) {
+    case 'signal':
+      return `<svg viewBox="0 0 18 24" width="${small ? 12 : 16}" height="${small ? 16 : 22}" aria-hidden="true"><rect x="3" y="1" width="12" height="22" rx="4" class="rm-svg-housing"/><circle cx="9" cy="6" r="2.6" class="rm-svg-red"/><circle cx="9" cy="12" r="2.6" class="rm-svg-amber"/><circle cx="9" cy="18" r="2.6" class="rm-svg-green"/></svg>`;
+    case 'stop-sign':
+    case 'all-way-stop':
+      return `<svg viewBox="0 0 24 24" width="${s}" height="${s}" aria-hidden="true"><polygon points="7.4,1.5 16.6,1.5 22.5,7.4 22.5,16.6 16.6,22.5 7.4,22.5 1.5,16.6 1.5,7.4" class="rm-svg-stop"/><text x="12" y="14.2" text-anchor="middle" class="rm-svg-stop-text">STOP</text></svg>`;
+    case 'yield':
+      return `<svg viewBox="0 0 24 24" width="${s}" height="${s}" aria-hidden="true"><polygon points="2,3 22,3 12,21" class="rm-svg-yield"/><polygon points="6.2,5.5 17.8,5.5 12,16.5" class="rm-svg-yield-inner"/></svg>`;
+    case 'pedestrian-signal':
+      return `<svg viewBox="0 0 22 22" width="${s}" height="${s}" aria-hidden="true"><rect x="2" y="2" width="18" height="18" rx="4" class="rm-svg-ped-bg"/><circle cx="11" cy="7" r="1.8" class="rm-svg-ped-fg"/><path d="M11 9.5v4.2m0 0-2.5 3.3M11 13.7l2.5 3.3M8 11.4h6" class="rm-svg-ped-stroke"/></svg>`;
+  }
+}
+
+function controlIcon(kind: TrafficControlKind, custom: boolean): L.DivIcon {
+  const customCls = custom ? ' is-custom' : '';
+  const tag = kind === 'all-way-stop' ? '<span class="rm-ctrl-4way">4-way</span>' : '';
+  const w = kind === 'all-way-stop' ? 30 : 22;
+  const h = kind === 'all-way-stop' ? 30 : kind === 'signal' ? 24 : 22;
+  return divIcon(
+    `ctrl-${kind}-${custom}`,
+    `<span class="rm-ctrl rm-ctrl--${kind}${customCls}" aria-hidden="true">${controlSvg(kind)}${tag}</span>`,
+    w,
+    h,
+  );
 }
 
 const cueIcon = (kind: CueKind, active: boolean) =>
@@ -141,7 +193,14 @@ export function RouteMap({
   initialCenter,
   ariaLabel = 'Route map',
   showLegend = true,
+  signalSettings,
+  onSignalOverride,
 }: RouteMapProps) {
+  const storeSignals = useAppStore((s) => s.signals);
+  const storeSetOverride = useAppStore((s) => s.setSignalOverride);
+  const signals = signalSettings ?? storeSignals;
+  const setOverride = onSignalOverride ?? storeSetOverride;
+
   // On phones the open legend covers most of the map: start it closed there.
   const [legendOpen, setLegendOpen] = useState(() => typeof window === 'undefined' || !window.matchMedia?.('(max-width: 480px)').matches);
   const providers = useMapProviders();
@@ -164,6 +223,7 @@ export function RouteMap({
 
   const severities = useMemo(() => [...new Set((selected?.traffic ?? []).map((t) => t.severity))], [selected]);
   const cueKinds = useMemo(() => [...new Set(cues.map((c) => c.kind))], [cues]);
+  const controlKinds = useMemo(() => [...new Set((selected?.trafficControls ?? []).map((c) => c.kind))], [selected]);
   const simulatedTraffic = selected?.dataSource === 'simulated' && (selected?.traffic.length ?? 0) > 0;
 
   const style: CSSProperties = { height: typeof height === 'number' ? `${height}px` : height };
@@ -229,6 +289,20 @@ export function RouteMap({
           {selected && <SelectedRoute key={selected.id} route={selected} />}
         </Pane>
 
+        <Pane name="rm-controls" style={{ zIndex: 580 }}>
+          {selected?.trafficControls && selected.trafficControls.length > 0 && (
+            <ControlMarkers
+              key={selected.id}
+              routeId={selected.id}
+              controls={selected.trafficControls}
+              cues={cues}
+              signals={signals}
+              onCueClick={onCueClick}
+              onSignalOverride={setOverride}
+            />
+          )}
+        </Pane>
+
         {placed.map((w, i) => (
           <WaypointPin
             key={w.id}
@@ -257,7 +331,7 @@ export function RouteMap({
         </button>
       )}
 
-      {showLegend && (routes.length > 0 || cues.length > 0 || Boolean(guidePath?.length)) && (
+      {showLegend && (routes.length > 0 || cues.length > 0 || Boolean(guidePath?.length) || controlKinds.length > 0) && (
         <details className="rm-legend" open={legendOpen} onToggle={(e) => setLegendOpen(e.currentTarget.open)}>
           <summary>Legend</summary>
           <ul>
@@ -280,6 +354,14 @@ export function RouteMap({
               <li key={s}>
                 <span className={`rm-sw rm-sw--traffic rm-traffic--${s}`} aria-hidden /> {SEVERITY_NAME[s]}
                 {simulatedTraffic ? ' (simulated)' : ''}
+              </li>
+            ))}
+            {controlKinds.map((k) => (
+              <li key={k}>
+                <span className={`rm-ctrl rm-ctrl--${k} rm-ctrl--legend`} aria-hidden>
+                  <ControlLegendSvg kind={k} />
+                </span>{' '}
+                {CONTROL_NAME[k]}
               </li>
             ))}
             {cueKinds.map((k) => (
@@ -537,4 +619,210 @@ function ClickCatcher({ onMapClick, ignoreUntil }: { onMapClick: (p: LatLng) => 
     },
   });
   return null;
+}
+
+function readViewport(map: L.Map): { zoom: number; bounds?: Bounds } {
+  try {
+    const zoom = map.getZoom();
+    const b = map.getBounds();
+    const south = b.getSouth();
+    const north = b.getNorth();
+    const west = b.getWest();
+    const east = b.getEast();
+    if (!Number.isFinite(south) || !Number.isFinite(north) || north <= south || east <= west) return { zoom };
+    const padLat = (north - south) * 0.2;
+    const padLng = (east - west) * 0.2;
+    return { zoom, bounds: { south: south - padLat, north: north + padLat, west: west - padLng, east: east + padLng } };
+  } catch {
+    return { zoom: 12 };
+  }
+}
+
+function ControlMarkers({
+  routeId,
+  controls,
+  cues,
+  signals,
+  onCueClick,
+  onSignalOverride,
+}: {
+  routeId: string;
+  controls: TrafficControl[];
+  cues: DrivingCue[];
+  signals: SignalSettings;
+  onCueClick?: (cueId: string) => void;
+  onSignalOverride: (key: string, redChance: number | undefined) => void;
+}) {
+  const map = useMap();
+  const [view, setView] = useState(() => readViewport(map));
+  useMapEvents({
+    zoomend: () => setView(readViewport(map)),
+    moveend: () => setView(readViewport(map)),
+  });
+
+  const displayed = useMemo(
+    () => selectControlsForDisplay(controls, view.zoom, view.bounds),
+    [controls, view.zoom, view.bounds],
+  );
+
+  return (
+    <>
+      {displayed.map((c, idx) => {
+        const light = isLight(c.kind);
+        const key = light ? signalKey(c) : '';
+        const isCustom = light && signals.overrides[key] !== undefined;
+        const pct = Math.round(stopChance(c, signals) * 100);
+        const label = CONTROL_NAME[c.kind];
+        const where = c.crossStreet ? ` at ${c.crossStreet}` : '';
+        const title = `${label}${where}${light ? ` · Red ${isCustom ? `${pct}% (custom)` : `~${pct}%`}` : ''}`;
+        const matchingCue = light && onCueClick ? cues.find((cue) => cue.controlKey === key) : undefined;
+
+        return (
+          <Marker
+            key={`${routeId}-${c.kind}-${Math.round(c.distanceM)}-${idx}`}
+            position={[c.lat, c.lng]}
+            icon={controlIcon(c.kind, isCustom)}
+            title={title}
+            pane="rm-controls"
+          >
+            <Tooltip direction="top" offset={[0, -10]}>
+              <strong>{label}</strong>
+              {c.crossStreet ? ` · ${c.crossStreet}` : ''}
+              {light ? ` · Red ${isCustom ? `${pct}% (custom)` : `~${pct}%`}` : ''}
+            </Tooltip>
+            <Popup>
+              <ControlPopupContent
+                control={c}
+                signalKeyValue={key}
+                pct={pct}
+                isCustom={isCustom}
+                matchingCueId={matchingCue?.id}
+                onCueClick={onCueClick}
+                onSignalOverride={onSignalOverride}
+              />
+            </Popup>
+          </Marker>
+        );
+      })}
+    </>
+  );
+}
+
+function ControlPopupContent({
+  control,
+  signalKeyValue,
+  pct,
+  isCustom,
+  matchingCueId,
+  onCueClick,
+  onSignalOverride,
+}: {
+  control: TrafficControl;
+  signalKeyValue: string;
+  pct: number;
+  isCustom: boolean;
+  matchingCueId?: string;
+  onCueClick?: (cueId: string) => void;
+  onSignalOverride: (key: string, redChance: number | undefined) => void;
+}) {
+  const inputId = useId();
+  const [text, setText] = useState(String(pct));
+  useEffect(() => setText(String(pct)), [pct]);
+
+  const label = CONTROL_NAME[control.kind];
+  const light = isLight(control.kind);
+
+  return (
+    <div className="rm-popup">
+      <div className="rm-popup-kind">{label}</div>
+      {control.crossStreet && <strong>{control.crossStreet}</strong>}
+      {light ? (
+        <div className="rm-ctrl-editor">
+          <div className="rm-ctrl-status">
+            Red chance: <strong>{pct}%</strong>{' '}
+            <span className="subtle">{isCustom ? '(custom)' : '(default)'}</span>
+          </div>
+          <div className="rm-ctrl-row">
+            <label htmlFor={inputId} className="subtle">
+              Set %
+            </label>
+            <input
+              id={inputId}
+              type="number"
+              className="input rm-ctrl-input"
+              min={0}
+              max={100}
+              step={5}
+              value={text}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setText(raw);
+                if (raw.trim() === '') return;
+                const n = Number(raw);
+                if (Number.isFinite(n)) {
+                  const clamped = Math.round(Math.min(100, Math.max(0, n)));
+                  onSignalOverride(signalKeyValue, clamped / 100);
+                }
+              }}
+              onBlur={() => setText(String(pct))}
+            />
+            <button
+              type="button"
+              className="btn sm ghost"
+              disabled={!isCustom}
+              onClick={() => onSignalOverride(signalKeyValue, undefined)}
+            >
+              Use default
+            </button>
+          </div>
+          {matchingCueId && onCueClick && (
+            <button type="button" className="btn sm" onClick={() => onCueClick(matchingCueId)}>
+              Show in cue list
+            </button>
+          )}
+        </div>
+      ) : (
+        <p>{control.kind === 'yield' ? 'Yields to cross traffic (~25% stop chance).' : 'Always counts as a full stop.'}</p>
+      )}
+    </div>
+  );
+}
+
+function ControlLegendSvg({ kind }: { kind: TrafficControlKind }) {
+  switch (kind) {
+    case 'signal':
+      return (
+        <svg viewBox="0 0 18 24" width="11" height="15" aria-hidden>
+          <rect x="3" y="1" width="12" height="22" rx="4" className="rm-svg-housing" />
+          <circle cx="9" cy="6" r="2.6" className="rm-svg-red" />
+          <circle cx="9" cy="12" r="2.6" className="rm-svg-amber" />
+          <circle cx="9" cy="18" r="2.6" className="rm-svg-green" />
+        </svg>
+      );
+    case 'stop-sign':
+    case 'all-way-stop':
+      return (
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden>
+          <polygon points="7.4,1.5 16.6,1.5 22.5,7.4 22.5,16.6 16.6,22.5 7.4,22.5 1.5,16.6 1.5,7.4" className="rm-svg-stop" />
+          {kind === 'all-way-stop' && (
+            <text x="12" y="15.2" textAnchor="middle" className="rm-svg-stop-text" style={{ fontSize: '10px' }}>
+              4
+            </text>
+          )}
+        </svg>
+      );
+    case 'yield':
+      return (
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden>
+          <polygon points="2,3 22,3 12,21" className="rm-svg-yield" />
+        </svg>
+      );
+    case 'pedestrian-signal':
+      return (
+        <svg viewBox="0 0 22 22" width="14" height="14" aria-hidden>
+          <rect x="2" y="2" width="18" height="18" rx="4" className="rm-svg-ped-bg" />
+          <circle cx="11" cy="7" r="2" className="rm-svg-ped-fg" />
+        </svg>
+      );
+  }
 }

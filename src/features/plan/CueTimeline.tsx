@@ -1,8 +1,10 @@
 /** WORKSTREAM C: driving cues grouped by mile; click to focus a cue on the map and chart. */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CueKind, DrivingCue, VehicleProfile } from '../../shared/types';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { CueKind, DrivingCue, SignalSettings, TrafficControlKind, VehicleProfile } from '../../shared/types';
 import { formatMiles, formatMph, metersToMiles } from '../../shared/units';
-import { CUE_META, CUE_ORDER, cueColor } from './cueMeta';
+import { useAppStore } from '../../state/store';
+import { ControlGlyph } from './ControlGlyph';
+import { CONTROL_META, CUE_META, CUE_ORDER, cueColor } from './cueMeta';
 import { cueSavingText } from './planFormat';
 
 export interface CueTimelineProps {
@@ -10,9 +12,16 @@ export interface CueTimelineProps {
   vehicle?: VehicleProfile;
   activeCueId?: string;
   onSelect: (cueId: string) => void;
+  signals?: SignalSettings;
+  onSignalOverride?: (key: string, redChance: number | undefined) => void;
 }
 
-export function CueTimeline({ cues, vehicle, activeCueId, onSelect }: CueTimelineProps) {
+export function CueTimeline({ cues, vehicle, activeCueId, onSelect, signals: signalsProp, onSignalOverride }: CueTimelineProps) {
+  const storeSignals = useAppStore((s) => s.signals);
+  const storeSetOverride = useAppStore((s) => s.setSignalOverride);
+  const signals = signalsProp ?? storeSignals;
+  const setOverride = onSignalOverride ?? storeSetOverride;
+
   const [hidden, setHidden] = useState<Set<CueKind>>(() => new Set());
   const listRef = useRef<HTMLOListElement>(null);
 
@@ -92,22 +101,27 @@ export function CueTimeline({ cues, vehicle, activeCueId, onSelect }: CueTimelin
                   const saving = cueSavingText(vehicle, c.savedFuel);
                   const span = c.endDistanceM !== undefined && c.endDistanceM - c.atDistanceM >= 80 ? c.endDistanceM - c.atDistanceM : undefined;
                   return (
-                    <li key={c.id}>
+                    <li
+                      key={c.id}
+                      className={`cue-entry ${active ? 'active' : ''}`}
+                      style={{ ['--item-cue' as string]: cueColor(c.kind) }}
+                    >
                       <button
                         type="button"
                         data-cue-id={c.id}
                         className={`cue-item ${active ? 'active' : ''}`}
                         aria-current={active ? 'true' : undefined}
                         onClick={() => onSelect(c.id)}
-                        style={{ ['--item-cue' as string]: cueColor(c.kind) }}
                       >
                         <span className={`cue-dot ${c.kind}`} aria-hidden>
-                          {CUE_META[c.kind].glyph}
+                          {c.control ? <ControlGlyph kind={c.control} /> : CUE_META[c.kind].glyph}
                         </span>
                         <span className="cue-body">
                           <span className="cue-title">{c.title}</span>
                           <span className="cue-meta subtle">
-                            <span className="sr-only">{CUE_META[c.kind].label} cue, </span>
+                            <span className="sr-only">
+                              {CUE_META[c.kind].label} cue{c.control ? ` (${CONTROL_META[c.control].label})` : ''},{' '}
+                            </span>
                             at mile {metersToMiles(c.atDistanceM).toFixed(1)}
                             {span ? ` · for ${formatMiles(span)}` : ''}
                             {c.targetSpeedMs !== undefined && c.kind !== 'stop' ? ` · ${formatMph(c.targetSpeedMs)}` : ''}
@@ -116,6 +130,15 @@ export function CueTimeline({ cues, vehicle, activeCueId, onSelect }: CueTimelin
                           <span className="cue-detail">{c.detail}</span>
                         </span>
                       </button>
+                      {c.controlKey && (
+                        <LightOverrideControl
+                          controlKey={c.controlKey}
+                          cueTitle={c.title}
+                          controlKind={c.control}
+                          signals={signals}
+                          onOverride={setOverride}
+                        />
+                      )}
                     </li>
                   );
                 })}
@@ -123,6 +146,95 @@ export function CueTimeline({ cues, vehicle, activeCueId, onSelect }: CueTimelin
             </li>
           ))}
         </ol>
+      )}
+    </div>
+  );
+}
+
+function LightOverrideControl({
+  controlKey,
+  cueTitle,
+  controlKind,
+  signals,
+  onOverride,
+}: {
+  controlKey: string;
+  cueTitle: string;
+  controlKind?: TrafficControlKind;
+  signals: SignalSettings;
+  onOverride: (key: string, redChance: number | undefined) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const inputId = useId();
+  const overrideVal = signals.overrides[controlKey];
+  const isCustom = overrideVal !== undefined;
+  const defaultChance = controlKind === 'pedestrian-signal' ? signals.pedestrianRedChance : signals.redChance;
+  const effectivePct = Math.round((isCustom ? overrideVal : defaultChance) * 100);
+  const [text, setText] = useState(String(effectivePct));
+
+  useEffect(() => {
+    setText(String(effectivePct));
+  }, [effectivePct]);
+
+  return (
+    <div className="cue-light-actions">
+      <button
+        type="button"
+        className={`chip cue-light-chip ${isCustom ? 'is-custom' : ''}`}
+        aria-expanded={open}
+        aria-label={`Red light chance for ${cueTitle}: ${effectivePct}%${isCustom ? ' (custom)' : ''}`}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {isCustom ? `Red ${effectivePct}% · custom` : `Red ~${effectivePct}%`}
+      </button>
+
+      {open && (
+        <div
+          className="cue-light-editor row wrap gap-sm"
+          role="group"
+          aria-label={`Edit red chance for ${cueTitle}`}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setOpen(false);
+          }}
+        >
+          <label htmlFor={inputId} className="subtle">
+            Red chance (%)
+          </label>
+          <input
+            id={inputId}
+            type="number"
+            className="input cue-light-input"
+            min={0}
+            max={100}
+            step={5}
+            value={text}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setText(raw);
+              if (raw.trim() === '') return;
+              const n = Number(raw);
+              if (Number.isFinite(n)) {
+                const clamped = Math.round(Math.min(100, Math.max(0, n)));
+                onOverride(controlKey, clamped / 100);
+              }
+            }}
+            onBlur={() => setText(String(effectivePct))}
+          />
+          <button
+            type="button"
+            className="btn sm ghost"
+            disabled={!isCustom}
+            onClick={() => {
+              onOverride(controlKey, undefined);
+              setOpen(false);
+            }}
+          >
+            Use default
+          </button>
+          <button type="button" className="btn sm" onClick={() => setOpen(false)}>
+            Done
+          </button>
+        </div>
       )}
     </div>
   );

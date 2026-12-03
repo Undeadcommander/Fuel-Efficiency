@@ -12,6 +12,7 @@ import { CueTimeline } from './CueTimeline';
 import { PlanKpis } from './PlanKpis';
 import { ProfileChart } from './ProfileChart';
 import { RouteComparison } from './RouteComparison';
+import { SignalSettingsPanel } from './SignalSettingsPanel';
 import { TrafficStatusBar } from './TrafficStatusBar';
 import './plan.css';
 
@@ -30,6 +31,8 @@ export function DrivePlanView() {
   const departAt = useAppStore((s) => s.departAt);
   const departTimeZone = useAppStore((s) => s.departTimeZone);
   const autoRefresh = useAppStore((s) => s.trafficAutoRefresh);
+  const signals = useAppStore((s) => s.signals);
+  const setSignalOverride = useAppStore((s) => s.setSignalOverride);
   const selectRoute = useAppStore((s) => s.selectRoute);
   const planRoutes = useAppStore((s) => s.planRoutes);
   const setStep = useAppStore((s) => s.setStep);
@@ -119,6 +122,7 @@ export function DrivePlanView() {
           departureTime={departAt ?? response?.fetchedAt ?? selected?.route.departureTime}
           timeZone={departTimeZone}
         />
+        <SignalSettingsPanel />
         <ul className="plan-summary">
           {plan.summary.map((s) => (
             <li key={s}>{s}</li>
@@ -144,6 +148,8 @@ export function DrivePlanView() {
           onCueClick={setActiveCueId}
           waypoints={waypoints}
           showTraffic={response?.trafficSource !== 'simulated'}
+          signalSettings={signals}
+          onSignalOverride={setSignalOverride}
           height="clamp(260px, 46vh, 440px)"
         />
       </section>
@@ -161,10 +167,17 @@ export function DrivePlanView() {
           <h3 id="cues-h">Where and how to drive</h3>
           <span className="subtle">{plan.cues.length} cues · tap one to find it on the map and chart</span>
         </div>
-        <CueTimeline cues={plan.cues} vehicle={vehicle} activeCueId={activeCueId} onSelect={setActiveCueId} />
+        <CueTimeline
+          cues={plan.cues}
+          vehicle={vehicle}
+          activeCueId={activeCueId}
+          onSelect={setActiveCueId}
+          signals={signals}
+          onSignalOverride={setSignalOverride}
+        />
       </section>
 
-      <CueSheet plan={plan} route={selected} vehicle={vehicle} levelName={level.name} />
+      <CueSheet plan={plan} route={selected} vehicle={vehicle} levelName={level.name} signals={signals} />
     </div>
   );
 }

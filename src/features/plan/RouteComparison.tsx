@@ -1,6 +1,7 @@
 /** WORKSTREAM C: one card per candidate route, best for the user's style first. */
 import type { KeyboardEvent } from 'react';
-import type { ScoredRoute, VehicleProfile } from '../../shared/types';
+import { isLight } from '../../shared/signals';
+import type { ScoredRoute, TrafficControl, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatMiles, formatUsd } from '../../shared/units';
 import { fuelText, mpgText } from './planFormat';
 
@@ -15,6 +16,22 @@ function delayBadge(delayS: number) {
   if (delayS < 60) return <span className="badge ok">No delays</span>;
   const min = Math.round(delayS / 60);
   return <span className={`badge ${min >= 10 ? 'danger' : 'warn'}`}>+{min} min traffic</span>;
+}
+
+function summarizeRouteControls(controls: TrafficControl[]): string {
+  let lights = 0;
+  let stops = 0;
+  let yields = 0;
+  for (const c of controls) {
+    if (isLight(c.kind)) lights++;
+    else if (c.kind === 'stop-sign' || c.kind === 'all-way-stop') stops++;
+    else if (c.kind === 'yield') yields++;
+  }
+  const parts: string[] = [];
+  parts.push(`${lights} ${lights === 1 ? 'light' : 'lights'}`);
+  parts.push(`${stops} ${stops === 1 ? 'stop sign' : 'stop signs'}`);
+  if (yields > 0) parts.push(`${yields} ${yields === 1 ? 'yield' : 'yields'}`);
+  return parts.join(' · ');
 }
 
 export function RouteComparison({ scored, selectedRouteId, vehicle, onSelect }: RouteComparisonProps) {
@@ -76,6 +93,9 @@ export function RouteComparison({ scored, selectedRouteId, vehicle, onSelect }: 
             </div>
             <Meter label="Fun" value={s.funScore} kind="fun" />
             <Meter label="Efficiency" value={s.efficiencyScore} kind="eco" />
+            {s.route.trafficControls !== undefined && (
+              <div className="route-controls subtle">{summarizeRouteControls(s.route.trafficControls)}</div>
+            )}
             <ul className="route-reasons">
               {s.reasons.slice(0, 4).map((r) => (
                 <li key={r}>{r}</li>

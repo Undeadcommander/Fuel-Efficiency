@@ -41,6 +41,80 @@
   gap: var(--space-1);
   color: var(--text-2);
 }
+.plan-controls-summary {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.88rem;
+}
+.plan-controls-note {
+  margin: 0;
+}
+
+/* ---------- Traffic-light settings ---------- */
+.signal-panel {
+  border: 1px solid var(--border);
+  gap: var(--space-3);
+}
+.signal-panel-title {
+  font-size: 0.95rem;
+}
+.signal-controls-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: var(--space-3) var(--space-5);
+  align-items: end;
+}
+@media (max-width: 720px) {
+  .signal-controls-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.signal-control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.signal-control.is-compact .signal-control-label {
+  font-size: 0.84rem;
+  color: var(--text-2);
+}
+.signal-control-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.signal-control-label {
+  font-size: 0.9rem;
+  color: var(--text);
+}
+.signal-number-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.signal-number {
+  width: 72px;
+  min-height: 32px;
+  padding: 0 var(--space-2);
+  text-align: right;
+}
+.signal-range {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--eco);
+  cursor: pointer;
+}
+.signal-panel-note {
+  margin: 0;
+}
+.route-controls {
+  font-size: 0.8rem;
+}
 
 /* ---------- Route cards ---------- */
 .route-cards {
@@ -382,6 +456,21 @@
   flex-direction: column;
   gap: var(--space-1);
 }
+.cue-entry {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid transparent;
+  border-left: 3px solid var(--item-cue);
+  border-radius: var(--radius-md);
+}
+.cue-entry:hover {
+  background: var(--surface-2);
+}
+.cue-entry.active {
+  background: var(--surface-2);
+  border-color: var(--item-cue);
+  border-left-width: 3px;
+}
 .cue-item {
   appearance: none;
   display: flex;
@@ -391,22 +480,48 @@
   font: inherit;
   color: var(--text);
   background: transparent;
-  border: 1px solid transparent;
-  border-left: 3px solid var(--item-cue);
+  border: 0;
   border-radius: var(--radius-md);
   padding: var(--space-2) var(--space-3);
   cursor: pointer;
 }
-.cue-item:hover {
-  background: var(--surface-2);
-}
 .cue-item:focus-visible {
   outline-offset: -2px;
 }
-.cue-item.active {
-  background: var(--surface-2);
-  border-color: var(--item-cue);
-  border-left-width: 3px;
+.cue-light-actions {
+  padding: 0 var(--space-3) var(--space-2) calc(var(--space-3) + 24px + var(--space-3));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.cue-light-chip {
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+}
+.cue-light-chip.is-custom {
+  background: var(--info-soft);
+  color: var(--info);
+  border-color: color-mix(in srgb, var(--info) 35%, transparent);
+}
+.cue-light-editor {
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  width: 100%;
+  max-width: 340px;
+}
+.cue-light-input {
+  width: 72px;
+  min-height: 30px;
+  padding: 0 var(--space-2);
+}
+@media (max-width: 480px) {
+  .cue-light-actions {
+    padding: 0 var(--space-2) var(--space-2) calc(var(--space-2) + 24px + var(--space-2));
+  }
 }
 .cue-dot {
   flex: none;
