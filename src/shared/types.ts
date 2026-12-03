@@ -1,0 +1,457 @@
+/**
+ * Shared contract between every workstream. PARENT-OWNED: workstreams must not
+ * change existing fields. If you truly need a new optional field, add it at the
+ * end of an interface with a `// added by <workstream>` comment and call it out
+ * in your final report.
+ *
+ * Units: everything internal is SI (meters, seconds, m/s, kg, liters, kWh).
+ * The UI converts to US units (miles, mph, gallons, MPG) via src/shared/units.ts.
+ */
+
+// ---------------------------------------------------------------------------
+// Geometry
+// ---------------------------------------------------------------------------
+
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+export type WaypointKind = 'start' | 'stop' | 'end';
+
+export interface Waypoint extends LatLng {
+  id: string;
+  /** Human-readable label (address, POI name, or "Dropped pin"). */
+  label: string;
+  kind: WaypointKind;
+}
+
+// ---------------------------------------------------------------------------
+// Vehicles
+// ---------------------------------------------------------------------------
+
+export type Powertrain =
+  | 'gas'
+  | 'diesel'
+  | 'hybrid'
+  | 'plugin-hybrid'
+  | 'electric'
+  | 'flex-fuel'
+  | 'cng'
+  | 'hydrogen';
+
+export type TransmissionKind = 'automatic' | 'manual' | 'cvt' | 'dct' | 'single-speed';
+export type Drivetrain = 'fwd' | 'rwd' | 'awd' | '4wd';
+export type VehicleClass =
+  | 'compact'
+  | 'midsize'
+  | 'large'
+  | 'wagon'
+  | 'sports'
+  | 'suv-small'
+  | 'suv-large'
+  | 'pickup'
+  | 'minivan'
+  | 'van';
+
+export type FuelKind = 'gasoline' | 'diesel' | 'electricity' | 'e85' | 'cng' | 'hydrogen';
+
+/** How the user identified the car. */
+export interface VehicleSelection {
+  source: 'epa' | 'vin' | 'manual';
+  epaId?: number;
+  vin?: string;
+  year: number;
+  make: string;
+  model: string;
+  trim?: string;
+}
+
+/** Normalized record from fueleconomy.gov (https://www.fueleconomy.gov/feg/ws/). */
+export interface EpaVehicleRecord {
+  id: number;
+  year: number;
+  make: string;
+  model: string;
+  baseModel?: string;
+  /** Raw EPA size class, e.g. "Midsize Cars", "Standard Pickup Trucks 4WD". */
+  vehicleClass: string;
+  /** Raw EPA fuel type, e.g. "Regular", "Premium", "Electricity", "Diesel". */
+  fuelType: string;
+  /** Alternative-fuel/tech type: "Hybrid", "EV", "Plug-in Hybrid", "Diesel", "FFV", "CNG"... */
+  atvType?: string;
+  /** City/highway/combined MPG (MPGe for EVs). */
+  cityMpg: number;
+  highwayMpg: number;
+  combinedMpg: number;
+  cylinders?: number;
+  displacementL?: number;
+  /** Raw EPA transmission string, e.g. "Automatic (S8)", "Manual 6-spd", "Automatic (AV-S7)". */
+  transmission: string;
+  /** Raw EPA drive string, e.g. "Front-Wheel Drive", "4-Wheel Drive". */
+  drive: string;
+  turbo: boolean;
+  supercharged: boolean;
+  startStop: boolean;
+  engineDescription?: string;
+  evMotor?: string;
+  evRangeMi?: number;
+  /** EV/PHEV electric consumption, kWh per 100 miles (combined). */
+  kwhPer100Mi?: number;
+  co2GramsPerMile?: number;
+}
+
+/**
+ * Everything the engines need to reason about a specific car. Produced by the
+ * vehicle workstream (src/engine/vehicleProfile.ts); physics values are
+ * estimates and every estimate must be listed in `assumptions`.
+ */
+export interface VehicleProfile {
+  /** Stable key, e.g. "epa-41185" or "manual-2019-mazda-mx-5". */
+  id: string;
+  /** Display label, e.g. "2021 Toyota Camry LE · 2.5L I4 · 8-spd auto". */
+  label: string;
+  selection: VehicleSelection;
+  epa?: EpaVehicleRecord;
+
+  powertrain: Powertrain;
+  transmission: TransmissionKind;
+  gears?: number;
+  drivetrain: Drivetrain;
+  vehicleClass: VehicleClass;
+  forcedInduction: boolean;
+  startStop: boolean;
+  /** Hybrids, PHEVs and EVs recover energy when braking. */
+  regenCapable: boolean;
+
+  // Physics (estimates are fine; list them in `assumptions`)
+  /** Curb mass + ~80 kg driver. */
+  massKg: number;
+  dragCoefficient: number;
+  frontalAreaM2: number;
+  rollingResistance: number;
+  peakPowerKw: number;
+  /** Fraction of fuel energy that reaches the wheels at a good operating point (ICE ~0.25-0.33, EV ~0.85). */
+  drivetrainEfficiency: number;
+
+  // Ratings (MPGe for EVs)
+  ratedCityMpg: number;
+  ratedHighwayMpg: number;
+  ratedCombinedMpg: number;
+
+  fuel: {
+    kind: FuelKind;
+    /** Energy per unit: gasoline ~32 MJ/L, diesel ~36 MJ/L, electricity 3.6 MJ/kWh. */
+    energyMjPerUnit: number;
+    unit: 'L' | 'kWh' | 'kg';
+  };
+
+  /** Best steady-cruise speed band for this car, m/s. */
+  sweetSpotSpeedMs: { min: number; max: number };
+  /** ICE engines: rpm band for efficient shifting/cruising. Omit for EVs. */
+  efficientRpm?: { min: number; max: number };
+
+  /**
+   * Steady-speed consumption curve: per100km is L/100 km for liquid fuels,
+   * kWh/100 km for EVs. At least 6 points from ~20 to ~130 km/h, ascending.
+   * Also used to build TomTom's consumption model.
+   */
+  constantSpeedConsumption: Array<{ speedKmh: number; per100km: number }>;
+
+  /** Human-readable notes about every estimated value. */
+  assumptions: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Driving style (efficiency <-> exhilaration)
+// ---------------------------------------------------------------------------
+
+export type EfficiencyLevelId = 'hypermile' | 'eco' | 'balanced' | 'spirited' | 'exhilarating';
+
+export interface EfficiencyLevel {
+  id: EfficiencyLevelId;
+  name: string;
+  tagline: string;
+  /** Position on the 0-100 exhilaration scale. */
+  exhilaration: number;
+}
+
+export interface DrivingStyle {
+  /** 0 = maximum efficiency, 100 = maximum (legal) fun. */
+  exhilaration: number;
+  /** Nearest preset to `exhilaration`; kept in sync by setStyle. */
+  levelId: EfficiencyLevelId;
+  preferences: {
+    /** Seek curvy/hilly roads when fun is weighted. */
+    preferTwistyRoads: boolean;
+    avoidHighways: boolean;
+    avoidTolls: boolean;
+    /** Extra travel time the user accepts for efficiency/fun, % of fastest route. */
+    maxExtraTimePct: number;
+  };
+}
+
+/** Relative weights for route ranking & cue generation. Always sum to 1. */
+export interface StyleWeights {
+  fuel: number;
+  time: number;
+  fun: number;
+}
+
+/** Concrete driving dynamics a style implies (see src/shared/style.ts). */
+export interface StyleDynamics {
+  /** Target launch/acceleration, m/s^2 (before vehicle capability limits). */
+  targetAccelMs2: number;
+  accelIntensity: 'gentle' | 'moderate' | 'brisk' | 'spirited';
+  /** 0..1: how aggressively to coast instead of braking (1 = coast early always). */
+  coastPreference: number;
+  /** Highest cruise speed as a fraction of the posted limit (never > 1). */
+  maxCruiseFractionOfLimit: number;
+  /** Comfortable braking decel, m/s^2. */
+  brakeDecelMs2: number;
+  /** Lateral accel budget for corners, m/s^2 (fun styles carry more corner speed). */
+  lateralAccelMs2: number;
+}
+
+// ---------------------------------------------------------------------------
+// Personalized coaching (vehicle + style, no route)
+// ---------------------------------------------------------------------------
+
+export type CoachCategory =
+  | 'acceleration'
+  | 'cruising'
+  | 'coasting'
+  | 'braking'
+  | 'shifting'
+  | 'hills'
+  | 'traffic'
+  | 'hybrid'
+  | 'ev'
+  | 'climate'
+  | 'maintenance'
+  | 'fun';
+
+export interface CoachTip {
+  id: string;
+  category: CoachCategory;
+  title: string;
+  /** 1-3 sentences, specific to this vehicle and style. */
+  body: string;
+  impact: 'high' | 'medium' | 'low';
+  /** Approximate fuel saving vs. a typical driver, percent. */
+  estSavingsPct?: number;
+}
+
+export interface CoachReport {
+  vehicleId: string;
+  style: DrivingStyle;
+  headline: string;
+  overview: string;
+  /** How to accelerate this car at this style, concretely (throttle, rpm, 0-45 time). */
+  accelerationGuide: string;
+  targetCruiseMph: { min: number; max: number };
+  /** Expected MPG (MPGe for EVs) for this driver at this style. */
+  expectedMpg: { city: number; highway: number; combined: number };
+  /** One sentence on what this style trades away vs. the extremes. */
+  tradeoff: string;
+  tips: CoachTip[];
+}
+
+// ---------------------------------------------------------------------------
+// Routing (server -> client)
+// ---------------------------------------------------------------------------
+
+export type RouteFlavor = 'eco' | 'fastest' | 'thrilling' | 'shortest' | 'fixed';
+
+export interface RoutePoint extends LatLng {
+  /** Cumulative distance from start, meters. */
+  distanceM: number;
+  /** Meters above sea level, when known. */
+  elevationM?: number;
+}
+
+export type TrafficSeverity = 'slow' | 'queuing' | 'stationary' | 'closed' | 'roadwork' | 'unknown';
+
+export interface TrafficSection {
+  startDistanceM: number;
+  endDistanceM: number;
+  delaySeconds: number;
+  severity: TrafficSeverity;
+  /** Typical speed through the section, m/s, when known. */
+  averageSpeedMs?: number;
+  description?: string;
+}
+
+export interface SpeedLimitSection {
+  startDistanceM: number;
+  endDistanceM: number;
+  limitMs: number;
+}
+
+export type ManeuverType =
+  | 'depart'
+  | 'arrive'
+  | 'waypoint'
+  | 'turn-left'
+  | 'turn-right'
+  | 'sharp-left'
+  | 'sharp-right'
+  | 'keep-left'
+  | 'keep-right'
+  | 'merge'
+  | 'exit'
+  | 'roundabout'
+  | 'uturn'
+  | 'straight'
+  | 'other';
+
+export interface Maneuver {
+  distanceM: number;
+  type: ManeuverType;
+  instruction: string;
+  street?: string;
+  /** True when the car will very likely come to a full stop (signal/stop sign turn, U-turn, arrival). */
+  likelyStop: boolean;
+}
+
+export type RoadKind = 'motorway' | 'urban' | 'rural' | 'tunnel' | 'toll' | 'unpaved';
+
+export interface RoadSection {
+  startDistanceM: number;
+  endDistanceM: number;
+  kind: RoadKind;
+}
+
+export interface RouteCandidate {
+  /** Unique within one RouteResponse. */
+  id: string;
+  flavor: RouteFlavor;
+  /** Short name, e.g. "Via I-280 S" or "Skyline scenic". */
+  label: string;
+  points: RoutePoint[];
+  lengthM: number;
+  /** Travel time including current/predicted traffic. */
+  travelTimeS: number;
+  noTrafficTravelTimeS: number;
+  trafficDelayS: number;
+  departureTime: string;
+  arrivalTime: string;
+  traffic: TrafficSection[];
+  speedLimits: SpeedLimitSection[];
+  maneuvers: Maneuver[];
+  roadSections: RoadSection[];
+  /** Provider's own consumption estimate when available. */
+  providerFuelEstimate?: { liters?: number; kWh?: number };
+  dataSource: 'tomtom' | 'simulated';
+}
+
+export interface RouteRequest {
+  /** Two or more points, all inside the United States. */
+  waypoints: LatLng[];
+  /** ISO timestamp for predicted traffic; omit for "leave now" (live traffic). */
+  departAt?: string;
+  vehicle: VehicleProfile;
+  style: DrivingStyle;
+  /** When the user supplied their exact path (GPX import / drawn line), follow it instead of choosing roads. */
+  fixedPath?: LatLng[];
+}
+
+export type TrafficSource = 'tomtom-live' | 'tomtom-predicted' | 'simulated';
+
+export interface RouteResponse {
+  candidates: RouteCandidate[];
+  fetchedAt: string;
+  trafficSource: TrafficSource;
+  warnings: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Drive plan (client-side engine output)
+// ---------------------------------------------------------------------------
+
+export type CueKind =
+  | 'accelerate'
+  | 'cruise'
+  | 'coast'
+  | 'brake'
+  | 'stop'
+  | 'hill-climb'
+  | 'hill-descent'
+  | 'traffic'
+  | 'fun'
+  | 'info';
+
+export interface DrivingCue {
+  id: string;
+  kind: CueKind;
+  atDistanceM: number;
+  endDistanceM?: number;
+  lat: number;
+  lng: number;
+  /** Short imperative, e.g. "Lift off — coast 0.3 mi to the light on Main St". */
+  title: string;
+  /** Why + how, specific to the vehicle and style. */
+  detail: string;
+  targetSpeedMs?: number;
+  intensity?: StyleDynamics['accelIntensity'];
+  /** Estimated fuel saved by following this cue vs. a typical driver (L or kWh). */
+  savedFuel?: number;
+}
+
+export type SpeedMode = 'accelerate' | 'cruise' | 'coast' | 'brake' | 'stopped';
+
+export interface SpeedProfilePoint {
+  distanceM: number;
+  speedMs: number;
+  /** Posted limit at this point, m/s, when known. */
+  limitMs?: number;
+  elevationM?: number;
+  mode: SpeedMode;
+}
+
+export interface Prices {
+  gasUsdPerGal: number;
+  dieselUsdPerGal: number;
+  electricityUsdPerKwh: number;
+}
+
+export interface FuelEstimate {
+  /** Liquid fuel used, liters (undefined for pure EVs). */
+  liters?: number;
+  /** Electricity used, kWh (EVs/PHEVs). */
+  kWh?: number;
+  /** MPG, or MPGe for electricity. */
+  mpg: number;
+  costUsd: number;
+  co2Kg: number;
+}
+
+export interface ScoredRoute {
+  route: RouteCandidate;
+  fuel: FuelEstimate;
+  timeS: number;
+  /** 0-100: how engaging the roads are (curvature, elevation change, flow). */
+  funScore: number;
+  /** 0-100: fuel efficiency relative to the other candidates. */
+  efficiencyScore: number;
+  /** Weighted total for the user's style; higher is better. */
+  totalScore: number;
+  /** 1 = best for this style. */
+  rank: number;
+  /** Plain-English reasons, e.g. "Saves 0.2 gal vs fastest", "6 min traffic delay on US-101". */
+  reasons: string[];
+}
+
+export interface DrivePlan {
+  routeId: string;
+  style: DrivingStyle;
+  profile: SpeedProfilePoint[];
+  cues: DrivingCue[];
+  /** Following this plan. */
+  estimate: FuelEstimate;
+  /** A typical driver on the same route (hard accel, late braking, faster cruise). */
+  baselineEstimate: FuelEstimate;
+  travelTimeS: number;
+  /** 3-6 bullet summary of the plan. */
+  summary: string[];
+}

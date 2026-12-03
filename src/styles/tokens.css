@@ -1,0 +1,159 @@
+/*
+ * Design tokens. PARENT-OWNED. Use these variables everywhere; never hard-code
+ * colors in feature CSS. Dark mode follows the OS unless data-theme is set.
+ */
+:root {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.06), 0 1px 3px rgb(15 23 42 / 0.08);
+  --shadow-md: 0 4px 12px rgb(15 23 42 / 0.08), 0 2px 4px rgb(15 23 42 / 0.06);
+
+  /* Surfaces & text */
+  --bg: #f4f6f5;
+  --surface: #ffffff;
+  --surface-2: #eef2f1;
+  --surface-3: #e2e8e6;
+  --border: #d5ddda;
+  --text: #0f1a17;
+  --text-2: #3e4f4a;
+  --text-3: #6b7c77;
+  --focus: #2563eb;
+
+  /* Brand: efficiency (teal) <-> exhilaration (ember) */
+  --eco: #0f766e;
+  --eco-strong: #0b5c56;
+  --eco-soft: #d5f0eb;
+  --fun: #d9480f;
+  --fun-strong: #b03a0b;
+  --fun-soft: #fde4d6;
+  --balance: #b7791f;
+  --style-gradient: linear-gradient(90deg, #0f766e 0%, #2f9e44 30%, #b7791f 60%, #e8590c 82%, #c92a2a 100%);
+
+  /* Status */
+  --ok: #2b8a3e;
+  --ok-soft: #dcf5e3;
+  --warn: #b7791f;
+  --warn-soft: #fdf1d8;
+  --danger: #c92a2a;
+  --danger-soft: #fde2e2;
+  --info: #1c64c4;
+  --info-soft: #dde9fb;
+
+  /* Driving-cue palette (map markers, cue list, chart bands share these) */
+  --cue-accelerate: #2f9e44;
+  --cue-cruise: #0f766e;
+  --cue-coast: #1c7ed6;
+  --cue-brake: #e8a10c;
+  --cue-stop: #c92a2a;
+  --cue-hill-climb: #7048e8;
+  --cue-hill-descent: #4c6ef5;
+  --cue-traffic: #e03131;
+  --cue-fun: #d9480f;
+  --cue-info: #6b7c77;
+
+  /* Traffic severity */
+  --traffic-slow: #f59f00;
+  --traffic-queuing: #e8590c;
+  --traffic-stationary: #c92a2a;
+  --traffic-closed: #5c0a0a;
+
+  /* Route lines */
+  --route-selected: #0f766e;
+  --route-alt: #8fa39d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #0b1210;
+    --surface: #121c19;
+    --surface-2: #18241f;
+    --surface-3: #22302b;
+    --border: #2c3b36;
+    --text: #e8f0ed;
+    --text-2: #b4c4bf;
+    --text-3: #869892;
+    --focus: #6ea8fe;
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-md: 0 6px 16px rgb(0 0 0 / 0.45);
+
+    --eco: #2dd4bf;
+    --eco-strong: #5eead4;
+    --eco-soft: #0f3a35;
+    --fun: #ff8a4c;
+    --fun-strong: #ffa574;
+    --fun-soft: #43220f;
+    --balance: #e3b341;
+    --ok: #51cf66;
+    --ok-soft: #12301b;
+    --warn: #fcc419;
+    --warn-soft: #3a2e0b;
+    --danger: #ff6b6b;
+    --danger-soft: #3d1414;
+    --info: #74b0ff;
+    --info-soft: #11264a;
+
+    --cue-accelerate: #51cf66;
+    --cue-cruise: #2dd4bf;
+    --cue-coast: #4dabf7;
+    --cue-brake: #fcc419;
+    --cue-stop: #ff6b6b;
+    --cue-hill-climb: #9775fa;
+    --cue-hill-descent: #748ffc;
+    --cue-traffic: #ff8787;
+    --cue-fun: #ff8a4c;
+    --cue-info: #869892;
+    --route-selected: #2dd4bf;
+    --route-alt: #5d716b;
+  }
+}
+
+:root[data-theme='dark'] {
+  --bg: #0b1210;
+  --surface: #121c19;
+  --surface-2: #18241f;
+  --surface-3: #22302b;
+  --border: #2c3b36;
+  --text: #e8f0ed;
+  --text-2: #b4c4bf;
+  --text-3: #869892;
+  --focus: #6ea8fe;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-md: 0 6px 16px rgb(0 0 0 / 0.45);
+  --eco: #2dd4bf;
+  --eco-strong: #5eead4;
+  --eco-soft: #0f3a35;
+  --fun: #ff8a4c;
+  --fun-strong: #ffa574;
+  --fun-soft: #43220f;
+  --balance: #e3b341;
+  --ok: #51cf66;
+  --ok-soft: #12301b;
+  --warn: #fcc419;
+  --warn-soft: #3a2e0b;
+  --danger: #ff6b6b;
+  --danger-soft: #3d1414;
+  --info: #74b0ff;
+  --info-soft: #11264a;
+  --cue-accelerate: #51cf66;
+  --cue-cruise: #2dd4bf;
+  --cue-coast: #4dabf7;
+  --cue-brake: #fcc419;
+  --cue-stop: #ff6b6b;
+  --cue-hill-climb: #9775fa;
+  --cue-hill-descent: #748ffc;
+  --cue-traffic: #ff8787;
+  --cue-fun: #ff8a4c;
+  --cue-info: #869892;
+  --route-selected: #2dd4bf;
+  --route-alt: #5d716b;
+}

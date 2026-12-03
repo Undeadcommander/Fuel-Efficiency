@@ -1,0 +1,73 @@
+/**
+ * Typed fetch helpers for every /api endpoint. PARENT-OWNED.
+ * Workstreams that need extra endpoints add helpers in their own feature dir.
+ */
+import type {
+  ApiError,
+  GeocodeResult,
+  HealthResponse,
+  ReverseGeocodeResult,
+  TileLayer,
+  VehicleOption,
+  VinDecodeResult,
+} from '../shared/api';
+import type { EpaVehicleRecord, LatLng, RouteRequest, RouteResponse } from '../shared/types';
+
+export class ApiRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
+  });
+  if (!res.ok) {
+    let body: Partial<ApiError> = {};
+    try {
+      body = (await res.json()) as ApiError;
+    } catch {
+      /* non-JSON error */
+    }
+    throw new ApiRequestError(body.error ?? `Request failed (${res.status})`, res.status, body.code ?? 'HTTP_ERROR');
+  }
+  return (await res.json()) as T;
+}
+
+const qs = (params: Record<string, string | number | undefined>) =>
+  new URLSearchParams(
+    Object.entries(params)
+      .filter(([, v]) => v !== undefined && v !== '')
+      .map(([k, v]) => [k, String(v)]),
+  ).toString();
+
+export const api = {
+  health: (signal?: AbortSignal) => request<HealthResponse>('/api/health', { signal }),
+
+  // Vehicles
+  years: (signal?: AbortSignal) => request<number[]>('/api/vehicles/years', { signal }),
+  makes: (year: number, signal?: AbortSignal) => request<string[]>(`/api/vehicles/makes?${qs({ year })}`, { signal }),
+  models: (year: number, make: string, signal?: AbortSignal) =>
+    request<string[]>(`/api/vehicles/models?${qs({ year, make })}`, { signal }),
+  options: (year: number, make: string, model: string, signal?: AbortSignal) =>
+    request<VehicleOption[]>(`/api/vehicles/options?${qs({ year, make, model })}`, { signal }),
+  vehicle: (id: number, signal?: AbortSignal) => request<EpaVehicleRecord>(`/api/vehicles/${id}`, { signal }),
+  decodeVin: (vin: string, signal?: AbortSignal) =>
+    request<VinDecodeResult>(`/api/vehicles/vin/${encodeURIComponent(vin)}`, { signal }),
+
+  // Routing
+  routes: (body: RouteRequest, signal?: AbortSignal) =>
+    request<RouteResponse>('/api/routes', { method: 'POST', body: JSON.stringify(body), signal }),
+  geocode: (q: string, near?: LatLng, signal?: AbortSignal) =>
+    request<GeocodeResult[]>(`/api/geocode/search?${qs({ q, lat: near?.lat, lng: near?.lng })}`, { signal }),
+  reverseGeocode: (p: LatLng, signal?: AbortSignal) =>
+    request<ReverseGeocodeResult>(`/api/geocode/reverse?${qs({ lat: p.lat, lng: p.lng })}`, { signal }),
+  tileUrl: (layer: TileLayer) => `/api/tiles/${layer}/{z}/{x}/{y}.png`,
+};
