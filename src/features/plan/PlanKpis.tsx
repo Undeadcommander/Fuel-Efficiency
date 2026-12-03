@@ -1,6 +1,6 @@
 /** WORKSTREAM C: headline numbers for the selected plan vs a typical driver. */
 import type { DrivePlan, VehicleProfile } from '../../shared/types';
-import { formatDuration, formatUsd } from '../../shared/units';
+import { formatDuration, formatGallons, formatKwh, formatUsd } from '../../shared/units';
 import { clockTime, isElectricVehicle, mpgText, savedQuantity } from './planFormat';
 
 export function PlanKpis({
@@ -22,31 +22,59 @@ export function PlanKpis({
   const dep = departureTime ? new Date(departureTime) : undefined;
   const arrive = dep && !Number.isNaN(dep.getTime()) ? clockTime(new Date(dep.getTime() + plan.travelTimeS * 1000).toISOString(), timeZone) : undefined;
   const better = plan.estimate.mpg >= plan.baselineEstimate.mpg;
+  const controls = plan.controls;
+  const totalLights = controls ? controls.signals + controls.pedestrianSignals : 0;
 
   return (
-    <div className="plan-kpis">
-      <div className="kpi">
-        <span className="kpi-label">{electric ? 'Your MPGe' : 'Your MPG'}</span>
-        <span className="kpi-value">{mpgText(vehicle, plan.estimate.mpg)}</span>
-        <span className="kpi-sub">vs {Math.round(plan.baselineEstimate.mpg)} for a typical driver</span>
+    <div className="stack">
+      <div className="plan-kpis">
+        <div className="kpi">
+          <span className="kpi-label">{electric ? 'Your MPGe' : 'Your MPG'}</span>
+          <span className="kpi-value">{mpgText(vehicle, plan.estimate.mpg)}</span>
+          <span className="kpi-sub">vs {Math.round(plan.baselineEstimate.mpg)} for a typical driver</span>
+        </div>
+        <div className="kpi">
+          <span className="kpi-label">{saved.value >= 0 ? 'You save' : 'Extra cost'}</span>
+          <span className="kpi-value">{formatUsd(Math.abs(usd))}</span>
+          <span className="kpi-sub">
+            {saved.text} {saved.value >= 0 ? 'less' : 'more'} {electric ? 'energy' : 'fuel'} · trip {formatUsd(plan.estimate.costUsd)}
+          </span>
+        </div>
+        <div className="kpi">
+          <span className="kpi-label">Travel time</span>
+          <span className="kpi-value">{formatDuration(plan.travelTimeS)}</span>
+          <span className="kpi-sub">{arrive ? `Arrive about ${arrive}` : 'Including traffic'}</span>
+        </div>
+        <div className="kpi">
+          <span className="kpi-label">CO₂</span>
+          <span className="kpi-value">{plan.estimate.co2Kg.toFixed(1)} kg</span>
+          <span className="kpi-sub">{co2 >= 0.05 ? `${co2.toFixed(1)} kg less than typical` : better ? 'About the same as typical' : 'A little more than typical'}</span>
+        </div>
       </div>
-      <div className="kpi">
-        <span className="kpi-label">{saved.value >= 0 ? 'You save' : 'Extra cost'}</span>
-        <span className="kpi-value">{formatUsd(Math.abs(usd))}</span>
-        <span className="kpi-sub">
-          {saved.text} {saved.value >= 0 ? 'less' : 'more'} {electric ? 'energy' : 'fuel'} · trip {formatUsd(plan.estimate.costUsd)}
-        </span>
-      </div>
-      <div className="kpi">
-        <span className="kpi-label">Travel time</span>
-        <span className="kpi-value">{formatDuration(plan.travelTimeS)}</span>
-        <span className="kpi-sub">{arrive ? `Arrive about ${arrive}` : 'Including traffic'}</span>
-      </div>
-      <div className="kpi">
-        <span className="kpi-label">CO₂</span>
-        <span className="kpi-value">{plan.estimate.co2Kg.toFixed(1)} kg</span>
-        <span className="kpi-sub">{co2 >= 0.05 ? `${co2.toFixed(1)} kg less than typical` : better ? 'About the same as typical' : 'A little more than typical'}</span>
-      </div>
+
+      {controls ? (
+        <div className="plan-controls-summary row wrap between gap-sm" aria-label="Traffic controls summary">
+          <span className="plan-controls-counts">
+            <strong>
+              {totalLights} {totalLights === 1 ? 'light' : 'lights'} · {controls.stopSigns}{' '}
+              {controls.stopSigns === 1 ? 'stop sign' : 'stop signs'}
+            </strong>
+            {controls.yields > 0 && (
+              <span className="subtle">
+                {' '}
+                · {controls.yields} {controls.yields === 1 ? 'yield' : 'yields'}
+              </span>
+            )}
+          </span>
+          <span className="plan-controls-cost muted">
+            ≈{Number(controls.expectedRedLights.toFixed(1))} red lights expected · Stops cost ≈{' '}
+            {electric ? formatKwh(controls.expectedFuel) : formatGallons(controls.expectedFuel)} ·{' '}
+            {formatDuration(controls.expectedTimeS)}
+          </span>
+        </div>
+      ) : (
+        <p className="subtle plan-controls-note">Stop sign &amp; light data unavailable for this route.</p>
+      )}
     </div>
   );
 }

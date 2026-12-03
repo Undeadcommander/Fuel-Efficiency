@@ -1,5 +1,5 @@
 /** WORKSTREAM C: labels, glyphs and color tokens for cue kinds and speed modes. */
-import type { CueKind, SpeedMode } from '../../shared/types';
+import type { CueKind, DrivingCue, SpeedMode, TrafficControlKind } from '../../shared/types';
 
 export const CUE_META: Record<CueKind, { label: string; glyph: string }> = {
   accelerate: { label: 'Accelerate', glyph: '▲' },
@@ -13,6 +13,18 @@ export const CUE_META: Record<CueKind, { label: string; glyph: string }> = {
   fun: { label: 'Fun', glyph: '★' },
   info: { label: 'Info', glyph: 'i' },
 };
+
+export const CONTROL_META: Record<TrafficControlKind, { label: string; shortLabel: string; glyph: string }> = {
+  signal: { label: 'Traffic light', shortLabel: 'Light', glyph: '◉' },
+  'stop-sign': { label: 'Stop sign', shortLabel: 'Stop sign', glyph: '⬣' },
+  'all-way-stop': { label: '4-way stop', shortLabel: '4-way', glyph: '⬣' },
+  yield: { label: 'Yield sign', shortLabel: 'Yield', glyph: '▽' },
+  'pedestrian-signal': { label: 'Pedestrian light', shortLabel: 'Crosswalk', glyph: '◈' },
+};
+
+export function cueGlyph(cue: Pick<DrivingCue, 'kind' | 'control'>): string {
+  return cue.control ? CONTROL_META[cue.control].glyph : CUE_META[cue.kind].glyph;
+}
 
 /** Legend/filter order. 'info' (neutral gray) separates traffic from fun so no two warm hues sit adjacent. */
 export const CUE_ORDER: CueKind[] = ['accelerate', 'cruise', 'coast', 'brake', 'stop', 'hill-climb', 'hill-descent', 'traffic', 'info', 'fun'];

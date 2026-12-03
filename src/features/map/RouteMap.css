@@ -203,9 +203,114 @@
   background: var(--cue-info);
 }
 .leaflet-marker-icon:focus-visible .rm-cue,
-.leaflet-marker-icon:focus-visible .rm-pin {
+.leaflet-marker-icon:focus-visible .rm-pin,
+.leaflet-marker-icon:focus-visible .rm-ctrl {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+/* ---------- Traffic-control markers ---------- */
+.rm-ctrl {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--text) 25%, transparent));
+}
+.rm-ctrl--legend {
+  width: 16px;
+  height: 16px;
+  filter: none;
+  vertical-align: -3px;
+}
+.rm-ctrl.is-custom svg {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+  border-radius: 5px;
+}
+.rm-ctrl-4way {
+  position: absolute;
+  bottom: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 3px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-size: 0.56rem;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.rm-svg-housing {
+  fill: var(--text);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+.rm-svg-red {
+  fill: var(--cue-stop);
+}
+.rm-svg-amber {
+  fill: var(--cue-brake);
+}
+.rm-svg-green {
+  fill: var(--cue-accelerate);
+}
+.rm-svg-stop {
+  fill: var(--cue-stop);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+.rm-svg-stop-text {
+  fill: var(--surface);
+  font-size: 6px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.rm-svg-yield {
+  fill: var(--cue-brake);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.rm-svg-yield-inner {
+  fill: var(--surface);
+}
+.rm-svg-ped-bg {
+  fill: var(--cue-traffic);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+.rm-svg-ped-fg {
+  fill: var(--surface);
+}
+.rm-svg-ped-stroke {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.rm-ctrl-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+.rm-ctrl-status {
+  font-size: 0.85rem;
+}
+.rm-ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.rm-ctrl-input {
+  width: 68px;
+  min-height: 30px;
+  padding: 0 var(--space-2);
 }
 
 .rm-popup {
@@ -270,7 +375,7 @@
   bottom: var(--space-5);
   z-index: 800;
   max-width: min(220px, calc(100% - 24px));
-  max-height: calc(100% - 64px);
+  max-height: calc(100% - 96px);
   overflow: auto;
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-md);
