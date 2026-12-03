@@ -117,7 +117,7 @@ export function LevelChart({ rows, metric, selectedId, onSelect }: Props) {
                   }}
                 >
                   {/* Hit target: the whole column slot, bigger than the mark. */}
-                  <rect className="lc-hit" x={M.left + band * i} y={M.top} width={band} height={innerH + M.bottom} />
+                  <rect className="lc-hit" x={M.left + band * i + 2} y={M.top - 4} width={band - 4} height={innerH + M.bottom} rx={6} />
                   <path className="lc-mark" d={columnPath(cx - barW / 2, top, barW, M.top + innerH - top)} />
                   {selected && (
                     <text className="lc-value" x={cx} y={top - 8} textAnchor="middle">

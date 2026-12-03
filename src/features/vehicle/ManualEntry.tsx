@@ -64,6 +64,11 @@ function initialForm(p?: Partial<ManualVehicleInput>): Form {
 
 type Errors = Partial<Record<keyof Form, string>>;
 
+const norm = (s: string | undefined) => (s ?? '').trim().toLowerCase();
+/** Does the form still describe the car a VIN decode pre-filled? */
+const sameCar = (p: Partial<ManualVehicleInput>, f: Form) =>
+  String(p.year ?? '') === f.year.trim() && norm(p.make) === norm(f.make) && norm(p.model) === norm(f.model);
+
 function validate(f: Form): Errors {
   const e: Errors = {};
   const year = Number(f.year);
@@ -127,7 +132,8 @@ export function ManualEntry({ prefill, onPick }: Props) {
       startStop: !electric && form.startStop,
       evRangeMi: pluggable ? num(form.evRangeMi) : undefined,
       batteryKwh: pluggable ? num(form.batteryKwh) : undefined,
-      vin: prefill?.vin,
+      // Keep the VIN only while the form still describes the decoded car.
+      vin: prefill?.vin && sameCar(prefill, form) ? prefill.vin : undefined,
     };
     try {
       setSubmitError(undefined);

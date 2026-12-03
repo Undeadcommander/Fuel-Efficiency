@@ -37,7 +37,9 @@ export function SelectedVehicle({ vehicle, onClear }: { vehicle: VehicleProfile;
         <span className={`badge ${greenish ? 'eco' : ''}`}>{POWERTRAIN_LABEL[vehicle.powertrain]}</span>
         <span className="badge">
           {gears}
-          {TRANSMISSION_LABEL[vehicle.transmission]}
+          {vehicle.transmission === 'cvt' && (vehicle.powertrain === 'hybrid' || vehicle.powertrain === 'plugin-hybrid')
+            ? 'eCVT (hybrid)'
+            : TRANSMISSION_LABEL[vehicle.transmission]}
         </span>
         <span className="badge">{DRIVETRAIN_LABEL[vehicle.drivetrain]}</span>
         <span className="badge">{CLASS_LABEL[vehicle.vehicleClass]}</span>

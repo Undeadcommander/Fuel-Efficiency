@@ -179,7 +179,8 @@ function estimateMass(ctx: Ctx, notes: string[]): number {
     why.push('about 5% lighter for an older design');
   }
   curb = clamp(curb, 750, 4200);
-  notes.push(`Weight: about ${fmtLb(curb)} curb plus ~175 lb for the driver (${why.join(', ')}).`);
+  const basis = why.length === 1 && Math.abs(curb - phys.curbKg) < 5 ? `typical for a ${phys.label}` : why.join(', ');
+  notes.push(`Weight: about ${fmtLb(curb)} curb plus ~175 lb for the driver (${basis}).`);
   return curb + DRIVER_KG;
 }
 
@@ -204,8 +205,12 @@ function estimatePowerKw(ctx: Ctx, notes: string[]): number {
   }
   const displ = ctx.displacementL;
   if (!displ) {
-    const kw = CLASS_PHYSICS[ctx.bucket].powerKw;
-    notes.push(`Power: ~${Math.round(kwToHp(kw))} hp, typical for a ${CLASS_PHYSICS[ctx.bucket].label} (no engine size known).`);
+    // Class defaults describe current cars; older ones made much less power.
+    const age = ctx.year < 1995 ? 0.6 : ctx.year < 2005 ? 0.72 : ctx.year < 2012 ? 0.88 : 1;
+    const kw = CLASS_PHYSICS[ctx.bucket].powerKw * age;
+    notes.push(
+      `Power: ~${Math.round(kwToHp(kw))} hp, typical for a ${age < 1 ? `${ctx.year} ` : ''}${CLASS_PHYSICS[ctx.bucket].label} (no engine size or horsepower known; enter either for better launch advice).`,
+    );
     return kw;
   }
   // Specific output of modern engines: ~62 kW/L for small NA engines, lower for big ones.

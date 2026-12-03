@@ -212,7 +212,7 @@
 .vp-steady {
   border-collapse: collapse;
   width: 100%;
-  min-width: 300px;
+  min-width: 250px;
   font-variant-numeric: tabular-nums;
 }
 .vp-steady caption {

@@ -5,6 +5,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { compareLevels, estimateStyle } from '../../engine/coach';
+import { costPer100Mi } from '../../engine/vehicleData/fuels';
 import { EFFICIENCY_LEVELS, levelForExhilaration } from '../../shared/style';
 import { formatUsd } from '../../shared/units';
 import { useAppStore } from '../../state/store';
@@ -137,14 +138,14 @@ export function StyleSelector() {
             delta={
               draft === 0
                 ? 'Best possible'
-                : `${now.expectedMpg.combined - hyper.expectedMpg.combined} vs Hypermiler (${Math.round((now.expectedMpg.combined / hyper.expectedMpg.combined - 1) * 100)}%)`
+                : `${signed(now.expectedMpg.combined - hyper.expectedMpg.combined)} ${now.ratingUnit} vs Hypermiler (${signed(Math.round((now.expectedMpg.combined / hyper.expectedMpg.combined - 1) * 100))}%)`
             }
             tone={draft === 0 ? 'eco' : 'neutral'}
           />
           <Readout
             label="Cost per 100 mi"
             value={formatUsd(now.costPer100Mi)}
-            sub={`At the EPA rating: ${formatUsd(costAtRating(vehicle.ratedCombinedMpg, now))}`}
+            sub={`At the EPA rating: ${formatUsd(costPer100Mi(vehicle.ratedCombinedMpg, vehicle.fuel.kind, prices))}`}
             delta={draft === 0 ? 'Lowest cost' : `+${formatUsd(Math.max(0, now.costPer100Mi - hyper.costPer100Mi))} vs Hypermiler`}
             tone={draft === 0 ? 'eco' : 'neutral'}
           />
@@ -213,10 +214,8 @@ export function StyleSelector() {
   );
 }
 
-/** Cost per 100 mi at the EPA combined rating (same fuel and prices as the estimate). */
-function costAtRating(ratedCombined: number, now: { costPer100Mi: number; expectedMpg: { combined: number } }): number {
-  return now.expectedMpg.combined > 0 ? (now.costPer100Mi * now.expectedMpg.combined) / ratedCombined : now.costPer100Mi;
-}
+/** "+3", "−3" (true minus sign), "0". */
+const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${Math.abs(n)}` : '0');
 
 function Readout({ label, value, sub, delta, tone }: { label: string; value: string; sub: string; delta: string; tone: 'eco' | 'fun' | 'neutral' }) {
   return (

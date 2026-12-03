@@ -246,7 +246,7 @@ describe('/api/vehicles HTTP routes', () => {
     expectExactApiError(res.body, 'VIN_NOT_DECODED');
   });
 
-  it('returns 502 UPSTREAM_FAILED with no-store when upstream returns 500 twice', async () => {
+  it('returns 502 UPSTREAM_FAILED with no-store when every upstream attempt returns 500', async () => {
     let calls = 0;
     upstreamHandler = () => {
       calls += 1;
@@ -257,6 +257,6 @@ describe('/api/vehicles HTTP routes', () => {
     expect(res.status).toBe(502);
     expect(res.headers.get('cache-control')).toBe('no-store');
     expectExactApiError(res.body, 'UPSTREAM_FAILED');
-    expect(calls).toBe(2);
+    expect(calls).toBe(3); // first try + 2 retries
   });
 });

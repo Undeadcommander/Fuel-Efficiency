@@ -16,6 +16,11 @@ export const FUELECONOMY_BASE = 'https://www.fueleconomy.gov/ws/rest';
 export const USER_AGENT = 'ThrottleCoach/1.0 (fuel-economy coaching app)';
 export const UPSTREAM_TIMEOUT_MS = 8000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * fueleconomy.gov regularly stalls a request for ~20 s (TLS hiccups) and then
+ * answers the next one in 200 ms, so its calls get two retries.
+ */
+export const FUELECONOMY_RETRIES = 2;
 
 // ---------------------------------------------------------------------------
 // Upstream toolkit
@@ -162,7 +167,9 @@ export function clearFueleconomyCaches() {
 function menu(path: string, params: Record<string, string | number> = {}): Promise<MenuItem[]> {
   const query = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString();
   const url = `${FUELECONOMY_BASE}/vehicle/menu/${path}${query ? `?${query}` : ''}`;
-  return menuCache.get(url, async () => normalizeMenu(await fetchJson(url, { service: 'fueleconomy.gov' })));
+  return menuCache.get(url, async () =>
+    normalizeMenu(await fetchJson(url, { service: 'fueleconomy.gov', retries: FUELECONOMY_RETRIES })),
+  );
 }
 
 const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
@@ -272,7 +279,7 @@ export function mapEpaRecord(raw: RawRecord): EpaVehicleRecord {
 
 export async function getVehicle(id: number): Promise<EpaVehicleRecord> {
   return recordCache.get(String(id), async () => {
-    const body = await fetchJson(`${FUELECONOMY_BASE}/vehicle/${id}`, { service: 'fueleconomy.gov' });
+    const body = await fetchJson(`${FUELECONOMY_BASE}/vehicle/${id}`, { service: 'fueleconomy.gov', retries: FUELECONOMY_RETRIES });
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new UpstreamError(`No vehicle with id ${id} on fueleconomy.gov`, 404, 'NOT_FOUND');
     }

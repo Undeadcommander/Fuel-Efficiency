@@ -33,7 +33,12 @@ export function VehiclePicker() {
   const pick = (profile: VehicleProfile) => {
     setVehicle(profile);
     setJustPicked(true);
-    requestAnimationFrame(() => selectedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+    requestAnimationFrame(() => {
+      const el = selectedRef.current;
+      if (!el || typeof el.scrollIntoView !== 'function') return;
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+    });
   };
 
   const goManual = (prefill: Partial<ManualVehicleInput>) => {

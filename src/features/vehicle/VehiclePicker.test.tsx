@@ -74,6 +74,29 @@ describe('VehiclePicker: find by model', () => {
     expect(screen.getByText('EPA combined')).toBeInTheDocument();
   });
 
+  it('clears make, model and version when the year changes (no stale option re-picked)', async () => {
+    const fetchMock = mockApi();
+    render(<VehiclePicker />);
+    const year = await screen.findByLabelText('Year');
+    await waitFor(() => expect(year).not.toBeDisabled());
+    fireEvent.change(year, { target: { value: '2021' } });
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Toyota' })).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Make'), { target: { value: 'Toyota' } });
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Camry LE/SE' })).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'Camry LE/SE' } });
+    await waitFor(() => expect(useAppStore.getState().vehicle?.id).toBe(`epa-${camry.id}`));
+    const recordCalls = () => fetchMock.mock.calls.filter(([u]) => String(u) === `/api/vehicles/${camry.id}`).length;
+    expect(recordCalls()).toBe(1);
+
+    fireEvent.change(screen.getByLabelText('Year'), { target: { value: '2022' } });
+    await waitFor(() => expect(screen.getByLabelText('Make')).not.toBeDisabled());
+    expect(screen.getByLabelText('Make')).toHaveValue('');
+    expect(screen.getByLabelText('Model')).toHaveValue('');
+    expect(screen.getByLabelText('Engine & transmission')).toHaveValue('');
+    expect(screen.queryByRole('option', { name: String(camry.id) })).not.toBeInTheDocument();
+    expect(recordCalls()).toBe(1);
+  });
+
   it('shows an error with a retry when the year list fails', async () => {
     let fail = true;
     mockApi({ '/api/vehicles/years': () => (fail ? json({ error: 'fueleconomy.gov did not respond in time', code: 'UPSTREAM_FAILED' }, 502) : json([2021])) });

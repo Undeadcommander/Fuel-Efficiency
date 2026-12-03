@@ -226,7 +226,7 @@ describe('fueleconomy menu endpoints and caching', () => {
       if (callCount === 2) {
         return Promise.resolve(jsonResponse({ error: 'boom' }, 500));
       }
-      if (callCount === 3) {
+      if (callCount === 3 || callCount === 4) {
         return Promise.resolve(jsonResponse({ error: 'boom' }, 500));
       }
       return Promise.resolve(jsonResponse({ menuItem: { text: 'Ford', value: 'Ford' } }));
@@ -244,13 +244,13 @@ describe('fueleconomy menu endpoints and caching', () => {
     await expect(getMakes(2021)).resolves.toEqual(['Toyota']);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Failed call (500 twice with 1 retry) is not cached.
+    // Failed call (500 three times with 2 retries) is not cached.
     await expect(getMakes(2022)).rejects.toMatchObject({ status: 502, code: 'UPSTREAM_FAILED' });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
 
     // Next call for 2022 fetches again and succeeds.
     await expect(getMakes(2022)).resolves.toEqual(['Ford']);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 });
 
@@ -409,7 +409,20 @@ describe('getVehicle', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('fails with 502 after two 500 responses', async () => {
+  it('succeeds on the third attempt after two 500 responses', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('Server Error', { status: 500 }))
+      .mockResolvedValueOnce(new Response('Server Error', { status: 500 }))
+      .mockResolvedValueOnce(jsonResponse(camryRaw));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const vehicle = await getVehicle(43305);
+    expect(vehicle.id).toBe(43305);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails with 502 after three 500 responses', async () => {
     const fetchMock = vi.fn(async () => new Response('Server Error', { status: 500 }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -417,10 +430,10 @@ describe('getVehicle', () => {
       status: 502,
       code: 'UPSTREAM_FAILED',
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('retries once on thrown network errors and fails with 502 after two attempts', async () => {
+  it('retries thrown network errors and fails with 502 after three attempts', async () => {
     const fetchMock = vi.fn(async () => {
       throw new TypeError('network down');
     });
@@ -430,7 +443,7 @@ describe('getVehicle', () => {
       status: 502,
       code: 'UPSTREAM_FAILED',
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('does not retry on 403 and rejects with 502 UPSTREAM_FAILED', async () => {
@@ -444,7 +457,7 @@ describe('getVehicle', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('times out stalled requests after 8s per attempt and retries once', async () => {
+  it('times out stalled requests after 8s per attempt and retries twice', async () => {
     vi.useFakeTimers();
 
     const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
@@ -478,7 +491,11 @@ describe('getVehicle', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     await vi.advanceTimersByTimeAsync(8000);
+    // Attempt 3 starts after attempt 2 aborts.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(8000);
     await assertion;
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

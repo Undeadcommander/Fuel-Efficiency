@@ -173,9 +173,9 @@
   opacity: 1;
 }
 .lc-bar:focus-visible .lc-hit {
-  fill: color-mix(in srgb, var(--focus) 10%, transparent);
-  stroke: var(--focus);
-  stroke-width: 2;
+  fill: color-mix(in srgb, var(--focus) 8%, transparent);
+  stroke: color-mix(in srgb, var(--focus) 70%, transparent);
+  stroke-width: 1.5;
 }
 .lc-tooltip {
   position: absolute;
