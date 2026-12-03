@@ -41,24 +41,33 @@ export class UpstreamError extends Error {
 /** Tiny TTL cache that also de-duplicates concurrent lookups of the same key. */
 export class TtlCache<V> {
   private readonly entries = new Map<string, { expires: number; value: Promise<V> }>();
+  private lastSweep = Date.now();
 
   constructor(
     private readonly ttlMs: number,
     private readonly maxEntries = 2000,
   ) {}
 
-  get(key: string, load: () => Promise<V>): Promise<V> {
+  /** `keep` decides whether a successful value is worth caching (e.g. not an empty menu from a hiccup). */
+  get(key: string, load: () => Promise<V>, keep: (v: V) => boolean = () => true): Promise<V> {
     const now = Date.now();
     const hit = this.entries.get(key);
     if (hit && hit.expires > now) return hit.value;
     if (hit) this.entries.delete(key);
+    if (now - this.lastSweep > 60_000) {
+      this.lastSweep = now;
+      for (const [k, e] of this.entries) if (e.expires <= now) this.entries.delete(k);
+    }
 
     const value = load();
     this.entries.set(key, { expires: now + this.ttlMs, value });
-    // Never cache failures.
-    value.catch(() => {
+    const forget = () => {
       if (this.entries.get(key)?.value === value) this.entries.delete(key);
-    });
+    };
+    // Never cache failures, or values the caller says not to keep.
+    value.then((v) => {
+      if (!keep(v)) forget();
+    }, forget);
     if (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value;
       if (oldest !== undefined) this.entries.delete(oldest);
@@ -167,8 +176,11 @@ export function clearFueleconomyCaches() {
 function menu(path: string, params: Record<string, string | number> = {}): Promise<MenuItem[]> {
   const query = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString();
   const url = `${FUELECONOMY_BASE}/vehicle/menu/${path}${query ? `?${query}` : ''}`;
-  return menuCache.get(url, async () =>
-    normalizeMenu(await fetchJson(url, { service: 'fueleconomy.gov', retries: FUELECONOMY_RETRIES })),
+  return menuCache.get(
+    url,
+    async () => normalizeMenu(await fetchJson(url, { service: 'fueleconomy.gov', retries: FUELECONOMY_RETRIES })),
+    // An empty menu is usually a transient blank 200 from fueleconomy.gov; don't pin it for a day.
+    (items) => items.length > 0,
   );
 }
 

@@ -1,0 +1,182 @@
+/** Regression tests for the server review round (caches, pacing, de-dupe, validation, error shape). */
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createApp } from './app';
+import { rateLimit } from './lib/rateLimit';
+import { breakerOpen, MinInterval, resetBreakers, SharedInflight, TtlLru } from './lib/routingShared';
+import { parseLatLng, vehicleProblem } from './routes/routing';
+import { CIVIC_2020 } from '../src/shared/fixtures/vehicles';
+
+describe('TtlLru', () => {
+  it('purges expired entries on later writes and honours the byte budget', () => {
+    const lru = new TtlLru<string>(100, 1_000, 10, (v) => v.length);
+    vi.useFakeTimers();
+    try {
+      lru.set('a', 'xxxx');
+      lru.set('b', 'yyyy');
+      vi.advanceTimersByTime(6_000);
+      lru.set('c', 'z');
+      expect(lru.size).toBe(1);
+      lru.set('d', 'zzzzzzzzz'); // 1 + 9 = 10 bytes: fits
+      lru.set('e', 'q'); // over budget: evicts the oldest
+      expect(lru.byteSize).toBeLessThanOrEqual(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('MinInterval', () => {
+  it('rejects immediately when the backlog is full', async () => {
+    const pace = new MinInterval(1_000, 2);
+    await pace.wait();
+    const second = pace.wait();
+    await expect(pace.wait()).rejects.toThrow(/busy/);
+    const c = new AbortController();
+    c.abort();
+    await expect(pace.wait(c.signal)).rejects.toThrow(/cancelled/);
+    second.catch(() => undefined);
+  });
+
+  it('gives an aborted slot back so the next caller is not delayed by it', async () => {
+    const pace = new MinInterval(200, 5);
+    await pace.wait();
+    const c = new AbortController();
+    const waiting = pace.wait(c.signal);
+    c.abort();
+    await expect(waiting).rejects.toThrow(/cancelled/);
+    const t0 = Date.now();
+    await pace.wait();
+    expect(Date.now() - t0).toBeLessThan(260);
+  });
+});
+
+describe('SharedInflight', () => {
+  it('runs identical concurrent work once and only aborts when every client left', async () => {
+    const inflight = new SharedInflight<number>();
+    let calls = 0;
+    let sharedSignal: AbortSignal | undefined;
+    const task = (s: AbortSignal) => {
+      calls++;
+      sharedSignal = s;
+      return new Promise<number>((resolve) => setTimeout(() => resolve(42), 30));
+    };
+    const a = new AbortController();
+    const b = new AbortController();
+    const pa = inflight.run('k', a.signal, task);
+    const pb = inflight.run('k', b.signal, task);
+    a.abort();
+    expect(sharedSignal?.aborted).toBe(false);
+    await expect(pb).resolves.toBe(42);
+    await pa;
+    expect(calls).toBe(1);
+    expect(inflight.size).toBe(0);
+  });
+});
+
+describe('validation helpers', () => {
+  it('parses coordinates strictly', () => {
+    expect(parseLatLng({ lat: ' ', lng: ' ' })).toBeUndefined();
+    expect(parseLatLng({ lat: true, lng: false })).toBeUndefined();
+    expect(parseLatLng({ lat: [1], lng: [2] })).toBeUndefined();
+    expect(parseLatLng({ lat: '37.5', lng: '-122.1' })).toEqual({ lat: 37.5, lng: -122.1 });
+    expect(parseLatLng({ lat: 37.5, lng: -122.1 })).toEqual({ lat: 37.5, lng: -122.1 });
+  });
+
+  it('rejects vehicles TomTom would choke on', () => {
+    expect(vehicleProblem(CIVIC_2020)).toBeUndefined();
+    expect(vehicleProblem({ ...CIVIC_2020, massKg: -800 })).toBe('mass');
+    expect(vehicleProblem({ ...CIVIC_2020, constantSpeedConsumption: [null] })).toBe('consumption curve');
+    expect(vehicleProblem({ ...CIVIC_2020, fuel: { kind: 'gasoline', unit: 'L', energyMjPerUnit: Infinity } })).toBe('fuel');
+  });
+});
+
+describe('rateLimit', () => {
+  it('returns 429 with Retry-After once the bucket is empty', () => {
+    let t = 0;
+    const limiter = rateLimit('test', { perMinute: 60, burst: 2 }, () => t);
+    const statuses: number[] = [];
+    const res = {
+      status(code: number) {
+        statusesCode = code;
+        return this;
+      },
+      set() {
+        return this;
+      },
+      json() {
+        statuses.push(statusesCode);
+        return this;
+      },
+    } as never;
+    let statusesCode = 0;
+    const req = { ip: '1.2.3.4', socket: {} } as never;
+    let passed = 0;
+    for (let i = 0; i < 3; i++) limiter(req, res, () => passed++);
+    expect(passed).toBe(2);
+    expect(statuses).toEqual([429]);
+    t += 1_000; // refills one token per second at 60/min
+    limiter(req, res, () => passed++);
+    expect(passed).toBe(3);
+    limiter.stop();
+  });
+});
+
+describe('circuit breaker', () => {
+  it('opens for TomTom after a 429', async () => {
+    resetBreakers();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response('{"error":"quota"}', { status: 429 })) as typeof fetch;
+    try {
+      const { fetchJson } = await import('./lib/routingShared');
+      await expect(fetchJson('https://example.invalid/x', { provider: 'TomTom routing', timeoutMs: 1_000 })).rejects.toThrow();
+      expect(breakerOpen('tomtom')).toBe(true);
+    } finally {
+      globalThis.fetch = realFetch;
+      resetBreakers();
+    }
+  });
+});
+
+describe('HTTP error shape', () => {
+  let base = '';
+  let close = () => {};
+  beforeAll(async () => {
+    const server = createApp().listen(0);
+    await new Promise<void>((r) => server.once('listening', () => r()));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    close = () => server.close();
+  });
+  afterAll(() => close());
+
+  it('answers malformed JSON with ApiError JSON, no stack trace', async () => {
+    const res = await fetch(`${base}/api/routes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad' });
+    expect(res.status).toBe(400);
+    expect(res.headers.get('content-type')).toMatch(/json/);
+    const body = await res.text();
+    expect(JSON.parse(body).code).toBe('BAD_REQUEST');
+    expect(body).not.toMatch(/node_modules|\bat \S+ \(/);
+  });
+
+  it('answers a broken VIN encoding with 400', async () => {
+    const res = await fetch(`${base}/api/vehicles/vin/%ZZ`);
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe('BAD_REQUEST');
+  });
+
+  it('rejects an invalid vehicle on /api/routes', async () => {
+    const res = await fetch(`${base}/api/routes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        waypoints: [
+          { lat: 37.44, lng: -122.14 },
+          { lat: 37.55, lng: -122.31 },
+        ],
+        vehicle: { ...CIVIC_2020, massKg: '1e999' },
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/Vehicle data is invalid/);
+  });
+});

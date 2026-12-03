@@ -20,6 +20,7 @@ import type {
   VehicleProfile,
 } from '../../src/shared/types';
 import {
+  breakerOpen,
   buildRoadSections,
   completeSpeedLimits,
   fetchBinary,
@@ -37,7 +38,10 @@ const HOST = 'https://api.tomtom.com';
 const ROUTE_TIMEOUT_MS = 15_000;
 const SEARCH_TIMEOUT_MS = 6_000;
 
-export const tomtomKey = (): string | undefined => process.env.TOMTOM_API_KEY?.trim() || undefined;
+/** True when a key is configured, even if calls are paused by the circuit breaker. */
+export const tomtomConfigured = (): boolean => Boolean(process.env.TOMTOM_API_KEY?.trim());
+/** The key to use right now, or undefined when none is configured or TomTom is paused after a 403/429. */
+export const tomtomKey = (): string | undefined => (breakerOpen('tomtom') ? undefined : process.env.TOMTOM_API_KEY?.trim() || undefined);
 
 // ---------------------------------------------------------------------------
 // Response types (subset)

@@ -26,6 +26,7 @@ const BASE_SPACING_M = 150;
 /** Upper bound on new coordinates fetched per route request (all candidates together). */
 const MAX_SAMPLES = 500;
 const MAX_SECONDARY_CALLS = 4;
+const ELEVATION_DEADLINE_MS = 8_000;
 const TIMEOUT_MS = 8000;
 const GRID = 1000; // 1/1000 deg ~ 111 m north-south
 
@@ -57,7 +58,7 @@ export const openMeteoFetcher: ElevationFetcher = async (batch, signal) => {
 };
 
 export const openTopoFetcher: ElevationFetcher = async (batch, signal) => {
-  await openTopoPace.wait();
+  await openTopoPace.wait(signal);
   const locations = batch.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join('|');
   const body = await fetchJson<{ results?: Array<{ elevation: number | null }> }>(`${OPEN_TOPO}?locations=${locations}`, {
     provider: 'OpenTopoData elevation',
@@ -111,10 +112,13 @@ function chooseSpacing(routes: RouteCandidate[]): number {
  */
 export async function addElevation(
   routes: RouteCandidate[],
-  opts: { fetchers?: ElevationFetcher[]; signal?: AbortSignal } = {},
+  opts: { fetchers?: ElevationFetcher[]; signal?: AbortSignal; deadlineMs?: number } = {},
 ): Promise<string | undefined> {
   const [primary, secondary] = opts.fetchers ?? [openMeteoFetcher, openTopoFetcher];
   if (!routes.length) return undefined;
+  // One overall budget for the whole stage: slow providers yield partial elevation, never a minute-long request.
+  const deadline = AbortSignal.timeout(opts.deadlineMs ?? ELEVATION_DEADLINE_MS);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
 
   const spacing = chooseSpacing(routes);
   const plans = routes.map((r) => {
@@ -138,16 +142,17 @@ export async function addElevation(
   const leftovers: Array<Array<[string, LatLng]>> = [];
   await mapLimit(batches, 2, async (batch) => {
     try {
-      store(batch, await primary(batch.map(([, p]) => p), opts.signal));
+      if (signal.aborted) throw new Error('elevation deadline');
+      store(batch, await primary(batch.map(([, p]) => p), signal));
     } catch {
       leftovers.push(batch);
     }
   });
   if (secondary) {
     for (const batch of leftovers.slice(0, MAX_SECONDARY_CALLS)) {
-      if (opts.signal?.aborted) break;
+      if (signal.aborted) break;
       try {
-        store(batch, await secondary(batch.map(([, p]) => p), opts.signal));
+        store(batch, await secondary(batch.map(([, p]) => p), signal));
       } catch {
         /* keep going: partial elevation is still useful */
       }

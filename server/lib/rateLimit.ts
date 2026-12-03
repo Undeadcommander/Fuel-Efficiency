@@ -1,0 +1,48 @@
+/**
+ * Tiny per-IP token-bucket rate limiter (no dependency). Protects the TomTom
+ * free quota and the polite public fallbacks from bursts or abuse. PARENT-OWNED.
+ */
+import type { NextFunction, Request, Response } from 'express';
+import type { ApiError } from '../../src/shared/api';
+
+export interface BucketSpec {
+  /** Sustained requests per minute. */
+  perMinute: number;
+  /** Extra headroom for short bursts (e.g. a map pan loading many tiles). */
+  burst: number;
+}
+
+interface Bucket {
+  tokens: number;
+  updated: number;
+}
+
+export function rateLimit(name: string, spec: BucketSpec, now: () => number = Date.now) {
+  const buckets = new Map<string, Bucket>();
+  const ratePerMs = spec.perMinute / 60_000;
+  const capacity = spec.burst;
+
+  // Forget idle clients so the map can't grow without bound.
+  const sweep = setInterval(() => {
+    const t = now();
+    for (const [k, b] of buckets) if (t - b.updated > 10 * 60_000) buckets.delete(k);
+  }, 60_000);
+  sweep.unref?.();
+
+  const middleware = (req: Request, res: Response, next: NextFunction) => {
+    const key = req.ip ?? req.socket.remoteAddress ?? 'unknown';
+    const t = now();
+    const b = buckets.get(key) ?? { tokens: capacity, updated: t };
+    b.tokens = Math.min(capacity, b.tokens + (t - b.updated) * ratePerMs);
+    b.updated = t;
+    buckets.set(key, b);
+    if (b.tokens >= 1) {
+      b.tokens -= 1;
+      return next();
+    }
+    const retryS = Math.max(1, Math.ceil((1 - b.tokens) / ratePerMs / 1000));
+    const body: ApiError = { error: `Too many ${name} requests. Try again in ${retryS} s.`, code: 'RATE_LIMITED' };
+    res.status(429).set('Retry-After', String(retryS)).set('Cache-Control', 'no-store').json(body);
+  };
+  return Object.assign(middleware, { size: () => buckets.size, stop: () => clearInterval(sweep) });
+}

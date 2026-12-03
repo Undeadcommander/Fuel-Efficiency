@@ -38,6 +38,35 @@ export class UpstreamError extends Error {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Circuit breaker: after a provider says "quota/rate limit" (429) or "key rejected"
+// (403), stop calling it for a while instead of burning requests on every call.
+// ---------------------------------------------------------------------------
+
+const breakerUntil = new Map<string, number>();
+
+/** Provider family used for breaker state, e.g. "TomTom routing" -> "tomtom". */
+const breakerFamily = (provider: string) => provider.trim().split(/\s+/)[0].toLowerCase();
+
+export function breakerOpen(family: string, now = Date.now()): boolean {
+  return (breakerUntil.get(family) ?? 0) > now;
+}
+
+/** Seconds until the breaker closes (0 when closed). */
+export function breakerRemainingS(family: string, now = Date.now()): number {
+  return Math.max(0, Math.ceil(((breakerUntil.get(family) ?? 0) - now) / 1000));
+}
+
+function noteStatus(provider: string, status: number) {
+  if (status === 429) breakerUntil.set(breakerFamily(provider), Date.now() + 60_000);
+  else if (status === 403) breakerUntil.set(breakerFamily(provider), Date.now() + 15 * 60_000);
+}
+
+/** Test helper. */
+export function resetBreakers() {
+  breakerUntil.clear();
+}
+
 /** Removes credentials from a URL before it is ever logged or put in an error. */
 export function redactUrl(url: string): string {
   return url.replace(/([?&](?:key|apiKey|api_key)=)[^&]*/gi, '$1***');
@@ -72,6 +101,7 @@ export async function fetchJson<T>(url: string, opts: FetchOptions): Promise<T> 
   const res = await doFetch(url, opts);
   const text = await res.text();
   if (!res.ok) {
+    noteStatus(opts.provider, res.status);
     let code: string | undefined;
     let message: string | undefined;
     try {
@@ -98,7 +128,10 @@ export async function fetchJson<T>(url: string, opts: FetchOptions): Promise<T> 
 /** Fetches a binary body (map tiles). */
 export async function fetchBinary(url: string, opts: FetchOptions): Promise<{ body: Buffer; contentType: string }> {
   const res = await doFetch(url, { ...opts, init: { ...opts.init, headers: { Accept: 'image/*' } } });
-  if (!res.ok) throw new UpstreamError(`${opts.provider} returned HTTP ${res.status}`, opts.provider, res.status);
+  if (!res.ok) {
+    noteStatus(opts.provider, res.status);
+    throw new UpstreamError(`${opts.provider} returned HTTP ${res.status}`, opts.provider, res.status);
+  }
   return { body: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get('content-type') ?? 'image/png' };
 }
 
@@ -110,6 +143,7 @@ export async function fetchBinary(url: string, opts: FetchOptions): Promise<{ bo
 export class TtlLru<V> {
   private readonly map = new Map<string, { value: V; expires: number; size: number }>();
   private bytes = 0;
+  private lastSweep = Date.now();
 
   constructor(
     private readonly maxEntries: number,
@@ -132,6 +166,7 @@ export class TtlLru<V> {
 
   set(key: string, value: V, ttlMs = this.ttlMs): void {
     this.delete(key);
+    this.sweepExpired();
     const size = this.sizeOf(value);
     this.map.set(key, { value, expires: Date.now() + ttlMs, size });
     this.bytes += size;
@@ -147,6 +182,17 @@ export class TtlLru<V> {
     if (!hit) return;
     this.bytes -= hit.size;
     this.map.delete(key);
+  }
+
+  /** Drops expired entries (at most every 5 s) so idle-but-expired values don't pin memory. */
+  sweepExpired(now = Date.now(), force = false): void {
+    if (!force && now - this.lastSweep < 5_000) return;
+    this.lastSweep = now;
+    for (const [k, v] of this.map) if (v.expires < now) this.delete(k);
+  }
+
+  get byteSize(): number {
+    return this.bytes;
   }
 
   clear(): void {
@@ -173,19 +219,86 @@ export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (it
   return out;
 }
 
-/** Spaces calls to a polite provider (e.g. Nominatim: 1 request/second). */
+/**
+ * Spaces calls to a polite provider (e.g. Nominatim: 1 request/second).
+ * Each caller reserves the next free slot. Waits are abortable (an aborted
+ * caller gives its slot back when it was the last one reserved) and the
+ * backlog is capped, so a burst can't queue minutes of work behind it.
+ */
 export class MinInterval {
-  private last = 0;
-  private chain: Promise<void> = Promise.resolve();
-  constructor(private readonly intervalMs: number) {}
-  wait(): Promise<void> {
-    const run = this.chain.then(async () => {
-      const delay = this.last + this.intervalMs - Date.now();
-      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
-      this.last = Date.now();
+  private nextFree = 0;
+  constructor(
+    private readonly intervalMs: number,
+    private readonly maxQueue = 8,
+  ) {}
+
+  wait(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(new UpstreamError('request was cancelled', 'pacer'));
+    const now = Date.now();
+    const slot = Math.max(now, this.nextFree);
+    if ((slot - now) / this.intervalMs >= this.maxQueue) {
+      return Promise.reject(new UpstreamError('provider is busy; try again shortly', 'pacer', 503));
+    }
+    this.nextFree = slot + this.intervalMs;
+    const delay = slot - now;
+    if (delay <= 0) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, delay);
+      const onAbort = () => {
+        clearTimeout(timer);
+        if (this.nextFree === slot + this.intervalMs) this.nextFree = slot; // give the slot back
+        reject(new UpstreamError('request was cancelled', 'pacer'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
-    this.chain = run.catch(() => undefined);
-    return run;
+  }
+}
+
+/**
+ * De-duplicates identical concurrent work (e.g. two tabs planning the same
+ * route). The shared task is aborted only when every waiting client has
+ * aborted, so one client leaving doesn't cancel the others.
+ */
+export class SharedInflight<T> {
+  private readonly map = new Map<string, { promise: Promise<T>; controller: AbortController; refs: number }>();
+
+  run(key: string, clientSignal: AbortSignal, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    let entry = this.map.get(key);
+    if (!entry || entry.controller.signal.aborted) {
+      const controller = new AbortController();
+      const created: { promise: Promise<T>; controller: AbortController; refs: number } = {
+        controller,
+        refs: 0,
+        promise: Promise.resolve() as unknown as Promise<T>,
+      };
+      created.promise = task(controller.signal).finally(() => {
+        if (this.map.get(key) === created) this.map.delete(key);
+      });
+      this.map.set(key, created);
+      entry = created;
+    }
+    const shared = entry;
+    shared.refs++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      shared.refs--;
+      if (shared.refs <= 0) shared.controller.abort();
+    };
+    if (clientSignal.aborted) release();
+    else clientSignal.addEventListener('abort', release, { once: true });
+    return shared.promise.finally(() => {
+      clientSignal.removeEventListener('abort', release);
+      released = true;
+    });
+  }
+
+  get size(): number {
+    return this.map.size;
   }
 }
 
@@ -345,26 +458,44 @@ function resample(points: readonly RoutePoint[], stepM: number): LatLng[] {
   return out;
 }
 
-/** Fraction of `a` (sampled every 100 m) lying within `toleranceM` of `b`. */
-export function overlapFraction(a: readonly RoutePoint[], b: readonly RoutePoint[], toleranceM = 40): number {
-  if (a.length < 2 || b.length < 2) return 0;
-  const cell = 0.001; // ~100 m
-  const grid = new Map<string, LatLng[]>();
-  for (const p of resample(b, 20)) {
-    const k = `${Math.floor(p.lat / cell)}:${Math.floor(p.lng / cell)}`;
+const CELL = 0.001; // ~100 m
+const cellKey = (ci: number, cj: number) => ci * 400_000 + cj; // |cj| < 180_000 keeps keys unique
+const gridCache = new WeakMap<readonly RoutePoint[], Map<number, LatLng[]>>();
+const sampleCache = new WeakMap<readonly RoutePoint[], LatLng[]>();
+
+function gridOf(points: readonly RoutePoint[]): Map<number, LatLng[]> {
+  let grid = gridCache.get(points);
+  if (grid) return grid;
+  grid = new Map();
+  for (const p of resample(points, 20)) {
+    const k = cellKey(Math.floor(p.lat / CELL), Math.floor(p.lng / CELL));
     const list = grid.get(k);
     if (list) list.push(p);
     else grid.set(k, [p]);
   }
-  const samples = resample(a, 100);
+  gridCache.set(points, grid);
+  return grid;
+}
+
+function samplesOf(points: readonly RoutePoint[]): LatLng[] {
+  let s = sampleCache.get(points);
+  if (!s) sampleCache.set(points, (s = resample(points, 100)));
+  return s;
+}
+
+/** Fraction of `a` (sampled every 100 m) lying within `toleranceM` of `b`. */
+export function overlapFraction(a: readonly RoutePoint[], b: readonly RoutePoint[], toleranceM = 40): number {
+  if (a.length < 2 || b.length < 2) return 0;
+  const grid = gridOf(b);
+  const samples = samplesOf(a);
   let hits = 0;
   for (const p of samples) {
-    const ci = Math.floor(p.lat / cell);
-    const cj = Math.floor(p.lng / cell);
+    const ci = Math.floor(p.lat / CELL);
+    const cj = Math.floor(p.lng / CELL);
     let found = false;
     for (let di = -1; di <= 1 && !found; di++) {
       for (let dj = -1; dj <= 1 && !found; dj++) {
-        for (const q of grid.get(`${ci + di}:${cj + dj}`) ?? []) {
+        for (const q of grid.get(cellKey(ci + di, cj + dj)) ?? []) {
           if (haversineM(p, q) <= toleranceM) {
             found = true;
             break;
@@ -381,6 +512,9 @@ export function overlapFraction(a: readonly RoutePoint[], b: readonly RoutePoint
 export function sameRoute(a: RouteCandidate, b: RouteCandidate): boolean {
   const ratio = a.lengthM / Math.max(1, b.lengthM);
   if (ratio < 0.97 || ratio > 1.03) return false;
+  // Cheap reject: start/end and midpoint must be close before resampling.
+  const mid = (r: RouteCandidate) => pointAtDistance(r.points, r.lengthM / 2);
+  if (haversineM(mid(a), mid(b)) > Math.max(2_000, 0.1 * a.lengthM)) return false;
   return overlapFraction(a.points, b.points) >= 0.95 && overlapFraction(b.points, a.points) >= 0.95;
 }
 

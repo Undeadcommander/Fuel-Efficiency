@@ -1,8 +1,9 @@
 /** Express app factory. PARENT-OWNED. Workstreams only edit their own routers. */
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { HealthResponse } from '../src/shared/api';
+import type { ApiError, HealthResponse } from '../src/shared/api';
+import { rateLimit } from './lib/rateLimit';
 import { routingRouter } from './routes/routing';
 import { vehiclesRouter } from './routes/vehicles';
 
@@ -21,6 +22,12 @@ export function createApp() {
     res.json(body);
   });
 
+  // Per-IP limits sized for one person using the app; they protect the TomTom free quota.
+  app.use('/api/tiles', rateLimit('map tile', { perMinute: 1200, burst: 400 }));
+  app.use('/api/routes', rateLimit('route planning', { perMinute: 30, burst: 10 }));
+  app.use('/api/geocode', rateLimit('address lookup', { perMinute: 180, burst: 60 }));
+  app.use('/api/vehicles', rateLimit('vehicle lookup', { perMinute: 300, burst: 100 }));
+
   app.use('/api/vehicles', vehiclesRouter);
   app.use('/api', routingRouter);
 
@@ -33,6 +40,23 @@ export function createApp() {
     app.use(express.static(dist));
     app.get(/^(?!\/api).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
   }
+
+  // Last resort: every error (bad JSON body, too-large body, bad URL encoding, bugs) leaves as ApiError JSON,
+  // never Express's HTML page with a stack trace.
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) return next(err);
+    const raw = (err as { status?: unknown; statusCode?: unknown } | null) ?? {};
+    const s = Number(raw.status ?? raw.statusCode);
+    const status = Number.isInteger(s) && s >= 400 && s < 600 ? s : 500;
+    const body: ApiError =
+      status === 413
+        ? { error: 'That request is too large.', code: 'PAYLOAD_TOO_LARGE' }
+        : status < 500
+          ? { error: 'That request could not be read.', code: 'BAD_REQUEST' }
+          : { error: 'Something went wrong on the server.', code: 'INTERNAL' };
+    if (status >= 500) console.error('[server] unhandled error:', err instanceof Error ? err.message : 'unknown');
+    res.status(status).set('Cache-Control', 'no-store').json(body);
+  });
 
   return app;
 }

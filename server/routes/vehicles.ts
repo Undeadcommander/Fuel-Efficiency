@@ -97,8 +97,12 @@ vehiclesRouter.use((err: unknown, _req: Request, res: Response, _next: NextFunct
   } else if (err instanceof UpstreamError) {
     status = err.status;
     body = { error: err.message, code: err.code };
+  } else if (err instanceof URIError || (err as { status?: number } | null)?.status === 400) {
+    // e.g. a VIN path with broken %-encoding: the client's fault, not a server error.
+    status = 400;
+    body = { error: 'That request could not be read. Check the VIN and try again.', code: 'BAD_REQUEST' };
   } else {
-    console.error('[vehicles]', err);
+    console.error('[vehicles]', err instanceof Error ? err.message : err);
   }
   res.status(status).set('Cache-Control', 'no-store').json(body);
 });

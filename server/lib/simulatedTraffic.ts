@@ -40,15 +40,16 @@ export interface LocalTime {
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
+
 export function localTimeAt(date: Date, p: LatLng): LocalTime {
   const timeZone = usTimeZoneAt(p);
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour: '2-digit',
-    minute: '2-digit',
-    weekday: 'short',
-    hourCycle: 'h23',
-  }).formatToParts(date);
+  let fmt = zoneFormatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', { timeZone, hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' });
+    zoneFormatters.set(timeZone, fmt);
+  }
+  const parts = fmt.formatToParts(date);
   const get = (t: string) => parts.find((x) => x.type === t)?.value ?? '0';
   return {
     hour: (Number(get('hour')) % 24) + Number(get('minute')) / 60,

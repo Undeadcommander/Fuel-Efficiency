@@ -12,6 +12,7 @@
  * crashes. Elevation comes from Open-Meteo for every provider.
  */
 import tzlookup from '@photostructure/tz-lookup';
+import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { downsamplePath, pathLengthM } from '../../src/features/route/gpx';
 import type { ApiError, GeocodeResult, ReverseGeocodeResult, TileLayer, TimeZoneResult } from '../../src/shared/api';
@@ -35,11 +36,12 @@ import {
   curviness,
   dedupeRoutes,
   fetchJson,
-  hashString,
+  breakerRemainingS,
   labelFromShares,
   MinInterval,
   roadShares,
   roughFuelUse,
+  SharedInflight,
   TtlLru,
   uniquifyLabels,
   UpstreamError,
@@ -52,6 +54,7 @@ import {
   fetchTomTomTile,
   normalizeTomTomRoute,
   thrillLevel,
+  tomtomConfigured,
   tomtomDateTime,
   tomtomKey,
   tomtomReverse,
@@ -82,9 +85,10 @@ function clientAbort(res: Response): AbortSignal {
 export function parseLatLng(v: unknown): LatLng | undefined {
   if (!v || typeof v !== 'object') return undefined;
   const o = v as Record<string, unknown>;
-  if (o.lat === null || o.lng === null || o.lat === '' || o.lng === '') return undefined;
-  const lat = Number(o.lat);
-  const lng = Number(o.lng);
+  const num = (x: unknown): number =>
+    typeof x === 'number' ? x : typeof x === 'string' && /^\s*[-+]?\d+(?:\.\d+)?\s*$/.test(x) ? Number(x) : NaN;
+  const lat = num(o.lat);
+  const lng = num(o.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return undefined;
   return { lat, lng };
 }
@@ -104,7 +108,9 @@ export interface ValidRouteRequest {
 type Validation = { ok: true; value: ValidRouteRequest } | { ok: false; status: number; code: string; error: string };
 
 const MAX_WAYPOINTS = 25;
-const MAX_FIXED_POINTS = 100_000;
+const MAX_FIXED_POINTS = 20_000;
+/** Imported paths are simplified once, here, so later steps (and the cache key) work on a small array. */
+const FIXED_PATH_WORKING_POINTS = 5_000;
 
 export function validateRouteRequest(body: unknown, now = new Date()): Validation {
   if (!body || typeof body !== 'object') return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'Send a JSON route request.' };
@@ -146,8 +152,8 @@ export function validateRouteRequest(body: unknown, now = new Date()): Validatio
       if (p) fixedPath.push(p);
     }
     if (fixedPath.length < 2) return { ok: false, status: 400, code: 'BAD_REQUEST', error: 'The imported route has no valid points.' };
-    const sample = fixedPath.length > 4000 ? downsamplePath(fixedPath, 4000) : fixedPath;
-    const bad = sample.find((p) => !isInUnitedStates(p));
+    if (fixedPath.length > FIXED_PATH_WORKING_POINTS) fixedPath = downsamplePath(fixedPath, FIXED_PATH_WORKING_POINTS);
+    const bad = fixedPath.find((p) => !isInUnitedStates(p));
     if (bad) {
       return {
         ok: false,
@@ -174,8 +180,31 @@ export function validateRouteRequest(body: unknown, now = new Date()): Validatio
   }
 
   const style = isStyle(b.style) ? b.style : DEFAULT_STYLE;
-  const vehicle = b.vehicle && typeof b.vehicle === 'object' && b.vehicle.fuel ? (b.vehicle as VehicleProfile) : undefined;
+  let vehicle: VehicleProfile | undefined;
+  if (b.vehicle !== undefined && b.vehicle !== null) {
+    const problem = vehicleProblem(b.vehicle);
+    if (problem) return { ok: false, status: 400, code: 'BAD_REQUEST', error: `Vehicle data is invalid (${problem}). Pick your car again.` };
+    vehicle = b.vehicle as VehicleProfile;
+  }
   return { ok: true, value: { waypoints, departAt, vehicle, style, fixedPath, notes } };
+}
+
+const inRange = (x: unknown, lo: number, hi: number) => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+
+/** Checks the fields the server forwards to TomTom's consumption model. Returns a short reason or undefined. */
+export function vehicleProblem(v: unknown): string | undefined {
+  if (!v || typeof v !== 'object') return 'not an object';
+  const o = v as Partial<VehicleProfile>;
+  if (typeof o.id !== 'string' || o.id.length > 200) return 'id';
+  if (!inRange(o.massKg, 300, 12_000)) return 'mass';
+  if (!inRange(o.drivetrainEfficiency, 0.05, 1)) return 'drivetrain efficiency';
+  if (!o.fuel || typeof o.fuel !== 'object' || !['L', 'kWh', 'kg'].includes(o.fuel.unit) || !inRange(o.fuel.energyMjPerUnit, 0.1, 200)) return 'fuel';
+  const curve = o.constantSpeedConsumption;
+  if (!Array.isArray(curve) || curve.length < 2 || curve.length > 40) return 'consumption curve';
+  for (const p of curve) {
+    if (!p || typeof p !== 'object' || !inRange(p.speedKmh, 1, 300) || !inRange(p.per100km, 0.01, 500)) return 'consumption curve';
+  }
+  return undefined;
 }
 
 function isStyle(s: unknown): s is DrivingStyle {
@@ -189,15 +218,35 @@ function isStyle(s: unknown): s is DrivingStyle {
 
 class NoRouteError extends Error {}
 
-const routeCache = new TtlLru<RouteResponse>(200, 60_000);
+/** Rough in-memory size of a response (points dominate). */
+const approxResponseBytes = (r: RouteResponse) =>
+  2_048 + r.candidates.reduce((s, c) => s + c.points.length * 96 + (c.maneuvers.length + c.traffic.length + c.speedLimits.length) * 160, 0);
+const routeCache = new TtlLru<RouteResponse>(100, 60_000, 96 * 1024 * 1024, approxResponseBytes);
+const routeInflight = new SharedInflight<RouteResponse>();
+/** Responses whose elevation came back partial/missing: cached only briefly so a retry can fill it in. */
+const partialElevation = new WeakSet<RouteResponse>();
+const sha1 = (s: string) => createHash('sha1').update(s).digest('base64url');
 
 function routeCacheKey(r: ValidRouteRequest): string {
   const v = r.vehicle;
   return JSON.stringify({
     w: r.waypoints.map((p) => [p.lat.toFixed(5), p.lng.toFixed(5)]),
-    f: r.fixedPath ? hashString(r.fixedPath.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(';')) : undefined,
+    f: r.fixedPath ? sha1(r.fixedPath.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(';')) : undefined,
     d: r.departAt ?? 'now',
-    v: v ? [v.id, v.fuel.unit, v.massKg, hashString(JSON.stringify(v.constantSpeedConsumption ?? []))] : undefined,
+    v: v
+      ? sha1(
+          JSON.stringify([
+            v.id,
+            v.fuel.kind,
+            v.fuel.unit,
+            v.fuel.energyMjPerUnit,
+            v.massKg,
+            v.drivetrainEfficiency,
+            v.regenCapable,
+            v.constantSpeedConsumption,
+          ]),
+        )
+      : undefined,
     h: r.style.preferences.avoidHighways,
     t: r.style.preferences.avoidTolls,
     x: thrillLevel(r.style),
@@ -407,7 +456,7 @@ function syntheticFromPath(anchors: LatLng[], flavor: RouteFlavor, label: string
       ...(urbanOnly ? [] : [{ distanceM: total - edge, type: 'exit' as const, likelyStop: false, instruction: 'Take the exit' }]),
       { distanceM: Infinity, type: 'arrive' as const, likelyStop: true, instruction: 'Arrive at your destination' },
     ].sort((a, b) => a.distanceM - b.distanceM),
-    spacingM: 25,
+    spacingM: 250,
   };
   const candidate = makeSyntheticRoute(spec, departure);
   // makeSyntheticRoute stamps a flat elevation; drop it so real elevation (or none) is used.
@@ -430,9 +479,19 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
       if (err instanceof NoRouteError) throw err;
       if (isNoRoute(err)) throw new NoRouteError(noRouteMessage(err));
       if (signal.aborted) throw err;
-      const why = err instanceof UpstreamError && err.status === 403 ? 'the API key was rejected' : 'it did not respond';
+      const why =
+        err instanceof UpstreamError && err.status === 403
+          ? 'the API key was rejected'
+          : err instanceof UpstreamError && err.status === 429
+            ? 'its rate limit or daily quota was reached'
+            : 'it did not respond';
       warnings.add(`Live traffic from TomTom is unavailable right now (${why}). Showing OpenStreetMap routes with simulated traffic.`);
     }
+  } else if (tomtomConfigured()) {
+    const mins = Math.max(1, Math.round(breakerRemainingS('tomtom') / 60));
+    warnings.add(
+      `Live traffic is paused for about ${mins} min because TomTom refused recent requests (quota or key). Showing OpenStreetMap routes with simulated traffic.`,
+    );
   } else {
     warnings.add(
       'Live traffic is off because no TomTom API key is configured. Routes come from OpenStreetMap (OSRM) and traffic is simulated from the time of day.',
@@ -477,9 +536,12 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
   }
 
   const elevationWarning = await addElevation(kept, { signal });
+  if (signal.aborted) throw new UpstreamError('route planning was cancelled', 'routes');
   if (elevationWarning) warnings.add(elevationWarning);
 
-  return { candidates: kept, fetchedAt: new Date().toISOString(), trafficSource, warnings: [...warnings] };
+  const response: RouteResponse = { candidates: kept, fetchedAt: new Date().toISOString(), trafficSource, warnings: [...warnings] };
+  if (elevationWarning) partialElevation.add(response);
+  return response;
 }
 
 routingRouter.post('/routes', async (req: Request, res: Response) => {
@@ -489,9 +551,15 @@ routingRouter.post('/routes', async (req: Request, res: Response) => {
   const cached = routeCache.get(key);
   if (cached) return res.json(cached);
   const signal = clientAbort(res);
+  const ttl = v.value.departAt ? 10 * 60_000 : 60_000;
   try {
-    const response = await planRoutes(v.value, signal);
-    routeCache.set(key, response, v.value.departAt ? 10 * 60_000 : 60_000);
+    const response = await routeInflight.run(key, signal, async (shared) => {
+      const out = await planRoutes(v.value, shared);
+      // Only completed, un-aborted work is cached; partial elevation only briefly.
+      if (!shared.aborted) routeCache.set(key, out, partialElevation.has(out) ? 10_000 : ttl);
+      return out;
+    });
+    if (signal.aborted || res.headersSent) return;
     res.json(response);
   } catch (err) {
     if (res.headersSent || signal.aborted) return;
@@ -507,8 +575,9 @@ routingRouter.post('/routes', async (req: Request, res: Response) => {
 
 const PHOTON = process.env.PHOTON_BASE_URL || 'https://photon.komoot.io';
 const NOMINATIM = 'https://nominatim.openstreetmap.org';
-const photonPace = new MinInterval(150);
-const nominatimPace = new MinInterval(1100);
+const photonPace = new MinInterval(150, 20);
+const nominatimPace = new MinInterval(1100, 4);
+const searchInflight = new SharedInflight<GeocodeResult[] | undefined>();
 const searchCache = new TtlLru<GeocodeResult[]>(2000, 15 * 60_000);
 const reverseCache = new TtlLru<ReverseGeocodeResult>(5000, 24 * 3600_000);
 
@@ -577,7 +646,7 @@ export function normalizePhoton(features: PhotonFeature[]): GeocodeResult[] {
 }
 
 async function photonSearch(q: string, near: LatLng | undefined, signal: AbortSignal): Promise<GeocodeResult[]> {
-  await photonPace.wait();
+  await photonPace.wait(signal);
   const params = new URLSearchParams({ q, limit: '12', lang: 'en', bbox: '-179.9,17.5,-65,72' });
   if (near) {
     params.set('lat', near.lat.toFixed(4));
@@ -611,28 +680,39 @@ routingRouter.get('/geocode/search', async (req: Request, res: Response) => {
   if (cached) return res.json(cached);
   const signal = clientAbort(res);
   let results: GeocodeResult[] | undefined;
-  if (tomtomKey()) {
-    try {
-      results = await tomtomSearch(q, near, signal);
-    } catch {
-      results = undefined;
-    }
+  try {
+    results = await searchInflight.run(key, signal, async (shared) => {
+      let found: GeocodeResult[] | undefined;
+      if (tomtomKey()) {
+        try {
+          found = await tomtomSearch(q, near, shared);
+        } catch {
+          found = undefined;
+        }
+      }
+      if (!found) {
+        try {
+          found = await photonSearch(q, near, shared);
+        } catch {
+          return undefined;
+        }
+      }
+      const usOnly = found.filter((r) => isInUnitedStates(r));
+      if (!shared.aborted) searchCache.set(key, usOnly);
+      return usOnly;
+    });
+  } catch {
+    results = undefined;
   }
+  if (signal.aborted || res.headersSent) return;
   if (!results) {
-    try {
-      results = await photonSearch(q, near, signal);
-    } catch {
-      if (signal.aborted) return;
-      return sendError(res, 502, 'UPSTREAM_FAILED', 'Address search is unavailable right now. You can still click the map to place points.');
-    }
+    return sendError(res, 502, 'UPSTREAM_FAILED', 'Address search is unavailable right now. You can still click the map to place points.');
   }
-  results = results.filter((r) => isInUnitedStates(r));
-  searchCache.set(key, results);
-  if (!res.headersSent) res.json(results);
+  res.json(results);
 });
 
 async function photonReverse(p: LatLng, signal: AbortSignal): Promise<{ label?: string; countryCode?: string }> {
-  await photonPace.wait();
+  await photonPace.wait(signal);
   const body = await fetchJson<{ features?: PhotonFeature[] }>(
     `${PHOTON}/reverse?lat=${p.lat.toFixed(6)}&lon=${p.lng.toFixed(6)}&lang=en`,
     { provider: 'Photon geocoder', timeoutMs: 6000, signal },
@@ -642,7 +722,7 @@ async function photonReverse(p: LatLng, signal: AbortSignal): Promise<{ label?: 
 }
 
 async function nominatimReverse(p: LatLng, signal: AbortSignal): Promise<{ label?: string; countryCode?: string }> {
-  await nominatimPace.wait();
+  await nominatimPace.wait(signal);
   const body = await fetchJson<{ display_name?: string; address?: Record<string, string> }>(
     `${NOMINATIM}/reverse?format=jsonv2&lat=${p.lat.toFixed(6)}&lon=${p.lng.toFixed(6)}&zoom=18&addressdetails=1`,
     { provider: 'Nominatim', timeoutMs: 6000, signal },
@@ -658,7 +738,7 @@ async function nominatimReverse(p: LatLng, signal: AbortSignal): Promise<{ label
 routingRouter.get('/geocode/reverse', async (req: Request, res: Response) => {
   const p = parseLatLng({ lat: req.query.lat, lng: req.query.lng });
   if (!p) return sendError(res, 400, 'BAD_REQUEST', 'Provide numeric lat and lng.');
-  const key = `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+  const key = `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`;
   const cached = reverseCache.get(key);
   if (cached) return res.json(cached);
   const signal = clientAbort(res);
@@ -724,8 +804,9 @@ routingRouter.get('/tiles/:layer/:z/:x/:y.png', async (req: Request, res: Respon
   const t = parseTile(req.params as Record<string, string>);
   if (!t) return sendError(res, 400, 'BAD_REQUEST', 'Invalid tile address.');
   if (!tomtomKey()) return sendError(res, 404, 'TILES_UNAVAILABLE', 'Map tiles need a TomTom API key; use OpenStreetMap tiles instead.');
-  const dark = req.query.theme === 'dark';
   const traffic = t.layer.startsWith('traffic');
+  // Basemaps have their own night layer; `theme` only changes traffic overlays.
+  const dark = traffic && req.query.theme === 'dark';
   const key = `${t.layer}|${dark ? 'd' : 'l'}|${t.z}/${t.x}/${t.y}`;
   const maxAge = traffic ? 60 : 86_400;
   let tile = tileCache.get(key);
