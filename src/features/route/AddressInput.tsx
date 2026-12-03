@@ -43,9 +43,18 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
   const [active, setActive] = useState(-1);
   const blurTimer = useRef<number | undefined>(undefined);
 
-  // Mirror external changes (map click, drag, GPX) while not typing.
+  // Mirror external changes (map click, drag, GPX). A new point from outside wins over half-typed text.
+  const lastPoint = useRef(`${value.lat},${value.lng}`);
   useEffect(() => {
-    if (!editing) setText(value.label);
+    const point = `${value.lat},${value.lng}`;
+    const movedElsewhere = point !== lastPoint.current;
+    lastPoint.current = point;
+    if (movedElsewhere && editing) {
+      setEditing(false);
+      setOpen(false);
+      setResults([]);
+    }
+    if (!editing || movedElsewhere) setText(value.label);
   }, [value.label, value.lat, value.lng, editing]);
 
   useEffect(() => {

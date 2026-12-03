@@ -19,6 +19,8 @@ export function DrivePlanView() {
   const scored = useAppStore((s) => s.routes.scored);
   const status = useAppStore((s) => s.routes.status);
   const error = useAppStore((s) => s.routes.error);
+  const refreshError = useAppStore((s) => s.routes.refreshError);
+  const hasPlanData = useAppStore((s) => Boolean(s.plan && s.routes.scored.length));
   const response = useAppStore((s) => s.routes.response);
   const selectedRouteId = useAppStore((s) => s.routes.selectedRouteId);
   const plan = useAppStore((s) => s.plan);
@@ -55,7 +57,7 @@ export function DrivePlanView() {
           <p className="subtle">Scoring every option for your car and style, then building the drive plan.</p>
         </section>
       );
-    if (status === 'error')
+    if (status === 'error' && !hasPlanData)
       return (
         <section className="card plan-state">
           <div className="alert danger" role="alert">
@@ -106,9 +108,9 @@ export function DrivePlanView() {
           warnings={response?.warnings ?? []}
           onRefresh={refresh}
         />
-        {status === 'error' && error && (
+        {(refreshError || (status === 'error' && error)) && (
           <div className="alert danger" role="alert">
-            Traffic refresh failed: {error}. Showing your last plan.
+            Traffic refresh failed: {refreshError ?? error}. Showing your last plan; it will try again automatically.
           </div>
         )}
         <PlanKpis

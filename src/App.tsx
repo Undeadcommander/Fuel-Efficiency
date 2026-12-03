@@ -1,5 +1,5 @@
 /** App shell: header, stepper, step content, setup sidebar. PARENT-OWNED. */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api/client';
 import { CoachPanel } from './features/coach/CoachPanel';
 import { StyleSelector } from './features/coach/StyleSelector';
@@ -31,16 +31,27 @@ function useHealth() {
 function useTrafficAutoRefresh() {
   const enabled = useAppStore((s) => s.trafficAutoRefresh);
   const step = useAppStore((s) => s.step);
-  const hasPlan = useAppStore((s) => s.routes.status === 'ready');
+  // Gate on having a plan, not on status: a failed refresh must not stop future refreshes.
+  const hasPlan = useAppStore((s) => Boolean(s.plan && s.routes.response));
   const departAt = useAppStore((s) => s.departAt);
   const planRoutes = useAppStore((s) => s.planRoutes);
   useEffect(() => {
     // Predicted (future departure) traffic doesn't change minute to minute.
     if (!enabled || step !== 'plan' || !hasPlan || departAt) return;
-    const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void planRoutes({ isRefresh: true });
-    }, TRAFFIC_REFRESH_MS);
-    return () => window.clearInterval(id);
+    const refreshIfIdle = () => {
+      if (document.visibilityState === 'visible' && useAppStore.getState().routes.status !== 'loading') void planRoutes({ isRefresh: true });
+    };
+    const id = window.setInterval(refreshIfIdle, TRAFFIC_REFRESH_MS);
+    // Coming back to a tab that was hidden past the interval: refresh right away instead of showing stale traffic.
+    const onVisible = () => {
+      const last = useAppStore.getState().routes.lastFetchedAt;
+      if (document.visibilityState === 'visible' && (!last || Date.now() - new Date(last).getTime() >= TRAFFIC_REFRESH_MS)) refreshIfIdle();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [enabled, step, hasPlan, departAt, planRoutes]);
 }
 
@@ -48,16 +59,31 @@ export function App() {
   const step = useAppStore((s) => s.step);
   const setStep = useAppStore((s) => s.setStep);
   const vehicle = useAppStore((s) => s.vehicle);
-  const routesStatus = useAppStore((s) => s.routes.status);
+  const hasPlan = useAppStore((s) => Boolean(s.plan && s.routes.scored.length));
   const notice = useAppStore((s) => s.trafficNotice);
   const dismissNotice = useAppStore((s) => s.dismissTrafficNotice);
   const health = useHealth();
   useTrafficAutoRefresh();
 
   const canVisit = (id: Step) =>
-    id === 'vehicle' || ((id === 'style' || id === 'route') && Boolean(vehicle)) || (id === 'plan' && routesStatus === 'ready');
+    id === 'vehicle' || ((id === 'style' || id === 'route') && Boolean(vehicle)) || (id === 'plan' && hasPlan);
   const stepIndex = STEPS.findIndex((s) => s.id === step);
   const next = STEPS[stepIndex + 1];
+
+  // Move focus to the new step's heading so keyboard and screen-reader users land in the right place.
+  const mainRef = useRef<HTMLElement>(null);
+  const firstStep = useRef(true);
+  useEffect(() => {
+    if (firstStep.current) {
+      firstStep.current = false;
+      return;
+    }
+    const heading = mainRef.current?.querySelector<HTMLElement>('h2');
+    if (heading) {
+      if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
+      heading.focus({ preventScroll: false });
+    }
+  }, [step]);
 
   return (
     <div className="app">
@@ -91,7 +117,7 @@ export function App() {
       </nav>
 
       <div className="app-body">
-        <main className="app-main stack-lg">
+        <main className="app-main stack-lg" ref={mainRef}>
           {notice && (
             <div className="alert info traffic-notice" role="status">
               <span className="grow">{notice.message}</span>

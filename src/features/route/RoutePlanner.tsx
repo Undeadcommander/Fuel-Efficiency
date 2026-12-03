@@ -75,6 +75,7 @@ export function RoutePlanner() {
   const prefs = useAppStore((s) => s.style.preferences);
   const setStylePreferences = useAppStore((s) => s.setStylePreferences);
   const planRoutes = useAppStore((s) => s.planRoutes);
+  const cancelPlanning = useAppStore((s) => s.cancelPlanning);
   const routes = useAppStore((s) => s.routes);
   const vehicle = useAppStore((s) => s.vehicle);
   const setStep = useAppStore((s) => s.setStep);
@@ -353,6 +354,11 @@ export function RoutePlanner() {
                 'Plan my drive'
               )}
             </button>
+            {loading && (
+              <button type="button" className="btn ghost sm" onClick={cancelPlanning}>
+                Cancel
+              </button>
+            )}
             <span id="rp-go-help" className="subtle" aria-live="polite">
               {blocker ?? (locked ? 'The plan will follow your imported route.' : 'Compares eco, fastest and fun routes with traffic.')}
             </span>

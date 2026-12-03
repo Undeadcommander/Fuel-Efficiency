@@ -17,7 +17,7 @@ export function CueTimeline({ cues, vehicle, activeCueId, onSelect }: CueTimelin
   const listRef = useRef<HTMLOListElement>(null);
 
   const kindsPresent = useMemo(() => CUE_ORDER.filter((k) => cues.some((c) => c.kind === k)), [cues]);
-  const visible = cues.filter((c) => !hidden.has(c.kind));
+  const visible = useMemo(() => cues.filter((c) => !hidden.has(c.kind)), [cues, hidden]);
   const groups = useMemo(() => {
     const out: Array<{ mile: number; cues: DrivingCue[] }> = [];
     for (const c of visible) {
@@ -32,8 +32,17 @@ export function CueTimeline({ cues, vehicle, activeCueId, onSelect }: CueTimelin
   // Bring the active cue into view when it is picked on the map or chart.
   useEffect(() => {
     if (!activeCueId || !listRef.current) return;
-    const el = listRef.current.querySelector<HTMLElement>(`[data-cue-id="${CSS.escape(activeCueId)}"]`);
-    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const list = listRef.current;
+    const el = list.querySelector<HTMLElement>(`[data-cue-id="${CSS.escape(activeCueId)}"]`);
+    if (!el) return;
+    // Scroll only the timeline's own scroller, never the page (the map must stay in view).
+    const listBox = list.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    if (box.top < listBox.top || box.bottom > listBox.bottom) {
+      const top = list.scrollTop + (box.top - listBox.top) - (list.clientHeight - box.height) / 2;
+      if (typeof list.scrollTo === 'function') list.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      else list.scrollTop = Math.max(0, top);
+    }
   }, [activeCueId]);
 
   const toggle = (k: CueKind) =>

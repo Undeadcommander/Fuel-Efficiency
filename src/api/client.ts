@@ -25,11 +25,21 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
-  });
+async function request<T>(path: string, init?: RequestInit & { signal?: AbortSignal; timeoutMs?: number }): Promise<T> {
+  // Every call has a ceiling so a hung upstream can never leave the UI stuck in "loading".
+  const timeout = AbortSignal.timeout(init?.timeoutMs ?? 30_000);
+  const signal = init?.signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([init.signal, timeout]) : (init?.signal ?? timeout);
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      signal,
+      headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
+    });
+  } catch (err) {
+    if (timeout.aborted && !init?.signal?.aborted) throw new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
+    throw err;
+  }
   if (!res.ok) {
     let body: Partial<ApiError> = {};
     try {
@@ -65,7 +75,7 @@ export const api = {
 
   // Routing
   routes: (body: RouteRequest, signal?: AbortSignal) =>
-    request<RouteResponse>('/api/routes', { method: 'POST', body: JSON.stringify(body), signal }),
+    request<RouteResponse>('/api/routes', { method: 'POST', body: JSON.stringify(body), signal, timeoutMs: 60_000 }),
   geocode: (q: string, near?: LatLng, signal?: AbortSignal) =>
     request<GeocodeResult[]>(`/api/geocode/search?${qs({ q, lat: near?.lat, lng: near?.lng })}`, { signal }),
   reverseGeocode: (p: LatLng, signal?: AbortSignal) =>

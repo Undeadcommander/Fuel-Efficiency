@@ -37,6 +37,8 @@ export interface RoutesState {
   /** True once the user picked a route by hand; refreshes then keep it when possible. */
   userSelected: boolean;
   error?: string;
+  /** A background traffic refresh failed; the last good plan stays on screen. */
+  refreshError?: string;
   lastFetchedAt?: string;
 }
 
@@ -78,7 +80,9 @@ export interface AppState {
   setTrafficAutoRefresh: (on: boolean) => void;
   dismissTrafficNotice: () => void;
   /** Fetch candidates, score them for the current style, build the plan. */
-  planRoutes: (opts?: { isRefresh?: boolean }) => Promise<void>;
+  planRoutes: (opts?: { isRefresh?: boolean; silent?: boolean }) => Promise<void>;
+  /** Abort an in-flight plan (user pressed Cancel). */
+  cancelPlanning: () => void;
   /** Re-score and re-plan locally (no network), e.g. after a style change. */
   restyle: () => void;
   selectRoute: (routeId: string) => void;
@@ -108,8 +112,11 @@ export const useAppStore = create<AppState>()(
         get().restyle();
       },
       setStyle: (style) => {
+        const before = requestSignature(get().style);
         set({ style: withExhilaration(style, style.exhilaration) });
         get().restyle();
+        // Avoid-highways/tolls and the "thrilling" bucket change which candidates the server returns.
+        if (requestSignature(get().style) !== before && get().routes.response) void get().planRoutes({ isRefresh: true, silent: true });
       },
       setExhilaration: (x) => get().setStyle(withExhilaration(get().style, x)),
       setStylePreferences: (prefs) =>
@@ -126,8 +133,8 @@ export const useAppStore = create<AppState>()(
       setTrafficAutoRefresh: (trafficAutoRefresh) => set({ trafficAutoRefresh }),
       dismissTrafficNotice: () => set({ trafficNotice: undefined }),
 
-      planRoutes: async ({ isRefresh = false } = {}) => {
-        const { vehicle, style, waypoints, fixedPath, departAt, prices } = get();
+      planRoutes: async ({ isRefresh = false, silent = false } = {}) => {
+        const { vehicle, style, waypoints, fixedPath, departAt } = get();
         if (!vehicle) {
           set({ routes: { ...get().routes, status: 'error', error: 'Pick your car first.' } });
           return;
@@ -154,7 +161,6 @@ export const useAppStore = create<AppState>()(
         inflight = controller;
         const before = get().routes;
         const prevBest = before.scored[0];
-        const prevSelected = before.scored.find((s) => s.route.id === before.selectedRouteId);
         set({ routes: { ...before, status: 'loading', error: undefined } });
 
         try {
@@ -165,14 +171,21 @@ export const useAppStore = create<AppState>()(
             controller.signal,
           );
           if (controller.signal.aborted) return;
-          const scored = scoreRoutes(response.candidates, vehicle, style, prices);
+          // Re-read everything the user may have changed while the request was in flight
+          // (style slider, prices, a route they picked) so a late response never reverts it.
+          const now = get();
+          const v = now.vehicle ?? vehicle;
+          const scored = scoreRoutes(response.candidates, v, now.style, now.prices);
           const best = scored[0];
-          const keep = isRefresh && before.userSelected ? scored.find((s) => routeKey(s) === routeKey(prevSelected)) : undefined;
+          const cur = now.routes;
+          const curSelected = cur.scored.find((s) => s.route.id === cur.selectedRouteId);
+          const keep = isRefresh && cur.userSelected ? scored.find((s) => routeKey(s) === routeKey(curSelected)) : undefined;
           const selected = keep ?? best;
-          const plan = selected ? buildDrivePlan(selected.route, vehicle, style, prices) : undefined;
+          const plan = selected ? buildDrivePlan(selected.route, v, now.style, now.prices) : undefined;
 
-          let trafficNotice: TrafficNotice | undefined = get().trafficNotice;
-          if (isRefresh && prevBest && best) {
+          // A new (non-refresh) plan starts with a clean slate.
+          let trafficNotice: TrafficNotice | undefined = isRefresh ? now.trafficNotice : undefined;
+          if (isRefresh && !silent && prevBest && best) {
             const at = new Date().toISOString();
             if (routeKey(best) !== routeKey(prevBest)) {
               trafficNotice = {
@@ -203,20 +216,31 @@ export const useAppStore = create<AppState>()(
             },
             plan,
             trafficNotice,
-            step: isRefresh ? get().step : 'plan',
+            // Only jump to the plan if the user is still waiting on the route step.
+            step: !isRefresh && get().step === 'route' ? 'plan' : get().step,
           });
         } catch (err) {
           if (controller.signal.aborted) return;
+          const message = err instanceof Error ? err.message : 'Could not plan the route.';
+          const cur = get().routes;
           set({
-            routes: {
-              ...get().routes,
-              status: 'error',
-              error: err instanceof Error ? err.message : 'Could not plan the route.',
-            },
+            routes:
+              isRefresh && cur.response
+                ? // Keep the last good plan usable; auto-refresh keeps trying.
+                  { ...cur, status: 'ready', refreshError: message }
+                : { ...cur, status: 'error', error: message },
           });
         } finally {
           if (inflight === controller) inflight = undefined;
         }
+      },
+
+      cancelPlanning: () => {
+        if (!inflight) return;
+        inflight.abort();
+        inflight = undefined;
+        const cur = get().routes;
+        set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', error: undefined } });
       },
 
       restyle: () => {
@@ -260,9 +284,81 @@ export const useAppStore = create<AppState>()(
         }
       }),
       partialize: (s) => ({ vehicle: s.vehicle, style: s.style, prices: s.prices, trafficAutoRefresh: s.trafficAutoRefresh }),
+      // Saved data from an older build (or a corrupted entry) must never white-screen the app.
+      merge: (persisted, current) => mergePersisted(persisted, current),
     },
   ),
 );
 
 /** Refresh interval for live-traffic re-planning while a plan is on screen. */
 export const TRAFFIC_REFRESH_MS = 5 * 60 * 1000;
+
+/** Style fields that change what the server fetches (mirrors server thrillLevel + avoid flags). */
+function requestSignature(s: DrivingStyle): string {
+  const thrill = s.exhilaration >= 75 || s.preferences.preferTwistyRoads ? 'high' : 'normal';
+  return `${s.preferences.avoidHighways}|${s.preferences.avoidTolls}|${thrill}`;
+}
+
+const finite = (x: unknown, lo = -Infinity, hi = Infinity): x is number =>
+  typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+
+/** Structural sanity check for a persisted VehicleProfile (bad physics can hang the engines). */
+export function isUsableVehicle(v: unknown): v is VehicleProfile {
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Partial<VehicleProfile>;
+  return (
+    typeof o.id === 'string' &&
+    typeof o.label === 'string' &&
+    !!o.selection &&
+    typeof o.selection === 'object' &&
+    !!o.fuel &&
+    typeof o.fuel === 'object' &&
+    finite(o.fuel.energyMjPerUnit, 0.1, 200) &&
+    finite(o.massKg, 300, 12_000) &&
+    finite(o.dragCoefficient, 0.05, 2) &&
+    finite(o.frontalAreaM2, 0.5, 15) &&
+    finite(o.rollingResistance, 0.001, 0.1) &&
+    finite(o.peakPowerKw, 5, 2_500) &&
+    finite(o.drivetrainEfficiency, 0.05, 1) &&
+    finite(o.ratedCombinedMpg, 1, 500) &&
+    !!o.sweetSpotSpeedMs &&
+    finite(o.sweetSpotSpeedMs.min, 1, 60) &&
+    finite(o.sweetSpotSpeedMs.max, 1, 60) &&
+    Array.isArray(o.constantSpeedConsumption) &&
+    o.constantSpeedConsumption.length >= 2 &&
+    o.constantSpeedConsumption.every((p) => p && finite(p.speedKmh, 1, 300) && finite(p.per100km, 0.01, 500)) &&
+    Array.isArray(o.assumptions)
+  );
+}
+
+function mergePersisted(persisted: unknown, current: AppState): AppState {
+  const p = (persisted && typeof persisted === 'object' ? persisted : {}) as Partial<AppState>;
+  const out: AppState = { ...current };
+  if (isUsableVehicle(p.vehicle)) out.vehicle = p.vehicle;
+  const st = p.style as Partial<DrivingStyle> | undefined;
+  if (st && typeof st === 'object' && finite(st.exhilaration, 0, 100)) {
+    const prefs = (st.preferences && typeof st.preferences === 'object' ? st.preferences : {}) as Partial<DrivingStyle['preferences']>;
+    out.style = withExhilaration(
+      {
+        ...DEFAULT_STYLE,
+        preferences: {
+          preferTwistyRoads: typeof prefs.preferTwistyRoads === 'boolean' ? prefs.preferTwistyRoads : DEFAULT_STYLE.preferences.preferTwistyRoads,
+          avoidHighways: typeof prefs.avoidHighways === 'boolean' ? prefs.avoidHighways : DEFAULT_STYLE.preferences.avoidHighways,
+          avoidTolls: typeof prefs.avoidTolls === 'boolean' ? prefs.avoidTolls : DEFAULT_STYLE.preferences.avoidTolls,
+          maxExtraTimePct: finite(prefs.maxExtraTimePct, 0, 500) ? prefs.maxExtraTimePct : DEFAULT_STYLE.preferences.maxExtraTimePct,
+        },
+      },
+      st.exhilaration,
+    );
+  }
+  const pr = p.prices as Partial<Prices> | undefined;
+  if (pr && typeof pr === 'object') {
+    out.prices = {
+      gasUsdPerGal: finite(pr.gasUsdPerGal, 0, 100) ? pr.gasUsdPerGal : current.prices.gasUsdPerGal,
+      dieselUsdPerGal: finite(pr.dieselUsdPerGal, 0, 100) ? pr.dieselUsdPerGal : current.prices.dieselUsdPerGal,
+      electricityUsdPerKwh: finite(pr.electricityUsdPerKwh, 0, 10) ? pr.electricityUsdPerKwh : current.prices.electricityUsdPerKwh,
+    };
+  }
+  if (typeof p.trafficAutoRefresh === 'boolean') out.trafficAutoRefresh = p.trafficAutoRefresh;
+  return out;
+}
