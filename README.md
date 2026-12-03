@@ -1,5 +1,7 @@
 # Throttle Coach
 
+**Live:** https://undeadcommander.github.io/Fuel-Efficiency/ · API: https://throttle-coach-api.dosely-push-worker.workers.dev/api/health
+
 A web app that coaches you on how to drive **your specific car** efficiently, or as much fun as you like.
 Pick any car (EPA fueleconomy.gov data, VIN decode, or manual entry), choose a level from **Hypermiler** to
 **Exhilarating**, and plan a US route on the map. The app picks the best route for your style with **live
@@ -28,6 +30,12 @@ enough). Without a key, the app uses OpenStreetMap routing with simulated traffi
 Production: `npm run build`, then `NODE_ENV=production npm start` (serves the built app and API on :8787).
 
 Checks: `npm run typecheck`, `npm test`, `npm run build`.
+
+## Deployment
+
+- **Frontend:** GitHub Pages. `.github/workflows/pages.yml` runs the tests and builds with `PAGES_BASE=/Fuel-Efficiency/`, pointing at the API through the repo variable `VITE_API_BASE`. It deploys on every push to `main`.
+- **API:** a Cloudflare Worker (`wrangler.jsonc`, `worker/index.ts`) running the same Express app. Deploy with `npx wrangler deploy`. The TomTom key is a Worker secret: `wrangler secret put TOMTOM_API_KEY`. `ALLOWED_ORIGINS` controls CORS.
+- **Local Worker test:** put `TOMTOM_API_KEY=...` in `.dev.vars` (gitignored), then run `npm run worker:dev`.
 
 ## Data sources
 
