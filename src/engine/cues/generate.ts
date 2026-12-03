@@ -992,6 +992,8 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       continue;
     }
 
+    // A light right after the start: the decision point can't be farther back than the start itself.
+    decisionDistM = Math.min(decisionDistM, at);
     const cueAtM = Math.max(0, at - decisionDistM);
     const { title, detail } = probabilisticControlText(ctx, c.kind, c.crossStreet, e.p, e.waitS, pc.lim, {
       decisionDistM,
@@ -1115,7 +1117,8 @@ function probabilisticControlText(
   const distStr = dist(opts.decisionDistM);
   const fromMph = mph(opts.vApproach);
   const toMph = mph(opts.vLine);
-  const waitNote = waitAdviceText(ctx, waitS);
+  // A long wait only matters if you're likely to stop there.
+  const waitNote = eLow(p) ? '' : waitAdviceText(ctx, waitS);
   const funSafety = ctx.fun ? ` Never run a yellow or red, and stay within the ${lim} mph limit.` : '';
 
   const glideOrCoast =
@@ -1150,7 +1153,7 @@ function probabilisticControlText(
     return { title, detail };
   }
 
-  const downhill = opts.grade <= -0.025 || toMph >= fromMph - 1;
+  const downhill = opts.grade <= -0.025;
   const rollExpectation = downhill
     ? ctx.kind === 'ev'
       ? `Ease to zero power, then use light regen on this downhill to keep speed controlled within ${lim} mph.`
@@ -1178,7 +1181,9 @@ function probabilisticControlText(
           ? 'light regen'
           : 'fuel cut-off';
   const lowerRoll = rollExpectation.charAt(0).toLowerCase() + rollExpectation.slice(1);
-  const stillRedStop = !opts.turnTag && toMph >= 3 && !downhill ? ' Stop at the line if it stays red.' : '';
+  // Downhill rolls never reach a stop on their own, so they always need the stop instruction.
+  const needsStop = toMph >= 3 || downhill;
+  const stillRedStop = !opts.turnTag && needsStop ? ' Stop at the line if it stays red.' : '';
 
   if (kind === 'pedestrian-signal') {
     if (eHigh(p)) {
@@ -1204,7 +1209,7 @@ function probabilisticControlText(
       : `Crosswalk light${placeWithTurn}: if active by ~${distStr} out, lift off`;
     const detail = opts.corridor
       ? `Stops ~${pctRed}% of the time: watch for pedestrians and use ${corridorRoll} if active, stopping at the line if needed.${turnFinish}${funSafety}${waitNote}`
-      : `Stops ~${pctRed}% of the time. Watch for pedestrians; if active, ${lowerRoll}${!downhill && toMph >= 3 ? ' Stop at the line if needed.' : ''}${turnFinish}${funSafety}${waitNote}`;
+      : `Stops ~${pctRed}% of the time. Watch for pedestrians; if active, ${lowerRoll}${needsStop ? ' Stop at the line if needed.' : ''}${turnFinish}${funSafety}${waitNote}`;
     return { title, detail };
   }
 
@@ -1213,7 +1218,7 @@ function probabilisticControlText(
     const title = opts.corridor
       ? `Light${placeWithTurn}: usually red (~${pctRed}%), lift off ~${distStr} out`
       : `Light${placeWithTurn}: usually red (~${pctRed}%), lift off at ~${distStr}`;
-    const stopFinish = !opts.turnTag && toMph >= 3 && !downhill ? ` Then ${brakeHow(ctx)} to a stop.` : '';
+    const stopFinish = !opts.turnTag && needsStop ? ` Then ${brakeHow(ctx)} to a stop at the line.` : '';
     const detail = opts.corridor
       ? `Usually red (~${pctRed}%): plan to stop with ${corridorRoll} to the line.${turnFinish}${funSafety}${waitNote}`
       : `Usually red (~${pctRed}%): plan to stop. Lift off at ~${distStr} and coast to the line. ${rollExpectation}${stopFinish}${turnFinish}${funSafety}${waitNote}`;
