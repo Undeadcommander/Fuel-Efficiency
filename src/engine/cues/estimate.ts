@@ -52,11 +52,22 @@ export function realWorldFactor(vehicle: VehicleProfile): number {
   return k;
 }
 
-/** Converts a fuel quantity in the vehicle's unit into a FuelEstimate over `distanceM`. */
-export function fuelEstimate(vehicle: VehicleProfile, units: number, distanceM: number, prices: Prices): FuelEstimate {
+/**
+ * Converts simulated (lab-scale, vehicle-unit) fuel into real-world display units (L or kWh)
+ * matching `fuelEstimate()`.
+ */
+export function modelUnitsToRealWorld(vehicle: VehicleProfile, units: number): number {
   const q = Math.max(0, units) / realWorldFactor(vehicle);
   if (isElectric(vehicle)) {
-    const kWh = vehicle.fuel.unit === 'kWh' ? q : (q * vehicle.fuel.energyMjPerUnit) / 3.6;
+    return vehicle.fuel.unit === 'kWh' ? q : (q * vehicle.fuel.energyMjPerUnit) / 3.6;
+  }
+  return vehicle.fuel.unit === 'L' ? q : (q * vehicle.fuel.energyMjPerUnit) / GASOLINE_MJ_PER_L;
+}
+
+/** Converts a fuel quantity in the vehicle's unit into a FuelEstimate over `distanceM`. */
+export function fuelEstimate(vehicle: VehicleProfile, units: number, distanceM: number, prices: Prices): FuelEstimate {
+  if (isElectric(vehicle)) {
+    const kWh = modelUnitsToRealWorld(vehicle, units);
     return {
       kWh: round(kWh, 3),
       mpg: kWh > 1e-6 ? round(Math.min(MPG_CAP, mpgeFrom(distanceM, kWh)), 1) : distanceM > 0 ? MPG_CAP : 0,
@@ -65,7 +76,7 @@ export function fuelEstimate(vehicle: VehicleProfile, units: number, distanceM: 
     };
   }
   // Liquid fuels in liters; gaseous fuels (kg) as gasoline-equivalent liters.
-  const liters = vehicle.fuel.unit === 'L' ? q : (q * vehicle.fuel.energyMjPerUnit) / GASOLINE_MJ_PER_L;
+  const liters = modelUnitsToRealWorld(vehicle, units);
   const gallons = litersToGallons(liters);
   const kind = vehicle.fuel.kind;
   const price = kind === 'diesel' ? prices.dieselUsdPerGal : prices.gasUsdPerGal;

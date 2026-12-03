@@ -150,7 +150,7 @@ export function coastHow(c: CueContext, v0: number, v1: number): string {
 
 export function brakeHow(c: CueContext): string {
   if (c.kind === 'ev') return 'press the brake lightly so regen does the work';
-  if (c.kind === 'hybrid') return 'brake lightly and early so regen, not the pads, does the work';
+  if (c.kind === 'hybrid') return 'brake lightly so regen, not the pads, does the work';
   return 'brake gently';
 }
 
