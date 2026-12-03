@@ -328,7 +328,9 @@ function rawIdleFuelPowerW(m: PhysicsModel): number {
 function rawFuelPowerW(m: PhysicsModel, pw: number, v: number, rpm: number): number {
   if (m.kind === 'ev') {
     if (pw <= 0) {
-      const regen = Math.min(-pw, m.regenMaxPowerW) * m.regenOneWayEff * smoothstep(1.5, 4, v);
+      // One-pedal / blended regen handles up to ~2.2 m/s^2; harder stops blend friction brakes.
+      const maxRegenW = Math.min(m.regenMaxPowerW, m.inertialMassKg * 2.2 * Math.max(v, 0.5));
+      const regen = Math.min(-pw, maxRegenW) * m.regenOneWayEff * smoothstep(1.5, 4, v);
       return m.auxPowerW - regen;
     }
     const load = pw / m.peakPowerW;
@@ -339,7 +341,9 @@ function rawFuelPowerW(m: PhysicsModel, pw: number, v: number, rpm: number): num
 
   if (m.kind === 'hybrid') {
     if (pw <= 0) {
-      const regen = Math.min(-pw, m.regenMaxPowerW) * m.regenOneWayEff * smoothstep(2, 5, v);
+      // Hybrids blend friction pads beyond ~1.5 m/s^2 of regenerative deceleration.
+      const maxRegenW = Math.min(m.regenMaxPowerW, m.inertialMassKg * 1.5 * Math.max(v, 0.5));
+      const regen = Math.min(-pw, maxRegenW) * m.regenOneWayEff * smoothstep(2, 5, v);
       // Battery energy later replaces engine output: value it at the engine's good-point efficiency.
       // The engine is off, so the accessories run from the battery meanwhile.
       return hybridBatteryAuxW(m) - (regen * m.regenOneWayEff) / Math.max(0.2, m.bestWheelEff);

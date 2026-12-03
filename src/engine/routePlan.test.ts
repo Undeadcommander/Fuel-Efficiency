@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { SAMPLE_ECO_ROUTE, SAMPLE_ROUTE_RESPONSE, SAMPLE_THRILLING_ROUTE } from '../shared/fixtures/routes';
-import { CIVIC_2020, FIXTURE_VEHICLES, MODEL3_2022, MX5_2020 } from '../shared/fixtures/vehicles';
 import { DEFAULT_STYLE, withExhilaration } from '../shared/style';
+import { CIVIC_2020, FIXTURE_VEHICLES, MODEL3_2022, MX5_2020 } from '../shared/fixtures/vehicles';
+import { makeSyntheticRoute, SAMPLE_ECO_ROUTE, SAMPLE_ROUTE_RESPONSE, SAMPLE_THRILLING_ROUTE } from '../shared/fixtures/routes';
+import { destination } from '../shared/geo';
+import { mphToMs } from '../shared/units';
 import type { Prices, RouteCandidate } from '../shared/types';
 import { buildDrivePlan } from './routePlan';
 
@@ -84,5 +86,49 @@ describe('buildDrivePlan', () => {
     const plan = buildDrivePlan(empty, CIVIC_2020, DEFAULT_STYLE, prices);
     expect(plan.cues).toEqual([]);
     expect(plan.summary.length).toBeGreaterThan(0);
+  });
+
+  it('references ETA against an at-limit driver on rural 55 mph and freeway 65 mph routes and explains >1 min ETA delta', () => {
+    const makeNoCtrl = (id: string, mph: number, kind: 'rural' | 'motorway', lengthM = 35_000): RouteCandidate => {
+      const start = { lat: 37.44, lng: -122.14 };
+      const base = makeSyntheticRoute({
+        id,
+        flavor: 'eco',
+        label: id,
+        anchors: [start, destination(start, 90, lengthM)],
+        hills: [],
+        baseElevationM: 20,
+        speedLimitsMph: [{ untilM: lengthM, mph }],
+        roads: [{ untilM: lengthM, kind }],
+        traffic: [],
+        maneuvers: [
+          { distanceM: 0, type: 'depart', likelyStop: false },
+          { distanceM: lengthM, type: 'arrive', likelyStop: true },
+        ],
+        spacingM: 50,
+        controls: [],
+      });
+      const atLimitEta = Math.round(lengthM / mphToMs(mph));
+      return { ...base, travelTimeS: atLimitEta, noTrafficTravelTimeS: atLimitEta };
+    };
+
+    const rural55 = makeNoCtrl('eta-rural-55', 55, 'rural');
+    const freeway65 = makeNoCtrl('eta-fwy-65', 65, 'motorway');
+
+    for (const r of [rural55, freeway65]) {
+      const funPlan = buildDrivePlan(r, CIVIC_2020, withExhilaration(DEFAULT_STYLE, 100), prices);
+      expect(Math.abs(funPlan.travelTimeS / r.travelTimeS - 1)).toBeLessThanOrEqual(0.03);
+
+      const ecoPlan = buildDrivePlan(r, CIVIC_2020, DEFAULT_STYLE, prices);
+      const ecoRatio = ecoPlan.travelTimeS / r.travelTimeS - 1;
+      // Slower eco cruise explains the gap (~6% at 0.94 limit, ~9% with motorway sweet spot), not +13-16%.
+      expect(ecoRatio).toBeGreaterThan(0.04);
+      expect(ecoRatio).toBeLessThan(0.11);
+      expect(ecoPlan.travelTimeS - r.travelTimeS).toBeGreaterThan(60);
+      expect(ecoPlan.summary.some((s) => /longer than the traffic ETA/i.test(s) && /fuel savings/i.test(s))).toBe(true);
+    }
+
+    const ruralEco = buildDrivePlan(rural55, CIVIC_2020, DEFAULT_STYLE, prices);
+    expect(ruralEco.summary.find((s) => /longer than the traffic ETA/i.test(s))).toMatch(/52 mph in 55 zones/);
   });
 });
