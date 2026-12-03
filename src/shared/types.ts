@@ -334,6 +334,26 @@ export interface RoadSection {
   kind: RoadKind;
 }
 
+/**
+ * A traffic control the car passes through on this route (from OpenStreetMap).
+ * Only controls that apply to the car's direction of travel are listed (a stop
+ * sign on a cross street the route passes straight over is NOT included).
+ *  - 'signal': traffic light at an intersection.
+ *  - 'stop-sign': two-way stop; the route's approach must stop, cross traffic may not.
+ *  - 'all-way-stop': every approach stops (OSM stop=all).
+ *  - 'yield': give-way sign on the route's approach.
+ *  - 'pedestrian-signal': mid-block crosswalk light (stops only when someone presses it).
+ */
+export type TrafficControlKind = 'signal' | 'stop-sign' | 'all-way-stop' | 'yield' | 'pedestrian-signal';
+
+export interface TrafficControl extends LatLng {
+  /** Distance along the route, meters (same axis as RoutePoint.distanceM). */
+  distanceM: number;
+  kind: TrafficControlKind;
+  /** Name of the crossing/controlled street when known, e.g. "Main St". */
+  crossStreet?: string;
+}
+
 export interface RouteCandidate {
   /** Unique within one RouteResponse. */
   id: string;
@@ -355,6 +375,12 @@ export interface RouteCandidate {
   /** Provider's own consumption estimate when available. */
   providerFuelEstimate?: { liters?: number; kWh?: number };
   dataSource: 'tomtom' | 'simulated';
+  /**
+   * Stop signs and traffic lights along the route, ascending by distanceM, at most one per intersection.
+   * undefined = unknown (lookup failed or skipped: fall back to maneuver heuristics);
+   * [] = looked up, none found. OSM stop-sign coverage is incomplete, so absence never proves "no stop".
+   */
+  trafficControls?: TrafficControl[]; // added by parent (traffic controls)
 }
 
 export interface RouteRequest {
@@ -408,6 +434,10 @@ export interface DrivingCue {
   intensity?: StyleDynamics['accelIntensity'];
   /** Estimated fuel saved by following this cue vs. a typical driver (L or kWh). */
   savedFuel?: number;
+  /** The stop sign / traffic light this cue is about, when it is about one. */
+  control?: TrafficControlKind; // added by parent (traffic controls)
+  /** For a traffic-light cue: the light's signalKey() (src/shared/signals.ts), so the UI can edit its red chance. */
+  controlKey?: string; // added by parent (traffic controls)
 }
 
 export type SpeedMode = 'accelerate' | 'cruise' | 'coast' | 'brake' | 'stopped';
@@ -438,6 +468,19 @@ export interface FuelEstimate {
   co2Kg: number;
 }
 
+/**
+ * How often the user expects traffic lights to be red on arrival (user input).
+ * Chances are 0..1. Stop signs and all-way stops are always a full stop.
+ */
+export interface SignalSettings {
+  /** Default chance a traffic light is red when you reach it. */
+  redChance: number;
+  /** Default chance a mid-block pedestrian light stops you. */
+  pedestrianRedChance: number;
+  /** Per-light overrides, keyed by signalKey(control) from src/shared/signals.ts. */
+  overrides: Record<string, number>;
+}
+
 export interface ScoredRoute {
   route: RouteCandidate;
   fuel: FuelEstimate;
@@ -466,4 +509,19 @@ export interface DrivePlan {
   travelTimeS: number;
   /** 3-6 bullet summary of the plan. */
   summary: string[];
+  /**
+   * The route's traffic controls and what they cost, when known (undefined = control lookup unavailable).
+   * Fuel figures are in the vehicle's units (L or kWh) and are already included in `estimate`.
+   */
+  controls?: {
+    signals: number;
+    stopSigns: number;
+    yields: number;
+    pedestrianSignals: number;
+    /** Expected number of red lights (sum of each light's red chance). */
+    expectedRedLights: number;
+    /** Expected fuel and time spent stopping and pulling away at controls (incl. idling at reds). */
+    expectedFuel: number;
+    expectedTimeS: number;
+  }; // added by parent (traffic controls)
 }

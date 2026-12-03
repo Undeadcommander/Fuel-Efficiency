@@ -11,7 +11,8 @@
  * scoring all candidates and then building the selected plan costs one pass.
  */
 import { formatDuration, formatUsd, metersToMiles, msToMph } from '../shared/units';
-import type { DrivePlan, DrivingCue, DrivingStyle, Prices, RouteCandidate, SpeedProfilePoint, VehicleProfile } from '../shared/types';
+import { DEFAULT_SIGNAL_SETTINGS } from '../shared/signals';
+import type { DrivePlan, DrivingCue, DrivingStyle, Prices, RouteCandidate, SignalSettings, SpeedProfilePoint, VehicleProfile } from '../shared/types';
 import { detectHills, detectTwisty, maneuverConstraints, mergePoints, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './cues/features';
 import { displayQuantity, fuelEstimate, isElectric, realWorldFactor } from './cues/estimate';
 import { generateCues } from './cues/generate';
@@ -132,7 +133,14 @@ export function analyzeRoute(route: RouteCandidate, vehicle: VehicleProfile, sty
   return analysis;
 }
 
-export function buildDrivePlan(route: RouteCandidate, vehicle: VehicleProfile, style: DrivingStyle, prices: Prices): DrivePlan {
+export function buildDrivePlan(
+  route: RouteCandidate,
+  vehicle: VehicleProfile,
+  style: DrivingStyle,
+  prices: Prices,
+  // TODO(traffic controls): model stop signs + red lights with these settings.
+  _signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+): DrivePlan {
   if (!route.points || route.points.length < 2) {
     const empty = { mpg: 0, costUsd: 0, co2Kg: 0 };
     return {

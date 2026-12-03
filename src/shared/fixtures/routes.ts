@@ -3,7 +3,7 @@
  * the plan engine and UI can be built before live routing exists.
  * PARENT-OWNED.
  */
-import { bearingDeg, destination, haversineM } from '../geo';
+import { bearingDeg, destination, haversineM, pointAtDistance } from '../geo';
 import { mphToMs } from '../units';
 import type {
   LatLng,
@@ -13,6 +13,7 @@ import type {
   RouteFlavor,
   RouteResponse,
   SpeedLimitSection,
+  TrafficControl,
   TrafficSection,
 } from '../types';
 
@@ -31,6 +32,8 @@ interface SyntheticSpec {
   traffic: TrafficSection[];
   maneuvers: Array<Omit<Maneuver, 'instruction'> & { instruction?: string }>;
   spacingM?: number;
+  /** Stop signs / traffic lights along the route (omit = unknown, like a failed lookup). */
+  controls?: Array<{ atM: number; kind: TrafficControl['kind']; crossStreet?: string }>;
 }
 
 function sampleLine(anchors: LatLng[], spacingM: number): LatLng[] {
@@ -122,6 +125,15 @@ export function makeSyntheticRoute(spec: SyntheticSpec, departure = new Date('20
     maneuvers,
     roadSections,
     dataSource: 'simulated',
+    ...(spec.controls && {
+      trafficControls: spec.controls
+        .filter((c) => c.atM > 0 && c.atM < lengthM)
+        .sort((a, b) => a.atM - b.atM)
+        .map((c): TrafficControl => {
+          const at = pointAtDistance(points, c.atM);
+          return { lat: at.lat, lng: at.lng, distanceM: c.atM, kind: c.kind, ...(c.crossStreet && { crossStreet: c.crossStreet }) };
+        }),
+    }),
   };
 }
 
@@ -162,6 +174,17 @@ export const SAMPLE_ECO_ROUTE = makeSyntheticRoute({
     { distanceM: 16500, type: 'exit', likelyStop: false, street: 'CA-92 E' },
     { distanceM: 18200, type: 'turn-right', likelyStop: true, street: 'El Camino Real' },
     { distanceM: 99999, type: 'arrive', likelyStop: true, instruction: 'Arrive in San Mateo' },
+  ],
+  controls: [
+    { atM: 450, kind: 'stop-sign', crossStreet: 'Waverley St' },
+    { atM: 800, kind: 'signal', crossStreet: 'Alma St' },
+    { atM: 1200, kind: 'signal', crossStreet: 'El Camino Real' },
+    { atM: 1750, kind: 'pedestrian-signal' },
+    { atM: 2100, kind: 'signal', crossStreet: 'Cambridge Ave' },
+    { atM: 2600, kind: 'signal', crossStreet: 'Sand Hill Rd' },
+    { atM: 17400, kind: 'signal', crossStreet: '3rd Ave' },
+    { atM: 18200, kind: 'signal', crossStreet: 'El Camino Real' },
+    { atM: 18900, kind: 'all-way-stop', crossStreet: 'Elm St' },
   ],
 });
 
@@ -225,6 +248,13 @@ export const SAMPLE_THRILLING_ROUTE = makeSyntheticRoute({
     { distanceM: 9000, type: 'turn-right', likelyStop: true, street: 'Skyline Blvd' },
     { distanceM: 28000, type: 'turn-right', likelyStop: true, street: 'CA-92 E' },
     { distanceM: 99999, type: 'arrive', likelyStop: true, instruction: 'Arrive in San Mateo' },
+  ],
+  controls: [
+    { atM: 1500, kind: 'signal', crossStreet: 'Middlefield Rd' },
+    { atM: 3000, kind: 'signal', crossStreet: 'Woodside Rd' },
+    { atM: 9000, kind: 'stop-sign', crossStreet: 'Skyline Blvd' },
+    { atM: 20500, kind: 'yield', crossStreet: 'Kings Mountain Rd' },
+    { atM: 28000, kind: 'stop-sign', crossStreet: 'CA-92' },
   ],
 });
 

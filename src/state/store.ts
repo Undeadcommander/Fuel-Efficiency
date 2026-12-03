@@ -13,6 +13,7 @@ import { buildDrivePlan } from '../engine/routePlan';
 import { scoreRoutes } from '../engine/routeScoring';
 import { DEFAULT_STYLE, withExhilaration } from '../shared/style';
 import { haversineM } from '../shared/geo';
+import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import { isInUnitedStates } from '../shared/usBoundary';
 import type {
   DrivePlan,
@@ -21,6 +22,7 @@ import type {
   Prices,
   RouteResponse,
   ScoredRoute,
+  SignalSettings,
   VehicleProfile,
   Waypoint,
 } from '../shared/types';
@@ -56,6 +58,8 @@ export interface AppState {
   vehicle?: VehicleProfile;
   style: DrivingStyle;
   prices: Prices;
+  /** How often traffic lights are red (user input); drives the MPG/time model. */
+  signals: SignalSettings;
   waypoints: Waypoint[];
   /** Exact user-supplied path (GPX import). When set, routing follows it. */
   fixedPath?: LatLng[];
@@ -75,6 +79,11 @@ export interface AppState {
   setExhilaration: (exhilaration: number) => void;
   setStylePreferences: (prefs: Partial<DrivingStyle['preferences']>) => void;
   setPrices: (prices: Partial<Prices>) => void;
+  /** Change the default red-light chances (0..1). */
+  setSignalChances: (chances: Partial<Pick<SignalSettings, 'redChance' | 'pedestrianRedChance'>>) => void;
+  /** Set one light's red chance (0..1) by signalKey(); `undefined` removes the override. */
+  setSignalOverride: (key: string, redChance: number | undefined) => void;
+  clearSignalOverrides: () => void;
   setWaypoints: (waypoints: Waypoint[]) => void;
   setFixedPath: (path: LatLng[] | undefined) => void;
   setDepartAt: (iso: string | undefined) => void;
@@ -105,6 +114,7 @@ export const useAppStore = create<AppState>()(
       step: 'vehicle',
       style: DEFAULT_STYLE,
       prices: DEFAULT_PRICES,
+      signals: DEFAULT_SIGNAL_SETTINGS,
       waypoints: [],
       location: { status: 'unknown' },
       routes: { status: 'idle', scored: [], userSelected: false },
@@ -127,6 +137,21 @@ export const useAppStore = create<AppState>()(
         get().setStyle({ ...get().style, preferences: { ...get().style.preferences, ...prefs } }),
       setPrices: (prices) => {
         set({ prices: { ...get().prices, ...prices } });
+        get().restyle();
+      },
+      setSignalChances: (chances) => {
+        set({ signals: sanitizeSignalSettings({ ...get().signals, ...chances }) });
+        get().restyle();
+      },
+      setSignalOverride: (key, redChance) => {
+        const overrides = { ...get().signals.overrides };
+        if (redChance === undefined) delete overrides[key];
+        else overrides[key] = redChance;
+        set({ signals: sanitizeSignalSettings({ ...get().signals, overrides }) });
+        get().restyle();
+      },
+      clearSignalOverrides: () => {
+        set({ signals: { ...get().signals, overrides: {} } });
         get().restyle();
       },
       // Editing the trip makes any traffic notice about the old plan meaningless.
@@ -186,13 +211,13 @@ export const useAppStore = create<AppState>()(
           // (style slider, prices, a route they picked) so a late response never reverts it.
           const now = get();
           const v = now.vehicle ?? vehicle;
-          const scored = scoreRoutes(response.candidates, v, now.style, now.prices);
+          const scored = scoreRoutes(response.candidates, v, now.style, now.prices, now.signals);
           const best = scored[0];
           const cur = now.routes;
           const curSelected = cur.scored.find((s) => s.route.id === cur.selectedRouteId);
           const keep = isRefresh && cur.userSelected ? scored.find((s) => routeKey(s) === routeKey(curSelected)) : undefined;
           const selected = keep ?? best;
-          const plan = selected ? buildDrivePlan(selected.route, v, now.style, now.prices) : undefined;
+          const plan = selected ? buildDrivePlan(selected.route, v, now.style, now.prices, now.signals) : undefined;
 
           // A new (non-refresh) plan starts with a clean slate.
           let trafficNotice: TrafficNotice | undefined = isRefresh ? now.trafficNotice : undefined;
@@ -256,24 +281,24 @@ export const useAppStore = create<AppState>()(
       },
 
       restyle: () => {
-        const { vehicle, style, prices, routes } = get();
+        const { vehicle, style, prices, signals, routes } = get();
         if (!vehicle || !routes.response) return;
-        const scored = scoreRoutes(routes.response.candidates, vehicle, style, prices);
+        const scored = scoreRoutes(routes.response.candidates, vehicle, style, prices, signals);
         const selected =
           (routes.userSelected && scored.find((s) => s.route.id === routes.selectedRouteId)) || scored[0];
         set({
           routes: { ...routes, scored, selectedRouteId: selected?.route.id },
-          plan: selected ? buildDrivePlan(selected.route, vehicle, style, prices) : undefined,
+          plan: selected ? buildDrivePlan(selected.route, vehicle, style, prices, signals) : undefined,
         });
       },
 
       selectRoute: (routeId) => {
-        const { vehicle, style, prices, routes } = get();
+        const { vehicle, style, prices, signals, routes } = get();
         const chosen = routes.scored.find((s) => s.route.id === routeId);
         if (!vehicle || !chosen) return;
         set({
           routes: { ...routes, selectedRouteId: routeId, userSelected: routeId !== routes.scored[0]?.route.id },
-          plan: buildDrivePlan(chosen.route, vehicle, style, prices),
+          plan: buildDrivePlan(chosen.route, vehicle, style, prices, signals),
         });
       },
     }),
@@ -295,7 +320,7 @@ export const useAppStore = create<AppState>()(
           };
         }
       }),
-      partialize: (s) => ({ vehicle: s.vehicle, style: s.style, prices: s.prices, trafficAutoRefresh: s.trafficAutoRefresh }),
+      partialize: (s) => ({ vehicle: s.vehicle, style: s.style, prices: s.prices, signals: s.signals, trafficAutoRefresh: s.trafficAutoRefresh }),
       // Saved data from an older build (or a corrupted entry) must never white-screen the app.
       merge: (persisted, current) => mergePersisted(persisted, current),
     },
@@ -388,6 +413,7 @@ function mergePersisted(persisted: unknown, current: AppState): AppState {
       electricityUsdPerKwh: finite(pr.electricityUsdPerKwh, 0, 10) ? pr.electricityUsdPerKwh : current.prices.electricityUsdPerKwh,
     };
   }
+  if (p.signals !== undefined) out.signals = sanitizeSignalSettings(p.signals);
   if (typeof p.trafficAutoRefresh === 'boolean') out.trafficAutoRefresh = p.trafficAutoRefresh;
   return out;
 }

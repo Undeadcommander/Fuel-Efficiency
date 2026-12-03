@@ -10,7 +10,8 @@
  * for highways/tolls they asked to avoid.
  */
 import { styleToWeights } from '../shared/style';
-import type { DrivingStyle, FuelEstimate, Prices, RouteCandidate, ScoredRoute, VehicleProfile } from '../shared/types';
+import { DEFAULT_SIGNAL_SETTINGS } from '../shared/signals';
+import type { DrivingStyle, FuelEstimate, Prices, RouteCandidate, ScoredRoute, SignalSettings, VehicleProfile } from '../shared/types';
 import { formatDuration, metersToFeet, metersToMiles, msToMph } from '../shared/units';
 import { displayQuantity, fuelEstimate, isElectric } from './cues/estimate';
 import { kindAt } from './cues/sampling';
@@ -87,7 +88,14 @@ interface Row {
   tollShare: number;
 }
 
-export function scoreRoutes(candidates: RouteCandidate[], vehicle: VehicleProfile, style: DrivingStyle, prices: Prices): ScoredRoute[] {
+export function scoreRoutes(
+  candidates: RouteCandidate[],
+  vehicle: VehicleProfile,
+  style: DrivingStyle,
+  prices: Prices,
+  // TODO(traffic controls): pass through to the plan model.
+  _signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+): ScoredRoute[] {
   const usable = candidates.filter((r) => r.points && r.points.length >= 2);
   if (usable.length === 0) return [];
   const rows: Row[] = usable.map((route) => {
