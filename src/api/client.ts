@@ -14,6 +14,9 @@ import type {
 } from '../shared/api';
 import type { EpaVehicleRecord, LatLng, RouteRequest, RouteResponse } from '../shared/types';
 
+/** API origin. Empty in dev/same-origin; set VITE_API_BASE for the GitHub Pages build (Cloudflare Worker URL). */
+export const API_BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '');
+
 export class ApiRequestError extends Error {
   constructor(
     message: string,
@@ -31,7 +34,7 @@ async function request<T>(path: string, init?: RequestInit & { signal?: AbortSig
   const signal = init?.signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([init.signal, timeout]) : (init?.signal ?? timeout);
   let res: Response;
   try {
-    res = await fetch(path, {
+    res = await fetch(API_BASE + path, {
       ...init,
       signal,
       headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
@@ -82,5 +85,5 @@ export const api = {
     request<ReverseGeocodeResult>(`/api/geocode/reverse?${qs({ lat: p.lat, lng: p.lng })}`, { signal }),
   timeZone: (p: LatLng, signal?: AbortSignal) =>
     request<TimeZoneResult>(`/api/geocode/timezone?${qs({ lat: p.lat, lng: p.lng })}`, { signal }),
-  tileUrl: (layer: TileLayer) => `/api/tiles/${layer}/{z}/{x}/{y}.png`,
+  tileUrl: (layer: TileLayer) => `${API_BASE}/api/tiles/${layer}/{z}/{x}/{y}.png`,
 };

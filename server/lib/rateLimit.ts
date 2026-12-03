@@ -22,16 +22,20 @@ export function rateLimit(name: string, spec: BucketSpec, now: () => number = Da
   const ratePerMs = spec.perMinute / 60_000;
   const capacity = spec.burst;
 
-  // Forget idle clients so the map can't grow without bound.
-  const sweep = setInterval(() => {
-    const t = now();
+  // Forget idle clients so the map can't grow without bound. Swept lazily on requests (no timers:
+  // Cloudflare Workers disallow them at global scope).
+  let lastSweep = 0;
+  const sweep = (t: number) => {
+    if (t - lastSweep < 60_000) return;
+    lastSweep = t;
     for (const [k, b] of buckets) if (t - b.updated > 10 * 60_000) buckets.delete(k);
-  }, 60_000);
-  sweep.unref?.();
+  };
 
   const middleware = (req: Request, res: Response, next: NextFunction) => {
-    const key = req.ip ?? req.socket.remoteAddress ?? 'unknown';
+    // Behind Cloudflare the client IP arrives in a header; locally it's the socket address.
+    const key = (req.headers?.['cf-connecting-ip'] as string | undefined) ?? req.ip ?? req.socket.remoteAddress ?? 'unknown';
     const t = now();
+    sweep(t);
     const b = buckets.get(key) ?? { tokens: capacity, updated: t };
     b.tokens = Math.min(capacity, b.tokens + (t - b.updated) * ratePerMs);
     b.updated = t;
@@ -44,5 +48,5 @@ export function rateLimit(name: string, spec: BucketSpec, now: () => number = Da
     const body: ApiError = { error: `Too many ${name} requests. Try again in ${retryS} s.`, code: 'RATE_LIMITED' };
     res.status(429).set('Retry-After', String(retryS)).set('Cache-Control', 'no-store').json(body);
   };
-  return Object.assign(middleware, { size: () => buckets.size, stop: () => clearInterval(sweep) });
+  return Object.assign(middleware, { size: () => buckets.size, stop: () => buckets.clear() });
 }

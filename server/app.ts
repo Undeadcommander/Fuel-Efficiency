@@ -12,7 +12,22 @@ export function createApp() {
   const app = express();
   app.disable('x-powered-by');
   // Route responses are 1-3 MB of JSON; gzip cuts them ~5-8x. (PNG tiles are skipped automatically.)
-  app.use(compression());
+  // Skipped on Cloudflare Workers: the edge compresses responses itself (double-encoding breaks clients).
+  if (process.env.DISABLE_COMPRESSION !== '1') app.use(compression());
+  // CORS: only when the frontend is hosted elsewhere (GitHub Pages -> Worker). Same-origin dev/prod needs none.
+  app.use((req, res, next) => {
+    const allowed = (process.env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const origin = req.headers.origin;
+    if (origin && allowed.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+    if (req.method === 'OPTIONS') return res.status(origin && allowed.includes(origin) ? 204 : 403).end();
+    next();
+  });
   app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req, res) => {

@@ -90,7 +90,7 @@ export function App() {
     <div className="app">
       <header className="app-header">
         <div className="brand">
-          <img src="/favicon.svg" alt="" width={32} height={32} />
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={32} height={32} />
           <div>
             <div className="brand-name">Throttle Coach</div>
             <div className="brand-tag">Drive your car smarter, as efficient or as fun as you like</div>
