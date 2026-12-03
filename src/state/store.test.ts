@@ -9,6 +9,7 @@ vi.mock('../api/client', () => ({ api: { routes: (...args: unknown[]) => routesM
 
 const { useAppStore, isUsableVehicle, isPlanStale, DEFAULT_PRICES } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
+const { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings, signalKey, stopChance } = await import('../shared/signals');
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -29,6 +30,7 @@ beforeEach(() => {
     vehicle: CIVIC_2020,
     style: DEFAULT_STYLE,
     prices: DEFAULT_PRICES,
+    signals: DEFAULT_SIGNAL_SETTINGS,
     waypoints: [
       { id: 'a', kind: 'start', label: 'Palo Alto', lat: 37.4419, lng: -122.143 },
       { id: 'b', kind: 'end', label: 'San Mateo', lat: 37.5507, lng: -122.3138 },
@@ -163,5 +165,44 @@ describe('editing the trip after planning', () => {
     await useAppStore.getState().planRoutes();
     expect(useAppStore.getState().routes.error).toMatch(/same place/);
     expect(routesMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('red-light settings', () => {
+  it('re-plans locally (no fetch) when the user changes how often lights are red', async () => {
+    routesMock.mockResolvedValueOnce(fresh());
+    await useAppStore.getState().planRoutes();
+    const before = useAppStore.getState().plan;
+    useAppStore.getState().setSignalChances({ redChance: 0.9 });
+    expect(useAppStore.getState().signals.redChance).toBe(0.9);
+    expect(useAppStore.getState().plan).not.toBe(before);
+    expect(routesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sets and clears a per-light override, rejecting out-of-range values', () => {
+    const key = signalKey({ lat: 37.44191, lng: -122.14301 });
+    useAppStore.getState().setSignalOverride(key, 0.2);
+    expect(useAppStore.getState().signals.overrides[key]).toBe(0.2);
+    useAppStore.getState().setSignalOverride(key, 7);
+    expect(useAppStore.getState().signals.overrides[key]).toBeUndefined();
+    useAppStore.getState().setSignalOverride(key, 0.6);
+    useAppStore.getState().setSignalOverride(key, undefined);
+    expect(useAppStore.getState().signals.overrides).toEqual({});
+    useAppStore.getState().setSignalOverride(key, 0.6);
+    useAppStore.getState().clearSignalOverrides();
+    expect(useAppStore.getState().signals.overrides).toEqual({});
+  });
+
+  it('sanitizes saved settings and computes stop chances', () => {
+    expect(sanitizeSignalSettings({ redChance: 'x', overrides: { bad: 0.5, '1.0000,2.0000': 2, '1.0000,-2.0000': 0.3 } })).toEqual({
+      ...DEFAULT_SIGNAL_SETTINGS,
+      overrides: { '1.0000,-2.0000': 0.3 },
+    });
+    const light = { kind: 'signal' as const, lat: 1, lng: -2 };
+    const s = { ...DEFAULT_SIGNAL_SETTINGS, overrides: { '1.0000,-2.0000': 0.3 } };
+    expect(stopChance(light, s)).toBe(0.3);
+    expect(stopChance({ ...light, lat: 5 }, s)).toBe(DEFAULT_SIGNAL_SETTINGS.redChance);
+    expect(stopChance({ ...light, kind: 'stop-sign' }, s)).toBe(1);
+    expect(stopChance({ ...light, kind: 'all-way-stop' }, s)).toBe(1);
   });
 });
