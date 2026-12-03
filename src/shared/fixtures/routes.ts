@@ -36,6 +36,15 @@ interface SyntheticSpec {
   controls?: Array<{ atM: number; kind: TrafficControl['kind']; crossStreet?: string }>;
 }
 
+/** Typical delay per control for a typical driver at default settings (≈ chance × wait + slowing/pulling away). */
+const TYPICAL_CONTROL_DELAY_S: Record<TrafficControl['kind'], number> = {
+  signal: 17,
+  'pedestrian-signal': 4,
+  'stop-sign': 13,
+  'all-way-stop': 15,
+  yield: 3,
+};
+
 function sampleLine(anchors: LatLng[], spacingM: number): LatLng[] {
   const out: LatLng[] = [anchors[0]];
   for (let i = 1; i < anchors.length; i++) {
@@ -99,6 +108,13 @@ export function makeSyntheticRoute(spec: SyntheticSpec, departure = new Date('20
   let freeFlow = 0;
   for (const s of speedLimits) freeFlow += (s.endDistanceM - s.startDistanceM) / (s.limitMs * 0.9);
   freeFlow += spec.maneuvers.filter((m) => m.likelyStop).length * 20;
+  // Like a real provider's ETA, include typical waits at stop signs and lights (expected red wait + slowing and
+  // pulling away), except where a likely-stop turn at the same spot is already counted above.
+  const turnStops = spec.maneuvers.filter((m) => m.likelyStop).map((m) => m.distanceM);
+  for (const c of spec.controls ?? []) {
+    if (turnStops.some((d) => Math.abs(d - c.atM) <= 90)) continue;
+    freeFlow += TYPICAL_CONTROL_DELAY_S[c.kind];
+  }
   const trafficDelayS = spec.traffic.reduce((sum, t) => sum + t.delaySeconds, 0);
   const travelTimeS = Math.round(freeFlow + trafficDelayS);
   const arrival = new Date(departure.getTime() + travelTimeS * 1000);

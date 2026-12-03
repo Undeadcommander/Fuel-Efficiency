@@ -311,10 +311,12 @@ describe('4. ETA reference', () => {
     const lights = straight({ id: 'eta-lights', controls: [1000, 2000, 3000, 4000].map((atM) => ({ atM, kind: 'signal' as const })) });
     const signs = straight({ id: 'eta-signs', controls: [1000, 2000, 3000, 4000].map((atM) => ({ atM, kind: 'stop-sign' as const })) });
     const t = (r: RouteCandidate, s = DEFAULT_SIGNAL_SETTINGS) => buildDrivePlan(r, CIVIC_2020, ECO, PRICES, s).travelTimeS;
-    const t0 = t(none);
-    // Provider time already includes typical delays: only the plan-vs-typical difference remains (seconds per stop).
-    expect(Math.abs(t(lights) - t0)).toBeLessThan(20);
-    expect(Math.abs(t(signs) - t0)).toBeLessThan(25);
+    // Offset from the route's own provider ETA (which, like a real provider's, already includes typical stop delays).
+    const off = (r: RouteCandidate) => t(r) - r.travelTimeS;
+    const t0 = off(none);
+    // Only the plan-vs-typical difference remains (seconds per stop).
+    expect(Math.abs(off(lights) - t0)).toBeLessThan(20);
+    expect(Math.abs(off(signs) - t0)).toBeLessThan(25);
     // The red chance and the wait move it relative to the default.
     expect(t(lights, settings({ redChance: 1 }))).toBeGreaterThan(t(lights) + 60);
     expect(t(lights, settings({ redChance: 0 }))).toBeLessThan(t(lights) - 30);
@@ -350,7 +352,8 @@ describe('5. mixed candidates (some without control data)', () => {
     const lights: Ctl[] = [];
     for (let d = 300; d < 4800; d += 300) lights.push({ atM: d, kind: 'signal' });
     const known = straight({ id: 'known-busy', controls: lights });
-    const unknown = straight({ id: 'unknown-busy' });
+    // Same roads, so a real provider gives both the same ETA (it knows the lights even when OSM lookup failed).
+    const unknown = { ...straight({ id: 'unknown-busy' }), travelTimeS: known.travelTimeS, noTrafficTravelTimeS: known.noTrafficTravelTimeS };
     for (const rc of [0.4, 1]) {
       const scored = scoreRoutes([known, unknown], CIVIC_2020, ECO, PRICES, settings({ redChance: rc }));
       const k = scored.find((r) => r.route.id === 'known-busy')!;
