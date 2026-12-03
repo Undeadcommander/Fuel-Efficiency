@@ -730,7 +730,11 @@ export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly 
     '  node.n["highway"="crossing"]["crossing:signals"="yes"];',
     ')->.c;',
     '.c out body;',
-    'way(bn.c)["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];',
+    'node.c["highway"~"^(stop|give_way)$"]->.p;',
+    '(',
+    '  way(bn.c)["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];',
+    `  way(around.p:${CROSS_WAY_AROUND_M})["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];`,
+    ');',
     'out geom;',
   ].join('\n');
 }
@@ -752,6 +756,10 @@ const NODE_TAG_KEYS = [
 const WAY_TAG_KEYS = ['highway', 'oneway', 'junction', 'name', 'ref', 'service'] as const;
 /** Geometry kept on each side of a control node: enough for the >= 10 m bearing walk in wayBearingsAt. */
 const WAY_TRIM_MARGIN_M = 30;
+/** Max walk distance forward from an approach-mounted stop/yield node to find its cross-street junction. */
+const CROSS_WALK_MAX_M = 30;
+/** Overpass `around` radius around stop/yield nodes so crossing ways at nearby junctions are returned. */
+const CROSS_WAY_AROUND_M = 35;
 
 const isFiniteNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const validLat = (x: unknown): x is number => isFiniteNumber(x) && Math.abs(x) <= 90;
@@ -787,6 +795,73 @@ function trimWay(nodes: number[], geometry: Array<{ lat: number; lon: number }>,
   if (b < geometry.length - 1) b++;
   if (a === 0 && b === geometry.length - 1) return { nodes, geometry };
   return { nodes: nodes.slice(a, b + 1), geometry: geometry.slice(a, b + 1) };
+}
+
+type RawParsedWay = { id: number; nodes?: number[]; geometry: Array<{ lat: number; lon: number }>; tags: Record<string, string> };
+
+/**
+ * Adds junction node IDs within CROSS_WALK_MAX_M along a way from any stop/yield node
+ * so `trimWay` retains both the junction on the route way and the crossing street around it.
+ */
+function addNearbyJunctionIds(rawWays: readonly RawParsedWay[], priorityIds: ReadonlySet<number>, keepIds: Set<number>): void {
+  const ll = (g: { lat: number; lon: number }): LatLng => ({ lat: g.lat, lng: g.lon });
+  const waysByNode = new Map<number, RawParsedWay[]>();
+  for (const w of rawWays) {
+    if (!w.nodes) continue;
+    for (const nid of new Set(w.nodes)) {
+      let list = waysByNode.get(nid);
+      if (!list) waysByNode.set(nid, (list = []));
+      list.push(w);
+    }
+  }
+
+  const walk = (w: RawParsedWay, startIdx: number, step: 1 | -1, startDistM: number, visitedWays: Set<number>) => {
+    const nodes = w.nodes!;
+    const geom = w.geometry;
+    let distM = startDistM;
+    let idx = startIdx;
+    while (true) {
+      const nextIdx = idx + step;
+      if (nextIdx < 0 || nextIdx >= nodes.length) {
+        if (distM < CROSS_WALK_MAX_M && geom.length >= 2) {
+          const prevIdx = idx - step;
+          const inBrg = prevIdx >= 0 && prevIdx < geom.length ? bearingDeg(ll(geom[prevIdx]), ll(geom[idx])) : undefined;
+          for (const nw of waysByNode.get(nodes[idx]) ?? []) {
+            if (visitedWays.has(nw.id) || !nw.nodes) continue;
+            for (let ni = 0; ni < nw.nodes.length; ni++) {
+              if (nw.nodes[ni] !== nodes[idx]) continue;
+              for (const nStep of [1, -1] as const) {
+                const nNext = ni + nStep;
+                if (nNext < 0 || nNext >= nw.nodes.length) continue;
+                if (inBrg !== undefined) {
+                  const outBrg = bearingDeg(ll(nw.geometry[ni]), ll(nw.geometry[nNext]));
+                  if (angleDiffDeg(outBrg, inBrg) > MAX_BEARING_DIFF_DEG) continue;
+                }
+                const nextVisited = new Set(visitedWays);
+                nextVisited.add(nw.id);
+                walk(nw, ni, nStep, distM, nextVisited);
+              }
+            }
+          }
+        }
+        break;
+      }
+      distM += haversineM(ll(geom[idx]), ll(geom[nextIdx]));
+      if (distM > CROSS_WALK_MAX_M) break;
+      idx = nextIdx;
+      const nid = nodes[idx];
+      if ((waysByNode.get(nid)?.length ?? 0) >= 2) keepIds.add(nid);
+    }
+  };
+
+  for (const w of rawWays) {
+    if (!w.nodes) continue;
+    for (let i = 0; i < w.nodes.length; i++) {
+      if (!priorityIds.has(w.nodes[i])) continue;
+      walk(w, i, 1, 0, new Set([w.id]));
+      walk(w, i, -1, 0, new Set([w.id]));
+    }
+  }
 }
 
 /**
@@ -841,11 +916,18 @@ export function parseOverpassResponse(resp: unknown, corridor: Float64Array[] = 
   }
 
   const controlIds = new Set(nodes.map((n) => n.id));
+  const keepIds = new Set(controlIds);
+  const priorityIds = new Set(
+    nodes.filter((n) => n.tags?.highway === 'stop' || n.tags?.highway === 'give_way').map((n) => n.id),
+  );
+  if (priorityIds.size > 0) {
+    addNearbyJunctionIds(rawWays, priorityIds, keepIds);
+  }
   const ways: OverpassWay[] = [];
   for (const w of rawWays) {
     if (w.nodes) {
-      const trimmed = trimWay(w.nodes, w.geometry, controlIds);
-      if (!trimmed) continue; // way touches no kept control node
+      const trimmed = trimWay(w.nodes, w.geometry, keepIds);
+      if (!trimmed) continue; // way touches no kept control or nearby junction node
       ways.push({ type: 'way', id: w.id, nodes: trimmed.nodes, geometry: trimmed.geometry, tags: w.tags });
     } else {
       ways.push({ type: 'way', id: w.id, geometry: w.geometry, tags: w.tags });
@@ -1244,6 +1326,117 @@ function priorityControlAppliesToRoute(
   return approachEnds && crossThrough;
 }
 
+const isPriorityControlKind = (kind: TrafficControlKind) =>
+  kind === 'stop-sign' || kind === 'all-way-stop' || kind === 'yield';
+
+function wayOutBearing(way: OverpassWay, index: number, step: 1 | -1, fallback: number): number {
+  const geom = way.geometry!;
+  const here = { lat: geom[index].lat, lng: geom[index].lon };
+  let ahead = index;
+  while (true) {
+    const next = ahead + step;
+    if (next < 0 || next >= geom.length) break;
+    ahead = next;
+    if (haversineM(here, { lat: geom[ahead].lat, lng: geom[ahead].lon }) >= 10) break;
+  }
+  const end = { lat: geom[ahead].lat, lng: geom[ahead].lon };
+  return haversineM(here, end) >= 1 ? bearingDeg(here, end) : fallback;
+}
+
+function wayApproachBearing(way: OverpassWay, index: number, step: 1 | -1, fallback: number): number {
+  const geom = way.geometry!;
+  const here = { lat: geom[index].lat, lng: geom[index].lon };
+  let back = index;
+  while (true) {
+    const prev = back - step;
+    if (prev < 0 || prev >= geom.length) break;
+    back = prev;
+    if (haversineM({ lat: geom[back].lat, lng: geom[back].lon }, here) >= 10) break;
+  }
+  const start = { lat: geom[back].lat, lng: geom[back].lon };
+  return haversineM(start, here) >= 1 ? bearingDeg(start, here) : fallback;
+}
+
+/**
+ * Walks forward along the route's own way up to CROSS_WALK_MAX_M in the direction
+ * of travel to find the first junction shared with a crossing vehicular way (> 35°),
+ * returning its shortened name or normalized ref.
+ */
+function findForwardCrossStreet(
+  startWay: OverpassWay,
+  startIndex: number,
+  travelAlongWay: 'forward' | 'backward',
+  initialBrg: number,
+  waysByNode: Map<number, ParentWayRef[]>,
+): string | undefined {
+  let way = startWay;
+  let idx = startIndex;
+  let step: 1 | -1 = travelAlongWay === 'forward' ? 1 : -1;
+  let walkedM = 0;
+  let brg = initialBrg;
+  const visitedWays = new Set<number>([way.id]);
+
+  while (walkedM <= CROSS_WALK_MAX_M) {
+    const nodes = way.nodes;
+    const geom = way.geometry;
+    if (!nodes || !geom || nodes.length !== geom.length) break;
+
+    const nextIdx = idx + step;
+    if (nextIdx < 0 || nextIdx >= nodes.length) {
+      const refs = waysByNode.get(nodes[idx]) ?? [];
+      let continued = false;
+      for (const ref of refs) {
+        if (visitedWays.has(ref.way.id)) continue;
+        const nNodes = ref.way.nodes;
+        const nGeom = ref.way.geometry;
+        if (!nNodes || !nGeom || nNodes.length !== nGeom.length) continue;
+        for (const candStep of [1, -1] as const) {
+          if (candStep === 1 && ref.index >= nNodes.length - 1) continue;
+          if (candStep === -1 && ref.index <= 0) continue;
+          const travel = candStep === 1 ? 'forward' : 'backward';
+          if (!onewayAllows(ref.way, travel)) continue;
+          const outBrg = wayOutBearing(ref.way, ref.index, candStep, brg);
+          if (angleDiffDeg(outBrg, brg) <= MAX_BEARING_DIFF_DEG) {
+            way = ref.way;
+            idx = ref.index;
+            step = candStep;
+            visitedWays.add(way.id);
+            continued = true;
+            break;
+          }
+        }
+        if (continued) break;
+      }
+      if (!continued) break;
+      continue;
+    }
+
+    const segM = haversineM({ lat: geom[idx].lat, lng: geom[idx].lon }, { lat: geom[nextIdx].lat, lng: geom[nextIdx].lon });
+    walkedM += segM;
+    if (walkedM > CROSS_WALK_MAX_M) break;
+    idx = nextIdx;
+    brg = wayApproachBearing(way, idx, step, brg);
+
+    const refs = waysByNode.get(nodes[idx]) ?? [];
+    const crossing: Array<{ way: OverpassWay; name: string }> = [];
+    for (const ref of refs) {
+      if (ref.way.id === way.id || visitedWays.has(ref.way.id)) continue;
+      const wBrgs = wayBearingsAt(ref.way, ref.index);
+      if (!wBrgs.length || !wBrgs.every((wBrg) => axisDiffDeg(wBrg, brg) > MAX_BEARING_DIFF_DEG)) continue;
+      const name = wayDisplayName(ref.way);
+      if (name) crossing.push({ way: ref.way, name });
+    }
+    if (crossing.length > 0) {
+      const nonService = crossing.find((c) => !isServiceWay(c.way));
+      return (nonService ?? crossing[0]).name;
+    }
+
+    if (way.id === startWay.id && idx === startIndex) break;
+  }
+
+  return undefined;
+}
+
 /**
  * Matches raw Overpass nodes and parent ways to a route candidate.
  * Pure function exported for unit tests.
@@ -1284,6 +1477,8 @@ export function matchControls(
       let bestAlign:
         | {
             way: OverpassWay;
+            nodeIndex: number;
+            hasNext: boolean;
             routeBrg: number;
             travelAlongWay: 'forward' | 'backward';
             diff: number;
@@ -1300,12 +1495,17 @@ export function matchControls(
             if (diff > MAX_BEARING_DIFF_DEG) continue;
             const travelAlongWay = diffFwd <= diffBwd ? 'forward' : 'backward';
             const onewayOk = onewayAllows(pb.way, travelAlongWay);
+            const hasNext =
+              travelAlongWay === 'forward' ? pb.ref.index < pb.way.geometry!.length - 1 : pb.ref.index > 0;
             if (
               !bestAlign ||
               (onewayOk && !bestAlign.onewayOk) ||
-              (onewayOk === bestAlign.onewayOk && diff < bestAlign.diff)
+              (onewayOk === bestAlign.onewayOk &&
+                (Math.abs(diff - bestAlign.diff) < 1
+                  ? (hasNext && !bestAlign.hasNext) || (hasNext === bestAlign.hasNext && diff < bestAlign.diff)
+                  : diff < bestAlign.diff))
             ) {
-              bestAlign = { way: pb.way, routeBrg, travelAlongWay, diff, onewayOk };
+              bestAlign = { way: pb.way, nodeIndex: pb.ref.index, hasNext, routeBrg, travelAlongWay, diff, onewayOk };
             }
           }
         }
@@ -1333,7 +1533,16 @@ export function matchControls(
         if (!priorityControlAppliesToRoute(tags!, dirTag, appr, parentBearings)) continue;
       }
 
-      const crossStreet = crossingWays.map((cw) => wayDisplayName(cw.way)).find(Boolean);
+      let crossStreet = crossingWays.map((cw) => wayDisplayName(cw.way)).find(Boolean);
+      if (!crossStreet && crossingWays.length === 0 && isPriorityControlKind(kind)) {
+        crossStreet = findForwardCrossStreet(
+          bestAlign.way,
+          bestAlign.nodeIndex,
+          bestAlign.travelAlongWay,
+          bestAlign.routeBrg,
+          waysByNode,
+        );
+      }
       rawMatches.push({
         lat: node.lat,
         lng: node.lon,
