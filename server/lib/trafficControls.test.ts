@@ -15,6 +15,7 @@ import {
   parseOverpassResponse,
   queryableSpans,
   resetTrafficControlsState,
+  TRAFFIC_CONTROLS_PARTIAL_WARNING,
   TRAFFIC_CONTROLS_SKIPPED_WARNING,
   TRAFFIC_CONTROLS_WARNING,
   trafficControlsCacheStats,
@@ -682,7 +683,8 @@ describe('trafficControls', () => {
       (broken as unknown as { maneuvers: unknown }).maneuvers = null; // applyControlStopsToManeuvers will throw
       const fetcher = vi.fn<OverpassFetcher>(async () => stopOnRoute(300));
       const warning = await addTrafficControls([ok, broken], { fetcher });
-      expect(warning).toBe(TRAFFIC_CONTROLS_WARNING);
+      // One candidate still has its controls, so the warning must not claim the whole route failed.
+      expect(warning).toBe(TRAFFIC_CONTROLS_PARTIAL_WARNING);
       expect(ok.trafficControls).toHaveLength(1);
       expect(broken.trafficControls).toBeUndefined();
       expect(trafficControlsCacheStats().entries).toBe(0);

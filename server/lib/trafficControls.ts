@@ -130,6 +130,9 @@ const APPROACH_LOOKBACK_M = 30;
 
 export const TRAFFIC_CONTROLS_WARNING =
   'Stop signs and traffic lights could not be loaded for this route; stop estimates use turn data only.';
+/** Some candidates have their stop signs and lights, others don't: don't make it sound like the shown route failed. */
+export const TRAFFIC_CONTROLS_PARTIAL_WARNING =
+  'Stop signs and traffic lights could not be loaded for some route options; their stop estimates are approximate. Refresh to try again.';
 export const TRAFFIC_CONTROLS_SKIPPED_WARNING =
   'Stop signs and traffic lights were skipped on some long stretches to keep planning fast; stop estimates there use turn data only. Refresh to load more.';
 
@@ -2005,7 +2008,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     }
   }
 
-  if (failed) return TRAFFIC_CONTROLS_WARNING;
+  if (failed) return routes.some((r) => r.trafficControls !== undefined) ? TRAFFIC_CONTROLS_PARTIAL_WARNING : TRAFFIC_CONTROLS_WARNING;
   if (skipped) return TRAFFIC_CONTROLS_SKIPPED_WARNING;
   return undefined;
 }

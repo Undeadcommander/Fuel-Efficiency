@@ -507,7 +507,8 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
       );
       continue;
     }
-    stopCues.push(push('stop', st.idx, `Stop, then ${instr}`, stopDetail(ctx, st), { targetSpeedMs: 0 }));
+    // No known stop sign or light here: the stop is inferred from the turn, so don't state it as certain.
+    stopCues.push(push('stop', st.idx, `Be ready to stop, then ${instr}`, stopDetail(ctx, st), { targetSpeedMs: 0 }));
   }
 
   // ---- Traffic lights, pedestrian signals & yields (precompute geometry/physics once per plan) ----
@@ -1045,11 +1046,11 @@ function climbGear(ctx: CueContext, v: number): { gear: number; rpm: number } | 
 }
 
 function stopDetail(ctx: CueContext, st: PlannedStop): string {
-  const parts: string[] = [];
-  if (ctx.kind === 'hybrid') parts.push('The engine shuts off while you wait; pull away on battery.');
-  else if (ctx.kind === 'ev') parts.push('Hold the car on the brake (or Auto Hold); waiting costs almost nothing.');
-  else if (ctx.vehicle.startStop) parts.push('Auto start-stop cuts the engine while you wait; keep the brake held.');
-  else parts.push('Idle without revving; a long wait burns fuel for nothing.');
+  const parts: string[] = ['Turns like this often need a stop: slow early and be ready to stop.'];
+  if (ctx.kind === 'hybrid') parts.push('If you wait, the engine shuts off; pull away on battery.');
+  else if (ctx.kind === 'ev') parts.push('If you wait, hold the car on the brake (or Auto Hold); waiting costs almost nothing.');
+  else if (ctx.vehicle.startStop) parts.push('If you wait, auto start-stop cuts the engine; keep the brake held.');
+  else parts.push('If you wait, idle without revving.');
   if (st.dwellS > 0 && ctx.fun) parts.push('When it’s clear, pull away briskly but smoothly: no wheelspin, no racing the car beside you.');
   return parts.join(' ');
 }

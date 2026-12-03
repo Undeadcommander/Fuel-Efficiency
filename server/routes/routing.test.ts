@@ -11,7 +11,10 @@ import { destination, haversineM } from '../../src/shared/geo';
 import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
 import type { LatLng, RouteRequest, RouteResponse } from '../../src/shared/types';
 import { resetElevationState } from '../lib/elevation';
-import { resetTrafficControlsState, TRAFFIC_CONTROLS_WARNING } from '../lib/trafficControls';
+import { resetTrafficControlsState, TRAFFIC_CONTROLS_PARTIAL_WARNING, TRAFFIC_CONTROLS_WARNING } from '../lib/trafficControls';
+
+/** Every or only some candidates lost their stop signs/lights: either warning is correct. */
+const controlsWarned = (warnings: string[]) => warnings.some((w) => w === TRAFFIC_CONTROLS_WARNING || w === TRAFFIC_CONTROLS_PARTIAL_WARNING);
 
 /** Lets a test make addTrafficControls throw, to prove the route request survives it. */
 const tcHooks = vi.hoisted(() => ({ throwNext: false }));
@@ -400,7 +403,7 @@ describe('POST /api/routes without a TomTom key', () => {
     const v = validateRouteRequest(request());
     if (!v.ok) throw new Error('expected valid request');
     const out = await planRoutes(v.value, new AbortController().signal);
-    expect(out.warnings).toContain(TRAFFIC_CONTROLS_WARNING);
+    expect(controlsWarned(out.warnings)).toBe(true);
     expect(out.candidates.some((c) => c.trafficControls === undefined)).toBe(true);
   });
 
@@ -432,7 +435,7 @@ describe('POST /api/routes without a TomTom key', () => {
         return { out: await p, ms: Date.now() - start };
       };
       const fast = await run();
-      expect(fast.out.warnings).toContain(TRAFFIC_CONTROLS_WARNING);
+      expect(controlsWarned(fast.out.warnings)).toBe(true);
       expect(fast.ms).toBeGreaterThanOrEqual(5_000);
       expect(fast.ms).toBeLessThan(5_200);
 
