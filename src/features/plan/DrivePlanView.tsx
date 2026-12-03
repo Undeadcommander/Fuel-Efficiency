@@ -1,20 +1,161 @@
 /**
- * WORKSTREAM C owns src/features/plan/**. STUB: replace with route comparison,
- * cue timeline, speed/elevation chart, and the map with cue markers.
+ * WORKSTREAM C: the drive-plan screen. Route comparison, plan KPIs, map with
+ * cue markers, speed/elevation profile, cue timeline, traffic status and a
+ * printable cue sheet. Reads everything from the app store.
  */
+import { useCallback, useEffect, useState } from 'react';
+import { levelById } from '../../shared/style';
 import { useAppStore } from '../../state/store';
 import { RouteMap } from '../map/RouteMap';
+import { CueSheet } from './CueSheet';
+import { CueTimeline } from './CueTimeline';
+import { PlanKpis } from './PlanKpis';
+import { ProfileChart } from './ProfileChart';
+import { RouteComparison } from './RouteComparison';
+import { TrafficStatusBar } from './TrafficStatusBar';
+import './plan.css';
 
 export function DrivePlanView() {
   const scored = useAppStore((s) => s.routes.scored);
+  const status = useAppStore((s) => s.routes.status);
+  const error = useAppStore((s) => s.routes.error);
+  const response = useAppStore((s) => s.routes.response);
+  const selectedRouteId = useAppStore((s) => s.routes.selectedRouteId);
   const plan = useAppStore((s) => s.plan);
+  const vehicle = useAppStore((s) => s.vehicle);
+  const style = useAppStore((s) => s.style);
+  const waypoints = useAppStore((s) => s.waypoints);
+  const departAt = useAppStore((s) => s.departAt);
+  const autoRefresh = useAppStore((s) => s.trafficAutoRefresh);
+  const selectRoute = useAppStore((s) => s.selectRoute);
+  const planRoutes = useAppStore((s) => s.planRoutes);
+  const setStep = useAppStore((s) => s.setStep);
+
+  const [activeCueId, setActiveCueId] = useState<string | undefined>();
+  const refresh = useCallback(() => void planRoutes({ isRefresh: true }), [planRoutes]);
+
+  // A new plan (route switch, style change, traffic refresh) gets fresh cue ids.
+  useEffect(() => {
+    if (activeCueId && !plan?.cues.some((c) => c.id === activeCueId)) setActiveCueId(undefined);
+  }, [plan, activeCueId]);
+
+  const loading = status === 'loading';
+  const selected = scored.find((s) => s.route.id === (plan?.routeId ?? selectedRouteId));
+  const level = levelById(style.levelId);
+
+  if (!plan || scored.length === 0) {
+    if (loading)
+      return (
+        <section className="card plan-state" aria-busy="true">
+          <div className="row gap-sm">
+            <span className="spinner" aria-hidden />
+            <strong>Planning routes with current traffic…</strong>
+          </div>
+          <p className="subtle">Scoring every option for your car and style, then building the drive plan.</p>
+        </section>
+      );
+    if (status === 'error')
+      return (
+        <section className="card plan-state">
+          <div className="alert danger" role="alert">
+            {error ?? 'Could not plan the route.'}
+          </div>
+          <div className="row wrap gap-sm">
+            <button type="button" className="btn primary" onClick={() => void planRoutes()}>
+              Try again
+            </button>
+            <button type="button" className="btn" onClick={() => setStep('route')}>
+              Edit the route
+            </button>
+          </div>
+        </section>
+      );
+    return (
+      <section className="card plan-state">
+        <h2>No drive plan yet</h2>
+        <p className="muted">Pick a start and a destination and Throttle Coach will compare routes and build your plan.</p>
+        <div>
+          <button type="button" className="btn primary" onClick={() => setStep('route')}>
+            Plan a route
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className="card">
-      <h2>Your drive plan</h2>
-      <RouteMap routes={scored.map((r) => r.route)} selectedRouteId={plan?.routeId} cues={plan?.cues} />
-      <ul>
-        {plan?.summary.map((s) => <li key={s}>{s}</li>)}
-      </ul>
-    </section>
+    <div className={`drive-plan stack-lg ${loading ? 'refreshing' : ''}`} aria-busy={loading}>
+      <section className="card">
+        <div className="row between wrap gap-sm">
+          <div>
+            <div className="eyebrow">Drive plan · {level.name}</div>
+            <h2>{selected?.route.label ?? 'Your route'}</h2>
+          </div>
+          <button type="button" className="btn sm" onClick={() => window.print()}>
+            Print cue sheet
+          </button>
+        </div>
+        <TrafficStatusBar
+          source={response?.trafficSource}
+          fetchedAt={response?.fetchedAt}
+          departAt={departAt}
+          autoRefresh={autoRefresh}
+          refreshing={loading}
+          warnings={response?.warnings ?? []}
+          onRefresh={refresh}
+        />
+        {status === 'error' && error && (
+          <div className="alert danger" role="alert">
+            Traffic refresh failed: {error}. Showing your last plan.
+          </div>
+        )}
+        <PlanKpis plan={plan} vehicle={vehicle} departureTime={departAt ?? response?.fetchedAt ?? selected?.route.departureTime} />
+        <ul className="plan-summary">
+          {plan.summary.map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="card" aria-labelledby="routes-h">
+        <div className="row between wrap gap-sm">
+          <h3 id="routes-h">Compare routes</h3>
+          <span className="subtle">Ranked for {level.name.toLowerCase()} driving in your car. Pick any route.</span>
+        </div>
+        <RouteComparison scored={scored} selectedRouteId={plan.routeId} vehicle={vehicle} onSelect={selectRoute} />
+      </section>
+
+      <section className="card flush plan-map-card" aria-label="Map of the routes and cues">
+        <RouteMap
+          routes={scored.map((s) => s.route)}
+          selectedRouteId={plan.routeId}
+          onSelectRoute={selectRoute}
+          cues={plan.cues}
+          activeCueId={activeCueId}
+          onCueClick={setActiveCueId}
+          waypoints={waypoints}
+          showTraffic={response?.trafficSource !== 'simulated'}
+          height="clamp(260px, 46vh, 440px)"
+        />
+      </section>
+
+      <section className="card" aria-labelledby="profile-h">
+        <div className="row between wrap gap-sm">
+          <h3 id="profile-h">Speed &amp; elevation profile</h3>
+          <span className="subtle">Planned speed never exceeds the posted limit.</span>
+        </div>
+        <ProfileChart profile={plan.profile} cues={plan.cues} activeCueId={activeCueId} onCueClick={setActiveCueId} />
+      </section>
+
+      <section className="card" aria-labelledby="cues-h">
+        <div className="row between wrap gap-sm">
+          <h3 id="cues-h">Where and how to drive</h3>
+          <span className="subtle">{plan.cues.length} cues · tap one to find it on the map and chart</span>
+        </div>
+        <CueTimeline cues={plan.cues} vehicle={vehicle} activeCueId={activeCueId} onSelect={setActiveCueId} />
+      </section>
+
+      <CueSheet plan={plan} route={selected} vehicle={vehicle} levelName={level.name} />
+    </div>
   );
 }
