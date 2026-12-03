@@ -26,12 +26,14 @@ import {
   fetchBinary,
   fetchJson,
   labelFromShares,
+  MinInterval,
   normalizeRef,
   roadKindAt,
   roadShares,
   shortRoadName,
   type Interval,
   type RoadStretch,
+  UpstreamError,
 } from './routingShared';
 
 const HOST = 'https://api.tomtom.com';
@@ -215,10 +217,49 @@ export function buildRouteQuery(o: RouteQueryOptions): URLSearchParams {
 /** RFC 3339 without milliseconds, as TomTom's examples use. */
 export const tomtomDateTime = (iso: string) => new Date(iso).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
+/**
+ * TomTom's free tier allows about 5 routing queries per second. One route request makes 3 calls at once,
+ * so two requests close together used to draw a per-second 429, which paused live traffic for everyone
+ * for a minute. Space calls ~4.5/s and retry a 429 once before giving up.
+ */
+const routePace = new MinInterval(220, 24);
+const RATE_LIMIT_RETRY_MS = 1100;
+
 export async function calculateRoute(
   locations: LatLng[],
   query: URLSearchParams,
   opts: { supportingPoints?: LatLng[]; signal?: AbortSignal } = {},
+): Promise<TomTomRouteResponse> {
+  await routePace.wait(opts.signal);
+  try {
+    return await calculateRouteOnce(locations, query, opts);
+  } catch (err) {
+    if (!(err instanceof UpstreamError) || err.status !== 429 || opts.signal?.aborted) throw err;
+    await sleep(RATE_LIMIT_RETRY_MS, opts.signal);
+    await routePace.wait(opts.signal);
+    return calculateRouteOnce(locations, query, opts);
+  }
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new UpstreamError('TomTom routing request was cancelled', 'TomTom routing'));
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new UpstreamError('TomTom routing request was cancelled', 'TomTom routing'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function calculateRouteOnce(
+  locations: LatLng[],
+  query: URLSearchParams,
+  opts: { supportingPoints?: LatLng[]; signal?: AbortSignal },
 ): Promise<TomTomRouteResponse> {
   const key = tomtomKey();
   if (!key) throw new Error('TomTom is not configured');

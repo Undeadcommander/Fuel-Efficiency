@@ -142,16 +142,41 @@ describe('rateLimit', () => {
 });
 
 describe('circuit breaker', () => {
-  it('opens for TomTom after a 429', async () => {
+  it('opens for TomTom after a second 429 (a single per-second blip does not pause everyone)', async () => {
     resetBreakers();
     const realFetch = globalThis.fetch;
     globalThis.fetch = vi.fn(async () => new Response('{"error":"quota"}', { status: 429 })) as typeof fetch;
     try {
       const { fetchJson } = await import('./lib/routingShared');
       await expect(fetchJson('https://example.invalid/x', { provider: 'TomTom routing', timeoutMs: 1_000 })).rejects.toThrow();
+      expect(breakerOpen('tomtom')).toBe(false);
+      await expect(fetchJson('https://example.invalid/x', { provider: 'TomTom routing', timeoutMs: 1_000 })).rejects.toThrow();
       expect(breakerOpen('tomtom')).toBe(true);
     } finally {
       globalThis.fetch = realFetch;
+      resetBreakers();
+    }
+  });
+
+  it('TomTom routing retries a single 429 and succeeds without pausing', async () => {
+    resetBreakers();
+    const realFetch = globalThis.fetch;
+    const prevKey = process.env.TOMTOM_API_KEY;
+    process.env.TOMTOM_API_KEY = 'test-key';
+    let n = 0;
+    globalThis.fetch = vi.fn(async () =>
+      ++n === 1 ? new Response('{"error":"rate"}', { status: 429 }) : new Response('{"routes":[]}', { status: 200 }),
+    ) as typeof fetch;
+    try {
+      const { calculateRoute } = await import('./lib/tomtom');
+      const out = await calculateRoute([{ lat: 30.27, lng: -97.74 }, { lat: 30.28, lng: -97.73 }], new URLSearchParams());
+      expect(out.routes).toEqual([]);
+      expect(n).toBe(2);
+      expect(breakerOpen('tomtom')).toBe(false);
+    } finally {
+      globalThis.fetch = realFetch;
+      if (prevKey === undefined) delete process.env.TOMTOM_API_KEY;
+      else process.env.TOMTOM_API_KEY = prevKey;
       resetBreakers();
     }
   });

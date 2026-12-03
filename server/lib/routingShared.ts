@@ -57,14 +57,23 @@ export function breakerRemainingS(family: string, now = Date.now()): number {
   return Math.max(0, Math.ceil(((breakerUntil.get(family) ?? 0) - now) / 1000));
 }
 
+/** Last 429 per family: a single per-second rate-limit blip must not pause a provider for everyone. */
+const lastRateLimited = new Map<string, number>();
+
 function noteStatus(provider: string, status: number) {
-  if (status === 429) breakerUntil.set(breakerFamily(provider), Date.now() + 60_000);
-  else if (status === 403) breakerUntil.set(breakerFamily(provider), Date.now() + 15 * 60_000);
+  const family = breakerFamily(provider);
+  const now = Date.now();
+  if (status === 429) {
+    // Two strikes within 15 s (e.g. the retry also failed, or a real quota) open the breaker.
+    if (now - (lastRateLimited.get(family) ?? -Infinity) <= 15_000) breakerUntil.set(family, now + 60_000);
+    lastRateLimited.set(family, now);
+  } else if (status === 403) breakerUntil.set(family, now + 15 * 60_000);
 }
 
 /** Test helper. */
 export function resetBreakers() {
   breakerUntil.clear();
+  lastRateLimited.clear();
 }
 
 /** Removes credentials from a URL before it is ever logged or put in an error. */
