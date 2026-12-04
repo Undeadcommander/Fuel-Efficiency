@@ -3,27 +3,47 @@
 How this project uses T3 Code's Orchestrator V2 (`delegate_task`). Future projects should read this before
 asking how V2 should be used.
 
-## The user's preferred pattern (set 2026-12-02)
+## The user's preferred pattern (updated 2026-12-04 per `~/.gemini/config/GEMINI.md`)
 
 1. **Parent scaffolds contracts first.** Shared types, API contract, store, app shell, design tokens, fixtures and
    stub modules all get committed before any delegation, so every child builds against the same interfaces.
    File ownership is written down in `AGENTS.md`.
-2. **Parallel builders.** About three workstreams, each a **Claude Opus 5.5** child (`claudeAgent` /
-   `claude-opus-5-5`) in its own **worktree** (`isolation: "worktree"`, branched from the parent commit).
-3. **Hydrogen grunt work.** Each Opus child spawns **Gemini 4 Hydrogen** subagents (`antigravity` /
-   `gemini-4-hydrogen`, `isolation: "shared"` so they work in the child's checkout) for grunt work and testing.
-   Children only do this when the brief explicitly says to.
+2. **2-Tier Max & Flat Delegation (`Main -> Worker`):**
+   - Dispatch workers directly from the Main Agent (`isolation: "worktree"` for concurrent writers; read-only scouts
+     in `shared` or `inherit`). Avoid 3-layer chains (e.g., do not spawn Opus just to manage Sonnet subagents).
+   - **No middle-management:** Assigned coding models execute directly; only spawn read-only scouts underneath a
+     worker if strictly needed (unless the user explicitly requests a specific subagent pattern for a round).
+   - **Scout before editing:** Dispatch parallel **Haiku 5.5** (`claude-haiku-5-5`) read-only scouts before
+     non-trivial edits to locate files, trace call sites, and keep coding-agent context clean.
+3. **Model Routing** (lightest model capable of succeeding on the first pass):
+   - **Haiku 5.5:** Read-only codebase scouting, symbol/grep searches, log reading, file summaries, and mechanical
+     diff/test checks.
+   - **Sonnet 5.5:** Default implementer for standard features, localized refactors, UI/CRUD, clear-root-cause fixes,
+     and test updates (given a tight spec from scouting).
+   - **Opus 5.5:** Heavy reasoning & hard engineering (ambiguous architecture, subtle concurrency/state bugs,
+     cross-module invariants, or failures where Sonnet got stuck). Opus writes/debugs directly rather than wrapping
+     Sonnet inside Opus.
+   - **Gemini 4 Hydrogen:** Open-ended brainstorming (`xhigh`), architectural trade-offs, planning, and cross-model
+     deep reviews.
 4. **Merge.** Children commit on their worktree branch (no push) and report branch + SHA. The parent merges,
-   resolves conflicts, and runs typecheck/tests/build.
-5. **Review round** (user direction, 2026-12-03). Once everything is built and merged, run **parallel
-   Claude Sonnet 5.5 reviewers at effort "high"**, focused on **performance, bugs, and memory leaks**. Each
-   may spawn **Claude Haiku 5.5** subagents for easy work and speed. Reviewers run in worktrees and only
-   report. The parent verifies every finding and fixes it.
-
+   resolves conflicts, and runs `typecheck`/`test`/`build`.
+5. **Risk-Based, Non-Redundant Post-Implementation Review** (disjoint scopes when parallel):
+   - **Low risk** (small/localized edits, config, copy): tests/linters + at most **1 Haiku** sanity check on diff.
+   - **Standard risk** (features, multi-file refactors): in parallel, **1 Hydrogen** (logic, edge cases, architecture,
+     missed requirements) + **1-2 Haiku** (mechanical checks: test coverage, error handling, types/lint, diff hygiene).
+   - **High risk** (auth, payments, concurrency, data migrations, core APIs): **2 Hydrogen** reviewers in parallel with
+     strictly non-overlapping mandates (A: state transitions, race conditions, failure/recovery; B: security boundaries,
+     API contracts, backward compatibility) + optional **1 Haiku** for test/diff hygiene.
+   - **Quota fallback & small fixes:** If Hydrogen quota is low, keep **1 Hydrogen** for the architectural/logic pass
+     on medium+ risk changes and offload mechanical checks to parallel **Haiku** subagents. Fix minor review findings
+     directly in the parent instead of spawning a new coding subagent.
 6. **Heartbeats** (user direction, 2026-12-03): heartbeat every running delegate 30 min after it starts, then
    every 15 min until it finishes. Use `t3_thread_send` (steer), asking for a short status: items done / in progress,
    helpers and their models, test state, blockers, remaining effort. Also skim its activity for hung commands. On
    2026-12-03 a Hydrogen builder sat ~30 min on a hung `npx tsx -e` profiling script until a heartbeat woke it.
+
+*(Historical 2026-12-02/03 pattern used parallel Opus 5.5 builders with Hydrogen grunt-work subagents and Sonnet 5.5
+post-merge reviewers; superseded above per `~/.gemini/config/GEMINI.md`.)*
 
 Other notes:
 - Codex (GPT-6.1 Terra, used in Haven's audits) was **not authenticated** on 2026-12-02.
@@ -188,3 +208,24 @@ Lessons:
     chunk then cached in the background.
   - Engine note: the features.ts stopWaitS calls only reach stop signs (certain stops), so settings don't matter there
     today.
+
+**6 s deadline, TomTom usage limits & speedups round (2026-12-04).**
+- Part 1 (`t3/raise-traffic-controls-soft-deadline` @ `0cd215a`, Opus 5.5 + Hydrogen helpers): raised
+  `SOFT_DEADLINE_MS` from 5 s to 6 s (keeping `DEADLINE_MS = 8_000`) and clamped `MAPILLARY_BUDGET_MS` to remaining
+  time under the 8 s hard cap (skipping fetches when `< 250 ms` remain).
+- Part 2 (`t3/limit-tomtom-api-usage` @ `269e576`, Opus 5.5 + Hydrogen helpers): paused auto-refresh timer completely
+  while `document.visibilityState === 'hidden'` (re-plans on return if stale), lengthened `TRAFFIC_REFRESH_MS` from
+  5 min to 15 min, skipped TomTom `thrilling` call for Hypermiler/Eco without `preferTwistyRoads` (`thrillLevel < 50`),
+  added per-UTC-day anonymous HMAC TomTom call accounting (`server/lib/tomtomUsage.ts`, `[tomtom] call ...` logs,
+  `GET /api/usage`), and restated `server/app.ts` budgets in TomTom calls rather than plans.
+- Route-speedup brainstorm (**Hydrogen `xhigh`**, read-only): identified `Q1`–`Q6` (detached warm-up chunks, Overpass
+  mirror order + `MinInterval` hedge slot leaks, token-bucket TomTom dispatch, elevation concurrency 2→5 + `SharedInflight`,
+  Mapillary spatial clustering, OSRM `polyline6` + `/match/`) plus edge tile caching (`M2`) and streaming (`A1`–`A2`).
+- Merged Part 1 + Part 2 (`e554298`), then ran 3 parallel **Haiku 5.5 (`medium`)** reviewers (user direction) and fixed
+  all findings directly in the parent (`fee3e84`): apply cached Mapillary signs when `< 250 ms` remain, share
+  `thrillLevel`/`THRILL_MIN_EXHILARATION` via `src/shared/style.ts` and `clientIp` via `server/lib/rateLimit.ts`,
+  separate tile-only clients from `MAX_CLIENTS` in `tomtomUsage.ts`, rate-limit `/api/usage`, track `inflightSig`
+  for refreshes, add 30 s manual-refresh cooldown, and conditionalize sidebar copy for `departAt`.
+- Speedups implementation round in progress: **Opus 5.5** (`Sonnet 5.5` + `Haiku 5.5` subagents only; Hydrogen
+  forbidden per user direction) implementing `Q1`–`Q6` & `M5` in a worktree. Also updated these notes to match
+  `~/.gemini/config/GEMINI.md` (2-tier flat orchestration, risk-based review, model routing).
