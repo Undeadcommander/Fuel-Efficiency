@@ -159,3 +159,6 @@ Lessons:
   ≤10 calls per request, 6 h TTL, aligned_direction). The live check found 4 real No-Turn-On-Red signs at Market & 7th, SF.
   - Caveat: Mapillary is often cut off by the 5 s traffic-controls deadline on dense routes.
 - Three **Haiku 5.5** testers started (model + Mapillary, UI, end-to-end incl. the caching cut and TomTom usage per user).
+- The Haiku testers hit the Claude 5-hour limit at ~00:00 (resets 02:10). T3 auto-resumes limit-stopped children at reset,
+  as it did for the Opus fixers earlier today. Lesson: a day of parallel children (builders + helpers + testers) burns
+  through the 5-hour window, so stagger rounds or keep helpers to the minimum on long days.
