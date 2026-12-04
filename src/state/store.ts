@@ -265,8 +265,11 @@ export const useAppStore = create<AppState>()(
           if (isRefresh && !silent && prevBest && best) {
             const at = new Date().toISOString();
             // Did the best route change only because stop-sign/light data arrived (or went missing) for it?
-            const hadControls = (s: ScoredRoute) => before.scored.find((o) => routeKey(o) === routeKey(s))?.route.trafficControls !== undefined;
-            const hasControls = (s: ScoredRoute) => scored.find((o) => routeKey(o) === routeKey(s))?.route.trafficControls !== undefined;
+            // Completeness, not just presence: partial data filling in counts as a data change too.
+            const completeness = (r: ScoredRoute['route'] | undefined) =>
+              r?.trafficControls === undefined ? 'none' : (r.trafficControlsUnknownSpans?.length ?? 0) > 0 ? 'partial' : 'full';
+            const hadControls = (s: ScoredRoute) => completeness(before.scored.find((o) => routeKey(o) === routeKey(s))?.route);
+            const hasControls = (s: ScoredRoute) => completeness(scored.find((o) => routeKey(o) === routeKey(s))?.route);
             const controlsChanged = [best, prevBest].some((s) => hadControls(s) !== hasControls(s));
             if (routeKey(best) !== routeKey(prevBest) && controlsChanged) {
               trafficNotice = {

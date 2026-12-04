@@ -404,7 +404,7 @@ export interface RouteCandidate {
    * Set only when `trafficControls` is known for part of the route: the stretches (same distance axis) whose stop
    * signs and lights could not be loaded. Absence there proves nothing; the engine estimates them from known roads.
    */
-  trafficControlsUnknownSpans?: Array<{ startM: number; endM: number }>; // added by fix: partial controls
+  trafficControlsUnknownSpans?: Array<{ startM: number; endM: number }>; // added by B (partial traffic controls)
 }
 
 export interface RouteRequest {

@@ -454,7 +454,8 @@ async function planWithOsrm(r: ValidRouteRequest, departure: Date, signal: Abort
     const ends = [0, r.waypoints.length - 1];
     const snapped = [...r.waypoints];
     for (const [i, p] of await Promise.all(ends.map(async (i) => [i, await snapToNearestRoad(r.waypoints[i], { signal })] as const))) {
-      if (!p) throw err;
+      // Too far, or across a border (the original point passed the US check): keep the honest straight-line fallback.
+      if (!p || !isInUnitedStates(p)) throw err;
       snapped[i] = p;
     }
     routes = await fetchOsrmRoutes(snapped, { alternatives, signal });

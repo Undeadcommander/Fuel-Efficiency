@@ -1,5 +1,6 @@
 /** WORKSTREAM C: one card per candidate route, best for the user's style first. */
 import type { KeyboardEvent } from 'react';
+import { unknownControlSpans, validControls } from '../../engine/cues/features';
 import { isLight } from '../../shared/signals';
 import type { ScoredRoute, TrafficControl, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatMiles, formatUsd } from '../../shared/units';
@@ -93,8 +94,11 @@ export function RouteComparison({ scored, selectedRouteId, vehicle, onSelect }: 
             </div>
             <Meter label="Fun" value={s.funScore} kind="fun" />
             <Meter label="Efficiency" value={s.efficiencyScore} kind="eco" />
-            {s.route.trafficControls !== undefined && (
-              <div className="route-controls subtle">{summarizeRouteControls(s.route.trafficControls)}</div>
+            {validControls(s.route) !== undefined && (
+              <div className="route-controls subtle">
+                {summarizeRouteControls(validControls(s.route)!)}
+                {unknownControlSpans(s.route).length > 0 && ' · part of route not loaded'}
+              </div>
             )}
             <ul className="route-reasons">
               {s.reasons.slice(0, 4).map((r) => (

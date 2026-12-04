@@ -139,6 +139,9 @@ interface ControlRate {
  * defaults, as in analyzeRoute), and expected stops. Intersections at a provider turn are left out: a route
  * without control data already stops at its turns.
  */
+/** Known road below this is too small a sample to learn a per-km control rate from (one light in 60 m ≈ 16/km). */
+const MIN_RATE_SAMPLE_KM = 1;
+
 function controlRates(rows: Row[], signals: SignalSettings, vehicle: VehicleProfile): Record<DensityBucket, ControlRate> | undefined {
   const idleRate = stoppedFuel(getPhysicsModel(vehicle), 1);
   const sum = { urban: { fuel: 0, timeS: 0, stops: 0, km: 0 }, rural: { fuel: 0, timeS: 0, stops: 0, km: 0 } };
@@ -168,7 +171,7 @@ function controlRates(rows: Row[], signals: SignalSettings, vehicle: VehicleProf
   }
   if (known === 0) return undefined;
   const rate = (s: { fuel: number; timeS: number; stops: number; km: number }): ControlRate =>
-    s.km > 0.05 ? { fuel: s.fuel / s.km, timeS: s.timeS / s.km, stops: s.stops / s.km } : { fuel: 0, timeS: 0, stops: 0 };
+    s.km >= MIN_RATE_SAMPLE_KM ? { fuel: s.fuel / s.km, timeS: s.timeS / s.km, stops: s.stops / s.km } : { fuel: 0, timeS: 0, stops: 0 };
   return { urban: rate(sum.urban), rural: rate(sum.rural) };
 }
 

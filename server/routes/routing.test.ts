@@ -359,6 +359,25 @@ describe('POST /api/routes without a TomTom key', () => {
     expect(body.candidates.every((c) => Array.isArray(c.trafficControls))).toBe(true);
   });
 
+  it('refuses a nearest-road snap that moves the point too far, keeping the labeled straight-line fallback', async () => {
+    const base = defaultUpstream();
+    upstream = (url, init) => {
+      if (url.hostname === 'router.project-osrm.org' && url.pathname.startsWith('/route/')) {
+        return json({ code: 'NoRoute', message: 'Impossible route between points' }, 400);
+      }
+      if (url.hostname === 'router.project-osrm.org' && url.pathname.startsWith('/nearest/')) {
+        const [lng, lat] = decodeURIComponent(url.pathname.split('/driving/')[1]).split(',').map(Number);
+        return json({ code: 'Ok', waypoints: [{ location: [lng + 0.25, lat], distance: 22_000 }] });
+      }
+      return base(url, init);
+    };
+    const { status, body } = await postRoutes(request());
+    expect(status).toBe(200);
+    expect(body.warnings.join(' ')).toMatch(/straight-line estimate/);
+    expect(body.warnings.join(' ')).not.toMatch(/nearest road/);
+    expectWellFormed(body);
+  });
+
   it('reports missing elevation as a warning instead of failing', async () => {
     const base = defaultUpstream();
     upstream = (url, init) =>

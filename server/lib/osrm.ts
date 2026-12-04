@@ -8,7 +8,7 @@
  * refs and speeds, and likely stops from maneuver geometry. Traffic is added
  * afterwards by simulatedTraffic.ts.
  */
-import { bearingDeg, pointAtDistance, withCumulativeDistance } from '../../src/shared/geo';
+import { bearingDeg, haversineM, pointAtDistance, withCumulativeDistance } from '../../src/shared/geo';
 import { mphToMs, msToMph } from '../../src/shared/units';
 import type { LatLng, Maneuver, ManeuverType, RouteCandidate, RouteFlavor, SpeedLimitSection } from '../../src/shared/types';
 import {
@@ -182,19 +182,29 @@ export function isOsrmNoRoute(err: unknown): boolean {
 }
 
 const NEAREST_TIMEOUT_MS = 3_000;
+/** A snap farther than this moves the trip somewhere the user didn't ask for (e.g. across a lake): don't use it. */
+export const NEAREST_MAX_SNAP_M = 3_000;
 
 /**
  * The nearest point on a drivable road (OSRM nearest), or undefined when OSRM has none. Used to retry a route whose
  * end point is away from roads, instead of falling back to a straight line that never gets real road data.
  */
-export async function snapToNearestRoad(p: LatLng, opts: { signal?: AbortSignal } = {}): Promise<LatLng | undefined> {
+export async function snapToNearestRoad(
+  p: LatLng,
+  opts: { signal?: AbortSignal; maxDistanceM?: number } = {},
+): Promise<LatLng | undefined> {
+  const maxM = opts.maxDistanceM ?? NEAREST_MAX_SNAP_M;
   try {
-    const body = await fetchJson<{ code?: string; waypoints?: Array<{ location?: unknown }> }>(
+    const body = await fetchJson<{ code?: string; waypoints?: Array<{ location?: unknown; distance?: unknown }> }>(
       `${OSRM_BASE}/nearest/v1/driving/${coordPath([p])}?number=1`,
       { provider: OSRM_PROVIDER, timeoutMs: NEAREST_TIMEOUT_MS, signal: opts.signal },
     );
     const loc = body.code === 'Ok' ? body.waypoints?.[0]?.location : undefined;
     if (!Array.isArray(loc) || !Number.isFinite(loc[0]) || !Number.isFinite(loc[1])) return undefined;
+    // OSRM reports how far it moved the point; without it, measure it ourselves.
+    const reported = Number(body.waypoints?.[0]?.distance);
+    const moved = Number.isFinite(reported) ? reported : haversineM(p, { lat: Number(loc[1]), lng: Number(loc[0]) });
+    if (!(moved <= maxM)) return undefined;
     const lng = Number(loc[0]);
     const lat = Number(loc[1]);
     return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : undefined;
