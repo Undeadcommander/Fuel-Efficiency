@@ -154,3 +154,8 @@ Lessons:
   attribution shown.
 - UI builder merged (`f32a73d`): smart-estimates switch, "· est." chips with reasons, "Use estimate", "No turn on red",
   and the Mapillary dotcompass logo + link (Terms §11) shown only when a light's estimate used Mapillary.
+- Server builder merged (`8307438`). It adds `server/lib/signalEstimates.ts`: FHWA/HCM cycle and green-share priors, the
+  platoon ratio in corridors, time-of-day regimes, NYC polygon, and Mapillary `map_features` (OAuth header, ±60 m bbox,
+  ≤10 calls per request, 6 h TTL, aligned_direction). The live check found 4 real No-Turn-On-Red signs at Market & 7th, SF.
+  - Caveat: Mapillary is often cut off by the 5 s traffic-controls deadline on dense routes.
+- Three **Haiku 5.5** testers started (model + Mapillary, UI, end-to-end incl. the caching cut and TomTom usage per user).
