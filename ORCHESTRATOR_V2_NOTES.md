@@ -165,3 +165,15 @@ Lessons:
 - 2026-12-04 09:16: the testers had NOT resumed by themselves 7 h after the reset (status "failed", pending limit-resume
   runs armed). A parent `t3_thread_send` (mode auto) restarted all three in place with their context.
   Lesson: after a limit, check children with task_status and nudge them; don't assume auto-resume.
+- Haiku testers (resumed 09:16) all reported.
+  - The model and UI testers both found the HIGH engine bug (per-light estimates ignored in cue text and cost);
+    the parent fixed it (`2c5f4a1`). The parent also fixed the small UI items (`0f56ec8`) and raised the route
+    rate-limit burst to 20.
+  - The E2E tester's "in-flight sharing of TomTom" claim was a misread: the handler returns before the in-flight
+    path whenever TomTom is in use.
+  - One **Opus** fixer (with Hydrogen helpers) took the server items: the Overpass breaker blackout and slow hedging
+    (live: 3 of 4 plans lost all lights, ~5.6 s each), Mapillary starvation and "absence = allowed", a loose
+    direction match, no backoff or dedupe, the NYC polygon reaching into Nassau, city-rule on straight lights, early
+    morning labelled evening, late-night minor approaches, and a turn tie-break.
+  - Open user decision: the TomTom free-tier budget at scale (~36 calls/h per open tab with 5-min auto-refresh,
+    ≈8 users × 8 h/day).
