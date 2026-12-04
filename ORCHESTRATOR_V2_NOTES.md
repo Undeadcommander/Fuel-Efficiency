@@ -121,3 +121,7 @@ Lessons:
     class of the route vs. the cross street (major arterial ~40% red / ~18 s wait if stopped; minor street onto a major
     road ~70% / ~30-40 s). Optionally scale by time of day and TomTom congestion. Crowdsourcing only makes sense with a
     future live-drive mode. Nothing was implemented, at the user's request.
+- A follow-up **Hydrogen** brainstorm agent (helpers: Sonnet for research, Haiku for lookups; research-only) is
+  exploring less obvious ways to estimate red chance and wait per intersection. Ideas include TomTom short-leg routing
+  probes, public timing sheets, street imagery, OSM features, light user feedback, open calibration datasets and agency
+  partnerships. It reports a ranked shortlist; nothing is implemented.
