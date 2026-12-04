@@ -11,7 +11,7 @@ traffic changes.
 - **Personalized coaching:** advice for your powertrain (gas, turbo, hybrid, plug-in, EV, diesel) and transmission (manual, CVT, DCT, automatic), plus your expected MPG at every level.
 - **Efficiency vs. exhilaration:** a 0-100 slider with five presets. It changes the route ranking (fuel / time / fun) and the driving cues. "Fun" always stays legal.
 - **Route input:** type addresses, click the map, drag pins, or import your exact route as a GPX file. You can choose a future departure time in the route's own time zone.
-- **Traffic-aware:** TomTom live and predicted traffic. The plan re-checks traffic every 5 minutes and tells you when the best route changes.
+- **Traffic-aware:** TomTom live and predicted traffic. The plan re-checks traffic every 15 minutes (paused while the tab is hidden) and tells you when the best route changes.
 - **US only:** shows an "Unsupported area" banner outside the US. Points outside the US are rejected, and routes avoid crossing into Canada or Mexico.
 
 ## Run it

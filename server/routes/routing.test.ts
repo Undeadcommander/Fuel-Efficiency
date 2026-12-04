@@ -410,7 +410,7 @@ describe('POST /api/routes without a TomTom key', () => {
     expect(out.candidates.some((c) => c.trafficControls === undefined)).toBe(true);
   });
 
-  it('a hung Overpass costs ~5 s once elevation is done, and up to elevation time (<= 8 s) while it runs', async () => {
+  it('a hung Overpass costs ~6 s once elevation is done, and up to elevation time (<= 8 s) while it runs', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
       const base = defaultUpstream();
@@ -439,8 +439,8 @@ describe('POST /api/routes without a TomTom key', () => {
       };
       const fast = await run();
       expect(controlsWarned(fast.out.warnings)).toBe(true);
-      expect(fast.ms).toBeGreaterThanOrEqual(5_000);
-      expect(fast.ms).toBeLessThan(5_200);
+      expect(fast.ms).toBeGreaterThanOrEqual(6_000);
+      expect(fast.ms).toBeLessThan(6_200);
 
       resetTrafficControlsState({ paceMs: 0 });
       resetElevationState();
