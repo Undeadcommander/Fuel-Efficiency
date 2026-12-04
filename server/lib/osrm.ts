@@ -168,13 +168,17 @@ export async function fetchOsrmRoutes(coords: LatLng[], opts: OsrmRouteOptions =
   if (body.code !== 'Ok' || !body.routes?.length) {
     throw Object.assign(new Error(body.message || `OSRM: ${body.code}`), { osrmCode: body.code });
   }
-  return body.routes.map(toOsrmRoute);
+  const routes = body.routes.filter((r) => typeof r.geometry === 'string');
+  if (!routes.length) throw Object.assign(new Error('OSRM: route without geometry'), { osrmCode: body.code });
+  return routes.map(toOsrmRoute);
 }
 
 /** Matchings below this confidence are noise (OSRM reports 0..1). */
 const MIN_MATCH_CONFIDENCE = 0.2;
 /** Snap radius per trace point for map matching. */
 const MATCH_RADIUS_M = 25;
+/** Map matching is an optimisation: give up quickly so a slow OSRM doesn't delay the /route fallback. */
+const MATCH_TIMEOUT_MS = 3_000;
 
 /**
  * Snaps a GPS trace to the road network with OSRM's map-matching service.
@@ -196,7 +200,7 @@ export async function fetchOsrmMatch(coords: LatLng[], opts: { signal?: AbortSig
   try {
     const body = await fetchJson<OsrmMatchResponse>(`${OSRM_BASE}/match/v1/driving/${coordPath(coords)}?${params}`, {
       provider: OSRM_PROVIDER,
-      timeoutMs: TIMEOUT_MS,
+      timeoutMs: MATCH_TIMEOUT_MS,
       signal: opts.signal,
     });
     const m = body.code === 'Ok' ? body.matchings?.[0] : undefined;

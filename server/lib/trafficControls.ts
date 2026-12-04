@@ -98,6 +98,7 @@ import {
   UpstreamError,
   USER_AGENT,
 } from './routingShared';
+import { keepAlive } from './keepAlive';
 import {
   MAX_MAPILLARY_CALLS,
   populateRightOnRed,
@@ -2285,7 +2286,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
         }
       }
     };
-    for (let i = 0; i < Math.min(parallelLimit(), warmQueue.length); i++) void warmWorker();
+    for (let i = 0; i < Math.min(parallelLimit(), warmQueue.length); i++) keepAlive(warmWorker());
   };
 
   /** Matches one planned candidate from its chunks; a failure only affects that candidate. */
@@ -2337,12 +2338,14 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     earlyStarted = true;
     if ((best.outcome = matchPlan(best)) !== 'ok') return;
     const earlyTimer = setTimeout(() => earlyAc.abort(), Math.max(0, hardMs - (Date.now() - stageStart)));
-    void populateRightOnRed([best.route], {
-      signal: earlyAc.signal,
-      fetcher: opts.mapillaryFetcher,
-      turnOnRedSourceByControl: controlTurnOnRedSources,
-      callBudget: mapillaryBudget,
-    }).finally(() => clearTimeout(earlyTimer));
+    keepAlive(
+      populateRightOnRed([best.route], {
+        signal: earlyAc.signal,
+        fetcher: opts.mapillaryFetcher,
+        turnOnRedSourceByControl: controlTurnOnRedSources,
+        callBudget: mapillaryBudget,
+      }).finally(() => clearTimeout(earlyTimer)),
+    );
   };
 
   try {
@@ -2364,7 +2367,8 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           }
           inFlight++;
           const pending = sharedChunks.run(spec.key, clientSignal, runChunk(spec, () => queue.length));
-          pending.catch(() => undefined).finally(() => inFlight--); // we may stop waiting before it settles
+          // We may stop waiting before it settles; it still fills the cache after the response (kept alive on Workers).
+          keepAlive(pending.finally(() => inFlight--));
           const out = await Promise.race([
             pending.then(
               (v) => ({ ok: true as const, v }),

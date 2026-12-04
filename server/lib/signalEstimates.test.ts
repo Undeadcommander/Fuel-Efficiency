@@ -1016,12 +1016,57 @@ describe('populateRightOnRed with Mapillary', () => {
       expect(calls).toHaveLength(3);
     });
 
-    it('a possibly truncated multi-light answer leaves empty members undecided and uncached', async () => {
+    it('a possibly truncated multi-light answer caches nothing (a partial list is not the complete answer)', async () => {
       const { route, controls } = routeWithLights(2, { turn: 'turn-right', spacingM: 150 });
       const far = Array.from({ length: 100 }, (_, i) => feature(`f${i}`, atRoute(controls[1].distanceM + 30, 0), 0));
-      const { fetcher } = recordingFetcher(far);
+      const { fetcher, calls } = recordingFetcher(far);
       await populateRightOnRed([route], { fetcher });
-      expect(mapillaryCacheStats().entries).toBe(1); // only the light whose own bbox had signs
+      expect(mapillaryCacheStats().entries).toBe(0);
+      // The next request asks again instead of trusting the cut-off answer.
+      await populateRightOnRed([routeWithLights(2, { turn: 'turn-right', spacingM: 150 }).route], { fetcher });
+      expect(calls).toHaveLength(2);
+    });
+
+    it('a final lookup joins clusters the early lookup has queued but not started (no duplicate calls)', async () => {
+      const callBudget = { remaining: MAX_MAPILLARY_CALLS };
+      const { route } = routeWithLights(12, { turn: 'turn-right', spacingM: 450 });
+      const urls: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const fetcher: MapillaryFetcher = async (url) => {
+        urls.push(url);
+        await gate;
+        return { data: [] };
+      };
+      const early = populateRightOnRed([route], { fetcher, callBudget });
+      await Promise.resolve();
+      expect(urls.length).toBeLessThan(12); // only the first wave has started
+      const final = populateRightOnRed([route], { fetcher, callBudget });
+      release();
+      await Promise.all([early, final]);
+      expect(urls).toHaveLength(12);
+      expect(new Set(urls).size).toBe(12);
+      expect(callBudget.remaining).toBe(MAX_MAPILLARY_CALLS - 12);
+    });
+
+    it('an aborted lookup refunds the calls of clusters it never started and releases their in-flight entries', async () => {
+      const callBudget = { remaining: MAX_MAPILLARY_CALLS };
+      const { route } = routeWithLights(12, { turn: 'turn-right', spacingM: 450 });
+      const ac = new AbortController();
+      let started = 0;
+      const fetcher: MapillaryFetcher = (_u, _h, signal) => {
+        started++;
+        return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true }));
+      };
+      const p = populateRightOnRed([route], { fetcher, callBudget, signal: ac.signal });
+      await Promise.resolve();
+      ac.abort();
+      await p;
+      expect(callBudget.remaining).toBe(MAX_MAPILLARY_CALLS - started);
+      // The never-started lights are not left "in flight": a later lookup calls for them.
+      const { fetcher: f2, calls } = recordingFetcher([]);
+      await populateRightOnRed([route], { fetcher: f2 });
+      expect(calls.length).toBeGreaterThanOrEqual(12 - started);
     });
 
     it('an early lookup and the final lookup of one request share the 16-call cap via callBudget', async () => {

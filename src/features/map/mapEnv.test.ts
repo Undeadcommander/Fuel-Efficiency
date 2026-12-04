@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** App header chip and the map's tile provider share ONE /api/health request. */
 import { renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HealthResponse } from '../../shared/api';
 
 const fetchMock = vi.fn<(...args: unknown[]) => Promise<Response>>();
@@ -15,6 +15,10 @@ beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
   resetHealthCache();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('getHealth sharing', () => {

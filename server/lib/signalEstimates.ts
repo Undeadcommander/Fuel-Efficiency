@@ -1022,14 +1022,14 @@ interface ClusterMember {
 }
 
 /**
- * One shared, bounded call for a cluster of nearby lights. Each member's in-flight entry resolves to the signs
- * inside its own bbox, or undefined on any failure (or when a truncated multi-light answer found nothing there).
+ * One shared, bounded call for a cluster of nearby lights. Resolves (never rejects) to each member's signs inside
+ * its own bbox, or undefined on any failure (or when a truncated multi-light answer found nothing there).
  */
 function lookupCluster(
   members: readonly ClusterMember[],
   fetcher: MapillaryFetcher,
   headers: Record<string, string>,
-): Promise<ParsedMapillarySign[] | undefined>[] {
+): Promise<Map<string, ParsedMapillarySign[] | undefined>> {
   const life = mapillaryLifetime;
   const signal = AbortSignal.any([AbortSignal.timeout(MAPILLARY_TIMEOUT_MS), life.signal]);
   const url = buildMapillaryUrl(members.length === 1 ? members[0].center : members.map((m) => m.center));
@@ -1044,8 +1044,10 @@ function lookupCluster(
       for (const m of members) {
         const box = buildMapillaryBbox(m.center);
         const own = members.length === 1 ? signs : signs.filter((x) => signInBbox(x, box));
-        if (truncated && !own.length) {
-          out.set(m.key, undefined); // can't tell "none" from "cut off": undecided, not cached
+        if (truncated) {
+          // The answer may be cut off: signs found are real evidence for this request, but neither "none" nor
+          // a partial list may be cached as the complete answer for this light.
+          out.set(m.key, own.length ? own : undefined);
           continue;
         }
         if (!life.signal.aborted) mapillaryCache.set(m.key, own, own.length ? MAPILLARY_CACHE_TTL_MS : MAPILLARY_EMPTY_TTL_MS);
@@ -1061,16 +1063,24 @@ function lookupCluster(
     }
     return out;
   })();
-  return members.map((m) => {
-    let p!: Promise<ParsedMapillarySign[] | undefined>;
-    p = shared
-      .then((byKey) => byKey.get(m.key))
-      .finally(() => {
-        if (mapillaryInflight.get(m.key) === p) mapillaryInflight.delete(m.key);
-      });
-    mapillaryInflight.set(m.key, p);
-    return p;
+  return shared;
+}
+
+/**
+ * Registers `key` as in flight before its cluster's call starts, so a concurrent lookup (e.g. the final pass while
+ * the early pass still has clusters queued) joins it instead of spending budget on a duplicate call.
+ */
+function registerInflight(key: string): {
+  promise: Promise<ParsedMapillarySign[] | undefined>;
+  settle: (signs: ParsedMapillarySign[] | undefined) => void;
+} {
+  let settle!: (signs: ParsedMapillarySign[] | undefined) => void;
+  const pending = new Promise<ParsedMapillarySign[] | undefined>((resolve) => (settle = resolve));
+  const promise: Promise<ParsedMapillarySign[] | undefined> = pending.finally(() => {
+    if (mapillaryInflight.get(key) === promise) mapillaryInflight.delete(key);
   });
+  mapillaryInflight.set(key, promise);
+  return { promise, settle };
 }
 
 /** Rejects when `signal` aborts, even if `p` ignores it. */
@@ -1166,8 +1176,9 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
 
   const joined: Array<Promise<void>> = [];
   const budget = opts.callBudget ?? { remaining: MAX_MAPILLARY_CALLS };
+  type PlannedMember = ClusterMember & { targets: RightTurnTarget[] } & ReturnType<typeof registerInflight>;
   /** New calls in priority order; nearby lights join the first cluster whose seed light is within the radius. */
-  const clusters: Array<{ seed: LatLng; members: Array<ClusterMember & { targets: RightTurnTarget[] }> }> = [];
+  const clusters: Array<{ seed: LatLng; members: PlannedMember[] }> = [];
   for (const [key, targets] of byKey) {
     // Cache hits cost no network round trip, so apply them even when the fetch signal is already aborted.
     const cached = mapillaryCache.get(key);
@@ -1183,12 +1194,11 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
       continue;
     }
     const center = targets[0].control;
-    const member = { key, center, targets };
     const home = clusters.find((c) => haversineM(c.seed, center) <= MAPILLARY_CLUSTER_RADIUS_M);
-    if (home) home.members.push(member);
+    if (home) home.members.push({ key, center, targets, ...registerInflight(key) });
     else if (budget.remaining > 0) {
       budget.remaining--;
-      clusters.push({ seed: center, members: [member] });
+      clusters.push({ seed: center, members: [{ key, center, targets, ...registerInflight(key) }] });
     }
   }
 
@@ -1199,9 +1209,20 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
     while (next < clusters.length) {
       if (opts.signal?.aborted || mapillaryBlockedUntil > Date.now()) return;
       const { members } = clusters[next++];
-      const pending = lookupCluster(members, fetcher, authHeaders);
-      await Promise.all(members.map(async (m, i) => apply(m.targets, await untilAborted(pending[i], opts.signal))));
+      void lookupCluster(members, fetcher, authHeaders).then((byKey) => {
+        for (const m of members) m.settle(byKey.get(m.key));
+      });
+      await Promise.all(members.map(async (m) => apply(m.targets, await untilAborted(m.promise, opts.signal))));
     }
   };
-  await Promise.all([...joined, ...Array.from({ length: Math.min(MAPILLARY_CONCURRENCY, clusters.length) }, worker)]);
+  try {
+    await Promise.all([...joined, ...Array.from({ length: Math.min(MAPILLARY_CONCURRENCY, clusters.length) }, worker)]);
+  } finally {
+    // Clusters never started (aborted or provider blocked): release their in-flight entries and refund their calls.
+    for (let i = next; i < clusters.length; i++) {
+      budget.remaining++;
+      for (const m of clusters[i].members) m.settle(undefined);
+    }
+    next = clusters.length;
+  }
 }

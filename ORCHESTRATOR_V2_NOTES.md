@@ -229,3 +229,12 @@ Lessons:
 - Speedups implementation round in progress: **Opus 5.5** (`Sonnet 5.5` + `Haiku 5.5` subagents only; Hydrogen
   forbidden per user direction) implementing `Q1`–`Q6` & `M5` in a worktree. Also updated these notes to match
   `~/.gemini/config/GEMINI.md` (2-tier flat orchestration, risk-based review, model routing).
+- Speedups merged (`188f6da`). Post-merge review: **Sonnet 5.5 (`medium`)** replaced the Hydrogen concurrency review
+  (user direction; the Hydrogen run, started by the earlier Gemini session, could not be cancelled from the Claude
+  session and finished anyway), plus **Haiku 5.5 (`medium`)** for test hygiene/memory. Parent fixed directly:
+  per-waiter `WindowPacer` timers (a shared timer dies with its request on Workers), `keepAlive`/`waitUntil` hook for
+  warm-up and trailing Overpass/Mapillary work, `SharedInflight.run` rejects on the caller's own abort, Mapillary
+  clusters registered in flight at planning time (no duplicate calls; refund for never-started clusters), no caching
+  of truncated cluster answers, OSRM geometry guard and 3 s `/match` timeout.
+  Lesson: a delegate started by one provider session can't be `task_cancel`ed after the parent thread switches
+  provider; stop it from its own thread instead.

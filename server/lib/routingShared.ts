@@ -235,16 +235,20 @@ export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (it
 
 /**
  * Sliding-window pacer: at most `limit` calls start in any `windowMs`, at
- * least `minGapMs` apart. Waiters are served FIFO by one timer; an aborted
- * waiter leaves the queue without taking a slot, so the callers behind it
- * move up (cancelled hedges never delay later calls). The backlog is capped,
- * so a burst can't queue minutes of work behind it.
+ * least `minGapMs` apart. Waiters are served FIFO; an aborted waiter leaves the
+ * queue without taking a slot, so the callers behind it move up (cancelled
+ * hedges never delay later calls). The backlog is capped, so a burst can't
+ * queue minutes of work behind it.
+ *
+ * Every waiter arms its own timer (created in its own request's context) and
+ * any of them drains the queue. On Cloudflare Workers a timer dies with the
+ * request that created it, so one shared timer armed by an ended request
+ * would strand every waiter behind it.
  */
 export class WindowPacer {
   /** Start times of recent grants, oldest first (at most `limit` kept). */
   private readonly grants: number[] = [];
   private readonly waiters: Array<{ grant: () => void }> = [];
-  private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly limit: number,
@@ -281,45 +285,48 @@ export class WindowPacer {
       return Promise.reject(new UpstreamError('provider is busy; try again shortly', 'pacer', 503));
     }
     return new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stopTimer = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = undefined;
+      };
       const waiter = {
         grant: () => {
+          stopTimer();
           signal?.removeEventListener('abort', onAbort);
           resolve();
         },
       };
+      const arm = () => {
+        const at = Date.now();
+        timer = setTimeout(
+          () => {
+            timer = undefined;
+            this.drain();
+            if (this.waiters.includes(waiter)) arm();
+          },
+          Math.max(0, this.nextFreeAt(at) - at),
+        );
+      };
       const onAbort = () => {
+        stopTimer();
         const i = this.waiters.indexOf(waiter);
         if (i >= 0) this.waiters.splice(i, 1); // never granted: no slot is used
-        if (!this.waiters.length) this.clearTimer();
         reject(new UpstreamError('request was cancelled', 'pacer'));
       };
       signal?.addEventListener('abort', onAbort, { once: true });
       this.waiters.push(waiter);
-      this.schedule();
+      arm();
     });
   }
 
-  private clearTimer(): void {
-    if (this.timer !== undefined) clearTimeout(this.timer);
-    this.timer = undefined;
-  }
-
-  private schedule(): void {
-    if (this.timer !== undefined || !this.waiters.length) return;
-    const now = Date.now();
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      this.drain();
-    }, Math.max(0, this.nextFreeAt(now) - now));
-  }
-
+  /** Grants every waiter whose slot has come, oldest first. Any waiter's timer may call it. */
   private drain(): void {
     const now = Date.now();
     while (this.waiters.length && this.nextFreeAt(now) <= now) {
       this.grants.push(now);
       this.waiters.shift()!.grant();
     }
-    this.schedule();
   }
 }
 
@@ -341,7 +348,12 @@ export class MinInterval extends WindowPacer {
 export class SharedInflight<T> {
   private readonly map = new Map<string, { promise: Promise<T>; controller: AbortController; refs: number }>();
 
+  /**
+   * Joins (or starts) the shared task for `key`. Rejects as soon as `clientSignal` aborts, even while other
+   * callers keep the shared task alive, so every caller stays bounded by its own deadline.
+   */
   run(key: string, clientSignal: AbortSignal, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (clientSignal.aborted) return Promise.reject(new UpstreamError('request was cancelled', 'shared'));
     let entry = this.map.get(key);
     if (!entry || entry.controller.signal.aborted) {
       const controller = new AbortController();
@@ -350,7 +362,13 @@ export class SharedInflight<T> {
         refs: 0,
         promise: Promise.resolve() as unknown as Promise<T>,
       };
-      created.promise = task(controller.signal).finally(() => {
+      let started: Promise<T>;
+      try {
+        started = task(controller.signal);
+      } catch (err) {
+        started = Promise.reject(err);
+      }
+      created.promise = started.finally(() => {
         if (this.map.get(key) === created) this.map.delete(key);
       });
       this.map.set(key, created);
@@ -358,18 +376,31 @@ export class SharedInflight<T> {
     }
     const shared = entry;
     shared.refs++;
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      shared.refs--;
-      if (shared.refs <= 0) shared.controller.abort();
-    };
-    if (clientSignal.aborted) release();
-    else clientSignal.addEventListener('abort', release, { once: true });
-    return shared.promise.finally(() => {
-      clientSignal.removeEventListener('abort', release);
-      released = true;
+    return new Promise<T>((resolve, reject) => {
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        shared.refs--;
+        if (shared.refs <= 0) shared.controller.abort();
+      };
+      const onAbort = () => {
+        release();
+        reject(new UpstreamError('request was cancelled', 'shared'));
+      };
+      clientSignal.addEventListener('abort', onAbort, { once: true });
+      shared.promise.then(
+        (v) => {
+          clientSignal.removeEventListener('abort', onAbort);
+          released = true;
+          resolve(v);
+        },
+        (e: unknown) => {
+          clientSignal.removeEventListener('abort', onAbort);
+          released = true;
+          reject(e);
+        },
+      );
     });
   }
 

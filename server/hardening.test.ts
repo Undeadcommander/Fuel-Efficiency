@@ -53,7 +53,7 @@ describe('MinInterval', () => {
 });
 
 describe('SharedInflight', () => {
-  it('runs identical concurrent work once and only aborts when every client left', async () => {
+  it('runs identical concurrent work once and only aborts when every client left (a leaving client stops waiting at once)', async () => {
     const inflight = new SharedInflight<number>();
     let calls = 0;
     let sharedSignal: AbortSignal | undefined;
@@ -68,8 +68,8 @@ describe('SharedInflight', () => {
     const pb = inflight.run('k', b.signal, task);
     a.abort();
     expect(sharedSignal?.aborted).toBe(false);
+    await expect(pa).rejects.toMatchObject({ name: 'UpstreamError', provider: 'shared' });
     await expect(pb).resolves.toBe(42);
-    await pa;
     expect(calls).toBe(1);
     expect(inflight.size).toBe(0);
   });

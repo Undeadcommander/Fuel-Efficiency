@@ -1,6 +1,6 @@
 /** WindowPacer / MinInterval: FIFO sliding-window pacing without slot leaks on abort. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MinInterval, UpstreamError, WindowPacer } from './routingShared';
+import { MinInterval, SharedInflight, UpstreamError, WindowPacer } from './routingShared';
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: 1_800_000_000_000 });
@@ -94,5 +94,54 @@ describe('WindowPacer (sliding window burst)', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await all;
     expect(at).toEqual([0, 0, 'rejected', 1_000]);
+  });
+});
+
+describe('WindowPacer per-waiter timers', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('a waiter still gets its slot when every timer armed before it is cancelled (Workers: an ended request cancels its timers)', async () => {
+    const pace = new MinInterval(1_000, 8);
+    await pace.wait();
+    const first = pace.wait();
+    // Simulate the first request ending on Workers: every timer that exists now dies with it.
+    vi.clearAllTimers();
+    const second = pace.wait();
+    let done = 0;
+    void first.then(() => done++);
+    void second.then(() => done++);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(done).toBe(2);
+  });
+});
+
+describe('SharedInflight', () => {
+  it('a caller that aborts stops waiting at once while another caller keeps the shared task alive', async () => {
+    const shared = new SharedInflight<string>();
+    let release!: (v: string) => void;
+    let taskSignal!: AbortSignal;
+    const task = (signal: AbortSignal) => {
+      taskSignal = signal;
+      return new Promise<string>((r) => (release = r));
+    };
+    const a = new AbortController();
+    const b = new AbortController();
+    const pa = shared.run('k', a.signal, task);
+    const pb = shared.run('k', b.signal, task);
+    a.abort();
+    await expect(pa).rejects.toBeInstanceOf(UpstreamError);
+    expect(taskSignal.aborted).toBe(false);
+    release('ok');
+    await expect(pb).resolves.toBe('ok');
+  });
+
+  it('turns a task that throws synchronously into a rejection', async () => {
+    const shared = new SharedInflight<string>();
+    const p = shared.run('k', new AbortController().signal, () => {
+      throw new Error('boom');
+    });
+    await expect(p).rejects.toThrow('boom');
+    expect(shared.size).toBe(0);
   });
 });
