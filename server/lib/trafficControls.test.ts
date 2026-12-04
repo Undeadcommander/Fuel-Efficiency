@@ -872,7 +872,7 @@ describe('trafficControls', () => {
       const res = await timed(addTrafficControls([route], { fetcher, mapillaryFetcher: hang }), 10);
       expect(route.trafficControls).toHaveLength(1);
       expect(res.elapsedMs).toBeGreaterThanOrEqual(1_790);
-      expect(res.elapsedMs).toBeLessThanOrEqual(1_850); // 0.3 s Overpass + 1.5 s Mapillary budget (was: the 5 s deadline)
+      expect(res.elapsedMs).toBeLessThanOrEqual(1_850); // 0.3 s Overpass + 1.5 s Mapillary budget (not the Overpass deadline)
     });
 
     it('A4: Mapillary is not starved by a slow Overpass answer (own budget after the controls arrive)', async () => {
@@ -887,7 +887,7 @@ describe('trafficControls', () => {
         });
       const route = rightTurnRoute('slow');
       const res = await timed(addTrafficControls([route], { fetcher, mapillaryFetcher: mapillaryFetcher as never }), 10);
-      expect(route.trafficControls![0].turnOnRed).toBe('prohibited'); // was aborted by the shared 5 s deadline
+      expect(route.trafficControls![0].turnOnRed).toBe('prohibited'); // was aborted by the shared Overpass deadline
       expect(res.elapsedMs).toBeLessThanOrEqual(5_350);
     });
 
@@ -913,14 +913,14 @@ describe('trafficControls', () => {
       expect(isOverpassBreakerEvent(new UpstreamError('Overpass returned HTTP 504', 'Overpass', 504))).toBe(true);
     });
 
-    it('uses a 5 s budget when nothing else is pending, and up to 8 s while elevation still runs', async () => {
+    it('uses a 6 s budget when nothing else is pending, and up to 8 s while elevation still runs', async () => {
       useClock();
       const slow: OverpassFetcher = () => new Promise((r) => setTimeout(() => r(stopOnRoute(300)), 6_500));
 
       const a = makeRoute([atRoute(0), atRoute(600)], { id: 'a' });
       const ra = await timed(addTrafficControls([a], { fetcher: slow }));
-      expect(ra.elapsedMs).toBeGreaterThanOrEqual(5_000);
-      expect(ra.elapsedMs).toBeLessThan(5_100);
+      expect(ra.elapsedMs).toBeGreaterThanOrEqual(6_000);
+      expect(ra.elapsedMs).toBeLessThan(6_100);
       expect(a.trafficControls).toBeUndefined();
 
       resetTrafficControlsState();
@@ -938,6 +938,92 @@ describe('trafficControls', () => {
       const rc = await timed(addTrafficControls([c], { fetcher: verySlow, extendWhile: never }));
       expect(rc.elapsedMs).toBeGreaterThanOrEqual(8_000);
       expect(rc.elapsedMs).toBeLessThan(8_100);
+    });
+
+    it('soft budget is 6 s: a suburb-style Overpass answer at 5.5 s now arrives in time (was cut off at 5 s)', async () => {
+      useClock();
+      const fetcher: OverpassFetcher = () => new Promise((r) => setTimeout(() => r(stopOnRoute(300)), 5_500));
+      const route = makeRoute([atRoute(0), atRoute(600)], { id: 'suburb' });
+      const res = await timed(addTrafficControls([route], { fetcher }), 10);
+      expect(res.value).toBeUndefined();
+      expect(route.trafficControls).toHaveLength(1);
+      expect(res.elapsedMs).toBeGreaterThanOrEqual(5_500);
+      expect(res.elapsedMs).toBeLessThan(5_550);
+    });
+
+    it('a hung Overpass still returns by ~6 s with one warning when nothing else is pending', async () => {
+      useClock();
+      const hang: OverpassFetcher = () => new Promise<never>(() => undefined);
+      const mapillaryFetcher = vi.fn(async () => ({ data: [] }));
+      const route = rightTurnRoute('hung');
+      const res = await timed(addTrafficControls([route], { fetcher: hang, mapillaryFetcher }), 10);
+      expect(res.value).toBe(TRAFFIC_CONTROLS_WARNING);
+      expect(route.trafficControls).toBeUndefined();
+      expect(mapillaryFetcher).not.toHaveBeenCalled(); // no lights, nothing to look up
+      expect(res.elapsedMs).toBeGreaterThanOrEqual(6_000);
+      expect(res.elapsedMs).toBeLessThan(6_050);
+    });
+
+    it('lights that arrive just before the 6 s soft budget still get the full Mapillary budget, inside the 8 s cap', async () => {
+      useClock();
+      const fetcher: OverpassFetcher = () => new Promise((r) => setTimeout(() => r(rightTurnLight(300)), 5_900));
+      const hang = () => new Promise<never>(() => undefined);
+      const route = rightTurnRoute('late');
+      const res = await timed(addTrafficControls([route], { fetcher, mapillaryFetcher: hang }), 10);
+      expect(route.trafficControls).toHaveLength(1);
+      expect(res.elapsedMs).toBeGreaterThanOrEqual(7_390); // 5.9 s Overpass + 1.5 s Mapillary
+      expect(res.elapsedMs).toBeLessThan(7_450);
+    });
+
+    it('Mapillary is clamped to what is left of the 8 s hard cap after a long Overpass wait (was up to +1.5 s past it)', async () => {
+      useClock();
+      const fetcher: OverpassFetcher = () => new Promise((r) => setTimeout(() => r(rightTurnLight(300)), 7_500));
+      const hang = vi.fn(() => new Promise<never>(() => undefined));
+      const never = new Promise(() => undefined); // elevation still running: Overpass may use the full 8 s
+      const route = rightTurnRoute('clamped');
+      const res = await timed(addTrafficControls([route], { fetcher, mapillaryFetcher: hang, extendWhile: never }), 10);
+      expect(route.trafficControls).toHaveLength(1);
+      expect(hang).toHaveBeenCalled(); // 0.5 s left: worth a try
+      expect(res.elapsedMs).toBeGreaterThanOrEqual(7_990);
+      expect(res.elapsedMs).toBeLessThanOrEqual(8_010);
+    });
+
+    it('with under 250 ms left before the hard cap no Mapillary call is started', async () => {
+      useClock();
+      const fetcher: OverpassFetcher = () => new Promise((r) => setTimeout(() => r(rightTurnLight(300)), 7_850));
+      const mapillaryFetcher = vi.fn(async () => ({ data: [] }));
+      const never = new Promise(() => undefined);
+      const route = rightTurnRoute('no-time');
+      const res = await timed(addTrafficControls([route], { fetcher, mapillaryFetcher, extendWhile: never }), 10);
+      expect(res.value).toBeUndefined();
+      expect(route.trafficControls).toHaveLength(1);
+      expect(route.trafficControls![0].turnOnRed).toBeUndefined();
+      expect(mapillaryFetcher).not.toHaveBeenCalled();
+      expect(res.elapsedMs).toBeLessThan(7_900); // returns right after matching, well inside the cap
+    });
+
+    describe('never runs past the 8 s hard cap (Overpass + right on red)', () => {
+      const overpassDelays = [5_500, 6_000, 6_500, 7_000, 7_500, 7_800, 7_900, 'hang'] as const;
+      const elevations = [
+        ['no elevation', undefined],
+        ['elevation 7 s', 7_000],
+        ['elevation never settles', Infinity],
+      ] as const;
+      for (const delay of overpassDelays) {
+        for (const [label, elevationMs] of elevations) {
+          it(`Overpass ${delay === 'hang' ? 'hung' : `${delay} ms`}, ${label}, Mapillary hung`, async () => {
+            useClock();
+            const fetcher: OverpassFetcher = () =>
+              delay === 'hang' ? new Promise<never>(() => undefined) : new Promise((r) => setTimeout(() => r(rightTurnLight(300)), delay));
+            const hang = () => new Promise<never>(() => undefined);
+            const extendWhile =
+              elevationMs === undefined ? undefined : elevationMs === Infinity ? new Promise(() => undefined) : new Promise((r) => setTimeout(r, elevationMs));
+            const route = rightTurnRoute(`cap-${delay}-${label}`);
+            const res = await timed(addTrafficControls([route], { fetcher, mapillaryFetcher: hang, extendWhile }), 10);
+            expect(res.elapsedMs).toBeLessThanOrEqual(8_010); // one 10 ms clock step of slack
+          });
+        }
+      }
     });
 
     it('in-flight fetches keep running past the deadline and warm the cache', async () => {

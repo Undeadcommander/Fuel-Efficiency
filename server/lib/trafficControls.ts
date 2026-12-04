@@ -61,13 +61,16 @@
  *    cancellations in a row count as one breaker event (an endpoint that hangs
  *    on every request is found even though we always cancel it).
  *  - Budget: the stage returns as soon as every chunk has answered. It waits at
- *    most SOFT_DEADLINE_MS (5 s), extended up to DEADLINE_MS (8 s) only while the
+ *    most SOFT_DEADLINE_MS (6 s), extended up to DEADLINE_MS (8 s) only while the
  *    caller's other work (elevation) is still running. At the deadline we stop
  *    waiting, but calls already in flight keep going (bounded by
  *    CHUNK_TASK_MAX_MS) and warm the cache. Shared in-flight calls are aborted
  *    only when every waiting request has gone away.
  *  - Right on red (Mapillary) runs after matching with its own MAPILLARY_BUDGET_MS,
- *    stretched while elevation is still running (it overlaps that wait).
+ *    stretched while elevation is still running (it overlaps that wait). Its
+ *    window is clamped to what is left of DEADLINE_MS, so the whole stage never
+ *    runs past the hard cap; with less than MIN_MAPILLARY_WINDOW_MS left no
+ *    Mapillary call is started (the NYC city rule still applies, it is offline).
  *
  * Failures never throw: affected candidates keep `trafficControls = undefined`
  * and the caller gets a single warning instead.
@@ -112,10 +115,14 @@ const MAX_ACTIVE_PER_ENDPOINT = 2;
 const REQUEST_TIMEOUT_MS = 7_000;
 const OVERPASS_QUERY_TIMEOUT_S = 7;
 const CHUNK_TASK_MAX_MS = 15_000;
-const SOFT_DEADLINE_MS = 5_000;
+/** Overpass wait once elevation is done; suburb corridors often answer in 5-6 s. */
+const SOFT_DEADLINE_MS = 6_000;
+/** Hard cap for the whole stage (Overpass + right on red), never exceeded. */
 const DEADLINE_MS = 8_000;
 /** Right-on-red lookups (Mapillary) once controls are matched; stretched while elevation still runs. */
 const MAPILLARY_BUDGET_MS = 1_500;
+/** Below this much time left before DEADLINE_MS a Mapillary round trip can't finish, so none is started. */
+const MIN_MAPILLARY_WINDOW_MS = 250;
 
 // Endpoint health & selection
 const BREAKER_BASE_COOLDOWN_MS = 10_000;
@@ -2084,9 +2091,9 @@ export interface TrafficControlsOptions {
   mapillaryFetcher?: MapillaryFetcher;
   /** Caller's cancellation (aborts shared fetches only when every waiting request is gone). */
   signal?: AbortSignal;
-  /** Hard budget for the stage (default 8 s). */
+  /** Hard budget for the whole stage, right on red included (default 8 s). */
   deadlineMs?: number;
-  /** Budget once `extendWhile` has settled (default 5 s, never above deadlineMs). */
+  /** Overpass budget once `extendWhile` has settled (default 6 s, never above deadlineMs). */
   softDeadlineMs?: number;
   /** Other work the caller is waiting for anyway (elevation): the soft budget is waived while it runs. */
   extendWhile?: Promise<unknown>;
@@ -2312,12 +2319,20 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
 
     // ---- 4. Right-on-red (NYC city rule + Mapillary NTOR signs) with its own short budget -------
     // MAPILLARY_BUDGET_MS from now, stretched while elevation (extendWhile) is still running, so it
-    // overlaps that wait instead of adding to it; never stretched past the stage's hard deadline.
+    // overlaps that wait instead of adding to it. Both are clamped to what is left of the stage's
+    // hard deadline, so Overpass + right on red together never run past hardMs.
     if (!opts.signal?.aborted) {
-      const stretchMs = Math.max(MAPILLARY_BUDGET_MS, hardMs - (Date.now() - stageStart));
-      const budget = createDeadline(stretchMs, MAPILLARY_BUDGET_MS, opts.extendWhile, opts.signal);
+      const remainingMs = Math.max(0, hardMs - (Date.now() - stageStart));
       const mapillaryAc = new AbortController();
-      void budget.promise.then(() => mapillaryAc.abort());
+      let budget: ReturnType<typeof createDeadline> | undefined;
+      if (remainingMs < MIN_MAPILLARY_WINDOW_MS) {
+        // No time for a round trip: an aborted signal makes populateRightOnRed apply only the
+        // offline NYC rule and return without starting any Mapillary fetch.
+        mapillaryAc.abort();
+      } else {
+        budget = createDeadline(remainingMs, Math.min(MAPILLARY_BUDGET_MS, remainingMs), opts.extendWhile, opts.signal);
+        void budget.promise.then(() => mapillaryAc.abort());
+      }
       try {
         await populateRightOnRed(routes, {
           signal: mapillaryAc.signal,
@@ -2325,7 +2340,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           turnOnRedSourceByControl: controlTurnOnRedSources,
         });
       } finally {
-        budget.cancel();
+        budget?.cancel();
       }
     }
 
