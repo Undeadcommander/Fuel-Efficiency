@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { destination } from '../../shared/geo';
 import { makeSyntheticRoute } from '../../shared/fixtures/routes';
 import { CIVIC_2020, MODEL3_2022, PRIUS_2021 } from '../../shared/fixtures/vehicles';
-import { DEFAULT_SIGNAL_SETTINGS, signalKey } from '../../shared/signals';
+import { DEFAULT_SIGNAL_SETTINGS, signalKey, stopWaitS } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
 import type { DrivingCue, Prices, RouteCandidate, SignalSettings, TrafficControl } from '../../shared/types';
 import { buildDrivePlan } from '../routePlan';
@@ -98,5 +98,31 @@ describe('a light 50-90 m after a stop sign is its own intersection', () => {
     const green = buildDrivePlan(r, CIVIC_2020, ECO, PRICES, s({ overrides: { [key]: 0 } }));
     const red = buildDrivePlan(r, CIVIC_2020, ECO, PRICES, s({ overrides: { [key]: 1 } }));
     expect(Math.abs(red.estimate.liters! - green.estimate.liters!)).toBeLessThan(1e-6);
+  });
+});
+
+describe('per-light estimates reach the cue sheet and the cost model', () => {
+  it('two lights with different estimates get different cue text and cost; smart off falls back to the globals', () => {
+    const r = route('estimates', [
+      { atM: 900, kind: 'signal', crossStreet: 'Oak St' },
+      { atM: 2100, kind: 'signal', crossStreet: 'Elm St' },
+    ]);
+    const [a, b] = r.trafficControls!;
+    a.estimate = { redChance: 0.85, waitS: 70, basis: ['minor street onto a major road'] };
+    b.estimate = { redChance: 0.1, waitS: 6, basis: ['major-road through'] };
+    const plan = buildDrivePlan(r, CIVIC_2020, ECO, PRICES, s({}));
+    const cueA = plan.cues.find((c) => c.controlKey === signalKey(a))!;
+    const cueB = plan.cues.find((c) => c.controlKey === signalKey(b))!;
+    expect(`${cueA.title} ${cueA.detail}`).toMatch(/85%/);
+    expect(`${cueB.title} ${cueB.detail}`).toMatch(/usually green|10%/);
+    const off = buildDrivePlan(r, CIVIC_2020, ECO, PRICES, s({ smartDefaults: false }));
+    expect(off.controls!.expectedRedLights).toBeCloseTo(0.8, 5);
+    expect(plan.controls!.expectedRedLights).toBeCloseTo(0.95, 5);
+  });
+
+  it('crosswalk lights honour their own estimate and per-light wait override', () => {
+    const ped = { kind: 'pedestrian-signal' as const, lat: 1, lng: -2, estimate: { redChance: 0.2, waitS: 19, basis: [] } };
+    expect(stopWaitS(ped, DEFAULT_SIGNAL_SETTINGS)).toBe(19);
+    expect(stopWaitS(ped, { ...DEFAULT_SIGNAL_SETTINGS, waitOverrides: { [signalKey(ped)]: 40 } })).toBe(40);
   });
 });

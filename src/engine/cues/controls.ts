@@ -18,7 +18,7 @@
  * the previous light's stop chance × that overlap (simulated once per plan, so sliders still don't re-simulate).
  * Without it every stop on a 130 m grid was costed from full cruise, overstating stop costs on dense grids.
  */
-import { isLight, RED_WAIT_RANGE_S, signalKey, STOP_DWELL_S, stopChance, stopWaitS } from '../../shared/signals';
+import { isLight, RED_WAIT_RANGE_S, signalKey, STOP_DWELL_S, stopChance, stopWaitS, usableEstimate } from '../../shared/signals';
 import type { DrivePlan, RouteCandidate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
 import { accelRpm, coastDecelMs2, getPhysicsModel, maxAccelMs2, stepFuel, stoppedFuel, type PhysicsModel } from '../physics';
 import { isElectric, modelUnitsToRealWorld, round } from './estimate';
@@ -439,15 +439,19 @@ const clamp01 = (x: number) => (Number.isFinite(x) ? Math.min(1, Math.max(0, x))
 /** stopChance() with a memoised key (same result for sanitized settings). */
 function chanceOf(c: TrafficControl, s: SignalSettings): number {
   if (!isLight(c.kind)) return stopChance(c, s);
+  // Same precedence as stopChance(): override > the light's own estimate (smart defaults) > global default.
   const o = s.overrides[controlKey(c)];
-  return clamp01(o !== undefined ? o : c.kind === 'signal' ? s.redChance : s.pedestrianRedChance);
+  if (o !== undefined) return clamp01(o);
+  const e = usableEstimate(c, s);
+  return clamp01(e ? e.redChance : c.kind === 'signal' ? s.redChance : s.pedestrianRedChance);
 }
 
 /** stopWaitS() with a memoised key (same result for sanitized settings). */
 function waitOf(c: TrafficControl, s: SignalSettings): number {
-  if (c.kind !== 'signal') return stopWaitS(c, s);
+  if (!isLight(c.kind)) return stopWaitS(c, s);
+  // Same precedence as stopWaitS(): override > the light's own estimate (smart defaults) > global default.
   const o = s.waitOverrides?.[controlKey(c)];
-  const w = o !== undefined ? o : s.redWaitS;
+  const w = o !== undefined ? o : (usableEstimate(c, s)?.waitS ?? (c.kind === 'signal' ? s.redWaitS : STOP_DWELL_S['pedestrian-signal']));
   return Number.isFinite(w) ? Math.min(RED_WAIT_RANGE_S.max, Math.max(RED_WAIT_RANGE_S.min, w)) : STOP_DWELL_S.signal;
 }
 

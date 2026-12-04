@@ -49,7 +49,7 @@ const clamp01 = (x: number) => (Number.isFinite(x) ? Math.min(1, Math.max(0, x))
 type ControlLike = Pick<TrafficControl, 'kind' | 'lat' | 'lng'> & { estimate?: SignalEstimate };
 
 /** The light's own estimate, when smart defaults are on and the server provided a sane one. */
-function usableEstimate(c: ControlLike, s: SignalSettings): SignalEstimate | undefined {
+export function usableEstimate(c: ControlLike, s: SignalSettings): SignalEstimate | undefined {
   const e = c.estimate;
   if (s.smartDefaults === false || !e || !isLight(c.kind)) return undefined;
   return Number.isFinite(e.redChance) && Number.isFinite(e.waitS) ? e : undefined;
@@ -82,9 +82,11 @@ export function stopChance(c: ControlLike, s: SignalSettings = DEFAULT_SIGNAL_SE
  * Lights: per-light override > the light's own estimate (smart defaults) > the user's red-light wait.
  */
 export function stopWaitS(c: ControlLike, s: SignalSettings = DEFAULT_SIGNAL_SETTINGS): number {
-  if (c.kind !== 'signal') return STOP_DWELL_S[c.kind];
+  if (!isLight(c.kind)) return STOP_DWELL_S[c.kind];
+  // Crosswalk lights honour their override and estimate too; their fallback is the fixed crosswalk wait.
+  const fallback = c.kind === 'signal' ? s.redWaitS : STOP_DWELL_S['pedestrian-signal'];
   const o = s.waitOverrides?.[signalKey(c)];
-  const w = o !== undefined ? o : (usableEstimate(c, s)?.waitS ?? s.redWaitS);
+  const w = o !== undefined ? o : (usableEstimate(c, s)?.waitS ?? fallback);
   return Number.isFinite(w) ? Math.min(RED_WAIT_RANGE_S.max, Math.max(RED_WAIT_RANGE_S.min, w)) : STOP_DWELL_S.signal;
 }
 
