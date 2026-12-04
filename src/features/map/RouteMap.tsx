@@ -16,6 +16,7 @@ import L from 'leaflet';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { MapContainer, Marker, Pane, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
+import { validControls } from '../../engine/cues/features';
 import { isLight, signalKey } from '../../shared/signals';
 import { formatMph, formatDuration } from '../../shared/units';
 import type {
@@ -249,10 +250,12 @@ export function RouteMap({
 
   const severities = useMemo(() => [...new Set((selected?.traffic ?? []).map((t) => t.severity))], [selected]);
   const cueKinds = useMemo(() => [...new Set(cues.map((c) => c.kind))], [cues]);
-  const controlKinds = useMemo(() => [...new Set((selected?.trafficControls ?? []).map((c) => c.kind))], [selected]);
+  // The same validated list the drive plan uses: a malformed control (NaN position or distance) is never drawn.
+  const selectedControls = useMemo(() => (selected ? validControls(selected) : undefined), [selected]);
+  const controlKinds = useMemo(() => [...new Set((selectedControls ?? []).map((c) => c.kind))], [selectedControls]);
   // Credit Mapillary only while its data is actually shown: estimates are hidden when smart defaults are off.
   const usesMapillary =
-    signals.smartDefaults !== false && Boolean(selected?.trafficControls?.some((c) => c.estimate?.sources?.includes('mapillary')));
+    signals.smartDefaults !== false && Boolean(selectedControls?.some((c) => c.estimate?.sources?.includes('mapillary')));
   const simulatedTraffic = selected?.dataSource === 'simulated' && (selected?.traffic.length ?? 0) > 0;
 
   const style: CSSProperties = { height: typeof height === 'number' ? `${height}px` : height };
@@ -320,11 +323,11 @@ export function RouteMap({
         </Pane>
 
         <Pane name="rm-controls" style={{ zIndex: 580 }}>
-          {selected?.trafficControls && selected.trafficControls.length > 0 && (
+          {selected && selectedControls && selectedControls.length > 0 && (
             <ControlMarkers
               key={selected.id}
               routeId={selected.id}
-              controls={selected.trafficControls}
+              controls={selectedControls}
               maneuvers={selected.maneuvers}
               cues={cues}
               signals={signals}

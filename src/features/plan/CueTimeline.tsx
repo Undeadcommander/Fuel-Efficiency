@@ -1,5 +1,6 @@
 /** WORKSTREAM C: driving cues grouped by mile; click to focus a cue on the map and chart. */
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { validControls } from '../../engine/cues/features';
 import { isLight, signalKey } from '../../shared/signals';
 import type { CueKind, DrivingCue, RouteCandidate, SignalEstimate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
 import { formatMiles, formatMph, metersToMiles } from '../../shared/units';
@@ -58,7 +59,8 @@ export function CueTimeline({
 
   const lightsByKey = useMemo(() => {
     const m = new Map<string, TrafficControl[]>();
-    for (const ctrl of route?.trafficControls ?? []) {
+    // Validated list: a light with a NaN/null position would make signalKey() throw.
+    for (const ctrl of (route && validControls(route)) ?? []) {
       if (!isLight(ctrl.kind)) continue;
       const k = signalKey(ctrl);
       const list = m.get(k);
@@ -66,7 +68,7 @@ export function CueTimeline({
       else m.set(k, [ctrl]);
     }
     return m;
-  }, [route?.trafficControls]);
+  }, [route]);
 
   const [hidden, setHidden] = useState<Set<CueKind>>(() => new Set());
   const listRef = useRef<HTMLOListElement>(null);

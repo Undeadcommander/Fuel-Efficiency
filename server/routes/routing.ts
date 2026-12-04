@@ -36,9 +36,10 @@ import {
   addTrafficControls,
   controlOsmFeatures,
   controlTurnOnRedSources,
+  TRAFFIC_CONTROLS_PARTIAL_WARNING,
   TRAFFIC_CONTROLS_WARNING,
 } from '../lib/trafficControls';
-import { fetchOsrmRoutes, followPathWithOsrm, normalizeOsrmRoute, type NormalizedOsrm } from '../lib/osrm';
+import { fetchOsrmRoutes, followPathWithOsrm, isOsrmNoRoute, normalizeOsrmRoute, snapToNearestRoad, type NormalizedOsrm } from '../lib/osrm';
 import {
   curviness,
   dedupeRoutes,
@@ -442,7 +443,23 @@ async function planWithOsrm(r: ValidRouteRequest, departure: Date, signal: Abort
     return [n];
   }
 
-  const routes = await fetchOsrmRoutes(r.waypoints, { alternatives: r.waypoints.length === 2 ? 2 : undefined, signal });
+  const alternatives = r.waypoints.length === 2 ? 2 : undefined;
+  let routes: Awaited<ReturnType<typeof fetchOsrmRoutes>>;
+  try {
+    routes = await fetchOsrmRoutes(r.waypoints, { alternatives, signal });
+  } catch (err) {
+    if (signal.aborted || !isOsrmNoRoute(err)) throw err;
+    // A start or end away from drivable roads (an island in a park, a lake): route between the nearest roads instead
+    // of falling back to a straight line, so the real roads still get speed limits, stop signs and lights.
+    const ends = [0, r.waypoints.length - 1];
+    const snapped = [...r.waypoints];
+    for (const [i, p] of await Promise.all(ends.map(async (i) => [i, await snapToNearestRoad(r.waypoints[i], { signal })] as const))) {
+      if (!p) throw err;
+      snapped[i] = p;
+    }
+    routes = await fetchOsrmRoutes(snapped, { alternatives, signal });
+    warnings.add('Your start or destination is away from drivable roads, so the route begins or ends at the nearest road.');
+  }
   const built: NormalizedOsrm[] = routes.map((route, i) => normalizeOsrmRoute(route, { id: `osm-${i}`, flavor: 'fastest', departure }));
   for (const b of built) applySimulated(b, departure);
   assignFallbackFlavors(
@@ -636,8 +653,14 @@ async function addTrafficControlsSafely(routes: RouteCandidate[], signal: AbortS
     return await addTrafficControls(routes, { signal, extendWhile });
   } catch (err) {
     console.error('[routes] traffic controls failed:', err instanceof Error ? err.message : 'unknown error');
-    for (const r of routes) delete r.trafficControls;
-    return TRAFFIC_CONTROLS_WARNING;
+    // Controls only ever come from matching in this stage: whatever was matched before the throw is real data.
+    for (const r of routes) {
+      if (!Array.isArray(r.trafficControls)) {
+        delete r.trafficControls;
+        delete r.trafficControlsUnknownSpans;
+      }
+    }
+    return routes.some((r) => r.trafficControls !== undefined) ? TRAFFIC_CONTROLS_PARTIAL_WARNING : TRAFFIC_CONTROLS_WARNING;
   }
 }
 

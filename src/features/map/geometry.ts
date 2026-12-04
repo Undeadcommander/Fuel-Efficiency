@@ -128,7 +128,8 @@ function selectAlongRoute<T extends LatLng>(
   keep?: (t: T) => boolean,
 ): T[] {
   if (!items || items.length === 0) return [];
-  const valid = items.filter(isFiniteLatLng);
+  // A marker needs a place on the map and on the route: one null distance must not collapse the thinning buckets.
+  const valid = items.filter((t) => isFiniteLatLng(t) && Number.isFinite(dist(t)));
   if (valid.length <= maxOverview) return valid;
 
   let out: T[];
@@ -154,12 +155,20 @@ function thinEvenly<T>(items: readonly T[], max: number): T[] {
 }
 
 function thinBySpacing<T>(items: readonly T[], max: number, dist: (t: T) => number, priority: (t: T) => number): T[] {
-  if (items.length <= max) return items as T[];
-  const d0 = dist(items[0]);
-  const totalDist = Math.max(1, dist(items[items.length - 1]) - d0);
+  const finite = items.filter((t) => Number.isFinite(dist(t)));
+  if (finite.length <= max) return finite;
+  // Range from min/max, not first/last: the list may be unsorted, and a non-finite end would make every bucket NaN.
+  let d0 = Infinity;
+  let d1 = -Infinity;
+  for (const t of finite) {
+    const d = dist(t);
+    if (d < d0) d0 = d;
+    if (d > d1) d1 = d;
+  }
+  const totalDist = Math.max(1, d1 - d0);
   const bucketSize = totalDist / max;
   const buckets = new Map<number, T>();
-  for (const c of items) {
+  for (const c of finite) {
     const idx = Math.min(max - 1, Math.floor((dist(c) - d0) / bucketSize));
     const prev = buckets.get(idx);
     if (!prev || priority(c) > priority(prev)) {

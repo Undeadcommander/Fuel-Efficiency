@@ -400,6 +400,11 @@ export interface RouteCandidate {
    * [] = looked up, none found. OSM stop-sign coverage is incomplete, so absence never proves "no stop".
    */
   trafficControls?: TrafficControl[]; // added by parent (traffic controls)
+  /**
+   * Set only when `trafficControls` is known for part of the route: the stretches (same distance axis) whose stop
+   * signs and lights could not be loaded. Absence there proves nothing; the engine estimates them from known roads.
+   */
+  trafficControlsUnknownSpans?: Array<{ startM: number; endM: number }>; // added by fix: partial controls
 }
 
 export interface RouteRequest {

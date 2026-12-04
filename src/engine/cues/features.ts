@@ -190,7 +190,7 @@ const KIND_RANK: Record<TrafficControlKind, number> = { 'all-way-stop': 0, 'stop
 const validCache = new WeakMap<RouteCandidate, TrafficControl[] | undefined>();
 
 /**
- * route.trafficControls without malformed entries (non-finite distance, unknown kind), sorted along the route.
+ * route.trafficControls without malformed entries (non-finite distance or position, unknown kind), sorted along the route.
  * undefined when the lookup is unknown (missing / not an array). Every engine reader goes through this.
  */
 export function validControls(route: RouteCandidate): TrafficControl[] | undefined {
@@ -200,11 +200,51 @@ export function validControls(route: RouteCandidate): TrafficControl[] | undefin
     ? (raw as unknown[])
         .filter(
           (c): c is TrafficControl =>
-            !!c && typeof c === 'object' && Number.isFinite((c as TrafficControl).distanceM) && CONTROL_KINDS.has((c as TrafficControl).kind),
+            !!c &&
+            typeof c === 'object' &&
+            Number.isFinite((c as TrafficControl).distanceM) &&
+            // signalKey() and the map format lat/lng: a NaN/null position must not crash the plan or the cue list.
+            Number.isFinite((c as TrafficControl).lat) &&
+            Number.isFinite((c as TrafficControl).lng) &&
+            CONTROL_KINDS.has((c as TrafficControl).kind),
         )
         .sort((a, b) => a.distanceM - b.distanceM)
     : undefined;
   validCache.set(route, out);
+  return out;
+}
+
+export interface UnknownSpan {
+  startM: number;
+  endM: number;
+}
+
+const unknownSpansCache = new WeakMap<RouteCandidate, UnknownSpan[]>();
+
+/**
+ * The stretches where a partly known route's stop signs and lights could not be loaded
+ * (route.trafficControlsUnknownSpans): validated, clipped to the route, sorted and merged. [] when the controls are
+ * fully known, or fully unknown (validControls() is undefined then).
+ */
+export function unknownControlSpans(route: RouteCandidate): UnknownSpan[] {
+  const hit = unknownSpansCache.get(route);
+  if (hit) return hit;
+  const raw: unknown = route.trafficControlsUnknownSpans;
+  const lengthM = Number.isFinite(route.lengthM) ? route.lengthM : Infinity;
+  const out: UnknownSpan[] = [];
+  if (validControls(route) !== undefined && Array.isArray(raw)) {
+    const spans = (raw as unknown[])
+      .filter((s): s is UnknownSpan => !!s && typeof s === 'object' && Number.isFinite((s as UnknownSpan).startM) && Number.isFinite((s as UnknownSpan).endM))
+      .map((s) => ({ startM: Math.max(0, s.startM), endM: Math.min(lengthM, s.endM) }))
+      .filter((s) => s.endM > s.startM)
+      .sort((a, b) => a.startM - b.startM);
+    for (const s of spans) {
+      const last = out.at(-1);
+      if (last && s.startM <= last.endM) last.endM = Math.max(last.endM, s.endM);
+      else out.push(s);
+    }
+  }
+  unknownSpansCache.set(route, out);
   return out;
 }
 

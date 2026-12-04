@@ -60,6 +60,17 @@ describe('map geometry', () => {
       expect(selectControlsForDisplay(forty, 15, { south: 0, west: 0, north: 1, east: 1 })).toHaveLength(40);
     });
 
+    it('a null distance on the last control does not collapse the thinning into one marker', () => {
+      const controls = makeControls(100);
+      (controls[99] as { distanceM: unknown }).distanceM = null;
+      (controls[50] as { distanceM: unknown }).distanceM = NaN;
+      const out = selectControlsForDisplay(controls, 11);
+      expect(out.length).toBeGreaterThan(30); // was 1: every bucket index became NaN
+      expect(out.length).toBeLessThanOrEqual(40);
+      expect(out.every((c) => Number.isFinite(c.distanceM))).toBe(true);
+      expect(out.at(-1)!.distanceM).toBeGreaterThan(9_000);
+    });
+
     it('thins to <= 40 at overview zoom (< 13) and prefers higher-priority controls', () => {
       const controls = makeControls(100, (i) => (i % 2 === 0 ? 'yield' : 'signal'));
       const out = selectControlsForDisplay(controls, 11);

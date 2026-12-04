@@ -20,6 +20,7 @@ import {
   TRAFFIC_CONTROLS_SKIPPED_WARNING,
   TRAFFIC_CONTROLS_WARNING,
   trafficControlsCacheStats,
+  type OverpassElement,
   type OverpassFetcher,
   type OverpassNode,
   type OverpassResponse,
@@ -435,7 +436,9 @@ describe('trafficControls', () => {
     // Both non-motorway pieces ([0, 1000] and [2000, 3000]) are packed into one Overpass call, skipping the motorway span.
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [query] = fetcher.mock.calls[0];
-    expect(query.match(/node\(around:/g)).toHaveLength(2);
+    expect(query.match(/\(around:/g)).toHaveLength(2);
+    // Tag filter first, so Overpass scans control nodes only (not every node near the route).
+    expect(query).toContain('node["highway"~"^(traffic_signals|stop|give_way|crossing)$"](around:25,');
     expect(query).not.toContain(atRoute(1500).lat.toFixed(5));
 
     expect(route.trafficControls?.map((c) => ({ kind: c.kind, d: Math.round(c.distanceM) }))).toEqual([
@@ -624,7 +627,7 @@ describe('trafficControls', () => {
   // -------------------------------------------------------------------------
 
   describe('fix 1: remark / HTML 200 are failures, never cached', () => {
-    it('fails over when the primary answers 200 with partial elements and a timed-out remark, and opens its breaker', async () => {
+    it('fails over when the primary answers 200 with partial elements and a timed-out remark; one heavy query is a strike, not an outage', async () => {
       const node = makeNode(1, atRoute(300), { highway: 'stop' });
       const spy = vi
         .spyOn(globalThis, 'fetch')
@@ -634,7 +637,19 @@ describe('trafficControls', () => {
       expect(body.elements).toEqual([]);
       expect(String(spy.mock.calls[0][0])).toContain('overpass.openstreetmap.fr');
       expect(String(spy.mock.calls[1][0])).toContain('overpass-api.de'); // raced from t=0 on a cold start
-      expect(overpassEndpointStatus().map((e) => e.blocked)).toEqual([true, false, false]);
+      // A timed-out remark says as much about the query as about the endpoint: a strike, the endpoint stays usable.
+      expect(overpassEndpointStatus().map((e) => e.blocked)).toEqual([false, false, false]);
+      expect(overpassEndpointStatus()[0].slowStrikes).toBe(1);
+    });
+
+    it('two timed-out remarks in a row do open that endpoint’s breaker', async () => {
+      const remark = 'runtime error: Query timed out in "query" at line 3 after 8 seconds.';
+      // Only .fr answers (with a remark); the other two fail DNS and open at once.
+      mockOverpass((host) => (host === 'overpass.openstreetmap.fr' ? { delayMs: 0, body: { elements: [], remark } } : 'dns-fail'));
+      await expect(defaultOverpassFetcher('[out:json];out;')).rejects.toThrow(/could not finish/);
+      expect(overpassEndpointStatus().map((e) => e.blocked)).toEqual([false, true, true]);
+      await expect(defaultOverpassFetcher('[out:json];out;')).rejects.toThrow(/could not finish/);
+      expect(overpassEndpointStatus()[0].blocked).toBe(true);
     });
 
     it('treats an HTML page served with HTTP 200 as a failure and opens that endpoint breaker', async () => {
@@ -655,8 +670,10 @@ describe('trafficControls', () => {
       expect(await addTrafficControls([route], { fetcher })).toBe(TRAFFIC_CONTROLS_WARNING);
       expect(route.trafficControls).toBeUndefined();
       expect(trafficControlsCacheStats().entries).toBe(0);
+      // Out of memory may mean the query was too heavy: it was split in two halves and retried (they failed too).
+      expect(fetcher).toHaveBeenCalledTimes(3);
       await addTrafficControls([makeRoute([atRoute(0), atRoute(600)])], { fetcher });
-      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(fetcher).toHaveBeenCalledTimes(6);
     });
   });
 
@@ -696,17 +713,52 @@ describe('trafficControls', () => {
       expect(matchControls(route, parsed.nodes, parsed.ways)).toHaveLength(1);
     });
 
-    it('a throw while matching one candidate leaves only that candidate unknown, warns, and evicts its chunks', async () => {
+    it('a systematic throw while matching one candidate leaves only that candidate unknown, warns, and evicts the data', async () => {
       const ok = makeRoute([atRoute(0), atRoute(600)], { id: 'ok', maneuvers: [] });
       const broken = makeRoute([atRoute(0), atRoute(600)], { id: 'broken' });
-      (broken as unknown as { maneuvers: unknown }).maneuvers = null; // applyControlStopsToManeuvers will throw
-      const fetcher = vi.fn<OverpassFetcher>(async () => stopOnRoute(300));
+      // Planning reads roadSections normally; once the data is in, iterating them throws (every node fails to match).
+      let armed = false;
+      broken.roadSections = new Proxy(broken.roadSections, {
+        get(target, prop, receiver) {
+          if (armed && prop === Symbol.iterator) throw new Error('corrupt road sections');
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const fetcher = vi.fn<OverpassFetcher>(async () => {
+        armed = true;
+        return stopOnRoute(300);
+      });
       const warning = await addTrafficControls([ok, broken], { fetcher });
       // One candidate still has its controls, so the warning must not claim the whole route failed.
       expect(warning).toBe(TRAFFIC_CONTROLS_PARTIAL_WARNING);
       expect(ok.trafficControls).toHaveLength(1);
       expect(broken.trafficControls).toBeUndefined();
       expect(trafficControlsCacheStats().entries).toBe(0);
+    });
+
+    it('a throw in the likely-stop hints (applyControlStopsToManeuvers) keeps the matched controls', async () => {
+      const ok = makeRoute([atRoute(0), atRoute(600)], { id: 'ok', maneuvers: [] });
+      const broken = makeRoute([atRoute(0), atRoute(600)], { id: 'broken' });
+      (broken as unknown as { maneuvers: unknown }).maneuvers = null; // applyControlStopsToManeuvers will throw
+      const fetcher = vi.fn<OverpassFetcher>(async () => stopOnRoute(300));
+      expect(await addTrafficControls([ok, broken], { fetcher })).toBeUndefined();
+      expect(ok.trafficControls).toHaveLength(1);
+      expect(broken.trafficControls).toEqual([expect.objectContaining({ kind: 'stop-sign' })]);
+    });
+
+    it('one malformed control is skipped and the rest are kept; when most fail the matcher reports it', () => {
+      const good = stopOnRoute(300);
+      const nodes = good.elements!.filter((e): e is OverpassNode => e.type === 'node');
+      const ways = good.elements!.filter((e): e is OverpassWay => e.type === 'way');
+      const poison = { type: 'node', id: 4242, lat: atRoute(450).lat, lon: atRoute(450).lng } as OverpassNode;
+      Object.defineProperty(poison, 'tags', {
+        get() {
+          throw new Error('bad tags');
+        },
+      });
+      const route = makeRoute([atRoute(0), atRoute(600)]);
+      expect(matchControls(route, [...nodes, makeNode(1, atRoute(100), { highway: 'stop' }), poison], ways)).toHaveLength(1);
+      expect(() => matchControls(route, [poison], ways)).toThrow(/bad tags/);
     });
   });
 
@@ -1132,50 +1184,48 @@ describe('trafficControls', () => {
   // -------------------------------------------------------------------------
 
   describe('fix 4/5: per-request budget, rank order and long trips', () => {
-    it('completes whole candidates in rank order, labels the rest as skipped, and converges on retry', async () => {
-      // Two distinct zigzag routes needing 5 calls each: the budget (8) fits the first only.
+    it('plans candidates in rank order; one that only partly fits the budget gets the stretches that fit, and converges on retry', async () => {
+      // Two distinct zigzag routes needing 5 calls each: the budget (8) fits all of the first and 3/5 of the second.
       const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements: [] }));
       const a = zigzagRoute(700, 60, { id: 'a' });
       const b = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
       expect(await addTrafficControls([a, b], { fetcher })).toBe(TRAFFIC_CONTROLS_SKIPPED_WARNING);
+      expect(fetcher).toHaveBeenCalledTimes(8);
       expect(a.trafficControls).toEqual([]);
-      expect(b.trafficControls).toBeUndefined();
-      // 5 for `a` + 3 warming `b` in the background (the response does not wait for them).
-      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(8));
-      await vi.waitFor(() => expect(trafficControlsCacheStats().entries).toBe(8));
+      expect(a.trafficControlsUnknownSpans).toBeUndefined();
+      // `b` is known up to where the budget ran out; only the rest is unknown (was: all of `b` unknown).
+      expect(b.trafficControls).toEqual([]);
+      const unknown = b.trafficControlsUnknownSpans!;
+      expect(unknown).toHaveLength(1);
+      expect(unknown[0].endM).toBeCloseTo(b.lengthM, 0);
+      expect(unknown[0].startM).toBeGreaterThan(0.5 * b.lengthM);
+      expect(unknown[0].startM).toBeLessThan(0.7 * b.lengthM);
+      expect(trafficControlsCacheStats().entries).toBe(8);
 
       const a2 = zigzagRoute(700, 60, { id: 'a' });
       const b2 = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
       expect(await addTrafficControls([a2, b2], { fetcher })).toBeUndefined();
       expect(a2.trafficControls).toEqual([]);
       expect(b2.trafficControls).toEqual([]);
+      expect(b2.trafficControlsUnknownSpans).toBeUndefined();
       expect(fetcher).toHaveBeenCalledTimes(10); // only b's 2 missing chunks
     });
 
-    it('Q1: warm-up chunks for a skipped candidate never delay the response', async () => {
+    it('Q1: the partly planned candidate is fetched with the others, in parallel (no slow background warm-up)', async () => {
       useClock();
-      const t0 = Date.now();
-      const warmSignals: AbortSignal[] = [];
-      // Planned chunks (all dispatched at t=0) answer in 500 ms; warm-up chunks (dispatched later) are slow (5 s).
-      const fetcher = vi.fn<OverpassFetcher>((_q, signal) => {
-        const planned = Date.now() === t0;
-        if (!planned && signal) warmSignals.push(signal);
-        return new Promise((r) => setTimeout(() => r({ elements: [] }), planned ? 500 : 5_000));
-      });
+      const fetcher = vi.fn<OverpassFetcher>(() => new Promise((r) => setTimeout(() => r({ elements: [] }), 500)));
       const a = zigzagRoute(700, 60, { id: 'a' });
       const b = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
       const res = await timed(addTrafficControls([a, b], { fetcher }));
       expect(res.value).toBe(TRAFFIC_CONTROLS_SKIPPED_WARNING);
       expect(a.trafficControls).toEqual([]);
-      expect(res.elapsedMs).toBeLessThanOrEqual(600); // was held until the warm-up chunks answered (~5 s)
-      expect(warmSignals.length).toBeGreaterThan(0); // warm-up started right after the planned chunks
-      expect(warmSignals.every((s) => !s.aborted)).toBe(true); // and keeps running in the background
+      expect(b.trafficControls).toEqual([]);
+      expect(res.elapsedMs).toBeLessThanOrEqual(1_100); // 8 calls, 6 at a time, 500 ms each
       await vi.advanceTimersByTimeAsync(15_000);
-      expect(fetcher).toHaveBeenCalledTimes(8); // the full 8-call budget is still used
-      expect(trafficControlsCacheStats().entries).toBe(8);
+      expect(fetcher).toHaveBeenCalledTimes(8); // the 8-call budget, nothing more
     });
 
-    it('Q1: no warm-up starts when the planned chunks ran into the deadline', async () => {
+    it('Q1: a chunk cut by the deadline loses only its own stretch', async () => {
       useClock();
       let n = 0;
       const fetcher = vi.fn<OverpassFetcher>(() => {
@@ -1185,10 +1235,18 @@ describe('trafficControls', () => {
       const a = zigzagRoute(700, 60, { id: 'a' });
       const b = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
       const res = await timed(addTrafficControls([a, b], { fetcher }));
-      expect(res.value).toBe(TRAFFIC_CONTROLS_WARNING);
+      expect(res.value).toBe(TRAFFIC_CONTROLS_PARTIAL_WARNING);
       expect(res.elapsedMs).toBeLessThanOrEqual(6_050);
+      // `a`'s first chunk (its first 150 vertices, ~11.7 km) never arrived; the rest of `a` is known.
+      expect(a.trafficControls).toEqual([]);
+      expect(a.trafficControlsUnknownSpans).toHaveLength(1);
+      expect(a.trafficControlsUnknownSpans![0].startM).toBe(0);
+      expect(a.trafficControlsUnknownSpans![0].endM).toBeGreaterThan(11_000);
+      expect(a.trafficControlsUnknownSpans![0].endM).toBeLessThan(12_500);
+      expect(b.trafficControls).toEqual([]);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(fetcher).toHaveBeenCalledTimes(5); // only `a`'s chunks
+      expect(fetcher).toHaveBeenCalledTimes(8); // a slow answer (no error) is not split
+      expect(trafficControlsCacheStats().entries).toBe(8); // the late chunk still warmed the cache
     });
 
     it('a 150 km rural trip gets data without a warning (old cap was ~120 km)', async () => {
@@ -1203,17 +1261,21 @@ describe('trafficControls', () => {
       expect(fetcher.mock.calls.length).toBeLessThanOrEqual(6);
     });
 
-    it('a 400 km rural trip converges over retries instead of failing forever', async () => {
+    it('a 400 km rural trip gets its first 240 km at once and converges over retries', async () => {
       const coords = Array.from({ length: 81 }, (_, i) => atRoute(i * 5_000, 0, i % 2 ? 30 : 0));
       const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements: [] }));
       const first = makeRoute(coords);
       expect(await addTrafficControls([first], { fetcher })).toBe(TRAFFIC_CONTROLS_SKIPPED_WARNING);
-      // Every call warms the cache in the background; the skipped answer does not wait for them.
-      await vi.waitFor(() => expect(trafficControlsCacheStats().entries).toBe(8));
       expect(fetcher).toHaveBeenCalledTimes(8);
+      expect(trafficControlsCacheStats().entries).toBe(8);
+      // Known up to where the budget ran out (was: nothing at all for this trip).
+      expect(first.trafficControls).toEqual([]);
+      expect(first.trafficControlsUnknownSpans).toHaveLength(1);
+      expect(first.trafficControlsUnknownSpans![0].startM).toBeGreaterThan(200_000);
       const second = makeRoute(coords);
       expect(await addTrafficControls([second], { fetcher })).toBeUndefined();
       expect(second.trafficControls).toEqual([]);
+      expect(second.trafficControlsUnknownSpans).toBeUndefined();
     });
 
     it('skips short connectors between two motorway sections but keeps town stretches and route ends', () => {
@@ -1472,6 +1534,217 @@ describe('trafficControls', () => {
       expect(matchControls(route, nodes, [way]).map((c) => Math.round(c.distanceM))).toEqual([750]);
       expect(parseOverpassResponse({ elements: [...nodes, way] }).nodes.map((n) => n.id)).toEqual([6]);
       expect(buildOverpassQuery([atRoute(0), atRoute(10)])).toContain('"traffic_signals"!~"^(level_crossing|emergency|ramp_meter|blinker)$"');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Partial results: a trouble spot (often near an odd destination) never blanks the whole route
+  // -------------------------------------------------------------------------
+
+  describe('partial controls: a failed stretch loses only itself', () => {
+    /** 100 m steps north with a 12 m wiggle every other vertex, so simplification keeps them (n >= 30 isolates the tail). */
+    function wiggleRoute(n: number, opts: { id?: string; detour?: [number, number] } = {}): RouteCandidate {
+      const coords = Array.from({ length: n }, (_, i) => {
+        const east = opts.detour && i >= opts.detour[0] && i <= opts.detour[1] ? 300 : 0;
+        return atRoute(i * 100, 0, east + (i % 2 ? 12 : 0));
+      });
+      return makeRoute(coords, { id: opts.id });
+    }
+    /** A stop sign on an even vertex (on the route) at `northM` north of the origin, on its own north-south way. */
+    function stopAtNorth(northM: number, id: number): OverpassElement[] {
+      return [
+        makeNode(id, atRoute(northM), { highway: 'stop' }),
+        makeWay(id + 100_000, [id - 1, id, id + 1], [atRoute(northM - 100), atRoute(northM), atRoute(northM + 100)], {
+          highway: 'residential',
+          name: `St ${id}`,
+        }),
+      ];
+    }
+    const HEAD_STOP = 400;
+    const TAIL_STOP = 4_600;
+    const key5 = (p: LatLng) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+    /** True for the destination-tail chunk's query (the only one that reaches the last vertex). */
+    const isTailQuery = (q: string, route: RouteCandidate) => q.includes(key5(route.points.at(-1)!));
+    const exploded = () => Promise.reject(new UpstreamError('Overpass returned HTTP 502', 'Overpass', 502));
+
+    it('a heavy single-call route gets its destination tail in its own call', async () => {
+      const route = wiggleRoute(50);
+      const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements: [] }));
+      expect(await addTrafficControls([route], { fetcher })).toBeUndefined();
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(fetcher.mock.calls.filter(([q]) => isTailQuery(q, route))).toHaveLength(1);
+    });
+
+    it('multi-chunk, one chunk fails: the healthy chunk’s controls survive, the failed stretch is unknown, partial warning', async () => {
+      const route = wiggleRoute(50);
+      const fetcher = vi.fn<OverpassFetcher>(async (q) => (isTailQuery(q, route) ? { elements: stopAtNorth(TAIL_STOP, 5001) } : exploded()));
+      expect(await addTrafficControls([route], { fetcher })).toBe(TRAFFIC_CONTROLS_PARTIAL_WARNING);
+      expect(route.trafficControls).toEqual([expect.objectContaining({ kind: 'stop-sign' })]);
+      expect(route.trafficControls![0].distanceM).toBeGreaterThan(4_500);
+      // Unknown from the start to where the tail call begins (~1.5 km before the end); nothing claimed there.
+      const unknown = route.trafficControlsUnknownSpans!;
+      expect(unknown).toHaveLength(1);
+      expect(unknown[0].startM).toBe(0);
+      expect(unknown[0].endM).toBeGreaterThan(route.lengthM - 1_600);
+      expect(unknown[0].endM).toBeLessThan(route.lengthM - 1_400);
+    });
+
+    it('a shared destination-tail chunk fails on a multi-candidate request: every candidate keeps its other controls', async () => {
+      const a = wiggleRoute(50, { id: 'a' });
+      const b = wiggleRoute(50, { id: 'b', detour: [10, 16] });
+      const fetcher = vi.fn<OverpassFetcher>(async (q) => (isTailQuery(q, a) ? exploded() : { elements: stopAtNorth(HEAD_STOP, 4001) }));
+      expect(await addTrafficControls([a, b], { fetcher })).toBe(TRAFFIC_CONTROLS_PARTIAL_WARNING);
+      // One head call (a's head + b's detour packed together) and one shared tail call.
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      for (const c of [a, b]) {
+        expect(c.trafficControls).toEqual([expect.objectContaining({ kind: 'stop-sign' })]);
+        expect(c.trafficControls![0].distanceM).toBeLessThan(500);
+        const unknown = c.trafficControlsUnknownSpans!;
+        expect(unknown).toHaveLength(1);
+        expect(unknown[0].endM).toBeCloseTo(c.lengthM, 0);
+        expect(c.lengthM - unknown[0].startM).toBeGreaterThan(1_400);
+        expect(c.lengthM - unknown[0].startM).toBeLessThan(1_600);
+      }
+    });
+
+    it('a chunk that times out is split in two and retried; the halves complete the route', async () => {
+      const route = makeRoute([atRoute(0), atRoute(2_000)]);
+      const data = { elements: [...stopAtNorth(500, 6001), ...stopAtNorth(1_500, 6002)] };
+      let first = true;
+      const fetcher = vi.fn<OverpassFetcher>(async () => {
+        if (first) {
+          first = false;
+          throw new UpstreamError('Overpass did not answer within 7 s', 'Overpass', undefined, 'TIMEOUT');
+        }
+        return data;
+      });
+      expect(await addTrafficControls([route], { fetcher })).toBeUndefined();
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      expect(route.trafficControls?.map((c) => Math.round(c.distanceM))).toEqual([500, 1_500]);
+      expect(route.trafficControlsUnknownSpans).toBeUndefined();
+      expect(trafficControlsCacheStats().entries).toBe(2); // the two halves
+    });
+
+    it('when a split half keeps failing, only its stretch is unknown (partial)', async () => {
+      const route = makeRoute([atRoute(0), atRoute(2_000)]);
+      const end = key5(route.points.at(-1)!);
+      let n = 0;
+      const fetcher = vi.fn<OverpassFetcher>(async (q) => {
+        if (n++ === 0 || q.includes(end)) throw new UpstreamError('Overpass did not answer within 7 s', 'Overpass', undefined, 'TIMEOUT');
+        return { elements: stopAtNorth(500, 6001) };
+      });
+      expect(await addTrafficControls([route], { fetcher })).toBe(TRAFFIC_CONTROLS_PARTIAL_WARNING);
+      // 2 km -> two 1 km halves; the failing half is split once more (split budget: 4 calls), its last 500 m fail again.
+      expect(fetcher).toHaveBeenCalledTimes(5);
+      expect(route.trafficControls?.map((c) => Math.round(c.distanceM))).toEqual([500]);
+      const unknown = route.trafficControlsUnknownSpans!;
+      expect(unknown).toHaveLength(1);
+      expect(unknown[0].startM).toBeGreaterThan(1_400);
+      expect(unknown[0].startM).toBeLessThan(1_600);
+      expect(unknown[0].endM).toBeCloseTo(2_000, 0);
+    });
+
+    it('a time-out too late to wait for is split in the background, so a refresh converges without asking again', async () => {
+      useClock();
+      const route = makeRoute([atRoute(0), atRoute(2_000)]);
+      let n = 0;
+      const fetcher = vi.fn<OverpassFetcher>(
+        () =>
+          new Promise((resolve, reject) => {
+            const i = n++;
+            setTimeout(
+              () => (i === 0 ? reject(new UpstreamError('Overpass did not answer within 7 s', 'Overpass', undefined, 'TIMEOUT')) : resolve({ elements: stopAtNorth(500, 6001) })),
+              i === 0 ? 5_000 : 300,
+            );
+          }),
+      );
+      const res = await timed(addTrafficControls([route], { fetcher }));
+      // 1 s of budget left when it failed: too little to wait for the halves, so this answer has no lights.
+      expect(res.value).toBe(TRAFFIC_CONTROLS_WARNING);
+      expect(route.trafficControls).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      expect(trafficControlsCacheStats().entries).toBe(2);
+      const again = makeRoute([atRoute(0), atRoute(2_000)]);
+      expect(await addTrafficControls([again], { fetcher })).toBeUndefined();
+      expect(fetcher).toHaveBeenCalledTimes(3); // the cached halves cover it
+      expect(again.trafficControls).toHaveLength(1);
+    });
+
+    it('a right-on-red failure keeps the matched controls', async () => {
+      const route = rightTurnRoute('ror-throws');
+      (route as unknown as { maneuvers: unknown }).maneuvers = null; // movementAtControl throws inside populateRightOnRed
+      const fetcher = vi.fn<OverpassFetcher>(async () => rightTurnLight(300));
+      expect(await addTrafficControls([route], { fetcher, mapillaryFetcher: async () => ({ data: [] }) })).toBeUndefined();
+      expect(route.trafficControls).toEqual([expect.objectContaining({ kind: 'signal', crossStreet: 'Cross St' })]);
+    });
+
+    it('drops duplicate end points and never uses a zero-length segment for a bearing', async () => {
+      // An eastbound route that ends with the same point three times (an off-road destination snapped twice).
+      const east = (d: number) => atRoute(d, 90);
+      const end = east(600);
+      const route = makeRoute([east(0), east(300), end, end, end]);
+      // A stop on a north-south street at the end point: the zero-length segments used to get bearing 0 (north),
+      // which lined up with that street and matched a stop the eastbound route never faces.
+      const elements = [
+        makeNode(7001, end, { highway: 'stop' }),
+        makeWay(7002, [7000, 7001, 7003], [destination(end, 180, 100), end, destination(end, 0, 100)], { highway: 'residential', name: 'Cross' }),
+        makeNode(7101, east(300), { highway: 'stop' }),
+        makeWay(7102, [7100, 7101, 7103], [east(200), east(300), east(400)], { highway: 'residential', name: 'Main' }),
+      ];
+      const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements }));
+      expect(await addTrafficControls([route], { fetcher })).toBeUndefined();
+      const [query] = fetcher.mock.calls[0];
+      const around = query.match(/around:25,([^)]*)\)/)![1].split(',');
+      const pairs = Array.from({ length: around.length / 2 }, (_, i) => `${around[2 * i]},${around[2 * i + 1]}`);
+      expect(pairs.every((p, i) => i === 0 || p !== pairs[i - 1])).toBe(true); // no `A,A` in the around list
+      expect(route.trafficControls?.map((c) => Math.round(c.distanceM))).toEqual([300]);
+    });
+  });
+
+  describe('circuit breaker: one heavy query never blanks the next requests', () => {
+    it('a single time-out is a strike, not a cool-down: the next request still uses that endpoint', async () => {
+      useClock();
+      // .fr hangs past the 7 s request time-out; the other two fail DNS.
+      let frHangs = true;
+      const counts = mockOverpass((host) => (host === 'overpass.openstreetmap.fr' ? (frHangs ? 'hang' : { delayMs: 300, body: stopOnRoute(300) }) : 'dns-fail'));
+      const r1 = makeRoute([atRoute(0), atRoute(600)], { id: 'r1' });
+      const first = await timed(addTrafficControls([r1]));
+      expect(first.value).toBe(TRAFFIC_CONTROLS_WARNING);
+      await vi.advanceTimersByTimeAsync(2_000); // the 7 s time-out lands after the response
+      expect(overpassEndpointStatus()[0]).toMatchObject({ blocked: false, slowStrikes: 1 });
+      frHangs = false;
+      const r2 = makeRoute([atRoute(0), atRoute(600)], { id: 'r2' });
+      expect((await timed(addTrafficControls([r2]))).value).toBeUndefined();
+      expect(r2.trafficControls).toHaveLength(1);
+      expect(counts['overpass.openstreetmap.fr']).toBeGreaterThanOrEqual(2);
+    });
+
+    it('when every endpoint has a single stale strike, the next request probes one instead of failing at once', async () => {
+      useClock();
+      let healthy = false;
+      mockOverpass((host) => (healthy ? { delayMs: 200, body: stopOnRoute(300) } : host === 'overpass-api.de' ? { delayMs: 0, status: 502, text: 'Bad Gateway' } : 'dns-fail'));
+      const r1 = makeRoute([atRoute(0), atRoute(600)], { id: 'r1' });
+      expect((await timed(addTrafficControls([r1]))).value).toBe(TRAFFIC_CONTROLS_WARNING);
+      expect(overpassEndpointStatus().every((e) => e.blocked)).toBe(true);
+      healthy = true;
+      // Right away: still all blocked (real outages keep their cool-down).
+      await expect(defaultOverpassFetcher('[out:json];out;')).rejects.toThrow(/cool-down/i);
+      await vi.advanceTimersByTimeAsync(3_000);
+      const r2 = makeRoute([atRoute(0), atRoute(600)], { id: 'r2' });
+      expect((await timed(addTrafficControls([r2]))).value).toBeUndefined();
+      expect(r2.trafficControls).toHaveLength(1);
+      expect(overpassEndpointStatus().filter((e) => !e.blocked).length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('a 429 is never probed early', async () => {
+      useClock();
+      mockOverpass(() => ({ delayMs: 0, status: 429, text: 'Too Many Requests' }));
+      const failed = await timed(defaultOverpassFetcher('[out:json];out;').catch((e: unknown) => e));
+      expect(failed.value).toBeInstanceOf(UpstreamError);
+      expect(overpassEndpointStatus().every((e) => e.blocked)).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(defaultOverpassFetcher('[out:json];out;')).rejects.toThrow(/cool-down/i);
     });
   });
 

@@ -15,7 +15,7 @@ import type { DrivingStyle, FuelEstimate, Prices, RouteCandidate, ScoredRoute, S
 import { formatDuration, metersToFeet, metersToMiles, msToMph } from '../shared/units';
 import { siteExpectation } from './cues/controls';
 import { displayQuantity, fuelEstimate, isElectric } from './cues/estimate';
-import { validControls } from './cues/features';
+import { unknownControlSpans, validControls, type UnknownSpan } from './cues/features';
 import { kindAt, type RouteGrid } from './cues/sampling';
 import { getPhysicsModel, stoppedFuel } from './physics';
 import { placeFromDescription } from './cues/text';
@@ -101,14 +101,30 @@ const bucketAt = (grid: RouteGrid, i: number): DensityBucket | undefined => {
   return k === 'urban' ? 'urban' : k === 'rural' || k === 'unpaved' ? 'rural' : undefined;
 };
 
-function bucketKm(grid: RouteGrid): Record<DensityBucket, number> {
+/** Meters of [a, b] inside `spans`. */
+function overlapM(a: number, b: number, spans: readonly UnknownSpan[]): number {
+  let m = 0;
+  for (const s of spans) m += Math.max(0, Math.min(b, s.endM) - Math.max(a, s.startM));
+  return m;
+}
+
+/** Road km by bucket: the whole route, or only its part inside / outside `spans` (the unknown-controls stretches). */
+function bucketKm(grid: RouteGrid, spans: readonly UnknownSpan[] = [], part: 'all' | 'inside' | 'outside' = 'all'): Record<DensityBucket, number> {
   const km = { urban: 0, rural: 0 };
   for (let i = 0; i < grid.n - 1; i++) {
     const b = bucketAt(grid, i);
-    if (b) km[b] += (grid.dist[i + 1] - grid.dist[i]) / 1000;
+    if (!b) continue;
+    const segM = grid.dist[i + 1] - grid.dist[i];
+    const inM = part !== 'all' && spans.length ? Math.min(segM, overlapM(grid.dist[i], grid.dist[i + 1], spans)) : 0;
+    km[b] += (part === 'all' ? segM : part === 'inside' ? inM : segM - inM) / 1000;
   }
   return km;
 }
+
+/** The stretches of a route whose controls are unknown: everything when the lookup failed, else its unknown spans. */
+const unknownPart = (route: RouteCandidate): 'all' | readonly UnknownSpan[] =>
+  validControls(route) === undefined ? 'all' : unknownControlSpans(route);
+const hasUnknown = (u: 'all' | readonly UnknownSpan[]) => u === 'all' || u.length > 0;
 
 interface ControlRate {
   /** Expected control fuel (model units), ETA shift (s) and stops per km. */
@@ -128,15 +144,19 @@ function controlRates(rows: Row[], signals: SignalSettings, vehicle: VehicleProf
   const sum = { urban: { fuel: 0, timeS: 0, stops: 0, km: 0 }, rural: { fuel: 0, timeS: 0, stops: 0, km: 0 } };
   let known = 0;
   for (const r of rows) {
-    if (validControls(r.route) === undefined) continue;
+    const unknown = unknownPart(r.route);
+    if (unknown === 'all') continue;
     known++;
     const a = r.analysis;
     const { grid } = a.features;
-    const km = bucketKm(grid);
+    // Only the stretches whose controls were actually looked up count towards the rate.
+    const km = bucketKm(grid, unknown, 'outside');
     sum.urban.km += km.urban;
     sum.rural.km += km.rural;
     for (const d of a.controlDeltas) {
       if (d.site.atManeuver) continue;
+      const at = grid.dist[Math.min(grid.n - 1, d.idx)];
+      if (unknown.some((s) => at >= s.startM && at <= s.endM)) continue;
       const b = bucketAt(grid, Math.min(grid.n - 2, d.idx));
       if (!b) continue;
       const e = siteExpectation(d, signals, a.plan.config.coastPreference, idleRate);
@@ -187,14 +207,16 @@ export function scoreRoutes(
     };
   });
 
-  // Mixed candidates: a route whose control lookup failed would look light-free and win as the red chance rises.
-  // Give it the known siblings' control costs per km of similar road (towns / open road) instead.
-  if (rows.some((r) => validControls(r.route) === undefined)) {
+  // Mixed candidates: a route whose control lookup failed (wholly, or on some stretches) would look light-free there
+  // and win as the red chance rises. Give those stretches the known control costs per km of similar road (towns /
+  // open road) instead, pro rata.
+  if (rows.some((r) => hasUnknown(unknownPart(r.route)))) {
     const rates = controlRates(rows, signals, vehicle);
     if (rates) {
       for (const r of rows) {
-        if (validControls(r.route) !== undefined) continue;
-        const km = bucketKm(r.analysis.features.grid);
+        const unknown = unknownPart(r.route);
+        if (!hasUnknown(unknown)) continue;
+        const km = unknown === 'all' ? bucketKm(r.analysis.features.grid) : bucketKm(r.analysis.features.grid, unknown, 'inside');
         const fuel = rates.urban.fuel * km.urban + rates.rural.fuel * km.rural;
         const timeS = rates.urban.timeS * km.urban + rates.rural.timeS * km.rural;
         const stops = rates.urban.stops * km.urban + rates.rural.stops * km.rural;
