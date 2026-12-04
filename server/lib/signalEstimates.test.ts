@@ -380,7 +380,9 @@ describe('estimateSignal: clamps and sources', () => {
     expect(est().sources).toEqual(['osm']);
     expect(est({ movement: 'right', turnOnRed: 'prohibited', turnOnRedSource: 'city-rule' }).sources).toEqual(['osm', 'city-rule']);
     expect(est({ movement: 'right', turnOnRed: 'allowed', turnOnRedSource: 'mapillary' }).sources).toEqual(['osm', 'mapillary']);
-    expect(est({ turnOnRedSource: 'mapillary' }).sources).toEqual(['osm', 'mapillary']);
+    // The provenance only applies to right turns: a straight light never shows the NYC / Mapillary source.
+    expect(est({ turnOnRedSource: 'mapillary' }).sources).toEqual(['osm']);
+    expect(est({ movement: 'left', turnOnRed: 'prohibited', turnOnRedSource: 'city-rule' }).sources).toEqual(['osm']);
   });
 });
 
@@ -636,12 +638,21 @@ describe('isInNyc', () => {
 
 describe('NYC turn-on-red ban (populateRightOnRed / applySignalEstimates)', () => {
   it.each(IN_NYC)('populateRightOnRed marks a signal in %s as prohibited by city rule (no Mapillary needed)', async (_n, p) => {
-    const route = makeRoute([p, atRoute(1000)]);
+    const route = makeRoute([p, atRoute(1000)], { maneuvers: [maneuver('turn-right', 100)] });
     route.trafficControls = [{ ...p, distanceM: 100, kind: 'signal' }];
     const sources = new Map<TrafficControl, TurnOnRedSource>();
     await populateRightOnRed([route], { turnOnRedSourceByControl: sources });
     expect(route.trafficControls[0].turnOnRed).toBe('prohibited');
     expect(sources.get(route.trafficControls[0])).toBe('city-rule');
+  });
+
+  it.each(IN_NYC)('populateRightOnRed gives a straight-through light in %s no city-rule source', async (_n, p) => {
+    const route = makeRoute([p, atRoute(1000)]);
+    route.trafficControls = [{ ...p, distanceM: 100, kind: 'signal' }];
+    const sources = new Map<TrafficControl, TurnOnRedSource>();
+    await populateRightOnRed([route], { turnOnRedSourceByControl: sources });
+    expect(route.trafficControls[0].turnOnRed).toBe('prohibited');
+    expect(sources.size).toBe(0);
   });
 
   it.each(OUTSIDE_NYC)('populateRightOnRed leaves a signal in %s unset', async (_n, p) => {
@@ -766,18 +777,19 @@ describe('Mapillary request building & parsing', () => {
     }
   });
 
-  it('matchNoTurnOnRedSign: direction-aware when aligned_direction is known, proximity-only when it is not', () => {
+  it('matchNoTurnOnRedSign: needs a sign facing the approach; no direction or no approach bearing decides nothing', () => {
     const light = atRoute(500);
     const near = atRoute(500, 8);
     const far = atRoute(500, 60);
     const sign = (p: LatLng, dir?: number) => ({ lat: p.lat, lng: p.lng, alignedDirection: dir, objectValue: 'regulatory--no-turn-on-red--g1' });
     expect(matchNoTurnOnRedSign([sign(near, 180)], light, 0)).toBe(true); // faces the car coming north
-    expect(matchNoTurnOnRedSign([sign(near, 200)], light, 0)).toBe(true); // within 60 deg
+    expect(matchNoTurnOnRedSign([sign(near, 220)], light, 0)).toBe(true); // within 45 deg
+    expect(matchNoTurnOnRedSign([sign(near, 230)], light, 0)).toBe(false); // more than 45 deg off
     expect(matchNoTurnOnRedSign([sign(near, 0)], light, 0)).toBe(false); // faces the same way the car drives
     expect(matchNoTurnOnRedSign([sign(near, 90)], light, 0)).toBe(false); // cross street
     expect(matchNoTurnOnRedSign([sign(near, 270)], light, 0)).toBe(false);
-    expect(matchNoTurnOnRedSign([sign(near)], light, 0)).toBe(true); // no direction: proximity
-    expect(matchNoTurnOnRedSign([sign(near, 0)], light, undefined)).toBe(true); // no approach bearing: proximity
+    expect(matchNoTurnOnRedSign([sign(near)], light, 0)).toBe(false); // no direction: undecided
+    expect(matchNoTurnOnRedSign([sign(near, 180)], light, undefined)).toBe(false); // no approach bearing: undecided
     expect(matchNoTurnOnRedSign([sign(far)], light, 0)).toBe(false); // farther than ~40 m
     expect(matchNoTurnOnRedSign([], light, 0)).toBe(false);
     expect(matchNoTurnOnRedSign([sign(far), sign(near, 180)], light, 0)).toBe(true);
@@ -805,11 +817,11 @@ describe('populateRightOnRed with Mapillary', () => {
     expect(sources.get(controls[0])).toBe('mapillary');
   });
 
-  it('prohibits on proximity when the sign has no aligned_direction', async () => {
+  it('leaves the light undecided when the sign has no aligned_direction', async () => {
     const { route, controls } = routeWithLights(1, { turn: 'turn-right' });
     const { fetcher } = recordingFetcher([feature('s1', atRoute(controls[0].distanceM, 10))]);
     await populateRightOnRed([route], { fetcher });
-    expect(controls[0].turnOnRed).toBe('prohibited');
+    expect(controls[0].turnOnRed).toBeUndefined();
   });
 
   it.each([
@@ -822,8 +834,8 @@ describe('populateRightOnRed with Mapillary', () => {
     const sources = new Map<TrafficControl, TurnOnRedSource>();
     await populateRightOnRed([route], { fetcher, turnOnRedSourceByControl: sources });
     expect(calls).toHaveLength(1);
-    expect(controls[0].turnOnRed).toBe('allowed');
-    expect(sources.get(controls[0])).toBe('mapillary');
+    expect(controls[0].turnOnRed).toBeUndefined();
+    expect(sources.has(controls[0])).toBe(false);
   });
 
   it('ignores a sign farther than 40 m from the light, and a non-NTOR sign', async () => {
@@ -833,19 +845,21 @@ describe('populateRightOnRed with Mapillary', () => {
       feature('other', atRoute(controls[0].distanceM, 5), 180, 'regulatory--stop--g1'),
     ]);
     await populateRightOnRed([route], { fetcher });
-    expect(controls[0].turnOnRed).toBe('allowed');
+    expect(controls[0].turnOnRed).toBeUndefined();
   });
 
-  it('marks turnOnRed "allowed" with a mapillary source when it checked and found no sign', async () => {
+  it('finding no sign is not evidence: the light stays undecided, without a mapillary source, labelled neutrally', async () => {
     const { route, controls } = routeWithLights(1, { turn: 'turn-right' });
     const { fetcher, calls } = recordingFetcher([]);
     const sources = new Map<TrafficControl, TurnOnRedSource>();
     await populateRightOnRed([route], { fetcher, turnOnRedSourceByControl: sources });
     expect(calls).toHaveLength(1);
-    expect(controls[0].turnOnRed).toBe('allowed');
-    expect(sources.get(controls[0])).toBe('mapillary');
+    expect(controls[0].turnOnRed).toBeUndefined();
+    expect(sources.has(controls[0])).toBe(false);
     applySignalEstimates(route, { turnOnRedSourceByControl: sources });
-    expect(controls[0].estimate!.sources).toEqual(['osm', 'mapillary']);
+    expect(controls[0].estimate!.sources).toEqual(['osm']);
+    expect(controls[0].estimate!.basis).toContain('right turn (on red if allowed)');
+    expect(controls[0].estimate!.basis).not.toContain('right turn on red');
     expect(controls[0].estimate!.waitS).toBeGreaterThanOrEqual(6);
     expect(controls[0].estimate!.waitS).toBeLessThanOrEqual(10);
   });
@@ -878,7 +892,8 @@ describe('populateRightOnRed with Mapillary', () => {
     const { fetcher, calls } = recordingFetcher([]);
     await populateRightOnRed([route], { fetcher });
     expect(calls).toHaveLength(1);
-    expect(route.trafficControls.map((c) => c.turnOnRed)).toEqual([undefined, 'allowed', undefined]);
+    expect(new URL(calls[0].url).searchParams.get('bbox')).toBe(buildMapillaryBbox(route.trafficControls[1]));
+    expect(route.trafficControls.map((c) => c.turnOnRed)).toEqual([undefined, undefined, undefined]);
   });
 
   it('does not call Mapillary when there is no MAPILLARY_TOKEN and no injected fetcher; turnOnRed stays undefined', async () => {
@@ -903,26 +918,27 @@ describe('populateRightOnRed with Mapillary', () => {
     expect(controls.every((c) => c.turnOnRed === undefined)).toBe(true);
   });
 
-  it('caps Mapillary at MAX_MAPILLARY_CALLS (10) per request and leaves the rest undecided', async () => {
-    expect(MAX_MAPILLARY_CALLS).toBe(10);
-    const { route, controls } = routeWithLights(15, { turn: 'turn-right', spacingM: 150 });
+  it('caps Mapillary at MAX_MAPILLARY_CALLS (16) per request, spent on the lights nearest the start', async () => {
+    expect(MAX_MAPILLARY_CALLS).toBe(16);
+    const { route, controls } = routeWithLights(20, { turn: 'turn-right', spacingM: 150 });
+    route.trafficControls = [...controls].reverse(); // input order must not matter
     const { fetcher, calls } = recordingFetcher([]);
     await populateRightOnRed([route], { fetcher });
-    expect(calls.length).toBeLessThanOrEqual(10);
-    expect(calls.length).toBe(10);
-    const decided = controls.filter((c) => c.turnOnRed === 'allowed');
-    expect(decided).toHaveLength(10);
-    expect(controls.filter((c) => c.turnOnRed === undefined)).toHaveLength(5);
-    // the first lights along the route win the budget
-    expect(controls.slice(0, 10).every((c) => c.turnOnRed === 'allowed')).toBe(true);
+    expect(calls.length).toBe(16);
+    const bboxes = new Set(calls.map((c) => new URL(c.url).searchParams.get('bbox')));
+    expect(controls.slice(0, 16).every((c) => bboxes.has(buildMapillaryBbox(c)))).toBe(true);
+    expect(controls.every((c) => c.turnOnRed === undefined)).toBe(true); // nothing found = undecided
   });
 
-  it('the budget is shared across alternative routes', async () => {
-    const a = routeWithLights(8, { turn: 'turn-right', spacingM: 150 });
-    const b = routeWithLights(8, { turn: 'turn-right', spacingM: 150, startM: 5000 });
+  it('the budget is shared across alternative routes, best-ranked route first', async () => {
+    const a = routeWithLights(10, { turn: 'turn-right', spacingM: 150 });
+    const b = routeWithLights(10, { turn: 'turn-right', spacingM: 150, startM: 5000 });
     const { fetcher, calls } = recordingFetcher([]);
     await populateRightOnRed([a.route, b.route], { fetcher });
-    expect(calls.length).toBe(10);
+    expect(calls.length).toBe(16);
+    const bboxes = new Set(calls.map((c) => new URL(c.url).searchParams.get('bbox')));
+    expect(a.controls.every((c) => bboxes.has(buildMapillaryBbox(c)))).toBe(true);
+    expect(b.controls.slice(0, 6).every((c) => bboxes.has(buildMapillaryBbox(c)))).toBe(true);
   });
 
   it('deduplicates the same light shared by alternative routes (one call, both updated)', async () => {
@@ -946,7 +962,7 @@ describe('populateRightOnRed with Mapillary', () => {
     await populateRightOnRed([again.route], { fetcher });
     expect(calls).toHaveLength(2); // no new calls
     expect(again.controls[0].turnOnRed).toBe('prohibited');
-    expect(again.controls[1].turnOnRed).toBe('allowed');
+    expect(again.controls[1].turnOnRed).toBeUndefined();
     resetMapillaryCache();
     expect(mapillaryCacheStats().entries).toBe(0);
   });
@@ -959,7 +975,7 @@ describe('populateRightOnRed with Mapillary', () => {
     const more = routeWithLights(15, { turn: 'turn-right' });
     await populateRightOnRed([more.route], { fetcher });
     expect(calls.length).toBe(15); // 10 cached + 5 new (<= 10 budget)
-    expect(more.controls.every((c) => c.turnOnRed === 'allowed')).toBe(true);
+    expect(more.controls.every((c) => c.turnOnRed === undefined)).toBe(true);
   });
 
   it.each([
@@ -1031,7 +1047,7 @@ describe('populateRightOnRed with Mapillary', () => {
       const headers = call.init!.headers as Record<string, string>;
       expect(headers.Authorization).toBe(`OAuth ${SECRET}`);
     }
-    expect(controls.every((c) => c.turnOnRed === 'allowed')).toBe(true);
+    expect(controls.every((c) => c.turnOnRed === undefined)).toBe(true);
     expect(JSON.stringify(route)).not.toContain(SECRET);
     expect(loggedText(logs)).not.toContain(SECRET);
   });
@@ -1270,7 +1286,8 @@ function overpassScene(extraLights = 0) {
   const elements: OverpassResponse['elements'] = [];
   const allPoints: LatLng[] = [atRoute(0)];
   lightDistances.forEach((d) => allPoints.push(atRoute(d)));
-  allPoints.push(atRoute(2200));
+  const endM = Math.max(2200, lightDistances[lightDistances.length - 1] + 200);
+  allPoints.push(atRoute(endM));
   const nodeIds = allPoints.map((_, i) => i + 1);
   elements.push(makeWay(100, nodeIds, allPoints, { highway: 'primary', name: 'Main Street', lanes: '4' }));
   lightDistances.forEach((d, i) => {
@@ -1279,7 +1296,7 @@ function overpassScene(extraLights = 0) {
     elements.push({ type: 'node', id, lat: p.lat, lon: p.lng, tags: { highway: 'traffic_signals' } });
     elements.push(makeWay(200 + i, [1000 + i * 2, id, 1001 + i * 2], [atRoute(d, -60), p, atRoute(d, 60)], { highway: 'residential', name: `Cross ${i}` }));
   });
-  const route = makeRoute([atRoute(0), atRoute(2200)], { maneuvers: lightDistances.map((d) => maneuver('turn-right', d)) });
+  const route = makeRoute([atRoute(0), atRoute(endM)], { maneuvers: lightDistances.map((d) => maneuver('turn-right', d)) });
   const fetcher: OverpassFetcher = async () => ({ elements });
   return { route, fetcher, lightDistances };
 }
@@ -1317,7 +1334,7 @@ describe('addTrafficControls (turn-on-red integration)', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       throw new Error('network disabled');
     });
-    const { fetcher: mapillaryFetcher, calls } = recordingFetcher([feature('sign', atRoute(400, 8))]);
+    const { fetcher: mapillaryFetcher, calls } = recordingFetcher([feature('sign', atRoute(400, 8), 180)]);
     await addTrafficControls([route], { fetcher, mapillaryFetcher });
     expect(calls).toHaveLength(1);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -1334,20 +1351,18 @@ describe('addTrafficControls (turn-on-red integration)', () => {
     expect(controlTurnOnRedSources.has(route.trafficControls![0])).toBe(false);
   });
 
-  it('caps Mapillary calls at 10 across 15 distinct right-turn lights', async () => {
+  it('caps Mapillary calls at 16 across 20 distinct right-turn lights', async () => {
     process.env.MAPILLARY_TOKEN = SECRET;
-    const { route, fetcher } = overpassScene(14); // 15 lights
+    const { route, fetcher } = overpassScene(19); // 20 lights
     let mapCalls = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       mapCalls++;
       return jsonResponse({ data: [] });
     });
     await addTrafficControls([route], { fetcher });
-    expect(route.trafficControls).toHaveLength(15);
-    expect(mapCalls).toBeLessThanOrEqual(10);
-    expect(mapCalls).toBe(10);
-    expect(route.trafficControls!.filter((c) => c.turnOnRed === 'allowed')).toHaveLength(10);
-    expect(route.trafficControls!.filter((c) => c.turnOnRed === undefined)).toHaveLength(5);
+    expect(route.trafficControls).toHaveLength(20);
+    expect(mapCalls).toBe(16);
+    expect(route.trafficControls!.filter((c) => c.turnOnRed === undefined)).toHaveLength(20); // no sign found = undecided
   });
 
   it('deduplicates the same light across alternative routes (one Mapillary call)', async () => {

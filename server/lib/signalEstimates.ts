@@ -8,9 +8,10 @@
  *
  * Mapillary caching & attribution (https://www.mapillary.com/legal):
  *  - Terms §5/§11 forbid permanent copying/redistribution of Mapillary content,
- *    so extracted sign coordinates/bearings are kept only in a short-lived,
- *    bounded in-memory TtlLru (6 h TTL, 2,000 bboxes) to deduplicate route
- *    refreshes and alternative candidates within an isolate.
+ *    so extracted sign coordinates/bearings are kept only in short-lived,
+ *    bounded in-memory TtlLrus (signs 6 h, "no sign" 30 min, failures 2 min;
+ *    2,000 bboxes) to deduplicate route refreshes and alternative candidates
+ *    within an isolate. See the Mapillary section below for the evidence rules.
  *  - Terms §11 require visible attribution whenever Mapillary-derived sign data
  *    is used; any light decided by Mapillary carries `'mapillary'` in `sources`.
  */
@@ -50,11 +51,15 @@ export interface LightOsmFeatures {
 }
 
 export type SignalMovement = 'straight' | 'left' | 'right';
-export type TimeRegime = 'am-peak' | 'pm-peak' | 'midday' | 'evening' | 'weekend' | 'late-night';
+export type TimeRegime = 'am-peak' | 'pm-peak' | 'midday' | 'evening' | 'weekend' | 'late-night' | 'early-morning';
 export type TurnOnRedSource = 'mapillary' | 'city-rule';
 
 /** Maneuver search radius around a signal along the route, m. */
 const MANEUVER_MATCH_RADIUS_M = 90;
+/** A 'keep-left' / 'keep-right' fork only counts as a turn at a light when the fork is this close to it, m. */
+const FORK_MATCH_RADIUS_M = 20;
+/** Maneuvers this close to a light always bind to it (dual-carriageway signal pairs of one junction), m. */
+const MANEUVER_SHARED_RADIUS_M = 25;
 
 /** Planning cycle lengths (s) — FHWA Signal Timing Manual (2nd Ed.) Ch. 5 / Ch. 6. */
 const CYCLE_MINOR_S = 60; // 2-phase / minor x minor junction
@@ -65,8 +70,16 @@ const CYCLE_MAJOR_S = 120; // major x major / 8-phase dual-ring with protected l
 const CYCLE_SCALE_AM_PEAK = 1.15;
 const CYCLE_SCALE_PM_PEAK = 1.25;
 const CYCLE_SCALE_MIDDAY = 1.0;
-const CYCLE_SCALE_OFF_PEAK = 0.88; // evening (19-23), early morning (5-7), and weekends
+const CYCLE_SCALE_OFF_PEAK = 0.88; // evening (19-23) and weekends
+/**
+ * Early morning (weekdays 05:00-07:00): volumes are still light and many agencies keep their night/actuated
+ * plan or a short "early AM" plan until the AM-peak plan starts around 06:00-07:00 (FHWA STM Ch. 5 / Ch. 8).
+ * Shorter cycles than off-peak, longer than late night.
+ */
+const CYCLE_SCALE_EARLY_MORNING = 0.8;
 const CYCLE_SCALE_LATE_NIGHT = 0.65; // late-night actuated / flash operation (23-5)
+/** Longest planning cycle after all scaling (FHWA STM: peak cycles above ~150 s are rare outside special cases). */
+const MAX_CYCLE_S = 150;
 
 /** Minor-approach green-share squeeze during peak periods (priority given to arterial progression). */
 const MINOR_PEAK_GC_SCALE_AM = 0.88;
@@ -88,6 +101,19 @@ const CORRIDOR_MAX_SPACING_M = 800;
 
 /** Late-night (23:00-05:00) major-road through red-chance factor (rest-in-green / flashing yellow). */
 const LATE_NIGHT_MAJOR_RED_FACTOR = 0.5;
+/**
+ * Late-night factor for every other approach (minor street, turns): actuated control answers a lone car's
+ * detector call quickly and some side streets run flashing red, so fewer arrivals actually stop. Smaller than
+ * the major-through reduction because the main street usually rests in green.
+ */
+const LATE_NIGHT_OTHER_RED_FACTOR = 0.7;
+/** Early-morning (05:00-07:00 weekdays) red-chance factors: lighter actuated demand, smaller than late night. */
+const EARLY_MORNING_MAJOR_RED_FACTOR = 0.8;
+const EARLY_MORNING_OTHER_RED_FACTOR = 0.9;
+/** The expected wait if stopped never exceeds this share of the cycle (red/2 + lost time stays well below it). */
+const MAX_WAIT_CYCLE_SHARE = 0.6;
+/** Default directional lanes are used for lane counts that are missing, non-finite or not positive. */
+const MAX_PLAUSIBLE_LANES = 8;
 
 /** Expected wait (s) when stopping on red before making a legal right turn on red. */
 const RTOR_WAIT_BASE_S = 8;
@@ -134,11 +160,27 @@ const NYC_MAIN_POLYGON: ReadonlyArray<readonly [number, number]> = [
   // Long Island Sound / Bronx eastern islands (City Island / Throgs Neck)
   [40.855, -73.765],
   [40.805, -73.775],
-  // Queens / Nassau County border (Little Neck -> Bellerose -> Rosedale -> Far Rockaway)
-  [40.775, -73.732],
-  [40.735, -73.700],
-  [40.665, -73.725],
-  [40.595, -73.738],
+  // Queens / Nassau County border, traced from the OSM Queens County boundary (relation 369519):
+  // Little Neck Bay -> Glen Oaks / Lake Success -> Bellerose / Floral Park -> Queens Village / Elmont ->
+  // Rosedale / Valley Stream -> Inwood -> Far Rockaway. Floral Park, Elmont, Valley Stream and New Hyde Park
+  // (Nassau County, where right on red is allowed) stay outside.
+  [40.7825, -73.7503],
+  [40.7525, -73.7016],
+  [40.7393, -73.7002],
+  [40.7278, -73.708],
+  [40.7262, -73.7176],
+  [40.7222, -73.7303],
+  [40.7111, -73.7273],
+  [40.6797, -73.7256],
+  [40.666, -73.7284],
+  [40.6523, -73.7248],
+  [40.6473, -73.7411],
+  [40.628, -73.7637],
+  [40.6149, -73.7654],
+  [40.608, -73.7431],
+  [40.5962, -73.7386],
+  [40.5935, -73.7376],
+  [40.58, -73.75],
   // Rockaways / Coney Island / Lower Bay / Upper Bay (Brooklyn waterfront)
   [40.555, -73.915],
   [40.570, -74.012],
@@ -180,11 +222,16 @@ export function isInNyc(p: LatLng): boolean {
 const LEFT_MANEUVERS = new Set<ManeuverType>(['turn-left', 'sharp-left', 'keep-left', 'uturn']);
 const RIGHT_MANEUVERS = new Set<ManeuverType>(['turn-right', 'sharp-right', 'keep-right']);
 
+/** Distances closer than this are a tie when binding a maneuver to a light, m. */
+const BIND_TIE_EPS_M = 0.5;
+
 /**
  * Determines the car's movement ('straight' | 'left' | 'right') at a light from
- * nearby maneuvers (~90 m). When `allSignalDistances` is provided, each maneuver
- * only binds to its nearest signal (or signals within 25 m) so a turn at one
- * city block doesn't bleed onto an adjacent block 70-90 m away.
+ * nearby maneuvers (~90 m; 'keep-left' / 'keep-right' forks only within ~20 m).
+ * When `allSignalDistances` is provided, each maneuver binds to exactly one light:
+ * the nearest, and on a tie the later one (signals within 25 m of the maneuver
+ * always share it), so a turn at one city block doesn't bleed onto an adjacent
+ * block 70-90 m away.
  */
 export function movementAtControl(
   maneuvers: readonly Maneuver[],
@@ -196,10 +243,10 @@ export function movementAtControl(
   for (const m of maneuvers) {
     if (m.type === 'depart' || m.type === 'arrive' || m.type === 'waypoint') continue;
     const d = Math.abs(m.distanceM - distanceM);
-    if (d > MANEUVER_MATCH_RADIUS_M || d >= bestDist) continue;
-    if (allSignalDistances?.length && d > 25) {
-      const nearerExists = allSignalDistances.some((sd) => Math.abs(sd - m.distanceM) + 1 < d);
-      if (nearerExists) continue;
+    const radius = m.type === 'keep-left' || m.type === 'keep-right' ? FORK_MATCH_RADIUS_M : MANEUVER_MATCH_RADIUS_M;
+    if (d > radius || d >= bestDist) continue;
+    if (allSignalDistances?.length && d > MANEUVER_SHARED_RADIUS_M && !ownsManeuver(distanceM, m.distanceM, allSignalDistances)) {
+      continue;
     }
     bestDist = d;
     closest = m;
@@ -208,6 +255,17 @@ export function movementAtControl(
   if (LEFT_MANEUVERS.has(closest.type)) return 'left';
   if (RIGHT_MANEUVERS.has(closest.type)) return 'right';
   return 'straight';
+}
+
+/** True when the light at `lightM` is the one a maneuver at `maneuverM` binds to: nearest, ties to the later light. */
+function ownsManeuver(lightM: number, maneuverM: number, allSignalDistances: readonly number[]): boolean {
+  const own = Math.abs(lightM - maneuverM);
+  for (const sd of allSignalDistances) {
+    const d = Math.abs(sd - maneuverM);
+    if (d < own - BIND_TIE_EPS_M) return false; // a nearer light owns it
+    if (Math.abs(d - own) <= BIND_TIE_EPS_M && sd > lightM + BIND_TIE_EPS_M) return false; // tie: the later light owns it
+  }
+  return true;
 }
 
 const HIGHWAY_SCORE: Record<string, number> = {
@@ -300,9 +358,10 @@ export function localTimeAtLight(
     regime = 'pm-peak';
   } else if (hour >= 9 && hour < 16) {
     regime = 'midday';
+  } else if (hour < 7) {
+    regime = 'early-morning'; // weekdays 05:00-07:00
   } else {
-    // 5-7 AM early morning and 19-23 evening
-    regime = 'evening';
+    regime = 'evening'; // 19:00-23:00
   }
   return { hour, weekday, regime, timeZone };
 }
@@ -335,7 +394,14 @@ const REGIME_LABEL: Record<TimeRegime, string | undefined> = {
   evening: 'evening',
   weekend: 'weekend',
   'late-night': 'late night',
+  'early-morning': 'early morning',
 };
+
+/** Sanitized directional lane count: missing, non-finite or non-positive counts fall back to the road-class default. */
+function laneCount(lanes: number | undefined, highway: string | undefined): number {
+  if (typeof lanes !== 'number' || !Number.isFinite(lanes) || lanes <= 0) return defaultApproachLanes(highway);
+  return Math.min(MAX_PLAUSIBLE_LANES, lanes);
+}
 
 /**
  * Estimates per-light `redChance`, `waitS`, `basis`, and `sources` from OSM
@@ -347,11 +413,12 @@ export function estimateSignal(input: EstimateSignalInput): SignalEstimate {
   const f = input.features ?? {};
   const routeBase = highwayBaseScore(f.routeHighway);
   const crossBase = highwayBaseScore(f.crossHighway);
-  const routeLanes = f.routeLanes ?? defaultApproachLanes(f.routeHighway);
-  const crossLanes = f.crossLanes ?? defaultApproachLanes(f.crossHighway);
+  const routeLanes = laneCount(f.routeLanes, f.routeHighway);
+  const crossLanes = laneCount(f.crossLanes, f.crossHighway);
 
+  // The right-on-red provenance (NYC rule / Mapillary sign) only matters when the car actually turns right here.
   const sources: Array<'osm' | 'mapillary' | 'city-rule'> = ['osm'];
-  if (input.turnOnRedSource && !sources.includes(input.turnOnRedSource)) {
+  if (input.movement === 'right' && input.turnOnRedSource && !sources.includes(input.turnOnRedSource)) {
     sources.push(input.turnOnRedSource);
   }
 
@@ -361,10 +428,12 @@ export function estimateSignal(input: EstimateSignalInput): SignalEstimate {
       routeBase === undefined ? 0.16 : routeBase >= 3.0 ? 0.2 : routeBase >= 2.4 ? 0.18 : 0.14;
     if (regime === 'am-peak' || regime === 'pm-peak') redChance *= 1.15;
     else if (regime === 'evening' || regime === 'weekend') redChance *= 0.9;
+    else if (regime === 'early-morning') redChance *= 0.7; // few pedestrians before 7 am
     else if (regime === 'late-night') redChance *= 0.5;
 
     let waitS = 14 + (routeLanes >= 2 || (routeBase ?? 0) >= 3.0 ? 2 : 0);
     if (regime === 'evening' || regime === 'weekend') waitS *= 0.9;
+    else if (regime === 'early-morning') waitS *= 0.85;
     else if (regime === 'late-night') waitS *= 0.8;
 
     const basis: string[] = ['mid-block crosswalk'];
@@ -417,10 +486,12 @@ export function estimateSignal(input: EstimateSignalInput): SignalEstimate {
         ? CYCLE_SCALE_PM_PEAK
         : regime === 'late-night'
           ? CYCLE_SCALE_LATE_NIGHT
-          : regime === 'midday'
-            ? CYCLE_SCALE_MIDDAY
-            : CYCLE_SCALE_OFF_PEAK;
-  cycleS *= cycleScale;
+          : regime === 'early-morning'
+            ? CYCLE_SCALE_EARLY_MORNING
+            : regime === 'midday'
+              ? CYCLE_SCALE_MIDDAY
+              : CYCLE_SCALE_OFF_PEAK;
+  cycleS = Math.min(MAX_CYCLE_S, cycleS * cycleScale);
 
   // 2. Through green share g/C (FHWA STM Ch. 5 / HCM Ch. 19)
   let gThru: number;
@@ -527,18 +598,22 @@ export function estimateSignal(input: EstimateSignalInput): SignalEstimate {
 
   // 5. Red probability and expected stopped wait
   let redChance = 1 - Math.min(1, rp * gOverC);
-  if (regime === 'late-night') {
+  if (regime === 'late-night' || regime === 'early-morning') {
     const throughArterial =
       input.movement === 'straight' && (routeMajor || (routeBase !== undefined && routeBase >= 1.75) || onCorridor);
+    const late = regime === 'late-night';
     if (throughArterial && !isMinorApproach) {
-      redChance *= LATE_NIGHT_MAJOR_RED_FACTOR;
-    } else if (input.movement === 'right' && routeBase !== undefined && routeBase >= 1.75) {
+      redChance *= late ? LATE_NIGHT_MAJOR_RED_FACTOR : EARLY_MORNING_MAJOR_RED_FACTOR;
+    } else if (late && input.movement === 'right' && routeBase !== undefined && routeBase >= 1.75) {
       redChance *= 0.65;
+    } else {
+      // Minor approaches and turns: actuated control serves a lone car quickly (smaller reduction).
+      redChance *= late ? LATE_NIGHT_OTHER_RED_FACTOR : EARLY_MORNING_OTHER_RED_FACTOR;
     }
   }
 
   const redPhaseS = cycleS * (1 - gOverC);
-  let waitS = redPhaseS / 2 + STARTUP_LOST_TIME_S;
+  let waitS = Math.min(redPhaseS / 2 + STARTUP_LOST_TIME_S, MAX_WAIT_CYCLE_SHARE * cycleS);
 
   if (input.movement === 'right' && input.turnOnRed !== 'prohibited') {
     // Stop on red, then turn right once a gap opens in cross traffic (~6-10 s).
@@ -551,7 +626,14 @@ export function estimateSignal(input: EstimateSignalInput): SignalEstimate {
   // 6. Basis reasons (1-3 concise reasons)
   const basis: string[] = [];
   if (input.movement === 'right') {
-    basis.push(input.turnOnRed === 'prohibited' ? 'no turn on red' : 'right turn on red');
+    // Only a known rule earns "right turn on red"; an undecided light (no sign data) is labelled neutrally.
+    basis.push(
+      input.turnOnRed === 'prohibited'
+        ? 'no turn on red'
+        : input.turnOnRed === 'allowed'
+          ? 'right turn on red'
+          : 'right turn (on red if allowed)',
+    );
   } else if (movementLabel) {
     basis.push(movementLabel);
   }
@@ -650,9 +732,30 @@ export function applySignalEstimates(route: RouteCandidate, opts: ApplySignalEst
   }
 }
 
+
 // ---------------------------------------------------------------------------
 // Mapillary "No turn on red" Lookup (Graph API v4 map_features)
 // ---------------------------------------------------------------------------
+//
+// Evidence rules
+//  - Only a matched sign decides a light ('prohibited', source 'mapillary'). No sign found is NOT evidence that
+//    right on red is allowed (coverage is patchy), so such lights stay undecided (`turnOnRed` undefined).
+//  - `aligned_direction` is documented as the "compass angle that the object faces" (Mapillary API v4,
+//    Map feature fields), i.e. the direction the SIGN FACE points, not the capturing camera's heading
+//    (that is the image's `compass_angle`). A sign meant for a car driving on bearing B faces B + 180.
+//  - A sign counts for an approach only when it faces that approach (within MAPILLARY_MAX_DIR_DIFF_DEG),
+//    sits on the approach side of the light (along-track from MAPILLARY_SIGN_MAX_BEFORE_M before the light
+//    node to MAPILLARY_SIGN_MAX_PAST_M past it, which covers near-side posts and mast arms over the near
+//    half of the junction), and is not across a wide median. Signs without `aligned_direction` decide nothing.
+//
+// Calls, caching and back-off (Terms §5/§11: short-lived, in-memory only)
+//  - Signs found: MAPILLARY_CACHE_TTL_MS. Nothing found: MAPILLARY_EMPTY_TTL_MS (new imagery may appear).
+//    Failures (HTTP errors, time-outs): MAPILLARY_FAILURE_TTL_MS, so a broken light isn't retried every request.
+//  - HTTP 401/403 stop all calls for MAPILLARY_AUTH_COOLDOWN_MS, HTTP 429 for MAPILLARY_RATE_COOLDOWN_MS.
+//  - One in-flight call per light, shared by simultaneous requests. A call is bounded by MAPILLARY_TIMEOUT_MS
+//    and keeps running (to warm the cache) after the request that started it stops waiting.
+//  - At most MAX_MAPILLARY_CALLS new calls per request (MAPILLARY_CONCURRENCY at a time), spent on the
+//    best-ranked route's right-turn lights first, then later routes, each in order from the start.
 
 export const MAPILLARY_ENDPOINT = 'https://graph.mapillary.com/map_features';
 export const MAPILLARY_NTOR_OBJECT_VALUES = [
@@ -662,12 +765,23 @@ export const MAPILLARY_NTOR_OBJECT_VALUES = [
   'regulatory--no-right-turn-on-red--g1',
 ] as const;
 
-export const MAX_MAPILLARY_CALLS = 10;
+export const MAX_MAPILLARY_CALLS = 16;
+const MAPILLARY_CONCURRENCY = 8;
 const MAPILLARY_BBOX_RADIUS_M = 60;
-const MAPILLARY_MATCH_DIST_M = 40;
-const MAPILLARY_MAX_DIR_DIFF_DEG = 60;
-const MAPILLARY_TIMEOUT_MS = 5_000;
-const MAPILLARY_CACHE_TTL_MS = 6 * 3600 * 1000; // 6 h ephemeral in-memory LRU per isolate (Terms §5/§11)
+/** Straight-line limit between the light node and a sign, m. */
+const MAPILLARY_MATCH_DIST_M = 45;
+const MAPILLARY_SIGN_MAX_BEFORE_M = 40;
+const MAPILLARY_SIGN_MAX_PAST_M = 12;
+/** A sign this far left of the approach line is on the opposite carriageway, m. */
+const MAPILLARY_SIGN_MAX_LEFT_M = 15;
+const MAPILLARY_SIGN_MAX_RIGHT_M = 25;
+const MAPILLARY_MAX_DIR_DIFF_DEG = 45;
+export const MAPILLARY_TIMEOUT_MS = 2_000;
+const MAPILLARY_CACHE_TTL_MS = 6 * 3600 * 1000;
+const MAPILLARY_EMPTY_TTL_MS = 30 * 60 * 1000;
+const MAPILLARY_FAILURE_TTL_MS = 2 * 60 * 1000;
+const MAPILLARY_AUTH_COOLDOWN_MS = 15 * 60 * 1000;
+const MAPILLARY_RATE_COOLDOWN_MS = 5 * 60 * 1000;
 const MAPILLARY_CACHE_MAX_ENTRIES = 2_000;
 const M_PER_DEG_LAT = 111_195.08;
 
@@ -687,19 +801,42 @@ export type MapillaryFetcher = (url: string, headers: Record<string, string>, si
 export interface ParsedMapillarySign {
   lat: number;
   lng: number;
+  /** Compass bearing the sign face points toward (Mapillary `aligned_direction`). */
   alignedDirection?: number;
   objectValue: string;
 }
 
-const mapillaryCache = new TtlLru<ParsedMapillarySign[]>(MAPILLARY_CACHE_MAX_ENTRIES, MAPILLARY_CACHE_TTL_MS);
-
-/** Test hook: clears the Mapillary feature cache. */
-export function resetMapillaryCache(): void {
-  mapillaryCache.clear();
+/** HTTP failure from Mapillary (status drives the back-off). */
+export class MapillaryHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`Mapillary HTTP ${status}`);
+    this.name = 'MapillaryHttpError';
+  }
 }
 
-export function mapillaryCacheStats(): { entries: number } {
-  return { entries: mapillaryCache.size };
+const mapillaryCache = new TtlLru<ParsedMapillarySign[]>(MAPILLARY_CACHE_MAX_ENTRIES, MAPILLARY_CACHE_TTL_MS);
+const mapillaryFailures = new TtlLru<true>(MAPILLARY_CACHE_MAX_ENTRIES, MAPILLARY_FAILURE_TTL_MS);
+const mapillaryInflight = new Map<string, Promise<ParsedMapillarySign[] | undefined>>();
+let mapillaryBlockedUntil = 0;
+let mapillaryLifetime = new AbortController();
+
+/** Test hook: clears the Mapillary caches, in-flight calls and back-off. */
+export function resetMapillaryCache(): void {
+  mapillaryLifetime.abort();
+  mapillaryLifetime = new AbortController();
+  mapillaryCache.clear();
+  mapillaryFailures.clear();
+  mapillaryInflight.clear();
+  mapillaryBlockedUntil = 0;
+}
+
+export function mapillaryCacheStats(): { entries: number; failures: number; inflight: number; blockedForMs: number } {
+  return {
+    entries: mapillaryCache.size,
+    failures: mapillaryFailures.size,
+    inflight: mapillaryInflight.size,
+    blockedForMs: Math.max(0, mapillaryBlockedUntil - Date.now()),
+  };
 }
 
 export const mapillaryToken = (): string | undefined => process.env.MAPILLARY_TOKEN?.trim() || undefined;
@@ -737,7 +874,7 @@ export const defaultMapillaryFetcher: MapillaryFetcher = async (url, headers, si
       ...headers,
     },
   });
-  if (!res.ok) throw new Error(`Mapillary HTTP ${res.status}`);
+  if (!res.ok) throw new MapillaryHttpError(res.status);
   return (await res.json()) as MapillaryResponse;
 };
 
@@ -766,28 +903,29 @@ export function parseMapillarySigns(resp: unknown): ParsedMapillarySign[] {
 }
 
 /**
- * Matches parsed "No turn on red" signs to a light's approach.
- * If `alignedDirection` is present (compass bearing the sign faces), requires the
- * sign to roughly face the approaching car (opposite `approachBrg`, within 60°)
- * and not sit on the opposite side of a wide boulevard; otherwise falls back to
- * proximity within ~40 m.
+ * True when one of the "No turn on red" signs applies to the approach arriving at `light` on bearing
+ * `approachBrg`: the sign faces the car (its `alignedDirection` within 45° of approachBrg + 180), sits on
+ * the approach side (40 m before to 12 m past the light node along the approach), and is not across a
+ * wide median (≤ 15 m left / ≤ 25 m right of the approach line). Without a direction for the sign or an
+ * approach bearing nothing can be decided, so the answer is false.
  */
 export function matchNoTurnOnRedSign(
   signs: readonly ParsedMapillarySign[],
   light: LatLng,
   approachBrg?: number,
 ): boolean {
+  if (approachBrg === undefined || !Number.isFinite(approachBrg)) return false;
+  const expectedFacing = (approachBrg + 180) % 360;
   for (const s of signs) {
-    if (haversineM(light, s) > MAPILLARY_MATCH_DIST_M) continue;
-    if (s.alignedDirection !== undefined && approachBrg !== undefined) {
-      const expectedFacing = (approachBrg + 180) % 360;
-      if (angleDiffDeg(s.alignedDirection, expectedFacing) > MAPILLARY_MAX_DIR_DIFF_DEG) continue;
-      // Lateral offset to the right of approachBrg (negative = far left / opposite carriageway).
-      const brgToSign = bearingDeg(light, s);
-      const dist = haversineM(light, s);
-      const lateralRightM = dist * Math.sin(((brgToSign - approachBrg) * Math.PI) / 180);
-      if (lateralRightM < -15) continue;
-    }
+    if (s.alignedDirection === undefined) continue;
+    const dist = haversineM(light, s);
+    if (dist > MAPILLARY_MATCH_DIST_M) continue;
+    if (angleDiffDeg(s.alignedDirection, expectedFacing) > MAPILLARY_MAX_DIR_DIFF_DEG) continue;
+    const rel = dist < 0.5 ? 0 : ((bearingDeg(light, s) - approachBrg) * Math.PI) / 180;
+    const alongM = dist * Math.cos(rel); // + past the light node, - before it (approach side)
+    const rightM = dist * Math.sin(rel); // + right of the approach line
+    if (alongM < -MAPILLARY_SIGN_MAX_BEFORE_M || alongM > MAPILLARY_SIGN_MAX_PAST_M) continue;
+    if (rightM < -MAPILLARY_SIGN_MAX_LEFT_M || rightM > MAPILLARY_SIGN_MAX_RIGHT_M) continue;
     return true;
   }
   return false;
@@ -805,17 +943,78 @@ function approachBearingAt(route: RouteCandidate, distanceM: number): number | u
   return haversineM(b, c) >= 5 ? bearingDeg(b, c) : undefined;
 }
 
+function httpStatusOf(err: unknown): number | undefined {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === 'number' ? status : undefined;
+}
+
+/** One shared, bounded lookup per light: resolves to the parsed signs, or undefined on any failure. */
+function lookupSigns(key: string, center: LatLng, fetcher: MapillaryFetcher, headers: Record<string, string>): Promise<ParsedMapillarySign[] | undefined> {
+  const existing = mapillaryInflight.get(key);
+  if (existing) return existing;
+  const life = mapillaryLifetime;
+  const signal = AbortSignal.any([AbortSignal.timeout(MAPILLARY_TIMEOUT_MS), life.signal]);
+  let p!: Promise<ParsedMapillarySign[] | undefined>;
+  p = (async () => {
+    try {
+      // Bounded even when a custom fetcher ignores its signal.
+      const resp = await raceSignal(fetcher(buildMapillaryUrl(center), headers, signal), signal);
+      const signs = parseMapillarySigns(resp);
+      if (!life.signal.aborted) mapillaryCache.set(key, signs, signs.length ? MAPILLARY_CACHE_TTL_MS : MAPILLARY_EMPTY_TTL_MS);
+      return signs;
+    } catch (err) {
+      if (life.signal.aborted) return undefined;
+      const status = httpStatusOf(err);
+      if (status === 401 || status === 403) mapillaryBlockedUntil = Math.max(mapillaryBlockedUntil, Date.now() + MAPILLARY_AUTH_COOLDOWN_MS);
+      else if (status === 429) mapillaryBlockedUntil = Math.max(mapillaryBlockedUntil, Date.now() + MAPILLARY_RATE_COOLDOWN_MS);
+      mapillaryFailures.set(key, true);
+      return undefined; // never fail or spam logs on Mapillary errors/timeouts
+    } finally {
+      if (mapillaryInflight.get(key) === p) mapillaryInflight.delete(key);
+    }
+  })();
+  mapillaryInflight.set(key, p);
+  return p;
+}
+
+/** Rejects when `signal` aborts, even if `p` ignores it. */
+function raceSignal<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** Resolves with `p`, or with undefined as soon as `signal` aborts (the caller stops waiting). */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T | undefined> {
+  if (!signal) return p;
+  return raceSignal(p, signal).catch(() => undefined);
+}
+
 export interface RightOnRedOptions {
+  /** Aborting stops waiting (and starting new calls); calls already sent finish in the background to warm the cache. */
   signal?: AbortSignal;
   fetcher?: MapillaryFetcher;
   turnOnRedSourceByControl?: WeakMap<TrafficControl, TurnOnRedSource> | Map<TrafficControl, TurnOnRedSource>;
 }
 
 /**
- * Sets `turnOnRed` on `'signal'` controls across `routes`:
- *  - Inside NYC: `'prohibited'` with source `'city-rule'`.
- *  - Outside NYC, for right-turn lights only, queries Mapillary `map_features`
- *    (≤ MAX_MAPILLARY_CALLS per request, skipped when MAPILLARY_TOKEN is absent).
+ * Sets `turnOnRed` on `'signal'` controls across `routes` (expected in rank order):
+ *  - Inside NYC: `'prohibited'` (city-wide rule); source `'city-rule'` for right-turn lights only.
+ *  - Outside NYC, for right-turn lights only, queries Mapillary `map_features` and sets `'prohibited'`
+ *    (source `'mapillary'`) when a matching sign is found. Lights without evidence stay undefined.
+ *    At most MAX_MAPILLARY_CALLS new calls per request; skipped when MAPILLARY_TOKEN is absent.
  * Never throws and never leaks `MAPILLARY_TOKEN`.
  */
 export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOnRedOptions = {}): Promise<void> {
@@ -826,21 +1025,22 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
     control: TrafficControl;
     approachBrg?: number;
   }
+  // Insertion order = priority: best-ranked route first, then by distance from the start.
   const byKey = new Map<string, RightTurnTarget[]>();
 
   for (const route of routes) {
     const controls = route.trafficControls;
     if (!controls?.length) continue;
     const signalDistances = controls.filter((x) => x.kind === 'signal').map((x) => x.distanceM);
-    for (const c of controls) {
-      if (c.kind !== 'signal') continue;
+    const ordered = controls.filter((x) => x.kind === 'signal').sort((a, b) => a.distanceM - b.distanceM);
+    for (const c of ordered) {
+      const right = movementAtControl(route.maneuvers, c.distanceM, signalDistances) === 'right';
       if (isInNyc(c)) {
         c.turnOnRed = 'prohibited';
-        opts.turnOnRedSourceByControl?.set(c, 'city-rule');
+        if (right) opts.turnOnRedSourceByControl?.set(c, 'city-rule');
         continue;
       }
-      if (!fetcher) continue;
-      if (movementAtControl(route.maneuvers, c.distanceM, signalDistances) !== 'right') continue;
+      if (!fetcher || !right) continue;
       const key = signalKey(c);
       let list = byKey.get(key);
       if (!list) byKey.set(key, (list = []));
@@ -851,38 +1051,40 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
   if (!fetcher || !byKey.size || opts.signal?.aborted) return;
 
   const authHeaders: Record<string, string> = token ? { Authorization: `OAuth ${token}` } : {};
-  let callsUsed = 0;
-  const work: Array<{ key: string; targets: RightTurnTarget[]; cached?: ParsedMapillarySign[] }> = [];
+  const apply = (targets: RightTurnTarget[], signs: readonly ParsedMapillarySign[] | undefined) => {
+    if (!signs?.length) return;
+    for (const t of targets) {
+      if (!matchNoTurnOnRedSign(signs, t.control, t.approachBrg)) continue;
+      t.control.turnOnRed = 'prohibited';
+      opts.turnOnRedSourceByControl?.set(t.control, 'mapillary');
+    }
+  };
 
+  const joined: Array<Promise<void>> = [];
+  const toFetch: Array<{ key: string; targets: RightTurnTarget[] }> = [];
   for (const [key, targets] of byKey) {
     const cached = mapillaryCache.get(key);
     if (cached) {
-      work.push({ key, targets, cached });
-    } else if (callsUsed < MAX_MAPILLARY_CALLS) {
-      callsUsed++;
-      work.push({ key, targets });
+      apply(targets, cached);
+      continue;
     }
+    if (mapillaryFailures.get(key)) continue; // failed recently: undecided until the negative entry expires
+    const inflight = mapillaryInflight.get(key);
+    if (inflight) {
+      joined.push(untilAborted(inflight, opts.signal).then((signs) => apply(targets, signs)));
+      continue;
+    }
+    if (toFetch.length < MAX_MAPILLARY_CALLS) toFetch.push({ key, targets });
   }
 
-  await Promise.allSettled(
-    work.map(async (item) => {
-      if (opts.signal?.aborted) return;
-      let signs = item.cached;
-      if (!signs) {
-        try {
-          const url = buildMapillaryUrl(item.targets[0].control);
-          const resp = await fetcher(url, authHeaders, opts.signal);
-          signs = parseMapillarySigns(resp);
-          mapillaryCache.set(item.key, signs);
-        } catch {
-          return; // Never fail or spam logs on Mapillary errors/timeouts
-        }
-      }
-      for (const t of item.targets) {
-        const prohibited = matchNoTurnOnRedSign(signs, t.control, t.approachBrg);
-        t.control.turnOnRed = prohibited ? 'prohibited' : 'allowed';
-        opts.turnOnRedSourceByControl?.set(t.control, 'mapillary');
-      }
-    }),
-  );
+  let next = 0;
+  const worker = async () => {
+    while (next < toFetch.length) {
+      if (opts.signal?.aborted || mapillaryBlockedUntil > Date.now()) return;
+      const item = toFetch[next++];
+      const signs = await untilAborted(lookupSigns(item.key, item.targets[0].control, fetcher, authHeaders), opts.signal);
+      apply(item.targets, signs);
+    }
+  };
+  await Promise.all([...joined, ...Array.from({ length: Math.min(MAPILLARY_CONCURRENCY, toFetch.length) }, worker)]);
 }
