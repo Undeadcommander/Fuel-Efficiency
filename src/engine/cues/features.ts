@@ -386,11 +386,14 @@ export function maneuverConstraints(route: RouteCandidate, grid: RouteGrid): Man
   }
   stops.sort((a, b) => a.idx - b.idx);
 
-  // Lights and yields right next to a deterministic stop are already a full stop there.
+  // Lights and yields at the same intersection as a deterministic stop are already a full stop there.
+  // "Same intersection" is the cluster radius: the wider merge radius only absorbs provider-vs-OSM position
+  // offsets for maneuvers (already matched above). A light 87 m after a stop sign is a separate intersection
+  // with its own red-light cost and cue (the overlap costing starts it from the pull-away).
   const stopDists = stops.filter((st) => !st.arrival).map((st) => st.distanceM);
   for (const s of sites) {
     if (s.certain || s.absorbed || s.atManeuver) continue;
-    if (stopDists.some((sd) => Math.abs(sd - s.distanceM) <= CONTROL_MERGE_RADIUS_M)) s.absorbed = true;
+    if (stopDists.some((sd) => Math.abs(sd - s.distanceM) <= CONTROL_CLUSTER_RADIUS_M)) s.absorbed = true;
   }
   for (const s of sites) {
     const ti = grid.trafficIdx[s.idx];

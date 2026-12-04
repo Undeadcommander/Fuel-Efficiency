@@ -8,7 +8,7 @@ import type { CueKind, DrivingCue, Maneuver, RouteCandidate, SignalSettings, Tra
 import { mphToMs } from '../../shared/units';
 import { coastDistanceM, coastSpeedAfter, stoppedFuel } from '../physics';
 import { controlKey, siteExpectation, siteStopChance, siteWaitS, type ControlStopDelta } from './controls';
-import { validControls, type ControlSite, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './features';
+import { CONTROL_MERGE_RADIUS_M, validControls, type ControlSite, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './features';
 import { M_ACCEL, M_BRAKE, M_COAST, M_CRUISE, modeRuns, type SpeedPlan } from './profile';
 import { gridIndex, kindAt, type RouteGrid } from './sampling';
 import {
@@ -1141,6 +1141,55 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       entry.foldSaved = true;
       if (savedFuel) dc.savedFuel = Math.round(((dc.savedFuel ?? 0) + savedFuel) * 10000) / 10000;
       prevCueAtM = Math.max(prevCueAtM, dc.atDistanceM);
+      continue;
+    }
+
+    // A light 50-90 m after a deterministic stop is its own intersection (costed on its own), but you're still
+    // pulling away from the stop: a decision point would land inside the pull-away, so word it as a follow-up.
+    const prevStop = isLight(c.kind)
+      ? inp.stops.find((st) => !st.arrival && st.distanceM < at && at - st.distanceM <= CONTROL_MERGE_RADIUS_M)
+      : undefined;
+    if (prevStop) {
+      const followAtM = Math.min(Math.max(prevStop.distanceM + 5, at - 60), Math.max(0, at - 1));
+      const fpt = pointAtGrid(grid, followAtM);
+      const stopWhat =
+        prevStop.control?.kind === 'stop-sign' ? 'stop sign' : prevStop.control?.kind === 'all-way-stop' ? 'all-way stop' : prevStop.maneuver.type === 'uturn' ? 'U-turn' : 'stop';
+      const f: FollowUpLight = {
+        control: c,
+        site: pc.delta.site,
+        at,
+        cueAtM: followAtM,
+        lat: fpt.lat,
+        lng: fpt.lng,
+        key: pc.key ?? controlKey(c),
+        name: pc.name,
+        relation: 'after',
+        stopWhat,
+        stopName: prevStop.control?.crossStreet ?? (prevStop.maneuver.type === 'straight' ? undefined : streetOf(prevStop.maneuver)),
+        gapM: at - prevStop.distanceM,
+        lim: pc.lim,
+      };
+      const { title, detail } = followUpText(ctx, f, e.p, e.waitS);
+      entries[writeIdx++] = {
+        cue: {
+          id: `coast-${Math.round(followAtM)}-${seq++}`,
+          kind: 'coast',
+          atDistanceM: followAtM,
+          ...(at > followAtM + 1 ? { endDistanceM: at } : {}),
+          lat: fpt.lat,
+          lng: fpt.lng,
+          title,
+          detail,
+          ...(savedFuel !== undefined ? { savedFuel } : {}),
+          control: c.kind,
+          controlKey: f.key,
+        },
+        priority: PRIORITY.coast,
+        critical: false,
+        exempt: true,
+        foldSaved: true,
+      };
+      prevCueAtM = followAtM;
       continue;
     }
 

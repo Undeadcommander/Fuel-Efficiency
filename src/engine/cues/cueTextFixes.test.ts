@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { destination } from '../../shared/geo';
 import { makeSyntheticRoute } from '../../shared/fixtures/routes';
 import { CIVIC_2020, MODEL3_2022, PRIUS_2021 } from '../../shared/fixtures/vehicles';
-import { DEFAULT_SIGNAL_SETTINGS } from '../../shared/signals';
+import { DEFAULT_SIGNAL_SETTINGS, signalKey } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
 import type { DrivingCue, Prices, RouteCandidate, SignalSettings, TrafficControl } from '../../shared/types';
 import { buildDrivePlan } from '../routePlan';
@@ -66,5 +66,37 @@ describe('cue text regressions', () => {
     expect(cue.atDistanceM).toBeLessThanOrEqual(18);
     const ft = Number(/~(\d+) ft/.exec(cue.title)?.[1] ?? '0');
     expect(ft * 0.3048).toBeLessThanOrEqual(18 + 1);
+  });
+});
+
+describe('a light 50-90 m after a stop sign is its own intersection', () => {
+  it('is costed (red chance moves fuel and time) and keeps a keyed "right after the stop sign" cue', () => {
+    const r = route('stop-then-light-87', [
+      { atM: 1000, kind: 'stop-sign', crossStreet: 'Byron St' },
+      { atM: 1087, kind: 'signal', crossStreet: 'Middlefield Rd' },
+    ]);
+    const light = r.trafficControls!.find((c) => c.kind === 'signal')!;
+    const key = signalKey(light);
+    const at = (p: number) => buildDrivePlan(r, CIVIC_2020, ECO, PRICES, s({ overrides: { [key]: p } }));
+    const green = at(0);
+    const red = at(1);
+    expect(red.estimate.liters!).toBeGreaterThan(green.estimate.liters!);
+    expect(red.travelTimeS).toBeGreaterThan(green.travelTimeS + 10);
+    expect(red.controls!.expectedRedLights).toBeGreaterThanOrEqual(0.99);
+    const cue = red.cues.find((c) => c.controlKey === key)!;
+    expect(cue.title).toMatch(/right after the stop sign/);
+    expect(cue.atDistanceM).toBeGreaterThan(1000);
+    expect(cue.atDistanceM).toBeLessThan(1087);
+  });
+
+  it('a light within 50 m of the stop sign is still part of that stop (no extra cost)', () => {
+    const r = route('stop-then-light-40', [
+      { atM: 1000, kind: 'stop-sign', crossStreet: 'Byron St' },
+      { atM: 1040, kind: 'signal', crossStreet: 'Middlefield Rd' },
+    ]);
+    const key = signalKey(r.trafficControls!.find((c) => c.kind === 'signal')!);
+    const green = buildDrivePlan(r, CIVIC_2020, ECO, PRICES, s({ overrides: { [key]: 0 } }));
+    const red = buildDrivePlan(r, CIVIC_2020, ECO, PRICES, s({ overrides: { [key]: 1 } }));
+    expect(Math.abs(red.estimate.liters! - green.estimate.liters!)).toBeLessThan(1e-6);
   });
 });
