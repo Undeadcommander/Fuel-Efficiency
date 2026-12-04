@@ -368,7 +368,8 @@ async function planWithTomTom(r: ValidRouteRequest, departure: Date, signal: Abo
   // Each job is one TomTom call (the free tier is a per-day budget of calls, not plans). The thrilling call is made
   // only for styles that can pick it (thrillLevel 'off' = Hypermiler/Eco without "prefer twisty roads"), and only
   // when the trip fits TomTom's 900 km thrilling limit: 2 calls per plan for most users, 3 for fun-leaning styles.
-  const jobs: Array<{ flavor: RouteFlavor; maxAlternatives?: number }> = [{ flavor: 'eco' }, { flavor: 'fastest', maxAlternatives: 2 }];
+  // `fastest` (with alternatives, the slowest call) is dispatched first; the pacer sends the rest right behind it.
+  const jobs: Array<{ flavor: RouteFlavor; maxAlternatives?: number }> = [{ flavor: 'fastest', maxAlternatives: 2 }, { flavor: 'eco' }];
   if (thrillLevel(r.style) !== 'off' && straightLineM(r.waypoints) < 650_000) jobs.push({ flavor: 'thrilling' });
   const settled = await Promise.allSettled(
     jobs.map((j) =>

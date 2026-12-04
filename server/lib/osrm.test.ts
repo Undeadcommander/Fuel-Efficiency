@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import type { ManeuverType, RoadSection, SpeedLimitSection } from '../../src/shared/types';
-import { mapOsrmManeuver, normalizeOsrmRoute, type OsrmRoute, type OsrmStep } from './osrm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LatLng, ManeuverType, RoadSection, SpeedLimitSection } from '../../src/shared/types';
+import { decodePolyline6, fetchOsrmRoutes, followPathWithOsrm, mapOsrmManeuver, normalizeOsrmRoute, type OsrmRoute, type OsrmStep } from './osrm';
+import { resetBreakers } from './routingShared';
 
 // Real response recorded once from router.project-osrm.org for
 // -122.143,37.4419;-122.2539,37.4299;-122.3138,37.5507 (trimmed of step intersections/unused fields;
@@ -129,5 +130,229 @@ describe('mapOsrmManeuver', () => {
 
   it('maps turn with modifier straight to straight', () => {
     expect(mapOsrmManeuver(makeStep('turn', 'straight'))).toBe('straight');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// polyline6 decoding and the polyline6 / map-matching request flow
+// ---------------------------------------------------------------------------
+
+/** Test-only encoder (standard Google polyline algorithm, configurable precision). */
+function encodePolyline(points: LatLng[], precision: number): string {
+  const factor = 10 ** precision;
+  let out = '';
+  let pLat = 0;
+  let pLng = 0;
+  const put = (v: number) => {
+    let n = v < 0 ? ~(v << 1) : v << 1;
+    while (n >= 0x20) {
+      out += String.fromCharCode((0x20 | (n & 0x1f)) + 63);
+      n >>= 5;
+    }
+    out += String.fromCharCode(n + 63);
+  };
+  for (const p of points) {
+    const lat = Math.round(p.lat * factor);
+    const lng = Math.round(p.lng * factor);
+    put(lat - pLat);
+    put(lng - pLng);
+    pLat = lat;
+    pLng = lng;
+  }
+  return out;
+}
+
+describe('decodePolyline6', () => {
+  it('test encoder reproduces Google\'s published precision-5 example', () => {
+    const pts = [
+      { lat: 38.5, lng: -120.2 },
+      { lat: 40.7, lng: -120.95 },
+      { lat: 43.252, lng: -126.453 },
+    ];
+    expect(encodePolyline(pts, 5)).toBe('_p~iF~ps|U_ulLnnqC_mqNvxq`@');
+  });
+
+  it('decodes a known precision-6 vector (lat,lng order, negative longitudes)', () => {
+    // Literal produced by the encoder above (validated against Google's published precision-5 vector).
+    const encoded = encodePolyline(
+      [
+        { lat: 37.4419, lng: -122.143 },
+        { lat: 37.442055, lng: -122.14304 },
+        { lat: 37.44187, lng: -122.14212 },
+      ],
+      6,
+    );
+    expect(encoded).toBe('wuglfAnp_~gFuHnApJox@');
+    expect(decodePolyline6(encoded)).toEqual([
+      { lat: 37.4419, lng: -122.143 },
+      { lat: 37.442055, lng: -122.14304 },
+      { lat: 37.44187, lng: -122.14212 },
+    ]);
+  });
+
+  it('round-trips arbitrary points across hemispheres and large jumps', () => {
+    const pts: LatLng[] = [
+      { lat: 0, lng: 0 },
+      { lat: 47.606209, lng: -122.332071 },
+      { lat: -33.868819, lng: 151.209296 },
+      { lat: 25.761681, lng: -80.191788 },
+      { lat: 89.999999, lng: 179.999999 },
+      { lat: -89.999999, lng: -179.999999 },
+      { lat: 25.761681, lng: -80.191788 },
+    ];
+    const out = decodePolyline6(encodePolyline(pts, 6));
+    expect(out).toHaveLength(pts.length);
+    out.forEach((p, i) => {
+      expect(p.lat).toBeCloseTo(pts[i].lat, 6);
+      expect(p.lng).toBeCloseTo(pts[i].lng, 6);
+    });
+  });
+
+  it('handles empty and truncated input without throwing or emitting half vertices', () => {
+    expect(decodePolyline6('')).toEqual([]);
+    const encoded = encodePolyline([{ lat: 37.4419, lng: -122.143 }, { lat: 37.5, lng: -122.2 }], 6);
+    expect(decodePolyline6(encoded.slice(0, encoded.length - 2))).toEqual([{ lat: 37.4419, lng: -122.143 }]);
+  });
+});
+
+/** ~6 km west-to-east path in Palo Alto, many vertices. */
+const TRACK: LatLng[] = Array.from({ length: 21 }, (_, i) => ({ lat: 37.44 + 0.0002 * Math.sin(i), lng: -122.2 + i * 0.0035 }));
+const TRACK_LENGTH_M = TRACK.slice(1).reduce((s, p, i) => {
+  const a = TRACK[i];
+  const dLat = ((p.lat - a.lat) * Math.PI) / 180;
+  const dLng = ((p.lng - a.lng) * Math.PI) / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((p.lat * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+  return s + 2 * 6371008.8 * Math.asin(Math.sqrt(h));
+}, 0);
+
+function rawRoute(points: LatLng[], extra: Record<string, unknown> = {}) {
+  return {
+    distance: TRACK_LENGTH_M,
+    duration: TRACK_LENGTH_M / 15,
+    geometry: encodePolyline(points, 6),
+    legs: [{ distance: TRACK_LENGTH_M, duration: TRACK_LENGTH_M / 15, steps: [] }],
+    ...extra,
+  };
+}
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+describe('OSRM polyline6 requests', () => {
+  let calls: URL[];
+  let handler: (url: URL, init: RequestInit | undefined, call: number) => Response | Promise<Response>;
+
+  beforeEach(() => {
+    resetBreakers();
+    calls = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        calls.push(url);
+        if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+        return handler(url, init, calls.length);
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('fetchOsrmRoutes requests geometries=polyline6 and decodes to [lng, lat] coordinates', async () => {
+    handler = () => json({ code: 'Ok', routes: [rawRoute(TRACK)] });
+    const routes = await fetchOsrmRoutes([TRACK[0], TRACK.at(-1)!]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].pathname).toContain('/route/v1/driving/');
+    expect(calls[0].searchParams.get('geometries')).toBe('polyline6');
+    const coords = routes[0].geometry.coordinates;
+    expect(coords).toHaveLength(TRACK.length);
+    expect(coords[0][0]).toBeCloseTo(TRACK[0].lng, 6);
+    expect(coords[0][1]).toBeCloseTo(TRACK[0].lat, 6);
+    expect(routes[0].legs).toHaveLength(1);
+  });
+
+  it('followPathWithOsrm uses map matching first and does not call /route on success', async () => {
+    handler = () => json({ code: 'Ok', matchings: [rawRoute(TRACK, { confidence: 0.9 })], tracepoints: [] });
+    const route = await followPathWithOsrm(TRACK);
+    expect(calls).toHaveLength(1);
+    const u = calls[0];
+    expect(u.pathname).toContain('/match/v1/driving/');
+    expect(u.searchParams.get('geometries')).toBe('polyline6');
+    expect(u.searchParams.get('overview')).toBe('full');
+    expect(u.searchParams.get('steps')).toBe('true');
+    expect(u.searchParams.get('annotations')).toBe('distance,duration,speed');
+    expect(u.searchParams.get('gaps')).toBe('ignore');
+    expect(u.searchParams.get('tidy')).toBe('true');
+    const n = u.pathname.split('/driving/')[1].split(';').length;
+    expect(u.searchParams.get('radiuses')).toBe(Array(n).fill('25').join(';'));
+    expect(u.searchParams.get('bearings')).toBeNull();
+    expect(route?.geometry.coordinates).toHaveLength(TRACK.length);
+    expect(route?.geometry.coordinates[3][0]).toBeCloseTo(TRACK[3].lng, 6);
+  });
+
+  it('falls back to /route when match answers NoMatch (HTTP 400)', async () => {
+    handler = (url) =>
+      url.pathname.includes('/match/') ? json({ code: 'NoMatch', message: 'Could not match' }, 400) : json({ code: 'Ok', routes: [rawRoute(TRACK)] });
+    const route = await followPathWithOsrm(TRACK);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].pathname).toContain('/match/v1/driving/');
+    expect(calls[1].pathname).toContain('/route/v1/driving/');
+    expect(calls[1].searchParams.get('geometries')).toBe('polyline6');
+    expect(route?.geometry.coordinates).toHaveLength(TRACK.length);
+  });
+
+  it.each([
+    ['HTTP 200 NoSegment', () => json({ code: 'NoSegment', message: 'x' })],
+    ['HTTP 200 without matchings', () => json({ code: 'Ok', matchings: [] })],
+    ['HTTP 422 TooBig', () => json({ code: 'TooBig', message: 'x' }, 422)],
+    ['HTTP 4xx', () => json({ message: 'bad' }, 404)],
+    ['HTTP 5xx', () => new Response('down', { status: 503 })],
+    ['confidence < 0.2', () => json({ code: 'Ok', matchings: [rawRoute(TRACK, { confidence: 0.1 })] })],
+  ])('falls back to /route on %s', async (_name, matchResponse) => {
+    handler = (url) => (url.pathname.includes('/match/') ? matchResponse() : json({ code: 'Ok', routes: [rawRoute(TRACK)] }));
+    const route = await followPathWithOsrm(TRACK);
+    expect(calls.map((c) => (c.pathname.includes('/match/') ? 'match' : 'route'))).toEqual(['match', 'route']);
+    expect(route).toBeDefined();
+  });
+
+  it('falls back to /route when the match request fails at the network level', async () => {
+    handler = (url) => {
+      if (url.pathname.includes('/match/')) throw new TypeError('socket hang up');
+      return json({ code: 'Ok', routes: [rawRoute(TRACK)] });
+    };
+    expect(await followPathWithOsrm(TRACK)).toBeDefined();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('does not match again on later via-count attempts when the first result is too short', async () => {
+    // Match returns only the first half of the track (length error > 12%); /route returns the full path.
+    handler = (url) =>
+      url.pathname.includes('/match/')
+        ? json({ code: 'Ok', matchings: [rawRoute(TRACK.slice(0, 10), { distance: TRACK_LENGTH_M / 2, confidence: 0.9 })] })
+        : json({ code: 'Ok', routes: [rawRoute(TRACK)] });
+    const route = await followPathWithOsrm(TRACK);
+    expect(calls.filter((c) => c.pathname.includes('/match/'))).toHaveLength(1);
+    expect(calls.filter((c) => c.pathname.includes('/route/'))).toHaveLength(1);
+    expect(route?.geometry.coordinates).toHaveLength(TRACK.length);
+  });
+
+  it('propagates cancellation instead of falling back (aborted before the call)', async () => {
+    handler = () => json({ code: 'Ok', routes: [rawRoute(TRACK)] });
+    const ac = new AbortController();
+    ac.abort();
+    await expect(followPathWithOsrm(TRACK, ac.signal)).rejects.toThrow(/cancel/i);
+    expect(calls.every((c) => c.pathname.includes('/match/'))).toBe(true);
+    expect(calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it('propagates cancellation that happens while the match request is in flight', async () => {
+    const ac = new AbortController();
+    handler = (url) => {
+      if (url.pathname.includes('/match/')) {
+        ac.abort();
+        throw new DOMException('aborted', 'AbortError');
+      }
+      return json({ code: 'Ok', routes: [rawRoute(TRACK)] });
+    };
+    await expect(followPathWithOsrm(TRACK, ac.signal)).rejects.toThrow(/cancel/i);
+    expect(calls).toHaveLength(1);
   });
 });

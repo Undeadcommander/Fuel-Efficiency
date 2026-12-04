@@ -58,6 +58,56 @@ export function localTimeAt(date: Date, p: LatLng): LocalTime {
   };
 }
 
+const offsetFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** UTC offset of `timeZone` at instant `ms`, in ms (local = UTC + offset). One formatToParts call. */
+export function utcOffsetMs(timeZone: string, ms: number): number {
+  let fmt = offsetFormatters.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    offsetFormatters.set(timeZone, fmt);
+  }
+  const parts = fmt.formatToParts(new Date(ms));
+  const get = (t: string) => Number(parts.find((x) => x.type === t)?.value ?? 0);
+  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'));
+  // Whole seconds only: drop the instant's milliseconds before comparing.
+  return asUtc - (ms - (((ms % 1000) + 1000) % 1000));
+}
+
+/**
+ * Zone offsets only change on quarter-hour UTC boundaries (US DST switches happen on whole UTC hours), so one
+ * offset per zone and UTC quarter hour is exact.
+ */
+const OFFSET_BUCKET_MS = 15 * 60 * 1000;
+
+/**
+ * Local wall-clock reader for one trip: one Intl call per time zone and quarter hour of the trip instead of one
+ * per light or road chunk. Keep one per trip (its memo is per call site, never module-wide).
+ */
+export function createLocalClock(): (date: Date, timeZone: string) => LocalTime {
+  const offsets = new Map<string, number>();
+  return (date, timeZone) => {
+    const ms = date.getTime();
+    const key = `${timeZone}|${Math.floor(ms / OFFSET_BUCKET_MS)}`;
+    let offset = offsets.get(key);
+    if (offset === undefined) {
+      offset = utcOffsetMs(timeZone, ms);
+      offsets.set(key, offset);
+    }
+    const local = new Date(ms + offset);
+    return { hour: local.getUTCHours() + local.getUTCMinutes() / 60, weekday: local.getUTCDay(), timeZone };
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Demand & susceptibility
 // ---------------------------------------------------------------------------
@@ -201,7 +251,9 @@ export function simulateTraffic(
   const sections: TrafficSection[] = [];
   let delayS = 0;
   let elapsedS = 0;
-  const local0 = localTimeAt(departure, start);
+  const clock = createLocalClock(); // one Intl call per zone and quarter hour, not one per 800 m chunk
+  const localAt = (when: Date, p: LatLng) => clock(when, usTimeZoneAt(p));
+  const local0 = localAt(departure, start);
   let open: { start: number; end: number; delay: number; freeTime: number; minRatio: number } | undefined;
 
   const close = () => {
@@ -237,7 +289,7 @@ export function simulateTraffic(
     const freeTime = len / freeSpeed;
     // Demand at the time the car actually reaches this chunk.
     const when = new Date(departure.getTime() + elapsedS * 1000);
-    const local = localTimeAt(when, p);
+    const local = localAt(when, p);
     const bucket = Math.floor(when.getTime() / (20 * 60 * 1000));
     const n = noise(p, bucket);
     const level = demandAt(local) * SUSCEPTIBILITY[kind] * metroWeightAt(p) * (0.6 + 0.8 * n);

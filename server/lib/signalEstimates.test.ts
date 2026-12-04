@@ -11,6 +11,7 @@ import {
   mapillaryCacheStats,
   MAPILLARY_NTOR_OBJECT_VALUES,
   matchNoTurnOnRedSign,
+  MAPILLARY_CLUSTER_RADIUS_M,
   MAX_MAPILLARY_CALLS,
   movementAtControl,
   parseMapillarySigns,
@@ -920,7 +921,8 @@ describe('populateRightOnRed with Mapillary', () => {
 
   it('caps Mapillary at MAX_MAPILLARY_CALLS (16) per request, spent on the lights nearest the start', async () => {
     expect(MAX_MAPILLARY_CALLS).toBe(16);
-    const { route, controls } = routeWithLights(20, { turn: 'turn-right', spacingM: 150 });
+    // 450 m apart: too far to share a call, so every light costs one.
+    const { route, controls } = routeWithLights(20, { turn: 'turn-right', spacingM: 450 });
     route.trafficControls = [...controls].reverse(); // input order must not matter
     const { fetcher, calls } = recordingFetcher([]);
     await populateRightOnRed([route], { fetcher });
@@ -931,8 +933,8 @@ describe('populateRightOnRed with Mapillary', () => {
   });
 
   it('the budget is shared across alternative routes, best-ranked route first', async () => {
-    const a = routeWithLights(10, { turn: 'turn-right', spacingM: 150 });
-    const b = routeWithLights(10, { turn: 'turn-right', spacingM: 150, startM: 5000 });
+    const a = routeWithLights(10, { turn: 'turn-right', spacingM: 450 });
+    const b = routeWithLights(10, { turn: 'turn-right', spacingM: 450, startM: 10_000 });
     const { fetcher, calls } = recordingFetcher([]);
     await populateRightOnRed([a.route, b.route], { fetcher });
     expect(calls.length).toBe(16);
@@ -956,11 +958,11 @@ describe('populateRightOnRed with Mapillary', () => {
     const first = routeWithLights(2, { turn: 'turn-right' });
     const { fetcher, calls } = recordingFetcher([feature('s', atRoute(first.controls[0].distanceM, 8), 180)]);
     await populateRightOnRed([first.route], { fetcher });
-    expect(calls).toHaveLength(2);
-    expect(mapillaryCacheStats().entries).toBe(2);
+    expect(calls).toHaveLength(1); // 150 m apart: one shared call
+    expect(mapillaryCacheStats().entries).toBe(2); // ...cached per light
     const again = routeWithLights(2, { turn: 'turn-right' });
     await populateRightOnRed([again.route], { fetcher });
-    expect(calls).toHaveLength(2); // no new calls
+    expect(calls).toHaveLength(1); // no new calls
     expect(again.controls[0].turnOnRed).toBe('prohibited');
     expect(again.controls[1].turnOnRed).toBeUndefined();
     resetMapillaryCache();
@@ -968,21 +970,87 @@ describe('populateRightOnRed with Mapillary', () => {
   });
 
   it('cached lights do not use up the call budget', async () => {
-    const warm = routeWithLights(10, { turn: 'turn-right' });
+    const warm = routeWithLights(10, { turn: 'turn-right', spacingM: 450 });
     const { fetcher, calls } = recordingFetcher([]);
     await populateRightOnRed([warm.route], { fetcher });
     expect(calls).toHaveLength(10);
-    const more = routeWithLights(15, { turn: 'turn-right' });
+    const more = routeWithLights(15, { turn: 'turn-right', spacingM: 450 });
     await populateRightOnRed([more.route], { fetcher });
     expect(calls.length).toBe(15); // 10 cached + 5 new (<= 10 budget)
     expect(more.controls.every((c) => c.turnOnRed === undefined)).toBe(true);
+  });
+
+  describe('clustering nearby right-turn lights (one call per cluster)', () => {
+    it('lights 150 m apart pair up: 20 lights cost 10 calls, every light is still covered by its own bbox', async () => {
+      const { route, controls } = routeWithLights(20, { turn: 'turn-right', spacingM: 150 });
+      const { fetcher, calls } = recordingFetcher([]);
+      await populateRightOnRed([route], { fetcher });
+      expect(calls).toHaveLength(10); // was 16 (cap) with 4 lights left unchecked
+      const boxes = calls.map((c) => new URL(c.url).searchParams.get('bbox')!.split(',').map(Number));
+      for (const c of controls) {
+        const own = buildMapillaryBbox(c).split(',').map(Number);
+        expect(boxes.some(([w, s, e, n]) => w <= own[0] && s <= own[1] && e >= own[2] && n >= own[3])).toBe(true);
+      }
+      expect(mapillaryCacheStats().entries).toBe(20);
+    });
+
+    it('a sign near one light of a cluster decides only that light (and is cached only under it)', async () => {
+      const { route, controls } = routeWithLights(2, { turn: 'turn-right', spacingM: 150 });
+      const { fetcher, calls } = recordingFetcher([feature('s', atRoute(controls[1].distanceM, 8), 180)]);
+      await populateRightOnRed([route], { fetcher });
+      expect(calls).toHaveLength(1);
+      expect(controls.map((c) => c.turnOnRed)).toEqual([undefined, 'prohibited']);
+      // A later request for the first light alone is served from cache with no sign (not the neighbour's).
+      const again = routeWithLights(1, { turn: 'turn-right' });
+      await populateRightOnRed([again.route], { fetcher });
+      expect(calls).toHaveLength(1);
+      expect(again.controls[0].turnOnRed).toBeUndefined();
+    });
+
+    it('lights farther than MAPILLARY_CLUSTER_RADIUS_M from the seed get their own call', async () => {
+      expect(MAPILLARY_CLUSTER_RADIUS_M).toBeGreaterThanOrEqual(200);
+      expect(MAPILLARY_CLUSTER_RADIUS_M).toBeLessThanOrEqual(250);
+      const { route } = routeWithLights(3, { turn: 'turn-right', spacingM: MAPILLARY_CLUSTER_RADIUS_M + 50 });
+      const { fetcher, calls } = recordingFetcher([]);
+      await populateRightOnRed([route], { fetcher });
+      expect(calls).toHaveLength(3);
+    });
+
+    it('a possibly truncated multi-light answer leaves empty members undecided and uncached', async () => {
+      const { route, controls } = routeWithLights(2, { turn: 'turn-right', spacingM: 150 });
+      const far = Array.from({ length: 100 }, (_, i) => feature(`f${i}`, atRoute(controls[1].distanceM + 30, 0), 0));
+      const { fetcher } = recordingFetcher(far);
+      await populateRightOnRed([route], { fetcher });
+      expect(mapillaryCacheStats().entries).toBe(1); // only the light whose own bbox had signs
+    });
+
+    it('an early lookup and the final lookup of one request share the 16-call cap via callBudget', async () => {
+      const callBudget = { remaining: MAX_MAPILLARY_CALLS };
+      const a = routeWithLights(12, { turn: 'turn-right', spacingM: 450 });
+      const b = routeWithLights(12, { turn: 'turn-right', spacingM: 450, startM: 20_000 });
+      const { fetcher, calls } = recordingFetcher([]);
+      await populateRightOnRed([a.route], { fetcher, callBudget });
+      expect(calls).toHaveLength(12);
+      await populateRightOnRed([a.route, b.route], { fetcher, callBudget }); // a is cached now
+      expect(calls).toHaveLength(16);
+      expect(callBudget.remaining).toBe(0);
+    });
+
+    it('a failed cluster call marks every member as recently failed (no retry storm)', async () => {
+      const { route } = routeWithLights(2, { turn: 'turn-right', spacingM: 150 });
+      const { fetcher, calls } = recordingFetcher([], { fail: 'throw' });
+      await populateRightOnRed([route], { fetcher });
+      expect(mapillaryCacheStats().failures).toBe(2);
+      await populateRightOnRed([routeWithLights(2, { turn: 'turn-right', spacingM: 150 }).route], { fetcher });
+      expect(calls).toHaveLength(1);
+    });
   });
 
   it.each([
     ['throws (HTTP 500)', 'throw' as const],
     ['rejects (network error)', 'reject' as const],
   ])('never throws when Mapillary %s; turnOnRed stays undefined and nothing is cached', async (_label, fail) => {
-    const { route, controls } = routeWithLights(3, { turn: 'turn-right' });
+    const { route, controls } = routeWithLights(3, { turn: 'turn-right', spacingM: 450 });
     const { fetcher, calls } = recordingFetcher([], { fail });
     const logs = consoleSpies();
     await expect(populateRightOnRed([route], { fetcher })).resolves.toBeUndefined();
@@ -1036,7 +1104,7 @@ describe('populateRightOnRed with Mapillary', () => {
       return jsonResponse({ data: [] });
     });
     const logs = consoleSpies();
-    const { route, controls } = routeWithLights(2, { turn: 'turn-right' });
+    const { route, controls } = routeWithLights(2, { turn: 'turn-right', spacingM: 450 });
     await populateRightOnRed([route]);
     expect(seen).toHaveLength(2);
     for (const call of seen) {
@@ -1351,7 +1419,7 @@ describe('addTrafficControls (turn-on-red integration)', () => {
     expect(controlTurnOnRedSources.has(route.trafficControls![0])).toBe(false);
   });
 
-  it('caps Mapillary calls at 16 across 20 distinct right-turn lights', async () => {
+  it('20 distinct right-turn lights stay within the 16-call cap (nearby lights share calls)', async () => {
     process.env.MAPILLARY_TOKEN = SECRET;
     const { route, fetcher } = overpassScene(19); // 20 lights
     let mapCalls = 0;
@@ -1361,7 +1429,8 @@ describe('addTrafficControls (turn-on-red integration)', () => {
     });
     await addTrafficControls([route], { fetcher });
     expect(route.trafficControls).toHaveLength(20);
-    expect(mapCalls).toBe(16);
+    expect(mapCalls).toBeGreaterThan(0);
+    expect(mapCalls).toBeLessThanOrEqual(16);
     expect(route.trafficControls!.filter((c) => c.turnOnRed === undefined)).toHaveLength(20); // no sign found = undecided
   });
 

@@ -4,6 +4,7 @@ import type { LatLng, Maneuver, RoadSection, RouteCandidate } from '../../src/sh
 import { UpstreamError } from './routingShared';
 import {
   addTrafficControls,
+  controlTurnOnRedSources,
   applyControlStopsToManeuvers,
   buildOverpassQuery,
   defaultOverpassFetcher,
@@ -631,7 +632,8 @@ describe('trafficControls', () => {
         .mockResolvedValueOnce(jsonResponse({ elements: [] }));
       const body = await defaultOverpassFetcher('[out:json];out;');
       expect(body.elements).toEqual([]);
-      expect(String(spy.mock.calls[1][0])).toContain('private.coffee');
+      expect(String(spy.mock.calls[0][0])).toContain('overpass.openstreetmap.fr');
+      expect(String(spy.mock.calls[1][0])).toContain('overpass-api.de'); // raced from t=0 on a cold start
       expect(overpassEndpointStatus().map((e) => e.blocked)).toEqual([true, false, false]);
     });
 
@@ -763,6 +765,25 @@ describe('trafficControls', () => {
       expect(res5.elapsedMs).toBeLessThanOrEqual(2_100);
     });
 
+    it('Q2: more chunks than endpoints fan out 1:1 (no cold-start race doubling the calls)', async () => {
+      useClock();
+      const counts = mockOverpass(() => ({ delayMs: 1_500, body: { elements: [] } }));
+      const route = zigzagRoute(700, 60, { id: 'fan' });
+      const res = await timed(addTrafficControls([route]));
+      expect(res.value).toBeUndefined();
+      expect(route.trafficControls).toEqual([]);
+      expect(total(counts)).toBe(5); // one call per chunk (was up to 10 with every chunk racing two endpoints)
+      expect(Object.keys(counts).length).toBe(3);
+      expect(res.elapsedMs).toBeLessThanOrEqual(2_600); // 3 at t=0, 2 more after the 1 s per-endpoint pacing
+    });
+
+    it('Q2: a single chunk on a cold start still races two endpoints', async () => {
+      useClock();
+      const counts = mockOverpass(() => ({ delayMs: 500, body: { elements: [] } }));
+      await timed(addTrafficControls([makeRoute([atRoute(0), atRoute(1_000)], { id: 'solo' })]));
+      expect(total(counts)).toBe(2);
+    });
+
     it('fetches many chunks concurrently across endpoints (5 chunks x 2 s finish in ~4 s, not 10+ s)', async () => {
       useClock();
       const counts = mockOverpass(() => ({ delayMs: 2_000, body: { elements: [] } }));
@@ -810,16 +831,19 @@ describe('trafficControls', () => {
       }
       latency['live pattern, 4 requests (max)'] = Math.max(...results);
       expect(Math.max(...results)).toBeLessThanOrEqual(4_100); // was 5 s deadline + no lights before the fix
-      const status = overpassEndpointStatus();
-      expect(status[0].state).not.toBe('closed'); // two slow cancellations in a row opened it (10 s, now half-open)
-      expect(status[0].failures).toBe(1);
-      expect(status[1].state).not.toBe('closed'); // DNS failures
-      expect(status[2].state).toBe('closed');
-      expect(status[2].ewmaMs).toBeGreaterThanOrEqual(3_900);
+      const byHost = (h: string) => overpassEndpointStatus().find((e) => e.url.includes(h))!;
+      const de = byHost('overpass-api.de');
+      const coffee = byHost('overpass.private.coffee');
+      const fr = byHost('overpass.openstreetmap.fr');
+      expect(de.state).not.toBe('closed'); // two slow cancellations in a row opened it (10 s, now half-open)
+      expect(de.failures).toBe(1);
+      expect(coffee.state).not.toBe('closed'); // DNS failures
+      expect(fr.state).toBe('closed');
+      expect(fr.ewmaMs).toBeGreaterThanOrEqual(3_900);
       expect(counts['overpass-api.de']).toBe(2); // the hung endpoint stopped receiving calls
       // DNS failure at t=0 opens it for 10 s; one half-open probe at ~10 s fails again and doubles the cool-down.
       expect(counts['overpass.private.coffee']).toBe(2);
-      expect(status[1].failures).toBe(2);
+      expect(coffee.failures).toBe(2);
     });
 
     it('A1: one failure per endpoint no longer blacks out Overpass for 60 s; a half-open probe recovers after ~10 s', async () => {
@@ -840,7 +864,7 @@ describe('trafficControls', () => {
       const second = await timed(addTrafficControls([r2]));
       expect(second.value).toBeUndefined();
       expect(r2.trafficControls).toHaveLength(1);
-      expect(overpassEndpointStatus()[2].state).toBe('closed'); // the probe succeeded
+      expect(overpassEndpointStatus()[0].state).toBe('closed'); // the .fr probe succeeded
       expect(counts['overpass.openstreetmap.fr']).toBe(2);
     });
 
@@ -848,7 +872,7 @@ describe('trafficControls', () => {
       useClock();
       mockOverpass((host) => (host === 'overpass-api.de' ? { delayMs: 1_500, body: { elements: [] } } : { delayMs: 500, body: { elements: [] } }));
       await timed(addTrafficControls([makeRoute([atRoute(0), atRoute(1_000)], { id: 'c1' })]));
-      const de = overpassEndpointStatus()[0];
+      const de = overpassEndpointStatus().find((e) => e.url.includes('overpass-api.de'))!;
       expect(de.state).toBe('closed');
       expect(de.slowStrikes).toBe(0);
       expect(de.ewmaMs).toBeUndefined(); // cancelled after 0.5 s: no latency information
@@ -988,6 +1012,49 @@ describe('trafficControls', () => {
       expect(res.elapsedMs).toBeLessThanOrEqual(8_010);
     });
 
+    it('Q5: right on red for the best candidate starts while slower alternative chunks are still loading', async () => {
+      useClock();
+      const t0 = Date.now();
+      let n = 0;
+      // Chunk 1 is the best candidate's (500 ms); the alternative's chunks take 3 s.
+      const fetcher: OverpassFetcher = () => {
+        const i = ++n;
+        return new Promise((r) => setTimeout(() => r(i === 1 ? rightTurnLight(300) : { elements: [] }), i === 1 ? 500 : 3_000));
+      };
+      const sign = destination(atRoute(300), 90, 8);
+      const started: number[] = [];
+      const mapillaryFetcher = vi.fn(() => {
+        started.push(Date.now() - t0);
+        return new Promise((r) =>
+          setTimeout(
+            () =>
+              r({
+                data: [
+                  {
+                    id: 'ntor-early',
+                    object_value: 'regulatory--no-turn-on-red--g1',
+                    geometry: { type: 'Point' as const, coordinates: [sign.lng, sign.lat] as [number, number] },
+                    aligned_direction: 180,
+                  },
+                ],
+              }),
+            1_000,
+          ),
+        );
+      });
+      const best = rightTurnRoute('best');
+      const alt = zigzagRoute(150, 60, { id: 'alt', originShiftM: 2_000 });
+      const res = await timed(addTrafficControls([best, alt], { fetcher, mapillaryFetcher: mapillaryFetcher as never }), 10);
+      expect(n).toBeGreaterThanOrEqual(2); // the alternative really had its own, slower chunk
+      expect(res.value).toBeUndefined();
+      expect(started).toEqual([500]); // started as soon as the best candidate's chunk was in (was after 3 s)
+      expect(mapillaryFetcher).toHaveBeenCalledTimes(1); // the final lookup reused it
+      expect(best.trafficControls![0].turnOnRed).toBe('prohibited');
+      expect(controlTurnOnRedSources.get(best.trafficControls![0])).toBe('mapillary');
+      expect(alt.trafficControls).toEqual([]);
+      expect(res.elapsedMs).toBeLessThanOrEqual(3_020); // was ~4 s: Mapillary ran only after the 3 s chunk
+    });
+
     it('with under 250 ms left before the hard cap no Mapillary call is started, but cached signs still apply', async () => {
       useClock();
       const warmRoute = makeRoute([atRoute(0), atRoute(300), destination(atRoute(300), 90, 300)], {
@@ -1073,7 +1140,9 @@ describe('trafficControls', () => {
       expect(await addTrafficControls([a, b], { fetcher })).toBe(TRAFFIC_CONTROLS_SKIPPED_WARNING);
       expect(a.trafficControls).toEqual([]);
       expect(b.trafficControls).toBeUndefined();
-      expect(fetcher).toHaveBeenCalledTimes(8); // 5 for `a` + 3 warming `b`
+      // 5 for `a` + 3 warming `b` in the background (the response does not wait for them).
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(8));
+      await vi.waitFor(() => expect(trafficControlsCacheStats().entries).toBe(8));
 
       const a2 = zigzagRoute(700, 60, { id: 'a' });
       const b2 = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
@@ -1081,6 +1150,45 @@ describe('trafficControls', () => {
       expect(a2.trafficControls).toEqual([]);
       expect(b2.trafficControls).toEqual([]);
       expect(fetcher).toHaveBeenCalledTimes(10); // only b's 2 missing chunks
+    });
+
+    it('Q1: warm-up chunks for a skipped candidate never delay the response', async () => {
+      useClock();
+      const t0 = Date.now();
+      const warmSignals: AbortSignal[] = [];
+      // Planned chunks (all dispatched at t=0) answer in 500 ms; warm-up chunks (dispatched later) are slow (5 s).
+      const fetcher = vi.fn<OverpassFetcher>((_q, signal) => {
+        const planned = Date.now() === t0;
+        if (!planned && signal) warmSignals.push(signal);
+        return new Promise((r) => setTimeout(() => r({ elements: [] }), planned ? 500 : 5_000));
+      });
+      const a = zigzagRoute(700, 60, { id: 'a' });
+      const b = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
+      const res = await timed(addTrafficControls([a, b], { fetcher }));
+      expect(res.value).toBe(TRAFFIC_CONTROLS_SKIPPED_WARNING);
+      expect(a.trafficControls).toEqual([]);
+      expect(res.elapsedMs).toBeLessThanOrEqual(600); // was held until the warm-up chunks answered (~5 s)
+      expect(warmSignals.length).toBeGreaterThan(0); // warm-up started right after the planned chunks
+      expect(warmSignals.every((s) => !s.aborted)).toBe(true); // and keeps running in the background
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fetcher).toHaveBeenCalledTimes(8); // the full 8-call budget is still used
+      expect(trafficControlsCacheStats().entries).toBe(8);
+    });
+
+    it('Q1: no warm-up starts when the planned chunks ran into the deadline', async () => {
+      useClock();
+      let n = 0;
+      const fetcher = vi.fn<OverpassFetcher>(() => {
+        const i = ++n;
+        return new Promise((r) => setTimeout(() => r({ elements: [] }), i === 1 ? 7_000 : 100));
+      });
+      const a = zigzagRoute(700, 60, { id: 'a' });
+      const b = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
+      const res = await timed(addTrafficControls([a, b], { fetcher }));
+      expect(res.value).toBe(TRAFFIC_CONTROLS_WARNING);
+      expect(res.elapsedMs).toBeLessThanOrEqual(6_050);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetcher).toHaveBeenCalledTimes(5); // only `a`'s chunks
     });
 
     it('a 150 km rural trip gets data without a warning (old cap was ~120 km)', async () => {
@@ -1100,6 +1208,8 @@ describe('trafficControls', () => {
       const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements: [] }));
       const first = makeRoute(coords);
       expect(await addTrafficControls([first], { fetcher })).toBe(TRAFFIC_CONTROLS_SKIPPED_WARNING);
+      // Every call warms the cache in the background; the skipped answer does not wait for them.
+      await vi.waitFor(() => expect(trafficControlsCacheStats().entries).toBe(8));
       expect(fetcher).toHaveBeenCalledTimes(8);
       const second = makeRoute(coords);
       expect(await addTrafficControls([second], { fetcher })).toBeUndefined();
@@ -1331,8 +1441,9 @@ describe('trafficControls', () => {
       expect(matchControls(route, nodes, [way]).map((c) => Math.round(c.distanceM))).toEqual([300, 450]);
     });
 
-    it('falls back to overpass.openstreetmap.fr after the other two fail', async () => {
-      expect(OVERPASS_ENDPOINTS).toContain('https://overpass.openstreetmap.fr/api/interpreter');
+    it('prefers overpass.openstreetmap.fr, then overpass-api.de, and falls back to private.coffee last', async () => {
+      expect(OVERPASS_ENDPOINTS[0]).toBe('https://overpass.openstreetmap.fr/api/interpreter');
+      expect(OVERPASS_ENDPOINTS.at(-1)).toBe('https://overpass.private.coffee/api/interpreter');
       const spy = vi
         .spyOn(globalThis, 'fetch')
         .mockResolvedValueOnce(jsonResponse({}, 429))
@@ -1340,9 +1451,9 @@ describe('trafficControls', () => {
         .mockResolvedValueOnce(jsonResponse({ elements: [] }));
       await expect(defaultOverpassFetcher('[out:json];out;')).resolves.toEqual({ elements: [] });
       expect(spy.mock.calls.map((c) => new URL(String(c[0])).hostname)).toEqual([
+        'overpass.openstreetmap.fr',
         'overpass-api.de',
         'overpass.private.coffee',
-        'overpass.openstreetmap.fr',
       ]);
     });
 
@@ -1372,8 +1483,8 @@ describe('trafficControls', () => {
         .mockResolvedValueOnce(jsonResponse({ error: 'rate limited' }, 429))
         .mockResolvedValueOnce(jsonResponse(stopOnRoute(300), 200));
       expect(await addTrafficControls([route])).toBeUndefined();
-      expect(String(fetchSpy.mock.calls[0][0])).toContain('overpass-api.de');
-      expect(String(fetchSpy.mock.calls[1][0])).toContain('overpass.private.coffee');
+      expect(String(fetchSpy.mock.calls[0][0])).toContain('overpass.openstreetmap.fr');
+      expect(String(fetchSpy.mock.calls[1][0])).toContain('overpass-api.de');
       expect(route.trafficControls).toEqual([expect.objectContaining({ kind: 'stop-sign' })]);
       const status = overpassEndpointStatus();
       expect(status[0].blocked).toBe(true);

@@ -87,3 +87,26 @@ export const api = {
     request<TimeZoneResult>(`/api/geocode/timezone?${qs({ lat: p.lat, lng: p.lng })}`, { signal }),
   tileUrl: (layer: TileLayer) => `${API_BASE}/api/tiles/${layer}/{z}/{x}/{y}.png`,
 };
+
+let healthRequest: Promise<HealthResponse> | undefined;
+
+/**
+ * One shared /api/health request for the whole app (the header chip and the map's tile provider both need it at
+ * startup). Concurrent and later callers reuse the same promise; a failure is not kept, so the next call retries.
+ * It takes no AbortSignal: it is shared, so one caller unmounting must not cancel it for the others.
+ */
+export function getHealth(): Promise<HealthResponse> {
+  if (!healthRequest) {
+    const p = api.health().catch((err: unknown) => {
+      if (healthRequest === p) healthRequest = undefined;
+      throw err;
+    });
+    healthRequest = p;
+  }
+  return healthRequest;
+}
+
+/** Test helper: forget the memoized health request. */
+export function resetHealthCache(): void {
+  healthRequest = undefined;
+}

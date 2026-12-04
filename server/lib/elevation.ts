@@ -17,7 +17,7 @@
  */
 import { pointAtDistance } from '../../src/shared/geo';
 import type { LatLng, RouteCandidate } from '../../src/shared/types';
-import { fetchJson, mapLimit, MinInterval, TtlLru, UpstreamError } from './routingShared';
+import { fetchJson, mapLimit, MinInterval, SharedInflight, TtlLru, UpstreamError } from './routingShared';
 
 const OPEN_METEO = 'https://api.open-meteo.com/v1/elevation';
 const OPEN_TOPO = 'https://api.opentopodata.org/v1/srtm90m';
@@ -29,10 +29,20 @@ const MAX_SECONDARY_CALLS = 4;
 const ELEVATION_DEADLINE_MS = 8_000;
 const TIMEOUT_MS = 8000;
 const GRID = 1000; // 1/1000 deg ~ 111 m north-south
+/**
+ * Primary batches in flight at once per request. Batches are capped at BATCH (100) coordinates and a request asks for
+ * at most MAX_SAMPLES + BATCH coordinates, so a typical route goes out as one wave of parallel calls.
+ */
+const PRIMARY_CONCURRENCY = 5;
 
 // ~100 B per entry (key string + number + map overhead): 100k entries is ~10 MB, safe in a 128 MB Worker isolate.
 const cache = new TtlLru<number>(100_000, 30 * 24 * 3600 * 1000);
 let primaryBlockedUntil = 0;
+/**
+ * Concurrent requests that need an identical batch (same rounded coordinates) share one provider call. One map per
+ * fetcher function, so injected fetchers (tests) never share work with the real providers.
+ */
+let inflightByFetcher = new WeakMap<ElevationFetcher, SharedInflight<number[]>>();
 const openTopoPace = new MinInterval(1100);
 
 const snap = (p: LatLng): LatLng => ({ lat: Math.round(p.lat * GRID) / GRID, lng: Math.round(p.lng * GRID) / GRID });
@@ -69,6 +79,15 @@ export const openTopoFetcher: ElevationFetcher = async (batch, signal) => {
   if (!Array.isArray(body.results) || body.results.length !== batch.length) throw new Error('Unexpected elevation response');
   return body.results.map((r) => (r.elevation === null ? NaN : r.elevation));
 };
+
+function inflightFor(fetcher: ElevationFetcher): SharedInflight<number[]> {
+  let inflight = inflightByFetcher.get(fetcher);
+  if (!inflight) {
+    inflight = new SharedInflight<number[]>();
+    inflightByFetcher.set(fetcher, inflight);
+  }
+  return inflight;
+}
 
 /** Distances (m) at which to sample a route of the given length (always includes both ends). */
 export function sampleDistances(lengthM: number, spacingM: number): number[] {
@@ -141,10 +160,13 @@ export async function addElevation(
     });
 
   const leftovers: Array<Array<[string, LatLng]>> = [];
-  await mapLimit(batches, 2, async (batch) => {
+  const primaryInflight = inflightFor(primary);
+  await mapLimit(batches, PRIMARY_CONCURRENCY, async (batch) => {
     try {
       if (signal.aborted) throw new Error('elevation deadline');
-      store(batch, await primary(batch.map(([, p]) => p), signal));
+      const points = batch.map(([, p]) => p);
+      const key = batch.map(([k]) => k).join('|');
+      store(batch, await primaryInflight.run(key, signal, (shared) => primary(points, shared)));
     } catch {
       leftovers.push(batch);
     }
@@ -215,4 +237,5 @@ function interpolateOntoPoints(route: RouteCandidate, distances: number[], value
 export function resetElevationState(): void {
   cache.clear();
   primaryBlockedUntil = 0;
+  inflightByFetcher = new WeakMap();
 }

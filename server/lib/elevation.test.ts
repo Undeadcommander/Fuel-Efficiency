@@ -65,4 +65,101 @@ describe('elevation', () => {
     expect(w2).toMatch(/unavailable/);
     expect(none[0].points.every((p) => p.elevationM === undefined)).toBe(true);
   });
+
+  describe('batching and de-duplication', () => {
+    /** A straight east-west route of `km` km with a point every 500 m. */
+    const longRoute = (km: number, lat = 37.4, lng0 = -122.5): RouteCandidate => {
+      const n = km * 2;
+      const mPerDegLng = 111_320 * Math.cos((lat * Math.PI) / 180);
+      return {
+        ...clone(SAMPLE_ECO_ROUTE),
+        lengthM: km * 1000,
+        points: Array.from({ length: n + 1 }, (_, i) => ({ lat, lng: lng0 + (i * 500) / mPerDegLng, distanceM: i * 500 })),
+      };
+    };
+    const tick = () => new Promise<void>((r) => setTimeout(r, 5));
+
+    it('runs up to 5 batches at once, so a long route is a single wave', async () => {
+      let active = 0;
+      let peak = 0;
+      let calls = 0;
+      const fetcher: ElevationFetcher = async (batch) => {
+        calls++;
+        active++;
+        peak = Math.max(peak, active);
+        await tick();
+        active--;
+        return batch.map(dem);
+      };
+      const route = longRoute(150);
+      await addElevation([route], { fetchers: [fetcher] });
+      expect(calls).toBeGreaterThan(2); // more than the old limit of 2 would have allowed at once
+      expect(calls).toBeLessThanOrEqual(6);
+      expect(peak).toBe(Math.min(calls, 5));
+      expect(route.points.every((p) => Number.isFinite(p.elevationM))).toBe(true);
+    });
+
+    it('makes one provider call per identical batch for concurrent requests', async () => {
+      const single = vi.fn(fakeFetcher);
+      await addElevation([longRoute(60)], { fetchers: [single] });
+      const batchesPerRequest = single.mock.calls.length;
+      expect(batchesPerRequest).toBeGreaterThan(1);
+
+      resetElevationState();
+      const gated = vi.fn(async (batch: LatLng[]) => {
+        await tick();
+        return batch.map(dem);
+      });
+      const [a, b] = [longRoute(60), longRoute(60)];
+      await Promise.all([addElevation([a], { fetchers: [gated] }), addElevation([b], { fetchers: [gated] })]);
+      expect(gated).toHaveBeenCalledTimes(batchesPerRequest);
+      expect(a.points.every((p) => Number.isFinite(p.elevationM))).toBe(true);
+      expect(b.points.map((p) => p.elevationM)).toEqual(a.points.map((p) => p.elevationM));
+    });
+
+    it('does not cancel the shared call when only one client aborts', async () => {
+      const signals: AbortSignal[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const fetcher: ElevationFetcher = async (batch, signal) => {
+        signals.push(signal!);
+        await gate;
+        return batch.map(dem);
+      };
+      const ctlA = new AbortController();
+      const ctlB = new AbortController();
+      const a = longRoute(20);
+      const b = longRoute(20);
+      const pa = addElevation([a], { fetchers: [fetcher], signal: ctlA.signal });
+      const pb = addElevation([b], { fetchers: [fetcher], signal: ctlB.signal });
+      await tick();
+      ctlA.abort();
+      await tick();
+      expect(signals.length).toBeGreaterThan(0);
+      expect(signals.every((s) => !s.aborted)).toBe(true);
+      release();
+      await Promise.all([pa, pb]);
+      expect(b.points.every((p) => Number.isFinite(p.elevationM))).toBe(true);
+    });
+
+    it('cancels the shared call once every client has aborted', async () => {
+      const signals: AbortSignal[] = [];
+      const fetcher: ElevationFetcher = (_batch, signal) => {
+        signals.push(signal!);
+        return new Promise((_, reject) => signal!.addEventListener('abort', () => reject(new Error('aborted'))));
+      };
+      const ctlA = new AbortController();
+      const ctlB = new AbortController();
+      const pa = addElevation([longRoute(20)], { fetchers: [fetcher], signal: ctlA.signal });
+      const pb = addElevation([longRoute(20)], { fetchers: [fetcher], signal: ctlB.signal });
+      await tick();
+      ctlA.abort();
+      ctlB.abort();
+      const [wa, wb] = await Promise.all([pa, pb]);
+      expect(signals.length).toBeGreaterThan(0);
+      expect(signals.every((s) => s.aborted)).toBe(true);
+      expect(wa).toMatch(/unavailable/);
+      expect(wb).toMatch(/unavailable/);
+    });
+  });
 });

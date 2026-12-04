@@ -27,7 +27,7 @@ import {
   fetchBinary,
   fetchJson,
   labelFromShares,
-  MinInterval,
+  WindowPacer,
   normalizeRef,
   roadKindAt,
   roadShares,
@@ -221,9 +221,19 @@ export const tomtomDateTime = (iso: string) => new Date(iso).toISOString().repla
 /**
  * TomTom's free tier allows about 5 routing queries per second. One route request makes 2-3 calls at once,
  * so two requests close together used to draw a per-second 429, which paused live traffic for everyone
- * for a minute. Space calls ~4.5/s and retry a 429 once before giving up.
+ * for a minute. A sliding window lets at most ROUTE_QPS_LIMIT calls start in any second (a 2-3 call plan
+ * goes out as one burst, ROUTE_MIN_GAP_MS apart, instead of a 220 ms-per-call stagger), and a 429 is
+ * retried once before giving up.
  */
-const routePace = new MinInterval(220, 24);
+export const ROUTE_QPS_LIMIT = 4;
+export const ROUTE_QPS_WINDOW_MS = 1_000;
+export const ROUTE_MIN_GAP_MS = 25;
+let routePace = new WindowPacer(ROUTE_QPS_LIMIT, ROUTE_QPS_WINDOW_MS, 24, ROUTE_MIN_GAP_MS);
+
+/** Test hook: a fresh routing pacer (no recent calls, empty queue). */
+export function resetTomTomPacer(): void {
+  routePace = new WindowPacer(ROUTE_QPS_LIMIT, ROUTE_QPS_WINDOW_MS, 24, ROUTE_MIN_GAP_MS);
+}
 const RATE_LIMIT_RETRY_MS = 1100;
 
 export async function calculateRoute(
