@@ -83,3 +83,18 @@ Lessons:
     DNS can't resolve `overpass.private.coffee`. overpass-api.de says it is meant for browser/human use, so heavy
     production use needs a self-hosted Overpass or a paid source.
   - TomTom's free tier (~5 QPS) trips on two back-to-back route requests (3 calls each); routing calls are now paced.
+
+**Coaching-advice round (2026-12-03).** The user chose the models: Hydrogen builders, then Haiku testers.
+- Build: two **Gemini 4 Hydrogen** builders. The engine builder did decision-point light cues, settings-aware advice,
+  corridors, the EV one-pedal baseline and the at-limit ETA reference. The server builder did stop-sign street names
+  and a 20-route live ETA check. Their helpers were **Sonnet 5.5** for grunt work and **Haiku 5.5** for quick tests
+  (user direction).
+- Test: three **Haiku 5.5** testers (engine, server, end-to-end on live routes). They found real bugs: a missing
+  "stop at the line" on downhill lights, an exponential junction walk (~20 s on duplicated ways), lights with no cue,
+  late merged brake cues, and a route-wide warning shown for one failed alternative.
+- Fix: the parent fixed the EASY items (cue text, warning scope, heuristic-stop wording, all six server items); one
+  **Opus 5.5** fixer took the engine HARD items.
+- Lessons:
+  - A Hydrogen builder sat ~30 min on a hung profiling script until a heartbeat; the heartbeat cadence is now policy.
+  - Haiku testers were fast and accurate, and every finding reproduced.
+  - Hydrogen helpers rounding fixture numbers hid a bug; regenerate fixtures at full precision.
