@@ -406,7 +406,8 @@ describe('path utilities', () => {
     expect(maxDev).toBeLessThan(200);
   });
 
-  it('handles 200,000 points without stack overflow', () => {
+  // A correctness test (no stack overflow), not a speed test: under full-suite load it ran ~5 s.
+  it('handles 200,000 points without stack overflow', { timeout: 20_000 }, () => {
     const pts: LatLng[] = new Array<LatLng>(200_000);
     for (let i = 0; i < 200_000; i++) {
       const t = i / 199_999;
