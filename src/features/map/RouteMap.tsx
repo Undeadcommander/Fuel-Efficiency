@@ -22,6 +22,7 @@ import type {
   CueKind,
   DrivingCue,
   LatLng,
+  Maneuver,
   RouteCandidate,
   SignalSettings,
   TrafficControl,
@@ -30,7 +31,16 @@ import type {
   Waypoint,
 } from '../../shared/types';
 import { useAppStore } from '../../state/store';
-import { LightEditor, lightSummary, lightValues, type LightValues } from '../plan/LightEditor';
+import {
+  isEstimatedValues,
+  isRightTurnAtControl,
+  LightEditor,
+  lightSummary,
+  lightValues,
+  sameEstimate,
+  sameLightValues,
+  type LightValues,
+} from '../plan/LightEditor';
 import {
   boundsOf,
   controlMarkerKey,
@@ -240,6 +250,7 @@ export function RouteMap({
   const severities = useMemo(() => [...new Set((selected?.traffic ?? []).map((t) => t.severity))], [selected]);
   const cueKinds = useMemo(() => [...new Set(cues.map((c) => c.kind))], [cues]);
   const controlKinds = useMemo(() => [...new Set((selected?.trafficControls ?? []).map((c) => c.kind))], [selected]);
+  const usesMapillary = Boolean(selected?.trafficControls?.some((c) => c.estimate?.sources?.includes('mapillary')));
   const simulatedTraffic = selected?.dataSource === 'simulated' && (selected?.traffic.length ?? 0) > 0;
 
   const style: CSSProperties = { height: typeof height === 'number' ? `${height}px` : height };
@@ -266,6 +277,7 @@ export function RouteMap({
         aria-label={ariaLabel}
       >
         <AutoResize />
+        <MapillaryAttribution active={usesMapillary} />
         {providers.tomtom ? (
           <TileLayer
             key={dark ? 'tt-night' : 'tt-day'}
@@ -311,6 +323,7 @@ export function RouteMap({
               key={selected.id}
               routeId={selected.id}
               controls={selected.trafficControls}
+              maneuvers={selected.maneuvers}
               cues={cues}
               signals={signals}
               onCueClick={onCueClick}
@@ -731,12 +744,39 @@ function readViewport(map: L.Map): { zoom: number; bounds?: Bounds } {
   }
 }
 
+const MAPILLARY_MARK_SVG =
+  '<svg viewBox="20 20 120 120" width="12" height="12" class="rm-mly-mark" aria-hidden="true">' +
+  '<circle cx="80" cy="80" r="60" fill="#05cb63"/>' +
+  '<path fill="#ffffff" d="M76.02 90.97 C74.94 90.42 74.67 89.47 75.25 88.44 C75.54 87.92 76.18 86.88 76.70 86.04 C77.42 84.88 78.46 84.88 79.05 85.22 C79.63 85.56 87.95 89.94 88.49 90.24 C89.76 90.94 91.63 89.33 90.79 87.93 C90.39 87.26 86.89 80.87 85.77 78.76 C85.27 77.80 85.40 76.94 86.53 76.36 C87.09 76.08 88.09 75.49 88.96 74.96 C89.85 74.42 91.03 74.83 91.51 75.63 C91.98 76.43 106.18 102.58 106.63 103.39 C107.53 105.00 105.78 106.73 104.13 105.83 C103.30 105.39 77.10 91.52 76.02 90.97 Z M48.35 76.35 C46.96 75.59 47.21 73.63 48.97 73.13 C50.46 72.70 62.58 68.64 66.24 67.41 C66.90 67.19 67.42 66.68 67.64 66.03 C68.89 62.37 73.06 50.14 73.52 48.77 C74.07 47.15 76.07 47.15 76.88 48.71 C77.17 49.26 88.14 69.14 88.52 69.98 C88.90 70.82 88.65 71.76 87.79 72.30 C86.92 72.83 85.51 73.64 85.02 73.94 C84.13 74.50 83.28 74.11 82.87 73.26 C82.47 72.40 79.34 66.88 78.06 64.53 C77.43 63.36 75.50 62.91 74.86 64.81 C74.39 66.18 73.30 69.37 72.74 71.03 C72.52 71.67 71.97 72.22 71.33 72.43 C69.74 72.96 66.71 73.96 64.94 74.54 C63.68 74.96 63.07 76.89 64.77 77.71 C65.12 77.88 72.79 81.99 73.58 82.36 C74.37 82.74 74.81 83.83 74.35 84.60 C73.72 85.65 72.91 86.98 72.62 87.41 C72.11 88.16 71.11 88.41 70.27 87.97 C69.43 87.52 48.85 76.62 48.35 76.35 Z"/>' +
+  '</svg>';
+const MAPILLARY_ATTRIBUTION_HTML =
+  `Sign data &copy; <a href="https://www.mapillary.com" target="_blank" rel="noopener noreferrer" class="rm-mly-link">${MAPILLARY_MARK_SVG}Mapillary</a>`;
+
+/** Adds/removes Mapillary attribution in Leaflet's attribution control based on the selected route. */
+function MapillaryAttribution({ active }: { active: boolean }) {
+  const map = useMap();
+  useEffect(() => {
+    const ctl = map.attributionControl;
+    if (!active || !ctl) return;
+    ctl.addAttribution(MAPILLARY_ATTRIBUTION_HTML);
+    return () => {
+      try {
+        ctl.removeAttribution(MAPILLARY_ATTRIBUTION_HTML);
+      } catch {
+        /* map already removed */
+      }
+    };
+  }, [map, active]);
+  return null;
+}
+
 /** Lights within this distance (m) of each other that share one key are the "same" light. */
 const SAME_LIGHT_M = 25;
 
 function ControlMarkers({
   routeId,
   controls,
+  maneuvers,
   cues,
   signals,
   onCueClick,
@@ -745,6 +785,7 @@ function ControlMarkers({
 }: {
   routeId: string;
   controls: TrafficControl[];
+  maneuvers?: Maneuver[];
   cues: DrivingCue[];
   signals: SignalSettings;
   onCueClick?: (cueId: string) => void;
@@ -806,7 +847,9 @@ function ControlMarkers({
       {displayed.map((c) => {
         const light = isLight(c.kind);
         const key = light ? signalKey(c) : '';
-        const values = light ? lightValues(key, c.kind, signals) : undefined;
+        const activeEstimate = light && signals.smartDefaults ? c.estimate : undefined;
+        const values = light ? lightValues(key, c.kind, signals, activeEstimate) : undefined;
+        const noTurnOnRed = light && c.turnOnRed === 'prohibited' && isRightTurnAtControl(c, maneuvers);
         // Other, separate lights on this route that the same key (setting) covers.
         const sharedWith = light ? (lightsByKey.get(key) ?? []).filter((o) => o !== c && Math.abs(o.distanceM - c.distanceM) > SAME_LIGHT_M).length : 0;
         // "Show in cue list" goes to the cue for THIS light: the nearest one with the same key.
@@ -819,6 +862,8 @@ function ControlMarkers({
             control={c}
             signalKeyValue={key}
             values={values}
+            smartDefaults={signals.smartDefaults}
+            noTurnOnRed={noTurnOnRed}
             sharedWith={sharedWith}
             hasCue={hasCue}
             onShowCue={showCue}
@@ -838,23 +883,23 @@ function nearestCue(list: DrivingCue[] | undefined, distanceM: number): DrivingC
   return best;
 }
 
-const sameValues = (a?: LightValues, b?: LightValues) =>
-  a === b ||
-  (a !== undefined &&
-    b !== undefined &&
-    a.chancePct === b.chancePct &&
-    a.chanceCustom === b.chanceCustom &&
-    a.waitS === b.waitS &&
-    a.waitCustom === b.waitCustom);
-
 const sameControl = (a: TrafficControl, b: TrafficControl) =>
-  a === b || (a.kind === b.kind && a.lat === b.lat && a.lng === b.lng && a.distanceM === b.distanceM && a.crossStreet === b.crossStreet);
+  a === b ||
+  (a.kind === b.kind &&
+    a.lat === b.lat &&
+    a.lng === b.lng &&
+    a.distanceM === b.distanceM &&
+    a.crossStreet === b.crossStreet &&
+    a.turnOnRed === b.turnOnRed &&
+    sameEstimate(a.estimate, b.estimate));
 
 interface ControlMarkerProps {
   markerKey: string;
   control: TrafficControl;
   signalKeyValue: string;
   values?: LightValues;
+  smartDefaults: boolean;
+  noTurnOnRed: boolean;
   sharedWith: number;
   hasCue: boolean;
   onShowCue: (signalKey: string, distanceM: number) => void;
@@ -870,6 +915,8 @@ const ControlMarker = memo(
     control: c,
     signalKeyValue,
     values,
+    smartDefaults,
+    noTurnOnRed,
     sharedWith,
     hasCue,
     onShowCue,
@@ -882,6 +929,7 @@ const ControlMarker = memo(
     const label = CONTROL_NAME[c.kind];
     const where = c.crossStreet ? ` at ${c.crossStreet}` : '';
     const custom = Boolean(values && (values.chanceCustom || values.waitCustom));
+    const estimated = Boolean(values && isEstimatedValues(values));
     const status = values ? `${lightSummary(values)}${custom ? ' (custom)' : ''}` : '';
     const title = `${label}${where}${values ? ` · ${status}` : ''}`;
     useMarkerTitle(markerRef, title);
@@ -917,7 +965,12 @@ const ControlMarker = memo(
             {values ? (
               <div className="rm-ctrl-editor">
                 <div className="rm-ctrl-status">
-                  {lightSummary(values)} <span className="subtle">{custom ? '(custom)' : '(default)'}</span>
+                  {lightSummary(values)}
+                  {estimated ? (
+                    <span className="sr-only"> (estimated)</span>
+                  ) : (
+                    <span className="subtle"> {custom ? '(custom)' : '(default)'}</span>
+                  )}
                 </div>
                 <LightEditor
                   compact
@@ -927,6 +980,8 @@ const ControlMarker = memo(
                   onChance={onSignalOverride}
                   onWait={onSignalWaitOverride}
                   sharedWith={sharedWith}
+                  estimate={smartDefaults ? c.estimate : undefined}
+                  noTurnOnRed={noTurnOnRed}
                 />
                 {hasCue && (
                   <button type="button" className="btn sm" onClick={() => onShowCue(signalKeyValue, c.distanceM)}>
@@ -945,6 +1000,8 @@ const ControlMarker = memo(
   (a, b) =>
     a.markerKey === b.markerKey &&
     a.signalKeyValue === b.signalKeyValue &&
+    a.smartDefaults === b.smartDefaults &&
+    a.noTurnOnRed === b.noTurnOnRed &&
     a.sharedWith === b.sharedWith &&
     a.hasCue === b.hasCue &&
     a.onShowCue === b.onShowCue &&
@@ -952,7 +1009,7 @@ const ControlMarker = memo(
     a.onSignalWaitOverride === b.onSignalWaitOverride &&
     a.onPopup === b.onPopup &&
     sameControl(a.control, b.control) &&
-    sameValues(a.values, b.values),
+    sameLightValues(a.values, b.values),
 );
 
 function ControlLegendSvg({ kind }: { kind: TrafficControlKind }) {

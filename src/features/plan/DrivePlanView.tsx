@@ -4,6 +4,7 @@
  * printable cue sheet. Reads everything from the app store.
  */
 import { useCallback, useEffect, useState } from 'react';
+import { isLight } from '../../shared/signals';
 import { levelById } from '../../shared/style';
 import { useAppStore } from '../../state/store';
 import { RouteMap } from '../map/RouteMap';
@@ -123,6 +124,8 @@ export function DrivePlanView() {
           vehicle={vehicle}
           departureTime={departAt ?? response?.fetchedAt ?? selected?.route.departureTime}
           timeZone={departTimeZone}
+          smartDefaults={signals.smartDefaults}
+          hasEstimatedLights={Boolean(selected?.route.trafficControls?.some((c) => isLight(c.kind) && c.estimate !== undefined))}
         />
         <SignalSettingsPanel />
         <ul className="plan-summary">
@@ -178,6 +181,7 @@ export function DrivePlanView() {
           signals={signals}
           onSignalOverride={setSignalOverride}
           onSignalWaitOverride={setSignalWaitOverride}
+          route={selected?.route}
         />
       </section>
 

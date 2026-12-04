@@ -23,6 +23,40 @@
   padding: 0 var(--space-2);
   text-align: right;
 }
+.light-editor-estimate {
+  gap: var(--space-1);
+}
+.light-editor-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: 0.8rem;
+}
+.light-editor-basis {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.light-editor-source {
+  font-size: 0.78rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.mapillary-credit-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.mapillary-mark {
+  display: inline-block;
+  flex: none;
+}
+.light-editor-city-rule,
+.light-editor-ntor {
+  align-self: flex-start;
+  font-size: 0.72rem;
+}
 .light-editor-shared {
   margin: 0;
   font-size: 0.8rem;
