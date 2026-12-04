@@ -15,7 +15,9 @@ asking how V2 should be used.
      worker if strictly needed (unless the user explicitly requests a specific subagent pattern for a round).
    - **Scout before editing:** Dispatch parallel **Haiku 5.5** (`claude-haiku-5-5`) read-only scouts before
      non-trivial edits to locate files, trace call sites, and keep coding-agent context clean.
-3. **Model Routing** (lightest model capable of succeeding on the first pass):
+3. **Model Routing** (lightest model capable of succeeding on the first pass). **Update 2026-12-04 (user):** Main (the agent
+   the user talks to) builds in parallel while delegating; delegated coding tasks are tightly scoped and go **only to
+   Sonnet 5.5**; hard engineering is done by Main itself, not an Opus child. `~/.claude/CLAUDE.md` is authoritative.
    - **Haiku 5.5:** Read-only codebase scouting, symbol/grep searches, log reading, file summaries, and mechanical
      diff/test checks.
    - **Sonnet 5.5:** Default implementer for standard features, localized refactors, UI/CRUD, clear-root-cause fixes,
