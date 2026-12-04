@@ -359,6 +359,29 @@ describe('POST /api/routes without a TomTom key', () => {
     expect(body.candidates.every((c) => Array.isArray(c.trafficControls))).toBe(true);
   });
 
+  it('still snaps the off-road end when the nearest-road lookup fails for the other end', async () => {
+    const base = defaultUpstream();
+    let refused = false;
+    let nearest = 0;
+    upstream = (url, init) => {
+      if (url.hostname === 'router.project-osrm.org' && url.pathname.startsWith('/route/') && !refused) {
+        refused = true;
+        return json({ code: 'NoRoute', message: 'Impossible route between points' }, 400);
+      }
+      if (url.hostname === 'router.project-osrm.org' && url.pathname.startsWith('/nearest/')) {
+        if (++nearest === 1) return new Response('down', { status: 503 });
+        const [lng, lat] = decodeURIComponent(url.pathname.split('/driving/')[1]).split(',').map(Number);
+        return json({ code: 'Ok', waypoints: [{ location: [lng + 0.0004, lat], distance: 35 }] });
+      }
+      return base(url, init);
+    };
+    const { status, body } = await postRoutes(request());
+    expect(status).toBe(200);
+    expect(body.warnings.join(' ')).not.toMatch(/straight-line estimate/);
+    expect(body.warnings.join(' ')).toMatch(/nearest road/);
+    expectWellFormed(body);
+  });
+
   it('refuses a nearest-road snap that moves the point too far, keeping the labeled straight-line fallback', async () => {
     const base = defaultUpstream();
     upstream = (url, init) => {

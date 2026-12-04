@@ -157,6 +157,8 @@ const SLOW_STRIKES_TO_TRIP = 2;
  * (not a 429) may take one early probe, so a stale strike never blanks the next request.
  */
 const STALE_STRIKE_PROBE_MS = 3_000;
+/** Strikes further apart than this are not "in a row": an hour-old slow query says nothing about the endpoint now. */
+const STRIKE_DECAY_MS = 60_000;
 const LATENCY_EWMA_ALPHA = 0.3;
 const UNKNOWN_LATENCY_MS = 2_500;
 /** Expected latency added per call already running on an endpoint (spreads concurrent chunks). */
@@ -456,10 +458,14 @@ interface EndpointState {
   /** Consecutive breaker events (0 = closed); drives the escalating cool-down. */
   failures: number;
   probing: boolean;
+  /** Increments per probe; only the latest probe may clear `probing`. */
+  probeSeq: number;
   /** EWMA of recent latencies, ms (successes, plus lower bounds from slow cancellations and time-outs). */
   ewmaMs?: number;
   /** Consecutive cancellations after SLOW_CANCEL_MS, time-outs and timed-out/out-of-memory remarks. */
   slowStrikes: number;
+  /** When the last strike was recorded (strikes older than STRIKE_DECAY_MS are forgotten). */
+  lastStrikeAt: number;
   /** When the breaker last opened, and whether a 429 opened it (rate limits are always respected). */
   openedAt: number;
   rateLimited: boolean;
@@ -474,7 +480,9 @@ const makeEndpoints = (paceMs: number): EndpointState[] =>
     blockedUntil: 0,
     failures: 0,
     probing: false,
+    probeSeq: 0,
     slowStrikes: 0,
+    lastStrikeAt: 0,
     openedAt: 0,
     rateLimited: false,
   }));
@@ -549,6 +557,8 @@ function rankedEndpoints(now = Date.now()): EndpointState[] {
  * early probe (the oldest strike first). Repeated failures and 429s keep their full cool-down.
  */
 function earlyProbeEndpoint(now = Date.now()): EndpointState | undefined {
+  // One early probe at a time across all endpoints: the rest wait out their cool-down.
+  if (endpoints.some((e) => e.probing && breakerState(e, now) === 'open')) return undefined;
   return endpoints
     .filter((e) => e.failures === 1 && !e.rateLimited && !e.probing && breakerState(e, now) === 'open' && now - e.openedAt >= STALE_STRIKE_PROBE_MS)
     .sort((a, b) => a.openedAt - b.openedAt || a.rank - b.rank)[0];
@@ -610,6 +620,9 @@ function openBreaker(e: EndpointState, err?: unknown): void {
 
 /** A slow cancellation, time-out or timed-out remark: SLOW_STRIKES_TO_TRIP of them in a row open the breaker. */
 function recordStrike(e: EndpointState, err?: unknown): void {
+  const now = Date.now();
+  if (now - e.lastStrikeAt > STRIKE_DECAY_MS) e.slowStrikes = 0;
+  e.lastStrikeAt = now;
   if (++e.slowStrikes >= SLOW_STRIKES_TO_TRIP) openBreaker(e, err);
 }
 
@@ -708,6 +721,8 @@ async function fetchOverpassOnce(url: string, query: string, signal: AbortSignal
 async function attemptEndpoint(ep: EndpointState, query: string, signal: AbortSignal, onSent: () => void): Promise<OverpassResponse> {
   ep.active++;
   const probe = ep.failures > 0; // half-open: this call is the probe
+  // A token, so a stale probe settling late never clears the flag of a newer one.
+  const probeToken = probe ? ++ep.probeSeq : 0;
   if (probe) ep.probing = true;
   let sentAt: number | undefined;
   try {
@@ -729,7 +744,7 @@ async function attemptEndpoint(ep: EndpointState, query: string, signal: AbortSi
     throw err;
   } finally {
     ep.active--;
-    if (probe) ep.probing = false;
+    if (probe && ep.probeSeq === probeToken) ep.probing = false;
   }
 }
 
@@ -2072,6 +2087,8 @@ interface CandidatePlan {
   spans: Span[];
   /** Planned chunk ids (this request) this candidate needs. */
   chunkIds: Set<number>;
+  /** Cache keys of earlier chunks that already cover part of it. */
+  cachedKeys: Set<string>;
   /** Some of its uncovered stretches did not fit the per-request call budget. */
   budgetCut: boolean;
   /** Set once matched (early for the best candidate, so its right-on-red lookups can start sooner). */
@@ -2433,7 +2450,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     };
 
     for (const route of routes) {
-      const plan: CandidatePlan = { route, status: 'empty', spans: [], chunkIds: new Set(), budgetCut: false };
+      const plan: CandidatePlan = { route, status: 'empty', spans: [], chunkIds: new Set(), cachedKeys: new Set(), budgetCut: false };
       plans.push(plan);
       try {
         const spans = queryableSpans(route);
@@ -2449,6 +2466,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
         plan.budgetCut = !complete;
         for (const id of ids) plan.chunkIds.add(id);
         for (const k of cover.localKeys) plan.chunkIds.add(Number(k));
+        for (const k of cover.cachedKeys) plan.cachedKeys.add(k);
         for (const id of ids) local.add(String(id), undefined, chunks[id].pieces.map(toFlat));
       } catch {
         // Bad geometry on one candidate must not cost the others their lights.
@@ -2592,7 +2610,9 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       } catch {
         // Systematically bad data must never fail the route request: this candidate becomes "unknown" and its data is refetched next time.
         clearControls(route);
-        for (const k of snap.keys) chunkCache.delete(k);
+        // Only this candidate's chunks: the others' healthy data (which cost API calls) stays cached.
+        for (const k of plan.cachedKeys) chunkCache.delete(k);
+        for (const id of plan.chunkIds) chunkCache.delete(chunks[id].key);
         return 'failed';
       }
       try {
@@ -2672,7 +2692,13 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       spawnWorkers = () => {
         for (let n = Math.min(parallel - activeWorkers, queue.length); n > 0; n--) {
           activeWorkers++;
-          workers.push(worker().finally(() => activeWorkers--));
+          // A worker bug must not become an unhandled rejection (workers are awaited in order) or wipe the stage:
+          // its unfinished chunks just stay unknown stretches.
+          workers.push(
+            worker()
+              .catch(() => {})
+              .finally(() => activeWorkers--),
+          );
         }
       };
       spawnWorkers();

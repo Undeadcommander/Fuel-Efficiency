@@ -736,6 +736,32 @@ describe('trafficControls', () => {
       expect(trafficControlsCacheStats().entries).toBe(0);
     });
 
+    it('a systematic matching throw evicts only that candidate’s chunks, never another candidate’s cached data', async () => {
+      // Far apart, so they never share a chunk.
+      const ok = makeRoute([atRoute(3000, 90), atRoute(3600, 90)], { id: 'ok', maneuvers: [] });
+      const fetcher = vi.fn<OverpassFetcher>(async () => stopOnRoute(300));
+      await addTrafficControls([ok], { fetcher });
+      expect(trafficControlsCacheStats().entries).toBe(1);
+      const broken = makeRoute([atRoute(0), atRoute(600)], { id: 'broken' });
+      let armed = false;
+      broken.roadSections = new Proxy(broken.roadSections, {
+        get(target, prop, receiver) {
+          if (armed && prop === Symbol.iterator) throw new Error('corrupt road sections');
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      fetcher.mockImplementation(async () => {
+        armed = true;
+        return stopOnRoute(300);
+      });
+      const ok2 = makeRoute([atRoute(3000, 90), atRoute(3600, 90)], { id: 'ok2', maneuvers: [] });
+      await addTrafficControls([ok2, broken], { fetcher });
+      expect(broken.trafficControls).toBeUndefined();
+      expect(ok2.trafficControls).toEqual([]);
+      // ok's chunk (cached by the first request) survives; broken's fresh chunk is evicted.
+      expect(trafficControlsCacheStats().entries).toBe(1);
+    });
+
     it('a throw in the likely-stop hints (applyControlStopsToManeuvers) keeps the matched controls', async () => {
       const ok = makeRoute([atRoute(0), atRoute(600)], { id: 'ok', maneuvers: [] });
       const broken = makeRoute([atRoute(0), atRoute(600)], { id: 'broken' });
@@ -1735,6 +1761,34 @@ describe('trafficControls', () => {
       expect((await timed(addTrafficControls([r2]))).value).toBeUndefined();
       expect(r2.trafficControls).toHaveLength(1);
       expect(overpassEndpointStatus().filter((e) => !e.blocked).length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('strikes far apart are not "in a row": an old time-out is forgotten', async () => {
+      useClock();
+      const remark = 'runtime error: Query timed out in "query" at line 3 after 8 seconds.';
+      mockOverpass((host) => (host === 'overpass.openstreetmap.fr' ? { delayMs: 0, body: { elements: [], remark } } : 'dns-fail'));
+      const fail = () => timed(defaultOverpassFetcher('[out:json];out;').then(() => 'ok', (e: unknown) => (e as UpstreamError).providerCode));
+      expect((await fail()).value).toBe('REMARK');
+      expect(overpassEndpointStatus()[0]).toMatchObject({ blocked: false, slowStrikes: 1 });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect((await fail()).value).toBe('REMARK');
+      expect(overpassEndpointStatus()[0]).toMatchObject({ blocked: false, slowStrikes: 1 });
+    });
+
+    it('only one early probe runs at a time across all endpoints', async () => {
+      useClock();
+      let healthy = false;
+      const counts = mockOverpass(() => (healthy ? { delayMs: 1_000, body: { elements: [] } } : { delayMs: 0, status: 503, text: 'busy' }));
+      await timed(defaultOverpassFetcher('[out:json];out;').catch(() => undefined));
+      expect(overpassEndpointStatus().every((e) => e.blocked)).toBe(true);
+      await vi.advanceTimersByTimeAsync(3_500);
+      healthy = true;
+      const before = Object.values(counts).reduce((a, b) => a + b, 0);
+      const calls = [0, 1, 2].map((i) => defaultOverpassFetcher(`[out:json];out; // ${i}`).then(() => 'ok', (e: unknown) => (e as UpstreamError).providerCode));
+      const results = (await timed(Promise.all(calls))).value;
+      expect(Object.values(counts).reduce((a, b) => a + b, 0) - before).toBe(1);
+      expect(results.filter((r) => r === 'ok')).toHaveLength(1);
+      expect(results.filter((r) => r === 'ALL_BLOCKED')).toHaveLength(2);
     });
 
     it('a 429 is never probed early', async () => {

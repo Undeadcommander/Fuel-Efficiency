@@ -454,10 +454,11 @@ async function planWithOsrm(r: ValidRouteRequest, departure: Date, signal: Abort
     const ends = [0, r.waypoints.length - 1];
     const snapped = [...r.waypoints];
     for (const [i, p] of await Promise.all(ends.map(async (i) => [i, await snapToNearestRoad(r.waypoints[i], { signal })] as const))) {
-      // Too far, or across a border (the original point passed the US check): keep the honest straight-line fallback.
-      if (!p || !isInUnitedStates(p)) throw err;
-      snapped[i] = p;
+      // Too far, or across a border (the original point passed the US check): keep that end as it was.
+      if (p && isInUnitedStates(p)) snapped[i] = p;
     }
+    // Nothing moved: retrying the same request can't help, so keep the honest straight-line fallback.
+    if (ends.every((i) => snapped[i] === r.waypoints[i])) throw err;
     routes = await fetchOsrmRoutes(snapped, { alternatives, signal });
     warnings.add('Your start or destination is away from drivable roads, so the route begins or ends at the nearest road.');
   }

@@ -396,8 +396,9 @@ export interface RouteCandidate {
   dataSource: 'tomtom' | 'simulated';
   /**
    * Stop signs and traffic lights along the route, ascending by distanceM, at most one per intersection.
-   * undefined = unknown (lookup failed or skipped: fall back to maneuver heuristics);
-   * [] = looked up, none found. OSM stop-sign coverage is incomplete, so absence never proves "no stop".
+   * undefined = unknown along the whole route (lookup failed: fall back to maneuver heuristics);
+   * [] = looked up, none found. Partly known routes list what was found and mark the rest in
+   * `trafficControlsUnknownSpans`. OSM stop-sign coverage is incomplete, so absence never proves "no stop".
    */
   trafficControls?: TrafficControl[]; // added by parent (traffic controls)
   /**
