@@ -98,3 +98,14 @@ Lessons:
   - A Hydrogen builder sat ~30 min on a hung profiling script until a heartbeat; the heartbeat cadence is now policy.
   - Haiku testers were fast and accurate, and every finding reproduced.
   - Hydrogen helpers rounding fixture numbers hid a bug; regenerate fixtures at full precision.
+
+**Follow-ups (2026-12-03, late).** The parent did these directly, without delegating.
+- User decision: every style cruises AT the posted limit (`maxCruiseFractionOfLimit = 1`, freeway eco band off). The user
+  judged that the marginal fuel gain wasn't worth being out of step with traffic. Coach highway tips now say "hold the
+  limit, not above it". Savings now come from launches, coasting and stops. The town-route gain floor is 3%, and coach
+  level ordering allows 1 MPG / 3% noise because the PHEV minivan's blending flips Eco/Balanced by about 2%.
+- A light 50-90 m after a stop sign is now its own intersection. It is costed and gets a keyed "right after the stop
+  sign" cue. Absorption uses the 50 m cluster radius; the 90 m radius is only for matching provider maneuvers to OSM.
+- A research-only **Gemini 4 Hydrogen** agent (helpers: Sonnet for research, Haiku for quick lookups) is investigating
+  whether per-intersection red-light timing data exists: open data, ATSPM, commercial APIs, and estimating it ourselves.
+  It changes no code.
