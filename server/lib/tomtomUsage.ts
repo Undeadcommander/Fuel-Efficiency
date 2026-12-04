@@ -8,15 +8,17 @@
  *
  * Who made a call comes from a request-scoped AsyncLocalStorage context set by `tomtomUsageContext()` (app.ts).
  * It works the same in Node and in Cloudflare Workers (nodejs_compat). Raw IPs are never stored or logged: a client
- * is an HMAC of its IP under a random per-process secret, truncated to 10 characters. Memory is bounded (at most
- * MAX_CLIENTS clients per day; extra clients are pooled under "other"), and counts reset at UTC midnight.
+ * is an HMAC of its IP under `USAGE_HMAC_KEY` (or a random per-process secret in dev), truncated to 10 characters.
+ * Memory is bounded (at most MAX_CLIENTS routing/search clients per day plus an overflow "other" bucket, and a
+ * separate bounded map for tile-only clients), and counts reset at UTC midnight.
  *
- * Counts live in this process only. On Workers each isolate counts its own share; the per-call log line
- * (`[tomtom] call ...`) is what to aggregate across isolates (e.g. Workers Logs: sum by day/user).
+ * Counts live in this process only. On Workers each isolate counts its own share (use `USAGE_HMAC_KEY` if you want
+ * identical user ids across isolates when aggregating `[tomtom] call ...` log lines in Workers Logs).
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac, randomBytes } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { clientIp } from './rateLimit';
 
 export type TomTomApi = 'routing' | 'search' | 'tiles';
 
@@ -36,6 +38,8 @@ interface DayState {
   day: string;
   totals: ClientCounts;
   clients: Map<string, ClientCounts>;
+  /** Kept separate so tile-only map pans never evict routing/search users past MAX_CLIENTS. */
+  tileClients: Map<string, number>;
 }
 
 export interface TomTomUsageSummary {
@@ -59,7 +63,8 @@ export interface TomTomUsageSummary {
 }
 
 const ctx = new AsyncLocalStorage<{ user: string }>();
-const secret = randomBytes(32);
+const fallbackSecret = randomBytes(32);
+const hmacSecret = () => process.env.USAGE_HMAC_KEY?.trim() || fallbackSecret;
 let state: DayState = freshDay(utcDay(Date.now()));
 let now: () => number = Date.now;
 
@@ -68,7 +73,7 @@ function utcDay(t: number): string {
 }
 
 function freshDay(day: string): DayState {
-  return { day, totals: { routing: 0, search: 0, tiles: 0 }, clients: new Map() };
+  return { day, totals: { routing: 0, search: 0, tiles: 0 }, clients: new Map(), tileClients: new Map() };
 }
 
 const nonTile = (c: ClientCounts) => c.routing + c.search;
@@ -78,16 +83,15 @@ export function dailyCallBudget(): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_DAILY_CALL_BUDGET;
 }
 
-/** Anonymous, stable-per-process id for a client address (never reversible to the IP). */
+/** Anonymous, stable id for a client address (never reversible to the IP). */
 export function anonymizeClient(ip: string | undefined): string {
   if (!ip) return UNKNOWN;
-  return createHmac('sha256', secret).update(ip).digest('base64url').slice(0, 10);
+  return createHmac('sha256', hmacSecret()).update(ip).digest('base64url').slice(0, 10);
 }
 
 /** Same client address the rate limiter uses (Cloudflare's header only when the Worker build trusts it). */
 export function clientAddress(req: Request): string | undefined {
-  const cfIp = process.env.TRUST_CF_CONNECTING_IP === '1' ? (req.headers?.['cf-connecting-ip'] as string | undefined) : undefined;
-  return cfIp ?? req.ip ?? req.socket?.remoteAddress ?? undefined;
+  return clientIp(req);
 }
 
 /** Express middleware: tags everything the request does (including TomTom calls) with its anonymous client id. */
@@ -111,13 +115,17 @@ export function recordTomTomCall(api: TomTomApi): void {
   const t = now();
   const s = rollover(t);
   let user = ctx.getStore()?.user ?? UNKNOWN;
+  s.totals[api] += 1;
+  // Tiles come in bursts of dozens per map pan and have their own allowance: counted, summarized, not logged per call.
+  if (api === 'tiles') {
+    if (!s.tileClients.has(user) && s.tileClients.size >= MAX_CLIENTS) user = OTHER;
+    s.tileClients.set(user, (s.tileClients.get(user) ?? 0) + 1);
+    return;
+  }
   if (!s.clients.has(user) && s.clients.size >= MAX_CLIENTS) user = OTHER;
   const c = s.clients.get(user) ?? { routing: 0, search: 0, tiles: 0 };
   c[api] += 1;
   s.clients.set(user, c);
-  s.totals[api] += 1;
-  // Tiles come in bursts of dozens per map pan and have their own allowance: counted, summarized, not logged per call.
-  if (api === 'tiles') return;
   const budget = dailyCallBudget();
   const total = nonTile(s.totals);
   console.info(
@@ -131,7 +139,12 @@ export function tomtomUsageSummary(top = 20): TomTomUsageSummary {
   const s = rollover(now());
   const budget = dailyCallBudget();
   const callsToday = nonTile(s.totals);
-  const users = [...s.clients.entries()].map(([user, c]) => ({ user, calls: nonTile(c), ...c }));
+  const merged = new Map<string, ClientCounts>();
+  for (const [user, c] of s.clients) merged.set(user, { ...c, tiles: s.tileClients.get(user) ?? 0 });
+  for (const [user, tiles] of s.tileClients) {
+    if (!merged.has(user)) merged.set(user, { routing: 0, search: 0, tiles });
+  }
+  const users = [...merged.entries()].map(([user, c]) => ({ user, calls: nonTile(c), ...c }));
   users.sort((a, b) => b.calls - a.calls || b.tiles - a.tiles);
   const active = users.filter((u) => u.calls > 0);
   return {
@@ -140,7 +153,7 @@ export function tomtomUsageSummary(top = 20): TomTomUsageSummary {
     callsToday,
     budgetUsedPct: Math.round((callsToday / budget) * 1000) / 10,
     totals: { ...s.totals },
-    activeUsers: s.clients.size,
+    activeUsers: active.length,
     maxUserCalls: users[0]?.calls ?? 0,
     avgUserCalls: active.length ? Math.round((callsToday / active.length) * 10) / 10 : 0,
     callsPerUser: users.slice(0, Math.max(0, top)),

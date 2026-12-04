@@ -201,6 +201,7 @@ function SetupSidebar() {
   const setStep = useAppStore((s) => s.setStep);
   const autoRefresh = useAppStore((s) => s.trafficAutoRefresh);
   const setAutoRefresh = useAppStore((s) => s.setTrafficAutoRefresh);
+  const departAt = useAppStore((s) => s.departAt);
   const level = levelById(style.levelId);
   const electric = vehicle?.powertrain === 'electric';
   const diesel = vehicle?.fuel.kind === 'diesel';
@@ -288,8 +289,12 @@ function SetupSidebar() {
       <label className="row gap-sm toggle">
         <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
         <span>
-          Re-check traffic every {Math.round(TRAFFIC_REFRESH_MS / 60_000)} min
-          <span className="subtle block">Updates the route and the drive plan when traffic changes. Paused while this tab is in the background.</span>
+          {departAt ? 'Auto-refresh paused for future departure' : `Re-check traffic every ${Math.round(TRAFFIC_REFRESH_MS / 60_000)} min`}
+          <span className="subtle block">
+            {departAt
+              ? 'Predicted traffic for a scheduled departure does not auto-refresh; live trips re-check every 15 min while open.'
+              : 'Updates the route and the drive plan when traffic changes. Paused while this tab is in the background.'}
+          </span>
         </span>
       </label>
     </aside>

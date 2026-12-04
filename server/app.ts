@@ -44,7 +44,7 @@ export function createApp() {
   });
 
   // TomTom calls today: totals, budget used, and calls per (anonymous) user. Also logged per call as `[tomtom] call ...`.
-  app.get('/api/usage', (_req, res) => {
+  app.get('/api/usage', rateLimit('usage stats', { perMinute: 60, burst: 20 }), (_req, res) => {
     res.set('Cache-Control', 'no-store').json(tomtomUsageSummary());
   });
 

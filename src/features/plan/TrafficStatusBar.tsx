@@ -10,11 +10,12 @@ export interface TrafficStatusBarProps {
   timeZone?: string;
   autoRefresh: boolean;
   refreshing: boolean;
+  refreshCooldown?: boolean;
   warnings: string[];
   onRefresh: () => void;
 }
 
-export function TrafficStatusBar({ source, fetchedAt, departAt, timeZone, autoRefresh, refreshing, warnings, onRefresh }: TrafficStatusBarProps) {
+export function TrafficStatusBar({ source, fetchedAt, departAt, timeZone, autoRefresh, refreshing, refreshCooldown = false, warnings, onRefresh }: TrafficStatusBarProps) {
   const fetchedClock = clockTime(fetchedAt);
   // "fetched at" is the viewer's own clock; say so when the route is in another time zone.
   const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -43,7 +44,13 @@ export function TrafficStatusBar({ source, fetchedAt, departAt, timeZone, autoRe
           <span className={`badge ${badge}`}>● {source === 'tomtom-live' ? 'Live' : source === 'tomtom-predicted' ? 'Predicted' : 'Simulated'}</span>
           <span className="muted">{refreshing ? 'Checking traffic…' : text}</span>
         </span>
-        <button type="button" className="btn sm" onClick={onRefresh} disabled={refreshing}>
+        <button
+          type="button"
+          className="btn sm"
+          onClick={onRefresh}
+          disabled={refreshing || refreshCooldown}
+          title={refreshCooldown && !refreshing ? 'Recently refreshed — wait 30 s before refreshing again' : undefined}
+        >
           {refreshing ? <span className="spinner" aria-hidden /> : null}
           {refreshing ? 'Refreshing…' : 'Refresh traffic now'}
         </button>

@@ -6,6 +6,7 @@
  * the server only and is never logged or returned.
  */
 import { withCumulativeDistance } from '../../src/shared/geo';
+import { thrillLevel, THRILL_MIN_EXHILARATION } from '../../src/shared/style';
 import type { GeocodeResult, TileLayer } from '../../src/shared/api';
 import type {
   DrivingStyle,
@@ -179,22 +180,7 @@ export interface RouteQueryOptions {
   maxAlternatives?: number;
 }
 
-/** Below this exhilaration (and without "prefer twisty roads") the thrilling route is not requested at all. */
-export const THRILL_MIN_EXHILARATION = 50;
-
-/**
- * Whether (and how hard) to ask TomTom for a thrilling route. 'off' skips that call: at Hypermiler/Eco
- * (exhilaration < 50) route scoring weights fun at <= ~0.2 against >= ~0.47 for fuel, so a hillier, curvier
- * thrilling route essentially never ranks first, and eco + fastest (+2 alternatives) still give real choices.
- * 'high' gets high hilliness/windingness for spirited styles or when twisty roads are preferred.
- * src/state/store.ts requestSignature() mirrors this so the app re-plans when the slider crosses a threshold.
- */
-export const thrillLevel = (style: DrivingStyle): 'off' | 'normal' | 'high' =>
-  style.exhilaration >= 75 || style.preferences.preferTwistyRoads
-    ? 'high'
-    : style.exhilaration >= THRILL_MIN_EXHILARATION
-      ? 'normal'
-      : 'off';
+export { thrillLevel, THRILL_MIN_EXHILARATION };
 
 /** Query parameters for calculateRoute (without the key). Repeated params use repeated keys. */
 export function buildRouteQuery(o: RouteQueryOptions): URLSearchParams {

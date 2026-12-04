@@ -90,6 +90,19 @@ export function styleToWeights(style: DrivingStyle): StyleWeights {
   return { fuel, time, fun };
 }
 
+/** Below this exhilaration (and without "prefer twisty roads") the thrilling route is not requested. */
+export const THRILL_MIN_EXHILARATION = 50;
+
+/**
+ * Whether (and how hard) to ask TomTom for a thrilling route.
+ * 'off' skips that call for Hypermiler/Eco so default users spend 2 calls instead of 3;
+ * 'normal' starts at Balanced (50, where fun weight reaches ~0.285); 'high' is Spirited+ or preferTwistyRoads.
+ */
+export function thrillLevel(style: DrivingStyle): 'off' | 'normal' | 'high' {
+  if (style.exhilaration >= 75 || style.preferences.preferTwistyRoads) return 'high';
+  return style.exhilaration >= THRILL_MIN_EXHILARATION ? 'normal' : 'off';
+}
+
 /** Concrete driving dynamics for a style (vehicle limits are applied by the engines). */
 export function styleDynamics(style: DrivingStyle): StyleDynamics {
   const t = clamp01(style.exhilaration / 100);

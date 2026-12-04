@@ -126,6 +126,19 @@ describe('tomtomUsage', () => {
     expect(other?.calls).toBe(50);
   });
 
+  it('keeps tile-only clients from evicting routing/search users or inflating activeUsers', () => {
+    for (let i = 0; i < MAX_CLIENTS + 20; i++) {
+      withUsageUser(`tile-only-${i}`, () => recordTomTomCall('tiles'));
+    }
+    withUsageUser('router-1', () => recordTomTomCall('routing'));
+
+    const summary = tomtomUsageSummary();
+    expect(summary.activeUsers).toBe(1);
+    expect(summary.callsToday).toBe(1);
+    expect(summary.totals.tiles).toBe(MAX_CLIENTS + 20);
+    expect(summary.callsPerUser[0]).toEqual({ user: 'router-1', calls: 1, routing: 1, search: 0, tiles: 0 });
+  });
+
   it('attributes calls outside any request context to unknown', () => {
     recordTomTomCall('routing');
     const summary = tomtomUsageSummary();

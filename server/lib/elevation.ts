@@ -7,7 +7,7 @@
  *  - sample each route about every 150 m, coarser on long trips so one
  *    request never asks for more than MAX_SAMPLES coordinates in total;
  *  - snap samples to a ~0.001 deg grid, so alternatives that share roads and
- *    5-minute traffic refreshes hit the cache instead of the API;
+ *    15-minute traffic refreshes hit the cache instead of the API;
  *  - stop calling for a minute after a 429 (circuit breaker).
  * Secondary: OpenTopoData public API (SRTM 90 m, 1 call/s, 100 points/call)
  * for batches Open-Meteo could not answer.

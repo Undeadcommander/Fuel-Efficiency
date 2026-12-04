@@ -117,7 +117,7 @@ const OVERPASS_QUERY_TIMEOUT_S = 7;
 const CHUNK_TASK_MAX_MS = 15_000;
 /** Overpass wait once elevation is done; suburb corridors often answer in 5-6 s. */
 const SOFT_DEADLINE_MS = 6_000;
-/** Hard cap for the whole stage (Overpass + right on red), never exceeded. */
+/** Hard cap for the stage's upstream waits (Overpass + right on red). */
 const DEADLINE_MS = 8_000;
 /** Right-on-red lookups (Mapillary) once controls are matched; stretched while elevation still runs. */
 const MAPILLARY_BUDGET_MS = 1_500;
@@ -544,7 +544,10 @@ function recordCancellation(e: EndpointState, elapsedMs: number): void {
 
 /** Rejects as soon as `signal` aborts, even when `p` ignores the signal. */
 function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new Error('aborted'));
+  if (signal.aborted) {
+    p.catch(() => {});
+    return Promise.reject(new Error('aborted'));
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(new Error('aborted'));
     signal.addEventListener('abort', onAbort, { once: true });
@@ -2319,15 +2322,14 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
 
     // ---- 4. Right-on-red (NYC city rule + Mapillary NTOR signs) with its own short budget -------
     // MAPILLARY_BUDGET_MS from now, stretched while elevation (extendWhile) is still running, so it
-    // overlaps that wait instead of adding to it. Both are clamped to what is left of the stage's
-    // hard deadline, so Overpass + right on red together never run past hardMs.
+    // overlaps that wait instead of adding to it. Both wait timers are clamped to what is left of hardMs.
     if (!opts.signal?.aborted) {
       const remainingMs = Math.max(0, hardMs - (Date.now() - stageStart));
       const mapillaryAc = new AbortController();
       let budget: ReturnType<typeof createDeadline> | undefined;
       if (remainingMs < MIN_MAPILLARY_WINDOW_MS) {
-        // No time for a round trip: an aborted signal makes populateRightOnRed apply only the
-        // offline NYC rule and return without starting any Mapillary fetch.
+        // No time for a round trip: an aborted signal lets populateRightOnRed apply only cached
+        // Mapillary signs and the offline NYC rule without starting any network fetch.
         mapillaryAc.abort();
       } else {
         budget = createDeadline(remainingMs, Math.min(MAPILLARY_BUDGET_MS, remainingMs), opts.extendWhile, opts.signal);

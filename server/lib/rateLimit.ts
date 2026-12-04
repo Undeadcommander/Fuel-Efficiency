@@ -17,6 +17,15 @@ interface Bucket {
   updated: number;
 }
 
+/** Client IP for rate limiting and usage accounting (Cloudflare header only when TRUST_CF_CONNECTING_IP=1). */
+export function clientIp(req: Pick<Request, 'headers' | 'ip' | 'socket'>): string | undefined {
+  // Behind Cloudflare (the Worker build sets TRUST_CF_CONNECTING_IP=1) the client IP arrives in a header that
+  // Cloudflare overwrites. Anywhere else that header is client-controlled, so a random value per request
+  // would dodge the limit: use the socket address instead.
+  const cfIp = process.env.TRUST_CF_CONNECTING_IP === '1' ? (req.headers?.['cf-connecting-ip'] as string | undefined) : undefined;
+  return cfIp ?? req.ip ?? req.socket?.remoteAddress ?? undefined;
+}
+
 export function rateLimit(name: string, spec: BucketSpec, now: () => number = Date.now) {
   const buckets = new Map<string, Bucket>();
   const ratePerMs = spec.perMinute / 60_000;
@@ -32,11 +41,7 @@ export function rateLimit(name: string, spec: BucketSpec, now: () => number = Da
   };
 
   const middleware = (req: Request, res: Response, next: NextFunction) => {
-    // Behind Cloudflare (the Worker build sets TRUST_CF_CONNECTING_IP=1) the client IP arrives in a header that
-    // Cloudflare overwrites. Anywhere else that header is client-controlled, so a random value per request
-    // would dodge the limit: use the socket address instead.
-    const cfIp = process.env.TRUST_CF_CONNECTING_IP === '1' ? (req.headers?.['cf-connecting-ip'] as string | undefined) : undefined;
-    const key = cfIp ?? req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    const key = clientIp(req) ?? 'unknown';
     const t = now();
     sweep(t);
     const b = buckets.get(key) ?? { tokens: capacity, updated: t };

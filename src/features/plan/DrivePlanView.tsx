@@ -41,7 +41,17 @@ export function DrivePlanView() {
   const setStep = useAppStore((s) => s.setStep);
 
   const [activeCueId, setActiveCueId] = useState<string | undefined>();
-  const refresh = useCallback(() => void planRoutes({ isRefresh: true, fresh: true }), [planRoutes]);
+  const [refreshCooldown, setRefreshCooldown] = useState(false);
+  useEffect(() => {
+    if (!refreshCooldown) return;
+    const id = window.setTimeout(() => setRefreshCooldown(false), 30_000);
+    return () => window.clearTimeout(id);
+  }, [refreshCooldown]);
+  const refresh = useCallback(() => {
+    if (refreshCooldown) return;
+    setRefreshCooldown(true);
+    void planRoutes({ isRefresh: true, fresh: true });
+  }, [planRoutes, refreshCooldown]);
 
   // A new plan (route switch, style change, traffic refresh) gets fresh cue ids.
   useEffect(() => {
@@ -111,6 +121,7 @@ export function DrivePlanView() {
           timeZone={departTimeZone}
           autoRefresh={autoRefresh}
           refreshing={loading}
+          refreshCooldown={refreshCooldown}
           warnings={response?.warnings ?? []}
           onRefresh={refresh}
         />

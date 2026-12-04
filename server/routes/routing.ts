@@ -601,7 +601,7 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
   }
 
   const realRoutes = keptBuilt.filter((b) => !b.synthetic).map((b) => b.candidate);
-  // Traffic controls get a ~5 s budget, stretched to elevation's (up to 8 s) only while elevation is still running.
+  // Traffic controls get a ~6 s soft budget, stretched to elevation's (up to 8 s) only while elevation is still running.
   const elevationDone = addElevation(kept, { signal });
   const [elevationWarning, controlsWarning] = await Promise.all([
     elevationDone,

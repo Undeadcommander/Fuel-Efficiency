@@ -145,9 +145,34 @@ describe('traffic auto-refresh', () => {
 
   it('does not run for future departures (predicted traffic) or when switched off', async () => {
     useAppStore.setState({ trafficAutoRefresh: false });
-    const hook = renderHook(() => useTrafficAutoRefresh());
+    const hookOff = renderHook(() => useTrafficAutoRefresh());
     await advance(3 * TRAFFIC_REFRESH_MS);
     expect(routesMock).toHaveBeenCalledTimes(0);
+    hookOff.unmount();
+
+    useAppStore.setState({ trafficAutoRefresh: true, departAt: '2026-12-05T12:00:00Z' });
+    const hookFuture = renderHook(() => useTrafficAutoRefresh());
+    await advance(3 * TRAFFIC_REFRESH_MS);
+    expect(routesMock).toHaveBeenCalledTimes(0);
+    hookFuture.unmount();
+  });
+
+  it('keeps retrying at the 15-min cadence after a failed refresh and removes the listener on unmount', async () => {
+    routesMock.mockRejectedValueOnce(new Error('network blip'));
+    const hook = renderHook(() => useTrafficAutoRefresh());
+    await advance(TRAFFIC_REFRESH_MS);
+    expect(routesMock).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().routes.refreshError).toBe('network blip');
+
+    respondNow();
+    await advance(TRAFFIC_REFRESH_MS);
+    expect(routesMock).toHaveBeenCalledTimes(2);
+
     hook.unmount();
+    await advance(2 * TRAFFIC_REFRESH_MS);
+    setVisibility('hidden');
+    setVisibility('visible');
+    await advance(0);
+    expect(routesMock).toHaveBeenCalledTimes(2);
   });
 });

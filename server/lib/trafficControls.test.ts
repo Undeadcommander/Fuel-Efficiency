@@ -988,16 +988,36 @@ describe('trafficControls', () => {
       expect(res.elapsedMs).toBeLessThanOrEqual(8_010);
     });
 
-    it('with under 250 ms left before the hard cap no Mapillary call is started', async () => {
+    it('with under 250 ms left before the hard cap no Mapillary call is started, but cached signs still apply', async () => {
       useClock();
+      const warmRoute = makeRoute([atRoute(0), atRoute(300), destination(atRoute(300), 90, 300)], {
+        id: 'warm-cache',
+        maneuvers: [{ distanceM: 300, type: 'turn-right', instruction: 'Turn right', likelyStop: true }],
+      });
+      const sign = destination(atRoute(300), 90, 8);
+      const warmFetcher: OverpassFetcher = async () => rightTurnLight(300);
+      const warmMapillary = vi.fn(async () => ({
+        data: [
+          {
+            id: 'ntor-1',
+            object_value: 'regulatory--no-turn-on-red--g1',
+            geometry: { type: 'Point' as const, coordinates: [sign.lng, sign.lat] as [number, number] },
+            aligned_direction: 180,
+          },
+        ],
+      }));
+      await addTrafficControls([warmRoute], { fetcher: warmFetcher, mapillaryFetcher: warmMapillary as never });
+      expect(warmMapillary).toHaveBeenCalledTimes(1);
+      expect(warmRoute.trafficControls![0].turnOnRed).toBe('prohibited');
+
       const fetcher: OverpassFetcher = () => new Promise((r) => setTimeout(() => r(rightTurnLight(300)), 7_850));
       const mapillaryFetcher = vi.fn(async () => ({ data: [] }));
       const never = new Promise(() => undefined);
       const route = rightTurnRoute('no-time');
-      const res = await timed(addTrafficControls([route], { fetcher, mapillaryFetcher, extendWhile: never }), 10);
+      const res = await timed(addTrafficControls([route], { fetcher, mapillaryFetcher: mapillaryFetcher as never, extendWhile: never }), 10);
       expect(res.value).toBeUndefined();
       expect(route.trafficControls).toHaveLength(1);
-      expect(route.trafficControls![0].turnOnRed).toBeUndefined();
+      expect(route.trafficControls![0].turnOnRed).toBe('prohibited');
       expect(mapillaryFetcher).not.toHaveBeenCalled();
       expect(res.elapsedMs).toBeLessThan(7_900); // returns right after matching, well inside the cap
     });

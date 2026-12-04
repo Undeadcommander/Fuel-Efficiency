@@ -979,7 +979,10 @@ function lookupSigns(key: string, center: LatLng, fetcher: MapillaryFetcher, hea
 
 /** Rejects when `signal` aborts, even if `p` ignores it. */
 function raceSignal<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
+  if (signal.aborted) {
+    p.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
@@ -1048,7 +1051,7 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
     }
   }
 
-  if (!fetcher || !byKey.size || opts.signal?.aborted) return;
+  if (!fetcher || !byKey.size) return;
 
   const authHeaders: Record<string, string> = token ? { Authorization: `OAuth ${token}` } : {};
   const apply = (targets: RightTurnTarget[], signs: readonly ParsedMapillarySign[] | undefined) => {
@@ -1063,11 +1066,13 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
   const joined: Array<Promise<void>> = [];
   const toFetch: Array<{ key: string; targets: RightTurnTarget[] }> = [];
   for (const [key, targets] of byKey) {
+    // Cache hits cost no network round trip, so apply them even when the fetch signal is already aborted.
     const cached = mapillaryCache.get(key);
     if (cached) {
       apply(targets, cached);
       continue;
     }
+    if (opts.signal?.aborted) continue;
     if (mapillaryFailures.get(key)) continue; // failed recently: undecided until the negative entry expires
     const inflight = mapillaryInflight.get(key);
     if (inflight) {
@@ -1076,6 +1081,8 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
     }
     if (toFetch.length < MAX_MAPILLARY_CALLS) toFetch.push({ key, targets });
   }
+
+  if (opts.signal?.aborted || (!joined.length && !toFetch.length)) return;
 
   let next = 0;
   const worker = async () => {

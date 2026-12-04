@@ -11,7 +11,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { api } from '../api/client';
 import { buildDrivePlan } from '../engine/routePlan';
 import { scoreRoutes } from '../engine/routeScoring';
-import { DEFAULT_STYLE, withExhilaration } from '../shared/style';
+import { DEFAULT_STYLE, thrillLevel, withExhilaration } from '../shared/style';
 import { haversineM } from '../shared/geo';
 import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import { isInUnitedStates } from '../shared/usBoundary';
@@ -119,6 +119,7 @@ export interface AppState {
 export const DEFAULT_PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 
 let inflight: AbortController | undefined;
+let inflightSig: RequestSignature | undefined;
 
 /** Identity that survives refetches (provider route ids change every call). */
 const routeKey = (s: ScoredRoute | undefined) => (s ? `${s.route.flavor}|${s.route.label}` : '');
@@ -141,12 +142,15 @@ export const useAppStore = create<AppState>()(
         get().restyle();
       },
       setStyle: (style) => {
-        const fetchedFor = get().routes.fetchedFor ?? requestSignature(get().style);
+        const baseline = (inflight ? inflightSig : get().routes.fetchedFor) ?? requestSignature(get().style);
         set({ style: withExhilaration(style, style.exhilaration) });
         get().restyle();
         // Avoid-highways/tolls and the "thrilling" level change which candidates the server returns.
+        // Only re-fetch once a response exists so an initial in-flight plan finishes and scores with the latest style.
         const fixed = Boolean(get().fixedPath?.length);
-        if (get().routes.response && needsRefetch(fetchedFor, get().style, fixed)) void get().planRoutes({ isRefresh: true, silent: true });
+        if (get().routes.response && needsRefetch(baseline, get().style, fixed)) {
+          void get().planRoutes({ isRefresh: true, silent: true });
+        }
       },
       setExhilaration: (x) => get().setStyle(withExhilaration(get().style, x)),
       setStylePreferences: (prefs) =>
@@ -217,6 +221,7 @@ export const useAppStore = create<AppState>()(
         inflight?.abort();
         const controller = new AbortController();
         inflight = controller;
+        inflightSig = requestSignature(style);
         const before = get().routes;
         const prevBest = before.scored[0];
         const inputsKey = planInputsKey(get());
@@ -303,7 +308,10 @@ export const useAppStore = create<AppState>()(
                 : { ...cur, status: 'error', error: message },
           });
         } finally {
-          if (inflight === controller) inflight = undefined;
+          if (inflight === controller) {
+            inflight = undefined;
+            inflightSig = undefined;
+          }
         }
       },
 
@@ -311,6 +319,7 @@ export const useAppStore = create<AppState>()(
         if (!inflight) return;
         inflight.abort();
         inflight = undefined;
+        inflightSig = undefined;
         const cur = get().routes;
         set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', error: undefined } });
       },
@@ -386,13 +395,9 @@ function clearNoticeIfInputsChanged(s: AppState, patch: Partial<AppState>): Part
 }
 
 /**
- * Mirrors server/lib/tomtom.ts thrillLevel(): 'off' means the server skips the thrilling TomTom call
- * (Hypermiler/Eco without "prefer twisty roads"); 'normal'/'high' set its hilliness/windingness.
+ * Re-exports shared `thrillLevel` so client request-signature checks never drift from server/lib/tomtom.ts.
  */
-export function requestThrillLevel(s: DrivingStyle): 'off' | 'normal' | 'high' {
-  if (s.exhilaration >= 75 || s.preferences.preferTwistyRoads) return 'high';
-  return s.exhilaration >= 50 ? 'normal' : 'off';
-}
+export const requestThrillLevel = thrillLevel;
 
 export function requestSignature(s: DrivingStyle): RequestSignature {
   return { avoidHighways: s.preferences.avoidHighways, avoidTolls: s.preferences.avoidTolls, thrill: requestThrillLevel(s) };
