@@ -762,13 +762,16 @@ describe('POST /api/routes: No turn on red', () => {
     const base = defaultUpstream();
     const overpass = overpassFor(pts, [{ i: 30, id: 8001, tags: SIGNAL_TAGS, cross: true }]);
     const sign = destination(turnPt, 90, 8);
+    const approachBrg = bearingDeg(pts[29], turnPt);
+    // Unless a test says otherwise, the sign faces the approaching car (Mapillary aligned_direction = sign face).
+    const signDirection = opts.signDirection ?? (approachBrg + 180) % 360;
     const features = opts.sign
       ? [
           {
             id: 'sign-1',
             object_value: 'regulatory--no-turn-on-red--g1',
             geometry: { type: 'Point', coordinates: [sign.lng, sign.lat] },
-            ...(opts.signDirection === undefined ? {} : { aligned_direction: opts.signDirection }),
+            aligned_direction: signDirection,
           },
         ]
       : [];
@@ -777,7 +780,7 @@ describe('POST /api/routes: No turn on red', () => {
       if (url.hostname === 'graph.mapillary.com') return json({ data: features });
       return base(url, init);
     };
-    return { a, b, approachBrg: bearingDeg(pts[29], turnPt) };
+    return { a, b, approachBrg };
   }
 
   const mapillaryCalls = () => calls.filter((c) => c.url.hostname === 'graph.mapillary.com');
@@ -836,25 +839,26 @@ describe('POST /api/routes: No turn on red', () => {
 
     // A sign facing the cross street (90 deg off) or the same way the car drives belongs to another approach.
     resetTrafficControlsState({ paceMs: 0 });
+    // ... and decides nothing for this approach (undecided, not "allowed").
     const cross = await lightOf(rightTurnScene({ sign: true, signDirection: norm(brg + 90) }));
-    expect(cross.turnOnRed).toBe('allowed');
-    expect(cross.estimate!.sources).toEqual(expect.arrayContaining(['osm', 'mapillary']));
+    expect(cross.turnOnRed).toBeUndefined();
+    expect(cross.estimate!.sources).toEqual(['osm']);
     expect(cross.estimate!.waitS).toBeLessThanOrEqual(10);
 
     resetTrafficControlsState({ paceMs: 0 });
     const same = await lightOf(rightTurnScene({ sign: true, signDirection: norm(brg) }));
-    expect(same.turnOnRed).toBe('allowed');
+    expect(same.turnOnRed).toBeUndefined();
   });
 
-  it('checked Mapillary with no sign: turnOnRed allowed, mapillary listed as the source, short right-on-red wait', async () => {
+  it('checked Mapillary with no sign: undecided (not "allowed"), no mapillary source, neutral label, short wait', async () => {
     process.env.MAPILLARY_TOKEN = MAPILLARY_SECRET;
     const { a, b } = rightTurnScene({ sign: false });
     const { status, body } = await postRoutes(request({ waypoints: [a, b] }));
     expect(status).toBe(200);
     const light = body.candidates.find((c) => c.id === 'osm-1')!.trafficControls!.find((t) => t.kind === 'signal')!;
-    expect(light.turnOnRed).toBe('allowed');
-    expect(light.estimate!.sources).toEqual(expect.arrayContaining(['osm', 'mapillary']));
-    expect(light.estimate!.basis).toContain('right turn on red');
+    expect(light.turnOnRed).toBeUndefined();
+    expect(light.estimate!.sources).toEqual(['osm']);
+    expect(light.estimate!.basis).toContain('right turn (on red if allowed)');
     expect(light.estimate!.waitS).toBeGreaterThanOrEqual(6);
     expect(light.estimate!.waitS).toBeLessThanOrEqual(10);
     expect(mapillaryCalls().length).toBeGreaterThanOrEqual(1);
@@ -902,7 +906,15 @@ describe('POST /api/routes: No turn on red', () => {
     const straight = path(a, b, 60, 0); // OSRM candidate 0: straight along the line
     const arterial = path(a, b, 60, 2500); // candidate 1
     const base = defaultUpstream();
-    const overpass = { elements: [...overpassFor(straight, [{ i: 10, id: 9001, tags: SIGNAL_TAGS, cross: true }]).elements, ...overpassFor(arterial, [{ i: 12, id: 9002, tags: SIGNAL_TAGS, cross: true }]).elements] };
+    const overpass = {
+      elements: [
+        ...overpassFor(straight, [{ i: 10, id: 9001, tags: SIGNAL_TAGS, cross: true }]).elements,
+        ...overpassFor(arterial, [
+          { i: 12, id: 9002, tags: SIGNAL_TAGS, cross: true },
+          { i: 30, id: 9003, tags: SIGNAL_TAGS, cross: true }, // osm-1 turns right here
+        ]).elements,
+      ],
+    };
     upstream = (url, init) => (isOverpass(url.hostname) ? json(overpass) : base(url, init));
     const { status, body } = await postRoutes(request({ waypoints: [a, b] }));
     expect(status).toBe(200);
@@ -910,9 +922,13 @@ describe('POST /api/routes: No turn on red', () => {
     expect(lights.length).toBeGreaterThanOrEqual(1);
     for (const light of lights) {
       expect(light.turnOnRed).toBe('prohibited');
-      expect(light.estimate!.sources).toEqual(expect.arrayContaining(['osm', 'city-rule']));
+      // The "NYC rule" source belongs to right turns only; straight-through lights show just OSM.
+      const right = light.estimate!.basis.includes('no turn on red');
+      expect(light.estimate!.sources!.includes('city-rule')).toBe(right);
       expect(light.estimate!.sources).not.toContain('mapillary');
     }
+    expect(lights.some((l) => l.estimate!.sources!.includes('city-rule'))).toBe(true);
+    expect(lights.some((l) => !l.estimate!.sources!.includes('city-rule'))).toBe(true);
     expect(mapillaryCalls()).toHaveLength(0);
   });
 

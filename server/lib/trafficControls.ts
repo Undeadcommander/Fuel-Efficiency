@@ -40,20 +40,34 @@
  *    non-motorway road is skipped without planning.
  *
  * Fetching
- *  - Up to MAX_ACTIVE_PER_ENDPOINT concurrent calls per available endpoint,
- *    started at most once per PACE_MS per endpoint, spread by current load.
- *  - Each call fails over to the next endpoint on error and is hedged to the
- *    next endpoint after HEDGE_AFTER_MS, so one hung endpoint costs ~2.5 s, not
- *    the full timeout. Order and circuit breaker are per endpoint.
- *  - Breaker events (60 s cool-down): HTTP 429/5xx, time-outs, unreachable,
- *    non-JSON bodies (HTML served with 200) and `remark` runtime errors
- *    (time-out / out of memory, also served with 200). Local pacer rejections
- *    and caller cancellations never count.
- *  - Budget: SOFT_DEADLINE_MS (5 s) for the stage, extended up to DEADLINE_MS
- *    (8 s) only while the caller's other work (elevation) is still running.
- *    At the deadline we stop waiting, but calls already in flight keep going
- *    (bounded by CHUNK_TASK_MAX_MS) and warm the cache. Shared in-flight calls
- *    are aborted only when every waiting request has gone away.
+ *  - Endpoint order: a latency EWMA of recent successes per endpoint (unknown
+ *    endpoints use UNKNOWN_LATENCY_MS, ties by preference), plus a penalty per
+ *    call already running there. Calls start at most once per PACE_MS per endpoint.
+ *  - The best endpoint starts immediately. When its latency is unknown or above
+ *    RACE_FROM_START_ABOVE_MS, the second-best starts at t=0 too (a race);
+ *    otherwise a hedge starts after 2x its EWMA (HEDGE_MIN_MS..HEDGE_MAX_MS).
+ *    An error fails over to the next endpoint at once. The first answer wins
+ *    and the other attempts are cancelled.
+ *  - Circuit breaker, per endpoint (one endpoint never blocks another):
+ *    breaker events are HTTP 429/5xx, time-outs, unreachable (DNS), non-JSON
+ *    bodies (HTML served with 200) and `remark` runtime errors. Each opens that
+ *    endpoint for BREAKER_BASE_COOLDOWN_MS, doubling per consecutive event up to
+ *    BREAKER_MAX_COOLDOWN_MS (429: at least BREAKER_RATE_LIMIT_COOLDOWN_MS). After
+ *    the cool-down the endpoint is half-open: one probe at a time; a success
+ *    closes it, a failure re-opens it for longer.
+ *  - Our own cancellations (lost race, deadline, client gone) and local pacer
+ *    rejections are not breaker events. A cancellation after SLOW_CANCEL_MS
+ *    raises that endpoint's EWMA, and SLOW_STRIKES_TO_TRIP such slow
+ *    cancellations in a row count as one breaker event (an endpoint that hangs
+ *    on every request is found even though we always cancel it).
+ *  - Budget: the stage returns as soon as every chunk has answered. It waits at
+ *    most SOFT_DEADLINE_MS (5 s), extended up to DEADLINE_MS (8 s) only while the
+ *    caller's other work (elevation) is still running. At the deadline we stop
+ *    waiting, but calls already in flight keep going (bounded by
+ *    CHUNK_TASK_MAX_MS) and warm the cache. Shared in-flight calls are aborted
+ *    only when every waiting request has gone away.
+ *  - Right on red (Mapillary) runs after matching with its own MAPILLARY_BUDGET_MS,
+ *    stretched while elevation is still running (it overlaps that wait).
  *
  * Failures never throw: affected candidates keep `trafficControls = undefined`
  * and the caller gets a single warning instead.
@@ -78,7 +92,6 @@ import {
   USER_AGENT,
 } from './routingShared';
 import {
-  mapillaryToken,
   populateRightOnRed,
   resetMapillaryCache,
   type LightOsmFeatures,
@@ -98,11 +111,25 @@ const PACE_MS = 1_000;
 const MAX_ACTIVE_PER_ENDPOINT = 2;
 const REQUEST_TIMEOUT_MS = 7_000;
 const OVERPASS_QUERY_TIMEOUT_S = 7;
-const HEDGE_AFTER_MS = 2_500;
 const CHUNK_TASK_MAX_MS = 15_000;
 const SOFT_DEADLINE_MS = 5_000;
 const DEADLINE_MS = 8_000;
-const BREAKER_COOLDOWN_MS = 60_000;
+/** Right-on-red lookups (Mapillary) once controls are matched; stretched while elevation still runs. */
+const MAPILLARY_BUDGET_MS = 1_500;
+
+// Endpoint health & selection
+const BREAKER_BASE_COOLDOWN_MS = 10_000;
+const BREAKER_MAX_COOLDOWN_MS = 120_000;
+const BREAKER_RATE_LIMIT_COOLDOWN_MS = 30_000;
+const SLOW_CANCEL_MS = 3_000;
+const SLOW_STRIKES_TO_TRIP = 2;
+const LATENCY_EWMA_ALPHA = 0.3;
+const UNKNOWN_LATENCY_MS = 2_500;
+/** Expected latency added per call already running on an endpoint (spreads concurrent chunks). */
+const ACTIVE_PENALTY_MS = 400;
+const RACE_FROM_START_ABOVE_MS = 2_000;
+const HEDGE_MIN_MS = 1_000;
+const HEDGE_MAX_MS = 2_500;
 /** Parallel chunk fetches when a custom fetcher is injected (tests). */
 const MAX_PARALLEL_CUSTOM = 6;
 
@@ -371,11 +398,28 @@ interface EndpointState {
   rank: number;
   pace: MinInterval;
   active: number;
+  /** Breaker: open until this time once `failures` > 0; half-open after it (one probe at a time). */
   blockedUntil: number;
+  /** Consecutive breaker events (0 = closed); drives the escalating cool-down. */
+  failures: number;
+  probing: boolean;
+  /** EWMA of recent latencies, ms (successes, plus lower bounds from slow cancellations and time-outs). */
+  ewmaMs?: number;
+  /** Consecutive cancellations after SLOW_CANCEL_MS. */
+  slowStrikes: number;
 }
 
 const makeEndpoints = (paceMs: number): EndpointState[] =>
-  OVERPASS_ENDPOINTS.map((url, rank) => ({ url, rank, pace: new MinInterval(paceMs), active: 0, blockedUntil: 0 }));
+  OVERPASS_ENDPOINTS.map((url, rank) => ({
+    url,
+    rank,
+    pace: new MinInterval(paceMs),
+    active: 0,
+    blockedUntil: 0,
+    failures: 0,
+    probing: false,
+    slowStrikes: 0,
+  }));
 
 let endpoints = makeEndpoints(PACE_MS);
 
@@ -383,7 +427,7 @@ let endpoints = makeEndpoints(PACE_MS);
 export const controlOsmFeatures = new WeakMap<TrafficControl, LightOsmFeatures>();
 export const controlTurnOnRedSources = new WeakMap<TrafficControl, TurnOnRedSource>();
 
-/** Test hook: clears cached chunks, the corridor index, circuit breakers, in-flight work and pacer queues. */
+/** Test hook: clears cached chunks, the corridor index, circuit breakers, latency stats, in-flight work and pacer queues. */
 export function resetTrafficControlsState(opts: { paceMs?: number } = {}): void {
   generation++;
   lifetime.abort();
@@ -400,12 +444,49 @@ export function trafficControlsCacheStats(): { entries: number; bytes: number; i
   return { entries: chunkCache.size, bytes: chunkCache.byteSize, indexed: corridorIndex.size, registrations: corridorIndex.registrations };
 }
 
-/** Endpoint breaker state (tests). */
-export function overpassEndpointStatus(now = Date.now()): Array<{ url: string; blocked: boolean; active: number }> {
-  return endpoints.map((e) => ({ url: e.url, blocked: e.blockedUntil > now, active: e.active }));
+export type EndpointBreakerState = 'closed' | 'open' | 'half-open';
+
+const breakerState = (e: EndpointState, now = Date.now()): EndpointBreakerState =>
+  e.failures === 0 ? 'closed' : e.blockedUntil > now ? 'open' : 'half-open';
+
+/** Endpoint health (tests, diagnostics). `blocked` = no new call may start there right now. */
+export function overpassEndpointStatus(now = Date.now()): Array<{
+  url: string;
+  blocked: boolean;
+  state: EndpointBreakerState;
+  active: number;
+  failures: number;
+  slowStrikes: number;
+  ewmaMs?: number;
+}> {
+  return endpoints.map((e) => ({
+    url: e.url,
+    blocked: !isUsable(e, now),
+    state: breakerState(e, now),
+    active: e.active,
+    failures: e.failures,
+    slowStrikes: e.slowStrikes,
+    ewmaMs: e.ewmaMs,
+  }));
 }
 
-const availableEndpoints = (now = Date.now()) => endpoints.filter((e) => e.blockedUntil <= now);
+/** Closed, or half-open with no probe running. */
+function isUsable(e: EndpointState, now = Date.now()): boolean {
+  const state = breakerState(e, now);
+  return state === 'closed' || (state === 'half-open' && !e.probing);
+}
+
+const expectedLatencyMs = (e: EndpointState) => e.ewmaMs ?? UNKNOWN_LATENCY_MS;
+
+/** Usable endpoints, best first: closed before half-open, then expected latency + load, then preference. */
+function rankedEndpoints(now = Date.now()): EndpointState[] {
+  const score = (e: EndpointState) => expectedLatencyMs(e) + e.active * ACTIVE_PENALTY_MS;
+  return endpoints
+    .filter((e) => isUsable(e, now))
+    .sort((a, b) => Number(a.failures > 0) - Number(b.failures > 0) || score(a) - score(b) || a.rank - b.rank);
+}
+
+const availableEndpoints = (now = Date.now()) => endpoints.filter((e) => isUsable(e, now));
 
 function allBlockedError(): UpstreamError {
   return new UpstreamError('Overpass API rate limit cool-down', 'Overpass', 429, 'ALL_BLOCKED');
@@ -419,6 +500,39 @@ export function isOverpassBreakerEvent(err: unknown): boolean {
   if (err.providerCode === 'CANCELLED' || err.providerCode === 'ALL_BLOCKED') return false;
   if (err.status === 429 || (err.status !== undefined && err.status >= 500)) return true;
   return err.providerCode === 'TIMEOUT' || err.providerCode === 'UNREACHABLE' || err.providerCode === 'BAD_BODY' || err.providerCode === 'REMARK';
+}
+
+const isCancellation = (err: unknown) => err instanceof UpstreamError && err.provider === 'Overpass' && err.providerCode === 'CANCELLED';
+
+function blendLatency(e: EndpointState, sampleMs: number, lowerBound: boolean): void {
+  if (e.ewmaMs === undefined) e.ewmaMs = sampleMs;
+  else {
+    const blended = LATENCY_EWMA_ALPHA * sampleMs + (1 - LATENCY_EWMA_ALPHA) * e.ewmaMs;
+    // A lower bound (we never saw the answer) may only make the estimate worse.
+    e.ewmaMs = lowerBound ? Math.max(e.ewmaMs, blended) : blended;
+  }
+}
+
+function recordSuccess(e: EndpointState, latencyMs: number): void {
+  e.failures = 0;
+  e.blockedUntil = 0;
+  e.slowStrikes = 0;
+  blendLatency(e, latencyMs, false);
+}
+
+function openBreaker(e: EndpointState, err?: unknown): void {
+  e.failures++;
+  e.slowStrikes = 0;
+  let cooldown = Math.min(BREAKER_MAX_COOLDOWN_MS, BREAKER_BASE_COOLDOWN_MS * 2 ** (e.failures - 1));
+  if (err instanceof UpstreamError && err.status === 429) cooldown = Math.max(cooldown, BREAKER_RATE_LIMIT_COOLDOWN_MS);
+  e.blockedUntil = Math.max(e.blockedUntil, Date.now() + cooldown);
+}
+
+/** Our own cancellation of a sent call: not a failure, but a slow one is a health signal. */
+function recordCancellation(e: EndpointState, elapsedMs: number): void {
+  if (elapsedMs < SLOW_CANCEL_MS) return;
+  blendLatency(e, elapsedMs * 1.25, true); // it would have taken longer than this
+  if (++e.slowStrikes >= SLOW_STRIKES_TO_TRIP) openBreaker(e);
 }
 
 /** Rejects as soon as `signal` aborts, even when `p` ignores the signal. */
@@ -505,26 +619,43 @@ async function fetchOverpassOnce(url: string, query: string, signal: AbortSignal
 
 async function attemptEndpoint(ep: EndpointState, query: string, signal: AbortSignal, onSent: () => void): Promise<OverpassResponse> {
   ep.active++;
+  const probe = ep.failures > 0; // half-open: this call is the probe
+  if (probe) ep.probing = true;
+  let sentAt: number | undefined;
   try {
     await ep.pace.wait(signal); // pacer rejections have provider 'pacer' and never trip the breaker
+    sentAt = Date.now();
     onSent();
-    return await fetchOverpassOnce(ep.url, query, signal);
+    const body = await fetchOverpassOnce(ep.url, query, signal);
+    recordSuccess(ep, Date.now() - sentAt);
+    return body;
   } catch (err) {
-    if (isOverpassBreakerEvent(err)) ep.blockedUntil = Math.max(ep.blockedUntil, Date.now() + BREAKER_COOLDOWN_MS);
+    if (isOverpassBreakerEvent(err)) {
+      if (err instanceof UpstreamError && err.providerCode === 'TIMEOUT') blendLatency(ep, REQUEST_TIMEOUT_MS, true);
+      openBreaker(ep, err);
+    } else if (sentAt !== undefined && isCancellation(err)) {
+      recordCancellation(ep, Date.now() - sentAt);
+    }
     throw err;
   } finally {
     ep.active--;
+    if (probe) ep.probing = false;
   }
 }
 
+/** Delay before hedging to the next endpoint, from the leading endpoint's latency. */
+const hedgeDelayMs = (e: EndpointState) => Math.min(HEDGE_MAX_MS, Math.max(HEDGE_MIN_MS, 2 * expectedLatencyMs(e)));
+
+/** Race a second endpoint from t=0 when the leader's latency is unknown, slow or it is only being probed. */
+const raceFromStart = (e: EndpointState) => e.ewmaMs === undefined || e.ewmaMs > RACE_FROM_START_ABOVE_MS || e.failures > 0;
+
 /**
- * Default fetcher: least-loaded available endpoint first (ties by preference),
- * fail over on error, hedge to the next endpoint after HEDGE_AFTER_MS. A losing
- * attempt that was already sent keeps running until it answers or times out,
- * so a hung endpoint is noticed (and its breaker opened) without anyone waiting.
+ * Default fetcher: best endpoint first (latency EWMA + load), a second one raced
+ * from t=0 when the first is unknown or slow, otherwise hedged after ~2x its
+ * latency; failover on error. The first answer wins; the others are cancelled.
  */
 export const defaultOverpassFetcher: OverpassFetcher = (query, signal) => {
-  const order = availableEndpoints().sort((a, b) => a.active - b.active || a.rank - b.rank);
+  const order = rankedEndpoints();
   if (!order.length) return Promise.reject(allBlockedError());
   if (signal?.aborted) return Promise.reject(new UpstreamError('Overpass request was cancelled', 'Overpass', undefined, 'CANCELLED'));
 
@@ -534,56 +665,59 @@ export const defaultOverpassFetcher: OverpassFetcher = (query, signal) => {
     let settled = false;
     let lastErr: unknown;
     let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
-    const attempts: Array<{ ac: AbortController; sent: boolean }> = [];
+    const attempts: AbortController[] = [];
 
     const finish = (done: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(hedgeTimer);
       signal?.removeEventListener('abort', onAbort);
-      for (const a of attempts) if (!a.sent) a.ac.abort(); // free reserved pacer slots
+      for (const a of attempts) a.abort(); // losers (sent or still pacing) are cancelled
       done();
     };
-    const onAbort = () => {
-      for (const a of attempts) a.ac.abort();
-      finish(() => reject(new UpstreamError('Overpass request was cancelled', 'Overpass', undefined, 'CANCELLED')));
-    };
+    const onAbort = () => finish(() => reject(new UpstreamError('Overpass request was cancelled', 'Overpass', undefined, 'CANCELLED')));
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    const launch = () => {
-      if (settled) return;
+    /** Starts the next usable endpoint; returns false when none is left. */
+    const launch = (): boolean => {
+      if (settled) return true;
       clearTimeout(hedgeTimer);
       hedgeTimer = undefined;
       let ep: EndpointState | undefined;
       while (next < order.length && !ep) {
         const candidate = order[next++];
-        if (candidate.blockedUntil <= Date.now()) ep = candidate;
+        if (isUsable(candidate)) ep = candidate;
       }
       if (!ep) {
         if (running === 0) finish(() => reject(lastErr instanceof Error ? lastErr : allBlockedError()));
-        return;
+        return false;
       }
-      const attempt = { ac: new AbortController(), sent: false };
-      attempts.push(attempt);
+      const leader = ep;
+      const ac = new AbortController();
+      attempts.push(ac);
       running++;
       // The hedge clock starts when the request is actually sent, not while it waits for its pacing slot.
       const onSent = () => {
-        attempt.sent = true;
-        if (!settled && next < order.length && attempts[attempts.length - 1] === attempt) hedgeTimer = setTimeout(launch, HEDGE_AFTER_MS);
+        if (!settled && next < order.length && attempts[attempts.length - 1] === ac) hedgeTimer = setTimeout(launch, hedgeDelayMs(leader));
       };
-      attemptEndpoint(ep, query, attempt.ac.signal, onSent).then(
+      attemptEndpoint(ep, query, ac.signal, onSent).then(
         (body) => {
           running--;
           finish(() => resolve(body));
         },
         (err) => {
           running--;
+          if (settled) return;
           lastErr = err;
           launch();
         },
       );
+      return true;
     };
+
+    const first = order[0];
     launch();
+    if (raceFromStart(first)) launch();
   });
 };
 
@@ -2062,16 +2196,14 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     return !hit;
   });
 
-  const mapillaryActive = Boolean(opts.mapillaryFetcher || mapillaryToken());
-  const deadline =
-    queue.length || mapillaryActive ? createDeadline(hardMs, softMs, opts.extendWhile, opts.signal) : undefined;
+  const stageStart = Date.now();
+  // Only Overpass work waits on this deadline; right on red gets its own budget below.
+  const deadline = queue.length ? createDeadline(hardMs, softMs, opts.extendWhile, opts.signal) : undefined;
 
   try {
     if (queue.length && deadline) {
       const clientSignal = opts.signal ?? new AbortController().signal;
-      const parallel = opts.fetcher
-        ? MAX_PARALLEL_CUSTOM
-        : Math.max(1, availableEndpoints().length * MAX_ACTIVE_PER_ENDPOINT);
+      const parallel = opts.fetcher ? MAX_PARALLEL_CUSTOM : Math.max(1, availableEndpoints().length * MAX_ACTIVE_PER_ENDPOINT);
       let stop = false;
       const gen = generation;
 
@@ -2178,15 +2310,14 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       }
     }
 
-    // ---- 4. Right-on-red (NYC city rule + Mapillary NTOR signs within the same deadline) --------
+    // ---- 4. Right-on-red (NYC city rule + Mapillary NTOR signs) with its own short budget -------
+    // MAPILLARY_BUDGET_MS from now, stretched while elevation (extendWhile) is still running, so it
+    // overlaps that wait instead of adding to it; never stretched past the stage's hard deadline.
     if (!opts.signal?.aborted) {
+      const stretchMs = Math.max(MAPILLARY_BUDGET_MS, hardMs - (Date.now() - stageStart));
+      const budget = createDeadline(stretchMs, MAPILLARY_BUDGET_MS, opts.extendWhile, opts.signal);
       const mapillaryAc = new AbortController();
-      const abortMapillary = () => mapillaryAc.abort();
-      if (deadline?.fired) mapillaryAc.abort();
-      else {
-        deadline?.promise.then(abortMapillary);
-        opts.signal?.addEventListener('abort', abortMapillary, { once: true });
-      }
+      void budget.promise.then(() => mapillaryAc.abort());
       try {
         await populateRightOnRed(routes, {
           signal: mapillaryAc.signal,
@@ -2194,7 +2325,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           turnOnRedSourceByControl: controlTurnOnRedSources,
         });
       } finally {
-        opts.signal?.removeEventListener('abort', abortMapillary);
+        budget.cancel();
       }
     }
 
