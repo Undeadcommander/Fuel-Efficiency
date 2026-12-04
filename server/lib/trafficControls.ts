@@ -736,7 +736,9 @@ export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly 
     'node.c["highway"~"^(stop|give_way)$"]->.p;',
     '(',
     '  way(bn.c)["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];',
-    `  way(around.p:${CROSS_WAY_AROUND_M})["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];`,
+    // Nearby ways only help name a cross street, so skip unnamed ones (keeps the response small).
+    `  way(around.p:${CROSS_WAY_AROUND_M})["highway"]["name"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];`,
+    `  way(around.p:${CROSS_WAY_AROUND_M})["highway"]["ref"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];`,
     ');',
     'out geom;',
   ].join('\n');
@@ -818,7 +820,13 @@ function addNearbyJunctionIds(rawWays: readonly RawParsedWay[], priorityIds: Rea
     }
   }
 
+  // Each (way, vertex, direction) is walked at most once per start node. Copying the visited set per branch
+  // made duplicated/overlapping ways exponential (k=3 parallel copies took ~20 s and blocked the event loop).
+  let seen = new Set<string>();
   const walk = (w: RawParsedWay, startIdx: number, step: 1 | -1, startDistM: number, visitedWays: Set<number>) => {
+    const visitKey = `${w.id}:${startIdx}:${step}`;
+    if (seen.has(visitKey) || seen.size > 2_000) return;
+    seen.add(visitKey);
     const nodes = w.nodes!;
     const geom = w.geometry;
     let distM = startDistM;
@@ -840,9 +848,8 @@ function addNearbyJunctionIds(rawWays: readonly RawParsedWay[], priorityIds: Rea
                   const outBrg = bearingDeg(ll(nw.geometry[ni]), ll(nw.geometry[nNext]));
                   if (angleDiffDeg(outBrg, inBrg) > MAX_BEARING_DIFF_DEG) continue;
                 }
-                const nextVisited = new Set(visitedWays);
-                nextVisited.add(nw.id);
-                walk(nw, ni, nStep, distM, nextVisited);
+                visitedWays.add(nw.id);
+                walk(nw, ni, nStep, distM, visitedWays);
               }
             }
           }
@@ -861,7 +868,9 @@ function addNearbyJunctionIds(rawWays: readonly RawParsedWay[], priorityIds: Rea
     if (!w.nodes) continue;
     for (let i = 0; i < w.nodes.length; i++) {
       if (!priorityIds.has(w.nodes[i])) continue;
+      seen = new Set<string>();
       walk(w, i, 1, 0, new Set([w.id]));
+      seen = new Set<string>();
       walk(w, i, -1, 0, new Set([w.id]));
     }
   }
@@ -1079,6 +1088,9 @@ function wayBearingsAt(way: OverpassWay, index: number): number[] {
   let nextIdx = index;
   while (nextIdx < geom.length - 1 && haversineM(here, toLatLng(geom[nextIdx])) < 10) nextIdx++;
 
+  // A coincident vertex (duplicated node) has no direction: treat that side as missing.
+  if (prevIdx !== index && haversineM(toLatLng(geom[prevIdx]), here) < 0.5) prevIdx = index;
+  if (nextIdx !== index && haversineM(here, toLatLng(geom[nextIdx])) < 0.5) nextIdx = index;
   if (prevIdx === index && nextIdx === index) return [];
   if (prevIdx === index) return [bearingDeg(here, toLatLng(geom[nextIdx]))];
   if (nextIdx === index) return [bearingDeg(toLatLng(geom[prevIdx]), here)];
@@ -1378,6 +1390,8 @@ function findForwardCrossStreet(
   let walkedM = 0;
   let brg = initialBrg;
   const visitedWays = new Set<number>([way.id]);
+  const ownName = wayDisplayName(startWay);
+  let serviceFallback: string | undefined;
 
   while (walkedM <= CROSS_WALK_MAX_M) {
     const nodes = way.nodes;
@@ -1427,17 +1441,18 @@ function findForwardCrossStreet(
       const wBrgs = wayBearingsAt(ref.way, ref.index);
       if (!wBrgs.length || !wBrgs.every((wBrg) => axisDiffDeg(wBrg, brg) > MAX_BEARING_DIFF_DEG)) continue;
       const name = wayDisplayName(ref.way);
-      if (name) crossing.push({ way: ref.way, name });
+      // A bend or split of the street we're on is not a cross street.
+      if (name && name !== ownName && name !== wayDisplayName(way)) crossing.push({ way: ref.way, name });
     }
-    if (crossing.length > 0) {
-      const nonService = crossing.find((c) => !isServiceWay(c.way));
-      return (nonService ?? crossing[0]).name;
-    }
+    const nonService = crossing.find((c) => !isServiceWay(c.way));
+    if (nonService) return nonService.name;
+    // A driveway or parking aisle: keep walking for a real street, remember it in case there is none.
+    serviceFallback ??= crossing[0]?.name;
 
     if (way.id === startWay.id && idx === startIndex) break;
   }
 
-  return undefined;
+  return serviceFallback;
 }
 
 /**
@@ -1537,7 +1552,7 @@ export function matchControls(
       }
 
       let crossStreet = crossingWays.map((cw) => wayDisplayName(cw.way)).find(Boolean);
-      if (!crossStreet && crossingWays.length === 0 && isPriorityControlKind(kind)) {
+      if (!crossStreet && isPriorityControlKind(kind)) {
         crossStreet = findForwardCrossStreet(
           bestAlign.way,
           bestAlign.nodeIndex,

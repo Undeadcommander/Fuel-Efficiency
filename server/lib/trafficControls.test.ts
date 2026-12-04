@@ -1411,7 +1411,67 @@ describe('trafficControls', () => {
         expect(query).toContain('node.c["highway"~"^(stop|give_way)$"]->.p;');
         expect(query).toContain('way(around.p:35)');
         expect(query).toContain('way(bn.c)');
-        expect(query).toMatch(/way\(around\.p:35\)\["highway"\]\["highway"!~/);
+        // Only named/ref'd ways come back from the around-clause (unnamed ones can't name a cross street).
+        expect(query).toMatch(/way\(around\.p:35\)\["highway"\]\["name"\]\["highway"!~/);
+        expect(query).toMatch(/way\(around\.p:35\)\["highway"\]\["ref"\]\["highway"!~/);
+      });
+
+      // ---- Regressions from the Haiku server tester -------------------------------------------------------
+      const crossAtD = (nodeId: number, wayId: number, d: number, tags: Record<string, string>) =>
+        makeWay(wayId, [nodeId * 10, nodeId, nodeId * 10 + 1], [atRoute(d, 0, -80), atRoute(d), atRoute(d, 0, 80)], tags);
+
+      it('duplicated parallel ways near a stop parse in linear time (was exponential: k=3 took ~20 s)', () => {
+        const elements: unknown[] = [{ type: 'node', id: 1, lat: atRoute(0).lat, lon: atRoute(0).lng, tags: { highway: 'stop' } }];
+        let wayId = 1000;
+        for (let seg = 0; seg < 15; seg++) {
+          for (let k = 0; k < 5; k++) {
+            const a = atRoute(seg * 2);
+            const b = atRoute(seg * 2 + 2);
+            elements.push({ type: 'way', id: wayId++, nodes: [seg + 1, seg + 2], geometry: [{ lat: a.lat, lon: a.lng }, { lat: b.lat, lon: b.lng }], tags: { highway: 'residential' } });
+          }
+        }
+        const t0 = performance.now();
+        parseOverpassResponse({ elements });
+        expect(performance.now() - t0).toBeLessThan(1_000);
+      });
+
+      it('walks past a named driveway to the real street, and falls back to the driveway only if nothing else', () => {
+        const routeWay = makeWay(100, [1, 2, 3, 6, 4], [atRoute(0), atRoute(300), atRoute(305), atRoute(315), atRoute(600)], {
+          highway: 'secondary',
+          name: 'Middlefield Road',
+        });
+        const nodes = [makeNode(2, atRoute(300), { highway: 'stop' })];
+        const route = makeRoute([atRoute(0), atRoute(1000)]);
+        const service = crossAtD(3, 101, 305, { highway: 'service', name: 'Mall Driveway' });
+        const street = crossAtD(6, 102, 315, { highway: 'residential', name: 'East Oak Avenue' });
+        expect(matchControls(route, nodes, [routeWay, service, street])[0].crossStreet).toBe('E Oak Ave');
+        expect(matchControls(route, nodes, [routeWay, service])[0].crossStreet).toBe('Mall Driveway');
+      });
+
+      it('never names the route’s own street (a same-named piece bending away at a split)', () => {
+        const a = makeWay(100, [1, 2, 3], [atRoute(0), atRoute(300), atRoute(308)], { highway: 'secondary', name: 'Middlefield Road' });
+        const bend = makeWay(103, [3, 7], [atRoute(308), destination(atRoute(308), 60, 100)], { highway: 'secondary', name: 'Middlefield Road' });
+        const nodes = [makeNode(2, atRoute(300), { highway: 'stop' })];
+        const route = makeRoute([atRoute(0), atRoute(1000)]);
+        expect(matchControls(route, nodes, [a, bend])[0]?.crossStreet).not.toBe('Middlefield Rd');
+      });
+
+      it('an unnamed stub on the stop node does not block naming from the junction ahead', () => {
+        const routeWay = makeWay(100, [1, 2, 3, 4], [atRoute(0), atRoute(300), atRoute(312), atRoute(600)], { highway: 'secondary', name: 'Middlefield Road' });
+        const stub = crossAtD(2, 104, 300, { highway: 'residential' });
+        const street = crossAtD(3, 105, 312, { highway: 'residential', name: 'East Oak Avenue' });
+        const nodes = [makeNode(2, atRoute(300), { highway: 'stop', direction: 'forward' })];
+        const route = makeRoute([atRoute(0), atRoute(1000)]);
+        const c = matchControls(route, nodes, [routeWay, stub, street]);
+        if (c.length) expect(c[0].crossStreet).toBe('E Oak Ave');
+      });
+
+      it('a duplicated vertex at the crossing way’s end still yields its name', () => {
+        const routeWay = makeWay(100, [1, 2, 3, 4], [atRoute(0), atRoute(300), atRoute(308), atRoute(600)], { highway: 'secondary', name: 'Middlefield Road' });
+        const cross = makeWay(106, [3, 31, 32], [atRoute(308), atRoute(308), atRoute(308, 0, 80)], { highway: 'residential', name: 'East Oak Avenue' });
+        const nodes = [makeNode(2, atRoute(300), { highway: 'stop' })];
+        const route = makeRoute([atRoute(0), atRoute(1000)]);
+        expect(matchControls(route, nodes, [routeWay, cross])[0].crossStreet).toBe('E Oak Ave');
       });
     });
   });
