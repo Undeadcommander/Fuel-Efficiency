@@ -595,7 +595,7 @@ export interface DriveHighlight extends LatLng {
  * elevation, posted limits and road kinds). Shares are 0..1 fractions of the route length.
  */
 export interface RoadCharacter {
-  /** Total heading change per km, degrees (resampled every ~25 m so GPS noise does not count). */
+  /** Total heading change per km, degrees (resampled every ~20 m so GPS noise does not count). */
   curvatureDegPerKm: number;
   /** Distinct corners (a bend turning >= 30 deg in total) per km. */
   cornersPerKm: number;

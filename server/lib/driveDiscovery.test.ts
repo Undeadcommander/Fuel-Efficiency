@@ -4,6 +4,7 @@ import { SAMPLE_DRIVE_CENTER, SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMP
 import { F150_2019, MX5_2020 } from '../../src/shared/fixtures/vehicles';
 import { DEFAULT_STYLE } from '../../src/shared/style';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
+import { withCumulativeDistance } from '../../src/shared/geo';
 import type { RouteCandidate } from '../../src/shared/types';
 import {
   discoverDrives,
@@ -73,13 +74,13 @@ describe('discoveryStyle', () => {
 
 describe('discoverDrives', () => {
   it('describes, names and ranks the loops best-first', async () => {
-    const routeLoop = cycling([SAMPLE_OPEN_ROAD_DRIVE.route, SAMPLE_SWEEPER_DRIVE.route, SAMPLE_TWISTY_DRIVE.route]);
+    const routeLoop = cycling([SAMPLE_SWEEPER_DRIVE.route, SAMPLE_TWISTY_DRIVE.route]);
     const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
     expect(routeLoop.calls.length).toBeGreaterThan(0);
     expect(routeLoop.calls.every((c) => c.provider === 'osm')).toBe(true);
     expect(res.dataSource).toBe('osm');
-    // Same three geometries over and over: duplicates collapse to one drive each.
-    expect(res.drives).toHaveLength(3);
+    // Same two geometries over and over: duplicates collapse to one drive each.
+    expect(res.drives).toHaveLength(2);
     expect(res.drives.length).toBeLessThanOrEqual(MAX_DRIVES_PER_SEARCH);
     const scores = res.drives.map((d) => d.character.funScore);
     expect([...scores].sort((a, b) => b - a)).toEqual(scores);
@@ -89,10 +90,42 @@ describe('discoverDrives', () => {
       expect(d.route.label).toBe(d.name);
       expect(d.id).toBe(d.route.id);
     }
-    expect(new Set(res.drives.map((d) => d.id)).size).toBe(3);
-    expect(res.drives.find((d) => d.route.points === undefined)).toBeUndefined();
-    expect(res.drives.find((d) => d.route.points[0].lat === SAMPLE_OPEN_ROAD_DRIVE.route.points[0].lat && d.shape === 'out-and-back')).toBeDefined();
+    expect(new Set(res.drives.map((d) => d.id)).size).toBe(2);
+    expect(res.drives.every((d) => d.shape === 'loop')).toBe(true);
     expect(res.area).toEqual(AREA);
+  });
+
+  it('does not offer town or motorway runs as spirited drives', async () => {
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop: cycling([SAMPLE_OPEN_ROAD_DRIVE.route]), addElevation: noElevation });
+    expect(res.drives).toEqual([]);
+    expect(res.warnings.join(' ')).toMatch(/town streets or highways/);
+  });
+
+  it('recognizes an out-and-back that returns the way it came', async () => {
+    const pts = SAMPLE_TWISTY_DRIVE.route.points;
+    const out = pts.slice(0, Math.floor(pts.length / 2));
+    const there = withCumulativeDistance([...out, ...[...out].reverse().slice(1)]);
+    const back: RouteCandidate = { ...structuredClone(SAMPLE_TWISTY_DRIVE.route), points: there, lengthM: there.at(-1)!.distanceM, maneuvers: [] };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop: cycling([back]), addElevation: noElevation });
+    expect(res.drives).toHaveLength(1);
+    expect(res.drives[0].shape).toBe('out-and-back');
+    expect(res.drives[0].name).toMatch(/out-and-back$/);
+  });
+
+  it('keeps names unique', async () => {
+    const twin = clone(SAMPLE_SWEEPER_DRIVE.route, 'x');
+    // Shift the twin far enough that it is not a duplicate, but it gets the same road name.
+    twin.points = twin.points.map((p) => ({ ...p, lat: p.lat + 0.01 }));
+    const stretch = (r: RouteCandidate) => [{ name: 'Uvas Road', startDistanceM: 0, endDistanceM: r.lengthM }];
+    let k = 0;
+    const routeLoop: LoopRouter = async (_s, ctx) => {
+      const r = clone(k++ % 2 ? twin : SAMPLE_SWEEPER_DRIVE.route, ctx.id);
+      return { candidate: r, stretches: stretch(r) };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    expect(res.drives.length).toBe(2);
+    expect(new Set(res.drives.map((d) => d.name)).size).toBe(2);
+    expect(res.drives[1].name).toMatch(/\(2\)$/);
   });
 
   it('adds elevation to the loops before describing them and passes its warning on', async () => {

@@ -5,7 +5,7 @@
  */
 import { metersToFeet, metersToMiles } from '../../shared/units';
 import type { SpiritedDrive } from '../../shared/types';
-import { formatInt, type CarTraits } from './carTraits';
+import { formatInt, withArticle, type CarTraits } from './carTraits';
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
@@ -92,7 +92,7 @@ export function roadFactors(drive: SpiritedDrive, m: RoadMetrics, car: CarTraits
       cornerPts,
       cornerPts >= 0
         ? `At about ${formatInt(car.massLbRounded)} lb with ${formatInt(car.hp)} hp (${car.hpPer1000Lb} hp per 1,000 lb), your ${car.displayName} is nimble enough to enjoy the many tight corners.`
-        : `Weighing about ${formatInt(car.massLbRounded)} lb with a big ${car.classLabel} body, a ${car.model} is a handful through this many tight corners.`,
+        : `Weighing about ${formatInt(car.massLbRounded)} lb with a big ${car.classLabel} body, ${withArticle(car.model)} is a handful through this many tight corners.`,
     );
   }
 
@@ -169,8 +169,8 @@ export function roadFactors(drive: SpiritedDrive, m: RoadMetrics, car: CarTraits
       'practical',
       car.offRoadCapable ? -4 * m.unpaved : -40 * m.unpaved,
       car.offRoadCapable
-        ? `${pct(m.unpaved)} of the route is unpaved, which a ${car.drivetrain === '4wd' ? '4WD' : 'AWD'} ${car.classLabel} can handle.`
-        : `${pct(m.unpaved)} of the route is unpaved, which is not ideal for a ${car.drivetrain.toUpperCase()} ${car.classLabel} like your ${car.model}.`,
+        ? `${pct(m.unpaved)} of the route is unpaved, which ${withArticle(`${car.drivetrain === '4wd' ? '4WD' : 'AWD'} ${car.classLabel}`)} can handle.`
+        : `${pct(m.unpaved)} of the route is unpaved, which is not ideal for ${withArticle(`${car.drivetrain.toUpperCase()} ${car.classLabel}`)} like your ${car.model}.`,
     );
   }
 

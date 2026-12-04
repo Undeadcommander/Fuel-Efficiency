@@ -255,3 +255,12 @@ Lessons:
 - Lessons: the perf test `perfControls` flaked under full-suite load on the *base* commit too; it now asserts relative to the
   first physics build. Run reviewers' test suites knowing that concurrent worktree runs inflate timings.
 - Open decision for the user: start split retries early (~3 s) for cold areas where both public mirrors hang (Lake Merritt case).
+
+**Spirited drives round (2026-12-04).** User asked for an area-based finder of fun drives, personalized to the car; no Hydrogen.
+- Haiku scouts (server routing, frontend shell), then Main committed contracts, stubs, fixtures, the store `planDrive` action and the nav entry.
+- Two Sonnet 5.5 workers via `delegate_task` in the shared checkout (disjoint files): car-fit engine (`src/engine/drives/**`) and UI
+  (`src/features/drives/**` + an `area` prop on RouteMap). Main built the server discovery (`server/lib/driveDiscovery.ts`,
+  `server/lib/roadCharacter.ts`, `server/routes/drives.ts`) in parallel. Both workers finished in one pass.
+- Review without Hydrogen: two Haiku checklist reviewers (server+engine hygiene, UI checklist) plus Main's logic review and a live
+  run against TomTom and OSRM. The live run caught what tests didn't: zero-fun town loops being offered, "sweepers" on city
+  streets, an over-strong caution for 1% gravel, and "a MX-5" grammar.

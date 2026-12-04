@@ -144,6 +144,17 @@ export function ordinal(n: number): string {
 }
 
 /** 5,000 style integer with thousands separators (en-US, independent of the runtime locale). */
+/**
+ * "a" or "an" plus the word, by sound: "an MX-5", "an F-150", "an AWD SUV", "an Outback", but "a Civic", "a 4WD truck".
+ * Leading capitals read as letter names when they look like an initialism (two capitals, or a capital then a digit/dash).
+ */
+export function withArticle(word: string): string {
+  const w = word.trim();
+  const initialism = /^[A-Z](?:[A-Z]|[-\d\s]|$)/.test(w);
+  const an = initialism ? /^[AEFHILMNORSX]/.test(w) : /^[aeiou]/i.test(w) && !/^(uni|use|usu|eu|one)/i.test(w);
+  return `${an ? 'an' : 'a'} ${w}`;
+}
+
 export function formatInt(n: number): string {
   return Math.round(n)
     .toString()

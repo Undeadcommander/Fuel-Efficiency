@@ -26,7 +26,7 @@ import {
   metersToMiles,
 } from '../../shared/units';
 import { scoreRoutes } from '../routeScoring';
-import { carTraits, formatInt, type CarTraits } from './carTraits';
+import { carTraits, formatInt, withArticle, type CarTraits } from './carTraits';
 import { buildCautions, buildTips } from './driveTips';
 import { roadFactors, roadMetrics, softCap, sumFactors, type Factor, type RoadMetrics } from './fitModel';
 
@@ -108,7 +108,7 @@ function makeVerdict(
     return `Too long for one charge in your ${model}: charge fully first, or pick a shorter drive.`;
   }
   if (m.unpaved >= 0.15 && !car.offRoadCapable) {
-    return `Includes a good stretch of unpaved road, which is not ideal for a ${model}.`;
+    return `Includes a good stretch of unpaved road, which is not ideal for ${withArticle(model)}.`;
   }
   switch (roadKind(m)) {
     case 'technical':
@@ -121,7 +121,7 @@ function makeVerdict(
       if (car.agility >= 0.6) return `Tight and technical: right in your ${model}'s wheelhouse.`;
       return `Tight and twisty: a rewarding challenge for your ${model} if you keep it smooth.`;
     case 'flowing':
-      if (car.powerClass === 'low') return `Flowing sweepers reward momentum: just the kind of road a ${model} shines on.`;
+      if (car.powerClass === 'low') return `Flowing sweepers reward momentum: just the kind of road ${withArticle(model)} shines on.`;
       if (car.lowAgility) return `Flowing, open bends: relaxed and enjoyable even in a big vehicle like your ${model}.`;
       return `Flowing, open bends: a great match for your ${model}.`;
     case 'open':
@@ -150,7 +150,9 @@ function makeReasons(e: Evaluated, car: CarTraits, funW: number, energyW: number
     const best = e.fuel.mpg >= maxMpg - 1e-9;
     const text = best
       ? `The most economical of these drives for your ${car.model}: about ${mpgText(e.fuel, car)} (${fuelText(e.fuel)}).`
-      : `Uses about ${Math.round((maxMpg / Math.max(e.fuel.mpg, 1e-6) - 1) * 100)}% more energy per mile than the most economical option (about ${mpgText(e.fuel, car)}, ${fuelText(e.fuel)}).`;
+      : !(e.fuel.mpg > 0)
+        ? `Its energy use could not be estimated for your ${car.model}.`
+        : `Uses about ${Math.round((maxMpg / e.fuel.mpg - 1) * 100)}% more energy per mile than the most economical option (about ${mpgText(e.fuel, car)}, ${fuelText(e.fuel)}).`;
     shown.push({ pts: energyPts, text });
   }
   shown.sort((a, b) => Math.abs(b.pts) - Math.abs(a.pts));

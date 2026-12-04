@@ -349,9 +349,10 @@ export function findHighlights(
     }
     const qual: Win['qual'] = {};
     const cpk = inWin.length / km;
-    const offRoadway = motor > n / 2;
-    if (!offRoadway && cpk >= 2.5 && tight >= 2) qual.twisty = cpk / 2.5 + tight * 0.1;
-    if (!offRoadway && cpk >= 1 && sweep >= Math.max(2, inWin.length * 0.6)) qual.sweepers = 0.7 + sweep * 0.08;
+    // Bends on a motorway, or along town streets and dirt, are not what a driver comes for.
+    const drivingRoad = motor <= n / 2 && urbanOrDirt <= n / 4;
+    if (drivingRoad && cpk >= 2.5 && tight >= 2) qual.twisty = cpk / 2.5 + tight * 0.1;
+    if (drivingRoad && cpk >= 1 && sweep >= Math.max(2, inWin.length * 0.6)) qual.sweepers = 0.7 + sweep * 0.08;
     if (elevation.known) {
       const delta = elevAt(end) - elevAt(start);
       if (delta >= 90) qual.climb = delta / 120;
@@ -398,9 +399,12 @@ export function findHighlights(
   for (const s of found) {
     if (picked.length >= MAX_HIGHLIGHTS) break;
     if (picked.filter((p) => p.kind === s.kind).length >= MAX_PER_KIND) continue;
+    // A climb may overlap a twisty stretch (they describe different things); two corner highlights, or two
+    // elevation highlights, may not mostly repeat each other.
     const overlaps = picked.some((p) => {
       const o = Math.min(p.endM, s.endM) - Math.max(p.startM, s.startM);
-      return o > 0.5 * Math.min(p.endM - p.startM, s.endM - s.startM) && (p.kind === s.kind || !isElevationKind(p.kind) === !isElevationKind(s.kind));
+      const sameFamily = isElevationKind(p.kind) === isElevationKind(s.kind);
+      return sameFamily && o > 0.5 * Math.min(p.endM - p.startM, s.endM - s.startM);
     });
     if (!overlaps) picked.push(s);
   }

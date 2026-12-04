@@ -5,7 +5,7 @@
  */
 import { styleDynamics } from '../../shared/style';
 import type { CoachCategory, CoachTip, DrivingStyle, SpiritedDrive } from '../../shared/types';
-import { formatInt, ordinal, type CarTraits } from './carTraits';
+import { formatInt, ordinal, withArticle, type CarTraits } from './carTraits';
 import type { RoadMetrics } from './fitModel';
 
 interface Candidate {
@@ -275,16 +275,21 @@ export function buildCautions(drive: SpiritedDrive, m: RoadMetrics, car: CarTrai
   }
 
   if (m.unpaved > 0) {
+    // A sliver of gravel (a driveway-length connector) is worth a heads-up, not "skip this drive".
+    const miles = (m.unpaved * drive.route.lengthM) / 1609.344;
+    const amount = m.unpaved < 0.05 ? `A short stretch (about ${miles < 1 ? miles.toFixed(1) : Math.round(miles)} mi)` : `About ${Math.round(m.unpaved * 100)}% of this drive`;
     out.push(
       car.offRoadCapable
-        ? `About ${Math.round(m.unpaved * 100)}% of this drive is unpaved. Your ${car.model} can handle it, but check the surface and slow down on loose gravel.`
-        : `About ${Math.round(m.unpaved * 100)}% of this drive is unpaved, which is not ideal for a ${car.model}: loose surface, potholes and lower grip. Slow down, or skip this one.`,
+        ? `${amount} is unpaved. Your ${car.model} can handle it, but check the surface and slow down on loose gravel.`
+        : m.unpaved < 0.05
+          ? `${amount} is unpaved: take it slowly in ${withArticle(car.model)}, since loose surface and potholes cut grip.`
+          : `${amount} is unpaved, which is not ideal for ${withArticle(car.model)}: loose surface, potholes and lower grip. Slow down, or skip this one.`,
     );
   }
 
   if (car.longBody && m.hairpins) {
     out.push(
-      `Very tight hairpins in a vehicle as long as a ${car.model}: slow right down, stay in your lane, and watch for oncoming traffic crossing the center line.`,
+      `Very tight hairpins in a vehicle as long as ${withArticle(car.model)}: slow right down, stay in your lane, and watch for oncoming traffic crossing the center line.`,
     );
   }
 

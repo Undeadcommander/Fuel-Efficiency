@@ -183,7 +183,15 @@ export function SpiritedDrives() {
           </p>
         </div>
 
-        <div className="sd-results stack" aria-live="polite">
+        <div className="sd-results stack">
+          {/* Announce only the outcome of a search, not the whole card list. */}
+          <p className="sr-only" role="status">
+            {!loading && response
+              ? response.drives.length
+                ? `${response.drives.length} ${response.drives.length === 1 ? 'drive' : 'drives'} found.`
+                : 'Search finished with no drives in this area.'
+              : ''}
+          </p>
           {loading && (
             <div className="alert info sd-loading" role="status">
               <span className="spinner" aria-hidden />

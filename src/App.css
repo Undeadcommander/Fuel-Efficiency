@@ -89,7 +89,7 @@
 }
 .step-drives.active .step-num {
   background: var(--fun);
-  color: #fff;
+  color: var(--surface);
 }
 .step-text {
   display: flex;

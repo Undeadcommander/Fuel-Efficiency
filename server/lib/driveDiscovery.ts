@@ -72,6 +72,8 @@ const MAX_LENGTH_RADII = 7;
 const DUPLICATE_OVERLAP = 0.6;
 /** "Avoid unpaved" drops loops with more dirt than this. */
 const MAX_UNPAVED_SHARE = 0.03;
+/** Loops scoring below this are town or motorway runs, not spirited drives, and are not offered. */
+export const MIN_FUN_SCORE = 12;
 /** Out-and-back: the return half retraces this much of the outbound half. */
 const OUT_AND_BACK_OVERLAP = 0.6;
 
@@ -291,11 +293,16 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
   }
 
   let droppedUnpaved = 0;
+  let droppedDull = 0;
   const scored: Array<SpiritedDrive> = [];
   for (const l of sane) {
     const analysis = analyzeCharacter(l.candidate);
     if (req.avoidUnpaved && analysis.character.unpavedShare > MAX_UNPAVED_SHARE) {
       droppedUnpaved++;
+      continue;
+    }
+    if (analysis.character.funScore < MIN_FUN_SCORE) {
+      droppedDull++;
       continue;
     }
     const shape = shapeOf(l.candidate);
@@ -324,6 +331,7 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
   uniquifyNames(kept);
 
   if (!kept.length) {
+    if (droppedDull) warnings.add('The loops found here stay on town streets or highways.');
     warnings.add('No good driving loops were found around this point. Try a bigger radius or move the center toward open country.');
   }
 
@@ -338,13 +346,14 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
 
 /** Two loops on the same roads in a different order get "(2)" etc. so the cards are distinguishable. */
 function uniquifyNames(drives: SpiritedDrive[]): void {
-  const seen = new Map<string, number>();
+  const used = new Set<string>();
   for (const d of drives) {
-    const n = (seen.get(d.name) ?? 0) + 1;
-    seen.set(d.name, n);
-    if (n > 1) {
-      d.name = `${d.name} (${n})`;
-      d.route.label = d.name;
+    let name = d.name;
+    for (let n = 2; used.has(name); n++) name = `${d.name} (${n})`;
+    used.add(name);
+    if (name !== d.name) {
+      d.name = name;
+      d.route.label = name;
     }
   }
 }

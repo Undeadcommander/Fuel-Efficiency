@@ -28,9 +28,10 @@ export function DriveCard({ drive, fit, rank, vehicle, selected, planning, planD
     <article className={`card sd-card stack ${selected ? 'is-selected' : ''}`} aria-labelledby={titleId} aria-current={selected ? 'true' : undefined}>
       <div className="row between wrap gap-sm">
         <h3 id={titleId} className="sd-card-title">
-          <span className="sd-rank" aria-label={`Rank ${rank}`}>
+          <span className="sd-rank" aria-hidden>
             {rank}
           </span>
+          <span className="sr-only">Rank {rank}: </span>
           {drive.name}
         </h3>
         <span className="row gap-xs wrap">

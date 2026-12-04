@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CIVIC_2020, F150_2019, MODEL3_2022, MX5_2020, PRIUS_2021 } from '../../shared/fixtures/vehicles';
-import { carTraits, formatInt, ordinal } from './carTraits';
+import { carTraits, formatInt, ordinal, withArticle } from './carTraits';
 
 describe('carTraits', () => {
   it('rates a light sports car as agile and a pickup as not', () => {
@@ -60,3 +60,16 @@ function baseEpa() {
     startStop: false,
   };
 }
+
+describe('withArticle', () => {
+  it('picks "a" or "an" by sound, including initialisms', () => {
+    expect(withArticle('MX-5 Miata')).toBe('an MX-5 Miata');
+    expect(withArticle('F-150')).toBe('an F-150');
+    expect(withArticle('AWD SUV')).toBe('an AWD SUV');
+    expect(withArticle('Outback')).toBe('an Outback');
+    expect(withArticle('Civic')).toBe('a Civic');
+    expect(withArticle('Model 3')).toBe('a Model 3');
+    expect(withArticle('4WD pickup')).toBe('a 4WD pickup');
+    expect(withArticle('Unimog')).toBe('a Unimog');
+  });
+});
