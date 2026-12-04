@@ -63,8 +63,9 @@ export interface TomTomUsageSummary {
 }
 
 const ctx = new AsyncLocalStorage<{ user: string }>();
-const fallbackSecret = randomBytes(32);
-const hmacSecret = () => process.env.USAGE_HMAC_KEY?.trim() || fallbackSecret;
+// Created on first use: Cloudflare Workers forbid generating random values in global scope.
+let fallbackSecret: Buffer | undefined;
+const hmacSecret = () => process.env.USAGE_HMAC_KEY?.trim() || (fallbackSecret ??= randomBytes(32));
 let state: DayState = freshDay(utcDay(Date.now()));
 let now: () => number = Date.now;
 
