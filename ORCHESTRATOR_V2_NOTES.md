@@ -162,3 +162,6 @@ Lessons:
 - The Haiku testers hit the Claude 5-hour limit at ~00:00 (resets 02:10). T3 auto-resumes limit-stopped children at reset,
   as it did for the Opus fixers earlier today. Lesson: a day of parallel children (builders + helpers + testers) burns
   through the 5-hour window, so stagger rounds or keep helpers to the minimum on long days.
+- 2026-12-04 09:16: the testers had NOT resumed by themselves 7 h after the reset (status "failed", pending limit-resume
+  runs armed). A parent `t3_thread_send` (mode auto) restarted all three in place with their context.
+  Lesson: after a limit, check children with task_status and nudge them; don't assume auto-resume.
