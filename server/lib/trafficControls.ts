@@ -77,6 +77,14 @@ import {
   UpstreamError,
   USER_AGENT,
 } from './routingShared';
+import {
+  mapillaryToken,
+  populateRightOnRed,
+  resetMapillaryCache,
+  type LightOsmFeatures,
+  type MapillaryFetcher,
+  type TurnOnRedSource,
+} from './signalEstimates';
 
 /** Overpass endpoints in order of preference. Each has its own pacing and breaker. */
 export const OVERPASS_ENDPOINTS = [
@@ -371,6 +379,10 @@ const makeEndpoints = (paceMs: number): EndpointState[] =>
 
 let endpoints = makeEndpoints(PACE_MS);
 
+/** Per-control OSM metadata and right-on-red provenance kept out of the wire contract. */
+export const controlOsmFeatures = new WeakMap<TrafficControl, LightOsmFeatures>();
+export const controlTurnOnRedSources = new WeakMap<TrafficControl, TurnOnRedSource>();
+
 /** Test hook: clears cached chunks, the corridor index, circuit breakers, in-flight work and pacer queues. */
 export function resetTrafficControlsState(opts: { paceMs?: number } = {}): void {
   generation++;
@@ -378,6 +390,7 @@ export function resetTrafficControlsState(opts: { paceMs?: number } = {}): void 
   lifetime = new AbortController();
   chunkCache.clear();
   corridorIndex.clear();
+  resetMapillaryCache();
   sharedChunks = new SharedInflight<ParsedChunk>();
   endpoints = makeEndpoints(opts.paceMs ?? PACE_MS);
 }
@@ -758,7 +771,21 @@ const NODE_TAG_KEYS = [
   'crossing',
   'crossing:signals',
 ] as const;
-const WAY_TAG_KEYS = ['highway', 'oneway', 'junction', 'name', 'ref', 'service'] as const;
+const WAY_TAG_KEYS = [
+  'highway',
+  'oneway',
+  'junction',
+  'name',
+  'ref',
+  'service',
+  'lanes',
+  'lanes:forward',
+  'lanes:backward',
+  'turn:lanes',
+  'turn:lanes:forward',
+  'turn:lanes:backward',
+  'maxspeed',
+] as const;
 /** Geometry kept on each side of a control node: enough for the >= 10 m bearing walk in wayBearingsAt. */
 const WAY_TRIM_MARGIN_M = 30;
 /** Max walk distance forward from an approach-mounted stop/yield node to find its cross-street junction. */
@@ -1455,6 +1482,99 @@ function findForwardCrossStreet(
   return serviceFallback;
 }
 
+const isPositiveNumber = (raw: string | undefined): number | undefined => {
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+};
+
+const isOnewayWay = (way: OverpassWay): boolean => {
+  const ow = way.tags?.oneway?.trim().toLowerCase();
+  if (ow === 'yes' || ow === 'true' || ow === '1' || ow === '-1' || ow === 'reverse') return true;
+  const junction = way.tags?.junction;
+  return ow !== 'no' && (junction === 'roundabout' || junction === 'circular');
+};
+
+function parseApproachLanes(way: OverpassWay, travelAlongWay: 'forward' | 'backward'): number | undefined {
+  const tags = way.tags;
+  if (!tags) return undefined;
+  const dirKey = travelAlongWay === 'forward' ? 'lanes:forward' : 'lanes:backward';
+  const dir = isPositiveNumber(tags[dirKey]);
+  if (dir !== undefined) return dir;
+  const total = isPositiveNumber(tags.lanes);
+  if (total === undefined) return undefined;
+  return isOnewayWay(way) ? total : Math.max(1, total / 2);
+}
+
+function parseCrossApproachLanes(way: OverpassWay): number | undefined {
+  const tags = way.tags;
+  if (!tags) return undefined;
+  const fwd = isPositiveNumber(tags['lanes:forward']);
+  const bwd = isPositiveNumber(tags['lanes:backward']);
+  if (fwd !== undefined || bwd !== undefined) return Math.max(fwd ?? 0, bwd ?? 0);
+  const total = isPositiveNumber(tags.lanes);
+  if (total === undefined) return undefined;
+  return isOnewayWay(way) ? total : Math.max(1, total / 2);
+}
+
+function parseTurnLanes(way: OverpassWay, travelAlongWay: 'forward' | 'backward'): string | undefined {
+  const tags = way.tags;
+  if (!tags) return undefined;
+  return (travelAlongWay === 'forward' ? tags['turn:lanes:forward'] : tags['turn:lanes:backward']) ?? tags['turn:lanes'];
+}
+
+function parseMaxspeedMs(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const m = raw.trim().match(/^(\d+(?:\.\d+)?)\s*(mph|km\/h|kmh|kph)?$/i);
+  if (!m) return undefined;
+  const v = Number(m[1]);
+  if (!Number.isFinite(v) || v <= 0) return undefined;
+  const unit = (m[2] ?? '').toLowerCase();
+  return unit === 'mph' ? v * 0.44704 : v / 3.6;
+}
+
+function computeLegCount(parentBearings: ReadonlyArray<{ ref: ParentWayRef }>): number | undefined {
+  const reps: number[] = [];
+  const pushBearing = (b: number) => {
+    if (!reps.some((r) => angleDiffDeg(r, b) <= 25)) reps.push(b);
+  };
+  for (const { ref } of parentBearings) {
+    const geom = ref.way.geometry;
+    if (!geom || geom.length < 2) continue;
+    const here: LatLng = { lat: geom[ref.index].lat, lng: geom[ref.index].lon };
+    if (ref.index > 0) {
+      let back = ref.index - 1;
+      while (back > 0 && haversineM(here, { lat: geom[back].lat, lng: geom[back].lon }) < 5) back--;
+      const prev: LatLng = { lat: geom[back].lat, lng: geom[back].lon };
+      if (haversineM(here, prev) >= 1) pushBearing(bearingDeg(here, prev));
+    }
+    if (ref.index < geom.length - 1) {
+      let ahead = ref.index + 1;
+      while (ahead < geom.length - 1 && haversineM(here, { lat: geom[ahead].lat, lng: geom[ahead].lon }) < 5) ahead++;
+      const next: LatLng = { lat: geom[ahead].lat, lng: geom[ahead].lon };
+      if (haversineM(here, next) >= 1) pushBearing(bearingDeg(here, next));
+    }
+  }
+  return reps.length >= 2 ? reps.length : undefined;
+}
+
+function mergeLightFeatures(primary: LightOsmFeatures | undefined, secondary: LightOsmFeatures | undefined): LightOsmFeatures | undefined {
+  if (!primary) return secondary;
+  if (!secondary) return primary;
+  const rankOf = (hw: string | undefined) => (hw ? (HIGHWAY_RANK[hw.replace(/_link$/, '')] ?? 7) : 99);
+  const pickSecondaryCross = rankOf(secondary.crossHighway) < rankOf(primary.crossHighway);
+  const legCount = Math.max(primary.legCount ?? 0, secondary.legCount ?? 0);
+  return {
+    routeHighway: primary.routeHighway ?? secondary.routeHighway,
+    routeLanes: primary.routeLanes ?? secondary.routeLanes,
+    routeTurnLanes: primary.routeTurnLanes ?? secondary.routeTurnLanes,
+    routeMaxspeedMs: primary.routeMaxspeedMs ?? secondary.routeMaxspeedMs,
+    crossHighway: pickSecondaryCross ? secondary.crossHighway : primary.crossHighway,
+    crossLanes: pickSecondaryCross ? secondary.crossLanes : (primary.crossLanes ?? secondary.crossLanes),
+    ...(legCount >= 2 ? { legCount } : {}),
+  };
+}
+
 /**
  * Matches raw Overpass nodes and parent ways to a route candidate.
  * Pure function exported for unit tests.
@@ -1468,7 +1588,7 @@ export function matchControls(
 
   const grid = buildRouteGrid(route.points);
   const waysByNode = indexParentWays(nodes, ways);
-  const rawMatches: TrafficControl[] = [];
+  const rawMatches: Array<{ control: TrafficControl; features?: LightOsmFeatures }> = [];
 
   for (const node of nodes) {
     const tags = node.tags;
@@ -1561,47 +1681,77 @@ export function matchControls(
           waysByNode,
         );
       }
+
+      let features: LightOsmFeatures | undefined;
+      if (kind === 'signal' || kind === 'pedestrian-signal') {
+        const majorCross = crossingWays.length
+          ? crossingWays.reduce((acc, cur) => (highwayRank(cur.way) < highwayRank(acc.way) ? cur : acc))
+          : undefined;
+        features = {
+          routeHighway: bestAlign.way.tags?.highway,
+          routeLanes: parseApproachLanes(bestAlign.way, bestAlign.travelAlongWay),
+          routeTurnLanes: parseTurnLanes(bestAlign.way, bestAlign.travelAlongWay),
+          routeMaxspeedMs: parseMaxspeedMs(bestAlign.way.tags?.maxspeed),
+          crossHighway: majorCross?.way.tags?.highway,
+          crossLanes: majorCross ? parseCrossApproachLanes(majorCross.way) : undefined,
+          legCount: computeLegCount(parentBearings),
+        };
+      }
+
       rawMatches.push({
-        lat: node.lat,
-        lng: node.lon,
-        distanceM: pass.distanceM,
-        kind,
-        ...(crossStreet ? { crossStreet } : {}),
+        control: {
+          lat: node.lat,
+          lng: node.lon,
+          distanceM: pass.distanceM,
+          kind,
+          ...(crossStreet ? { crossStreet } : {}),
+        },
+        features,
       });
     }
   }
 
   if (!rawMatches.length) return [];
-  rawMatches.sort((a, b) => a.distanceM - b.distanceM);
+  rawMatches.sort((a, b) => a.control.distanceM - b.control.distanceM);
 
   // Cluster controls within ~35 m along the route (dual-carriageway signals -> 1 intersection control).
   // The cluster reports the chosen (strongest) node's own position and distance, so pin and distance agree.
   const clustered: TrafficControl[] = [];
-  let clusterStart = rawMatches[0].distanceM;
-  let best = rawMatches[0];
-  let crossStreet = rawMatches[0].crossStreet;
-  const flush = () =>
-    clustered.push({
+  let clusterStart = rawMatches[0].control.distanceM;
+  let best = rawMatches[0].control;
+  let bestFeatures = rawMatches[0].features;
+  let crossStreet = rawMatches[0].control.crossStreet;
+  const flush = () => {
+    const ctrl: TrafficControl = {
       lat: best.lat,
       lng: best.lng,
       distanceM: best.distanceM,
       kind: best.kind,
       ...(crossStreet ? { crossStreet } : {}),
-    });
+    };
+    if (bestFeatures && (ctrl.kind === 'signal' || ctrl.kind === 'pedestrian-signal')) {
+      controlOsmFeatures.set(ctrl, bestFeatures);
+    }
+    clustered.push(ctrl);
+  };
 
   for (let i = 1; i < rawMatches.length; i++) {
-    const c = rawMatches[i];
+    const m = rawMatches[i];
+    const c = m.control;
     if (c.distanceM - clusterStart <= CLUSTER_RADIUS_M) {
       if (CONTROL_PRIORITY[c.kind] > CONTROL_PRIORITY[best.kind]) {
         best = c;
+        bestFeatures = mergeLightFeatures(m.features, bestFeatures);
         if (c.crossStreet) crossStreet = c.crossStreet;
-      } else if (!crossStreet && c.crossStreet) {
-        crossStreet = c.crossStreet;
+      } else {
+        bestFeatures = mergeLightFeatures(bestFeatures, m.features);
+        if (!crossStreet && c.crossStreet) crossStreet = c.crossStreet;
       }
     } else {
       flush();
       clusterStart = c.distanceM;
       best = c;
+      bestFeatures = m.features;
       crossStreet = c.crossStreet;
     }
   }
@@ -1796,6 +1946,8 @@ function createDeadline(hardMs: number, softMs: number, extendWhile: Promise<unk
 
 export interface TrafficControlsOptions {
   fetcher?: OverpassFetcher;
+  /** Optional Mapillary fetcher override (tests). */
+  mapillaryFetcher?: MapillaryFetcher;
   /** Caller's cancellation (aborts shared fetches only when every waiting request is gone). */
   signal?: AbortSignal;
   /** Hard budget for the stage (default 8 s). */
@@ -1910,120 +2062,146 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     return !hit;
   });
 
-  if (queue.length) {
-    const clientSignal = opts.signal ?? new AbortController().signal;
-    const deadline = createDeadline(hardMs, softMs, opts.extendWhile, opts.signal);
-    const parallel = opts.fetcher
-      ? MAX_PARALLEL_CUSTOM
-      : Math.max(1, availableEndpoints().length * MAX_ACTIVE_PER_ENDPOINT);
-    let stop = false;
-    const gen = generation;
+  const mapillaryActive = Boolean(opts.mapillaryFetcher || mapillaryToken());
+  const deadline =
+    queue.length || mapillaryActive ? createDeadline(hardMs, softMs, opts.extendWhile, opts.signal) : undefined;
 
-    const runChunk = (spec: ChunkSpec) => async (shared: AbortSignal): Promise<ParsedChunk> => {
-      // Bounded even if the fetcher ignores its signal: background warming never runs past CHUNK_TASK_MAX_MS.
-      const ac = new AbortController();
-      const onAbort = () => ac.abort();
-      const life = lifetime.signal;
-      if (shared.aborted || life.aborted) ac.abort();
-      shared.addEventListener('abort', onAbort, { once: true });
-      life.addEventListener('abort', onAbort, { once: true });
-      const timer = setTimeout(() => ac.abort(), CHUNK_TASK_MAX_MS);
-      try {
-        const resp = await raceAbort(fetcher(spec.query, ac.signal), ac.signal);
-        const parsed = parseOverpassResponse(resp, spec.corridor);
-        if (gen === generation) storeChunk(spec.key, parsed);
-        return parsed;
-      } finally {
-        clearTimeout(timer);
-        shared.removeEventListener('abort', onAbort);
-        life.removeEventListener('abort', onAbort);
-      }
-    };
+  try {
+    if (queue.length && deadline) {
+      const clientSignal = opts.signal ?? new AbortController().signal;
+      const parallel = opts.fetcher
+        ? MAX_PARALLEL_CUSTOM
+        : Math.max(1, availableEndpoints().length * MAX_ACTIVE_PER_ENDPOINT);
+      let stop = false;
+      const gen = generation;
 
-    const worker = async () => {
-      while (!stop && !deadline.fired && queue.length) {
-        const spec = queue.shift()!;
-        const hit = chunkCache.get(spec.key);
-        if (hit) {
-          results.set(spec.key, hit);
-          continue;
+      const runChunk = (spec: ChunkSpec) => async (shared: AbortSignal): Promise<ParsedChunk> => {
+        // Bounded even if the fetcher ignores its signal: background warming never runs past CHUNK_TASK_MAX_MS.
+        const ac = new AbortController();
+        const onAbort = () => ac.abort();
+        const life = lifetime.signal;
+        if (shared.aborted || life.aborted) ac.abort();
+        shared.addEventListener('abort', onAbort, { once: true });
+        life.addEventListener('abort', onAbort, { once: true });
+        const timer = setTimeout(() => ac.abort(), CHUNK_TASK_MAX_MS);
+        try {
+          const resp = await raceAbort(fetcher(spec.query, ac.signal), ac.signal);
+          const parsed = parseOverpassResponse(resp, spec.corridor);
+          if (gen === generation) storeChunk(spec.key, parsed);
+          return parsed;
+        } finally {
+          clearTimeout(timer);
+          shared.removeEventListener('abort', onAbort);
+          life.removeEventListener('abort', onAbort);
         }
-        const pending = sharedChunks.run(spec.key, clientSignal, runChunk(spec));
-        pending.catch(() => undefined); // we may stop waiting before it settles
-        const out = await Promise.race([
-          pending.then(
-            (v) => ({ ok: true as const, v }),
-            (e: unknown) => ({ ok: false as const, e }),
-          ),
-          deadline.promise,
-        ]);
-        if (out === DEADLINE) {
-          stop = true;
+      };
+
+      const worker = async () => {
+        while (!stop && !deadline.fired && queue.length) {
+          const spec = queue.shift()!;
+          const hit = chunkCache.get(spec.key);
+          if (hit) {
+            results.set(spec.key, hit);
+            continue;
+          }
+          const pending = sharedChunks.run(spec.key, clientSignal, runChunk(spec));
+          pending.catch(() => undefined); // we may stop waiting before it settles
+          const out = await Promise.race([
+            pending.then(
+              (v) => ({ ok: true as const, v }),
+              (e: unknown) => ({ ok: false as const, e }),
+            ),
+            deadline.promise,
+          ]);
+          if (out === DEADLINE) {
+            stop = true;
+            break;
+          }
+          if (out.ok) {
+            results.set(spec.key, out.v);
+          } else if (isAllBlocked(out.e)) {
+            stop = true;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, worker));
+    }
+
+    // ---- 3. Match per candidate (a failure only affects that candidate) -----------------------------
+    let failed = 0;
+    let skipped = 0;
+    // Warnings follow candidate outcomes (a failed warm-up chunk alone is not worth one).
+    const chunkById = (id: number) => chunks[id];
+    for (const plan of plans) {
+      const route = plan.route;
+      if (plan.status === 'empty') {
+        route.trafficControls = [];
+        continue;
+      }
+      if (plan.status === 'skipped') {
+        delete route.trafficControls;
+        skipped++;
+        continue;
+      }
+      const data: ParsedChunk[] = [...plan.cached.values()];
+      const usedKeys = [...plan.cached.keys()];
+      let complete = true;
+      for (const id of plan.chunkIds) {
+        const key = chunkById(id).key;
+        const d = results.get(key);
+        if (!d) {
+          complete = false;
           break;
         }
-        if (out.ok) {
-          results.set(spec.key, out.v);
-        } else if (isAllBlocked(out.e)) {
-          stop = true;
+        data.push(d);
+        usedKeys.push(key);
+      }
+      if (!complete) {
+        delete route.trafficControls;
+        failed++;
+        continue;
+      }
+      try {
+        const nodeMap = new Map<number, OverpassNode>();
+        const wayMap = new Map<string, OverpassWay>();
+        for (const chunk of data) {
+          for (const n of chunk.nodes) nodeMap.set(n.id, n);
+          for (const w of chunk.ways) wayMap.set(`${w.id}/${w.nodes?.[0] ?? w.geometry?.[0]?.lat}/${w.geometry?.length}`, w);
         }
+        route.trafficControls = matchControls(route, [...nodeMap.values()], [...wayMap.values()]);
+        applyControlStopsToManeuvers(route);
+      } catch {
+        // Bad data must never fail the route request: this candidate becomes "unknown" and its chunks are refetched next time.
+        delete route.trafficControls;
+        failed++;
+        for (const k of usedKeys) chunkCache.delete(k);
       }
-    };
-    await Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, worker));
-    deadline.cancel();
-  }
+    }
 
-  // ---- 3. Match per candidate (a failure only affects that candidate) -----------------------------
-  let failed = 0;
-  let skipped = 0;
-  // Warnings follow candidate outcomes (a failed warm-up chunk alone is not worth one).
-  const chunkById = (id: number) => chunks[id];
-  for (const plan of plans) {
-    const route = plan.route;
-    if (plan.status === 'empty') {
-      route.trafficControls = [];
-      continue;
-    }
-    if (plan.status === 'skipped') {
-      delete route.trafficControls;
-      skipped++;
-      continue;
-    }
-    const data: ParsedChunk[] = [...plan.cached.values()];
-    const usedKeys = [...plan.cached.keys()];
-    let complete = true;
-    for (const id of plan.chunkIds) {
-      const key = chunkById(id).key;
-      const d = results.get(key);
-      if (!d) {
-        complete = false;
-        break;
+    // ---- 4. Right-on-red (NYC city rule + Mapillary NTOR signs within the same deadline) --------
+    if (!opts.signal?.aborted) {
+      const mapillaryAc = new AbortController();
+      const abortMapillary = () => mapillaryAc.abort();
+      if (deadline?.fired) mapillaryAc.abort();
+      else {
+        deadline?.promise.then(abortMapillary);
+        opts.signal?.addEventListener('abort', abortMapillary, { once: true });
       }
-      data.push(d);
-      usedKeys.push(key);
-    }
-    if (!complete) {
-      delete route.trafficControls;
-      failed++;
-      continue;
-    }
-    try {
-      const nodeMap = new Map<number, OverpassNode>();
-      const wayMap = new Map<string, OverpassWay>();
-      for (const chunk of data) {
-        for (const n of chunk.nodes) nodeMap.set(n.id, n);
-        for (const w of chunk.ways) wayMap.set(`${w.id}/${w.nodes?.[0] ?? w.geometry?.[0]?.lat}/${w.geometry?.length}`, w);
+      try {
+        await populateRightOnRed(routes, {
+          signal: mapillaryAc.signal,
+          fetcher: opts.mapillaryFetcher,
+          turnOnRedSourceByControl: controlTurnOnRedSources,
+        });
+      } finally {
+        opts.signal?.removeEventListener('abort', abortMapillary);
       }
-      route.trafficControls = matchControls(route, [...nodeMap.values()], [...wayMap.values()]);
-      applyControlStopsToManeuvers(route);
-    } catch {
-      // Bad data must never fail the route request: this candidate becomes "unknown" and its chunks are refetched next time.
-      delete route.trafficControls;
-      failed++;
-      for (const k of usedKeys) chunkCache.delete(k);
     }
-  }
 
-  if (failed) return routes.some((r) => r.trafficControls !== undefined) ? TRAFFIC_CONTROLS_PARTIAL_WARNING : TRAFFIC_CONTROLS_WARNING;
-  if (skipped) return TRAFFIC_CONTROLS_SKIPPED_WARNING;
-  return undefined;
+    if (failed) return routes.some((r) => r.trafficControls !== undefined) ? TRAFFIC_CONTROLS_PARTIAL_WARNING : TRAFFIC_CONTROLS_WARNING;
+    if (skipped) return TRAFFIC_CONTROLS_SKIPPED_WARNING;
+    return undefined;
+  } finally {
+    deadline?.cancel();
+  }
 }

@@ -1053,7 +1053,7 @@ describe('trafficControls', () => {
         ],
       });
       expect(parsed.nodes[0].tags).toEqual({ highway: 'traffic_signals' });
-      expect(parsed.ways[0].tags).toEqual({ highway: 'primary', name: 'Long Road' });
+      expect(parsed.ways[0].tags).toEqual({ highway: 'primary', name: 'Long Road', lanes: '4' });
       expect(parsed.ways[0].geometry!.length).toBeLessThanOrEqual(6);
       const route = makeRoute([atRoute(0), atRoute(6_000)]);
       expect(matchControls(route, parsed.nodes, parsed.ways)).toHaveLength(1);

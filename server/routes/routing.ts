@@ -31,7 +31,13 @@ import type {
 } from '../../src/shared/types';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
 import { addElevation } from '../lib/elevation';
-import { addTrafficControls, TRAFFIC_CONTROLS_WARNING } from '../lib/trafficControls';
+import { applySignalEstimates } from '../lib/signalEstimates';
+import {
+  addTrafficControls,
+  controlOsmFeatures,
+  controlTurnOnRedSources,
+  TRAFFIC_CONTROLS_WARNING,
+} from '../lib/trafficControls';
 import { fetchOsrmRoutes, followPathWithOsrm, normalizeOsrmRoute, type NormalizedOsrm } from '../lib/osrm';
 import {
   curviness,
@@ -239,7 +245,7 @@ export const approxResponseBytes = (r: RouteResponse) =>
       1_024 +
       c.points.length * 132 +
       (c.maneuvers.length + c.traffic.length + c.speedLimits.length + c.roadSections.length) * 240 +
-      (c.trafficControls?.length ?? 0) * 180,
+      (c.trafficControls?.length ?? 0) * 360,
     0,
   );
 /**
@@ -602,6 +608,19 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
   if (signal.aborted) throw new UpstreamError('route planning was cancelled', 'routes');
   if (elevationWarning) warnings.add(elevationWarning);
   if (controlsWarning) warnings.add(controlsWarning);
+
+  for (const c of realRoutes) {
+    try {
+      applySignalEstimates(c, {
+        departAt: r.departAt,
+        now: departure,
+        featuresByControl: controlOsmFeatures,
+        turnOnRedSourceByControl: controlTurnOnRedSources,
+      });
+    } catch {
+      // Signal estimates are an enhancement: never let estimation fail a route request.
+    }
+  }
 
   const response: RouteResponse = { candidates: kept, fetchedAt: new Date().toISOString(), trafficSource, warnings: [...warnings] };
   if (elevationWarning || controlsWarning) partialResponse.add(response);

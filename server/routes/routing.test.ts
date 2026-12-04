@@ -7,7 +7,7 @@ import type { Server } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app';
 import { CIVIC_2020, MODEL3_2022 } from '../../src/shared/fixtures/vehicles';
-import { destination, haversineM } from '../../src/shared/geo';
+import { bearingDeg, destination, haversineM } from '../../src/shared/geo';
 import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
 import type { LatLng, RouteRequest, RouteResponse } from '../../src/shared/types';
 import { resetElevationState } from '../lib/elevation';
@@ -67,10 +67,12 @@ beforeEach(() => {
   resetElevationState();
   resetTrafficControlsState({ paceMs: 0 });
   delete process.env.TOMTOM_API_KEY;
+  delete process.env.MAPILLARY_TOKEN;
   upstream = defaultUpstream();
 });
 afterEach(() => {
   delete process.env.TOMTOM_API_KEY;
+  delete process.env.MAPILLARY_TOKEN;
 });
 
 // ---------------------------------------------------------------------------
@@ -568,6 +570,367 @@ describe('POST /api/routes with TomTom', () => {
     expect(sent.supportingPoints.length).toBeGreaterThan(2);
     expect(sent.supportingPoints.length).toBeLessThanOrEqual(1500);
     expect(sent.supportingPoints[0]).toEqual({ latitude: expect.any(Number), longitude: expect.any(Number) });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Per-light signal estimates and "No turn on red"
+// ---------------------------------------------------------------------------
+
+const MAPILLARY_SECRET = 'MLY|route-test-secret-token-9876543210';
+const TIMES_SQUARE = { lat: 40.758, lng: -73.9855 };
+const CENTRAL_PARK = { lat: 40.79, lng: -73.96 };
+let tripSeq = 0;
+/** Offsets a trip by a fresh, unique amount (> fresh()'s <= 5e-4 range) so the server's route cache never answers. */
+const uniq = (p: LatLng): LatLng => ({ lat: p.lat + 0.001 + ++tripSeq * 0.0003, lng: p.lng });
+
+type ControlSpec = { i: number; id: number; tags: Record<string, string>; cross?: boolean };
+
+/** Overpass JSON placing one control per spec on the route vertex `pts[i]`, each on its own street way. */
+function overpassFor(pts: LatLng[], specs: ControlSpec[]) {
+  const ll = (p: LatLng) => ({ lat: p.lat, lon: p.lng });
+  const elements: unknown[] = [];
+  for (const s of specs) {
+    const p = pts[s.i];
+    elements.push({ type: 'node', id: s.id, lat: p.lat, lon: p.lng, tags: s.tags });
+    elements.push({
+      type: 'way',
+      id: s.id * 10,
+      nodes: [s.id * 10 + 1, s.id, s.id * 10 + 2],
+      geometry: [ll(pts[s.i - 1]), ll(p), ll(pts[s.i + 1])],
+      tags: { highway: s.tags.highway === 'stop' ? 'residential' : 'secondary', name: 'El Camino Real', lanes: '4' },
+    });
+    if (s.cross) {
+      elements.push({
+        type: 'way',
+        id: s.id * 10 + 3,
+        nodes: [s.id * 10 + 4, s.id, s.id * 10 + 5],
+        geometry: [{ lat: p.lat, lon: p.lng - 0.001 }, ll(p), { lat: p.lat, lon: p.lng + 0.001 }],
+        tags: { highway: 'residential', name: 'Page Mill Road' },
+      });
+    }
+  }
+  return { elements };
+}
+
+const SIGNAL_TAGS = { highway: 'traffic_signals' };
+const PED_TAGS = { highway: 'crossing', crossing: 'traffic_signals' };
+const STOP_TAGS = { highway: 'stop' };
+
+function spyOnConsole() {
+  const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => undefined));
+  return {
+    text: () =>
+      spies
+        .flatMap((s) => s.mock.calls.map((args) => args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')))
+        .join('\n'),
+    restore: () => spies.forEach((s) => s.mockRestore()),
+  };
+}
+
+/**
+ * Gives each test its own app instance: /api/routes is rate limited per client (burst 10), and the shared
+ * server above has already spent most of that budget on the earlier tests of this file.
+ */
+function useFreshServer() {
+  let own: Server | undefined;
+  let saved = '';
+  beforeEach(async () => {
+    saved = base;
+    own = createApp().listen(0);
+    await new Promise<void>((r) => own!.once('listening', () => r()));
+    base = `http://127.0.0.1:${(own.address() as AddressInfo).port}`;
+  });
+  afterEach(() => {
+    base = saved;
+    own?.closeAllConnections();
+    own?.close();
+  });
+}
+
+describe('POST /api/routes: per-light signal estimates', () => {
+  useFreshServer();
+
+  it('OSRM path: signals and pedestrian signals get an estimate; stop signs do not', async () => {
+    const a = uniq(PALO_ALTO);
+    const b = uniq(SAN_MATEO);
+    const pts = path(a, b, 60, 2500); // the arterial alternative (osm-1)
+    const base = defaultUpstream();
+    const overpass = overpassFor(pts, [
+      { i: 12, id: 5001, tags: SIGNAL_TAGS, cross: true },
+      { i: 20, id: 5002, tags: PED_TAGS },
+      { i: 40, id: 5003, tags: STOP_TAGS },
+    ]);
+    upstream = (url, init) => (isOverpass(url.hostname) ? json(overpass) : base(url, init));
+    const { status, body } = await postRoutes(request({ waypoints: [a, b] }));
+    expect(status).toBe(200);
+    const arterial = body.candidates.find((c) => c.id === 'osm-1')!;
+    expect(arterial.trafficControls!.map((c) => c.kind)).toEqual(['signal', 'pedestrian-signal', 'stop-sign']);
+    const [signal, ped, stop] = arterial.trafficControls!;
+    expect(signal.estimate).toEqual({
+      redChance: expect.any(Number),
+      waitS: expect.any(Number),
+      basis: expect.any(Array),
+      sources: expect.arrayContaining(['osm']),
+    });
+    expect(signal.estimate!.redChance).toBeGreaterThanOrEqual(0.05);
+    expect(signal.estimate!.redChance).toBeLessThanOrEqual(0.9);
+    expect(signal.estimate!.waitS).toBeGreaterThanOrEqual(5);
+    expect(signal.estimate!.waitS).toBeLessThanOrEqual(120);
+    expect(signal.estimate!.basis.length).toBeGreaterThanOrEqual(1);
+    expect(signal.estimate!.basis.length).toBeLessThanOrEqual(3);
+    expect(ped.estimate).toMatchObject({ sources: ['osm'] });
+    expect(ped.estimate!.redChance).toBeLessThanOrEqual(0.25);
+    expect(ped.estimate!.waitS).toBeGreaterThanOrEqual(10);
+    expect(ped.estimate!.waitS).toBeLessThanOrEqual(20);
+    expect(stop.kind).toBe('stop-sign');
+    expect(stop.estimate).toBeUndefined();
+    expect('estimate' in stop).toBe(false);
+    // The OSM way/crossing features reached the model (primary/secondary vs residential crossing).
+    expect(signal.estimate!.basis.join(' ')).toMatch(/arterial|intersection|approach|street/);
+    // No token configured: no Mapillary call, right-on-red rule unknown outside NYC.
+    expect(calls.some((c) => c.url.hostname === 'graph.mapillary.com')).toBe(false);
+    expect(signal.turnOnRed).toBeUndefined();
+  });
+
+  it('TomTom path: signals and pedestrian signals get an estimate; stop signs do not', async () => {
+    process.env.TOMTOM_API_KEY = 'test-secret-key';
+    const a = uniq(PALO_ALTO);
+    const b = uniq(SAN_MATEO);
+    const pts = path(a, b, 50, 1500); // eco candidate; vertices 10-40 are MOTORWAY, so stay on urban stretches
+    const base = defaultUpstream();
+    const overpass = overpassFor(pts, [
+      { i: 3, id: 6001, tags: SIGNAL_TAGS, cross: true },
+      { i: 6, id: 6002, tags: PED_TAGS },
+      { i: 44, id: 6003, tags: STOP_TAGS },
+    ]);
+    upstream = (url, init) => (isOverpass(url.hostname) ? json(overpass) : base(url, init));
+    const { status, body } = await postRoutes(request({ waypoints: [a, b] }));
+    expect(status).toBe(200);
+    expect(body.trafficSource).toBe('tomtom-live');
+    const eco = body.candidates.find((c) => c.flavor === 'eco')!;
+    expect(eco.dataSource).toBe('tomtom');
+    expect(eco.trafficControls!.map((c) => c.kind)).toEqual(['signal', 'pedestrian-signal', 'stop-sign']);
+    const [signal, ped, stop] = eco.trafficControls!;
+    expect(signal.estimate).toMatchObject({ redChance: expect.any(Number), waitS: expect.any(Number), basis: expect.any(Array), sources: expect.arrayContaining(['osm']) });
+    expect(ped.estimate).toMatchObject({ redChance: expect.any(Number), waitS: expect.any(Number), basis: expect.arrayContaining(['mid-block crosswalk']) });
+    expect(stop.estimate).toBeUndefined();
+    // Candidates with no lights near them simply carry none, and the key never leaks.
+    for (const c of body.candidates) for (const t of c.trafficControls ?? []) if (t.kind === 'stop-sign') expect(t.estimate).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain('test-secret-key');
+  });
+
+  it('estimates depend on departure time: a 01:00 departure is easier than a 17:30 one', async () => {
+    /** Next instant (>= 1 day ahead, so always a future departure) at the given Palo Alto wall-clock time on a weekday. */
+    const nextPacific = (hour: number, minute: number) => {
+      const fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' });
+      const start = Math.ceil((Date.now() + 24 * 3600_000) / 60_000) * 60_000;
+      for (let t = start; t < start + 14 * 24 * 3600_000; t += 60_000) {
+        const parts = fmt.formatToParts(new Date(t));
+        const get = (type: string) => parts.find((p) => p.type === type)!.value;
+        if (Number(get('hour')) === hour && Number(get('minute')) === minute && !['Sat', 'Sun'].includes(get('weekday'))) return new Date(t).toISOString();
+      }
+      throw new Error('no matching departure time found');
+    };
+    const run = async (departAt: string) => {
+      const a = uniq(PALO_ALTO);
+      const b = uniq(SAN_MATEO);
+      const pts = path(a, b, 60, 2500);
+      const base = defaultUpstream();
+      const overpass = overpassFor(pts, [{ i: 12, id: 7001, tags: SIGNAL_TAGS, cross: true }]);
+      upstream = (url, init) => (isOverpass(url.hostname) ? json(overpass) : base(url, init));
+      const { status, body } = await postRoutes(request({ waypoints: [a, b], departAt }));
+      expect(status).toBe(200);
+      return body.candidates.find((c) => c.id === 'osm-1')!.trafficControls![0].estimate!;
+    };
+    const night = await run(nextPacific(1, 0)); // weekday 01:00 local
+    const peak = await run(nextPacific(17, 30)); // weekday 17:30 local
+    expect(night.redChance).toBeLessThan(peak.redChance);
+    expect(night.waitS).toBeLessThan(peak.waitS);
+  });
+});
+
+describe('POST /api/routes: No turn on red', () => {
+  useFreshServer();
+
+  /** Arterial alternative with a signal at the vertex where OSRM makes its right turn (osm-1 turns right at pts[30]). */
+  function rightTurnScene(opts: { sign?: boolean; signDirection?: number } = {}) {
+    const a = uniq(PALO_ALTO);
+    const b = uniq(SAN_MATEO);
+    const pts = path(a, b, 60, 2500);
+    const turnPt = pts[30];
+    const base = defaultUpstream();
+    const overpass = overpassFor(pts, [{ i: 30, id: 8001, tags: SIGNAL_TAGS, cross: true }]);
+    const sign = destination(turnPt, 90, 8);
+    const features = opts.sign
+      ? [
+          {
+            id: 'sign-1',
+            object_value: 'regulatory--no-turn-on-red--g1',
+            geometry: { type: 'Point', coordinates: [sign.lng, sign.lat] },
+            ...(opts.signDirection === undefined ? {} : { aligned_direction: opts.signDirection }),
+          },
+        ]
+      : [];
+    upstream = (url, init) => {
+      if (isOverpass(url.hostname)) return json(overpass);
+      if (url.hostname === 'graph.mapillary.com') return json({ data: features });
+      return base(url, init);
+    };
+    return { a, b, approachBrg: bearingDeg(pts[29], turnPt) };
+  }
+
+  const mapillaryCalls = () => calls.filter((c) => c.url.hostname === 'graph.mapillary.com');
+
+  it('a Mapillary "No turn on red" sign sets turnOnRed prohibited with a mapillary source, and the token never leaks', async () => {
+    process.env.MAPILLARY_TOKEN = MAPILLARY_SECRET;
+    const { a, b } = rightTurnScene({ sign: true });
+    const logs = spyOnConsole();
+    try {
+      const res = await realFetch(`${base}/api/routes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request({ waypoints: [a, b] })) });
+      const raw = await res.text();
+      expect(res.status).toBe(200);
+      const body = JSON.parse(raw) as RouteResponse;
+      const light = body.candidates.find((c) => c.id === 'osm-1')!.trafficControls!.find((t) => t.kind === 'signal')!;
+      expect(light.turnOnRed).toBe('prohibited');
+      expect(light.estimate!.sources).toEqual(expect.arrayContaining(['osm', 'mapillary']));
+      expect(light.estimate!.basis).toContain('no turn on red');
+      expect(light.estimate!.waitS).toBeGreaterThan(10); // full red wait, not the 6-10 s right-on-red wait
+
+      // Token only ever travels in the Authorization header of the Mapillary request.
+      const mly = mapillaryCalls();
+      expect(mly.length).toBeGreaterThanOrEqual(1);
+      for (const c of mly) {
+        expect(c.url.href).not.toContain(MAPILLARY_SECRET);
+        expect(decodeURIComponent(c.url.href)).not.toContain(MAPILLARY_SECRET);
+        expect((c.init!.headers as Record<string, string>).Authorization).toBe(`OAuth ${MAPILLARY_SECRET}`);
+        expect(c.url.searchParams.get('object_values')).toContain('regulatory--no-turn-on-red--g1');
+      }
+      for (const c of calls.filter((x) => x.url.hostname !== 'graph.mapillary.com')) {
+        expect(c.url.href).not.toContain(MAPILLARY_SECRET);
+        expect(JSON.stringify(c.init?.headers ?? {})).not.toContain(MAPILLARY_SECRET);
+      }
+      expect(raw).not.toContain(MAPILLARY_SECRET);
+      expect(logs.text()).not.toContain(MAPILLARY_SECRET);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('a sign facing the car (aligned_direction opposite the approach) prohibits; a cross-street sign does not', async () => {
+    process.env.MAPILLARY_TOKEN = MAPILLARY_SECRET;
+    const lightOf = async (scene: { a: LatLng; b: LatLng }) => {
+      const { status, body } = await postRoutes(request({ waypoints: [scene.a, scene.b] }));
+      expect(status).toBe(200);
+      return body.candidates.find((c) => c.id === 'osm-1')!.trafficControls!.find((t) => t.kind === 'signal')!;
+    };
+    const probe = rightTurnScene({ sign: false });
+    const brg = probe.approachBrg; // the route's approach bearing at the light
+    const norm = (d: number) => ((d % 360) + 360) % 360;
+
+    // A sign facing the oncoming car (opposite the approach bearing) is the one that applies.
+    resetTrafficControlsState({ paceMs: 0 });
+    const facing = await lightOf(rightTurnScene({ sign: true, signDirection: norm(brg + 180) }));
+    expect(facing.turnOnRed).toBe('prohibited');
+    expect(facing.estimate!.sources).toEqual(expect.arrayContaining(['osm', 'mapillary']));
+
+    // A sign facing the cross street (90 deg off) or the same way the car drives belongs to another approach.
+    resetTrafficControlsState({ paceMs: 0 });
+    const cross = await lightOf(rightTurnScene({ sign: true, signDirection: norm(brg + 90) }));
+    expect(cross.turnOnRed).toBe('allowed');
+    expect(cross.estimate!.sources).toEqual(expect.arrayContaining(['osm', 'mapillary']));
+    expect(cross.estimate!.waitS).toBeLessThanOrEqual(10);
+
+    resetTrafficControlsState({ paceMs: 0 });
+    const same = await lightOf(rightTurnScene({ sign: true, signDirection: norm(brg) }));
+    expect(same.turnOnRed).toBe('allowed');
+  });
+
+  it('checked Mapillary with no sign: turnOnRed allowed, mapillary listed as the source, short right-on-red wait', async () => {
+    process.env.MAPILLARY_TOKEN = MAPILLARY_SECRET;
+    const { a, b } = rightTurnScene({ sign: false });
+    const { status, body } = await postRoutes(request({ waypoints: [a, b] }));
+    expect(status).toBe(200);
+    const light = body.candidates.find((c) => c.id === 'osm-1')!.trafficControls!.find((t) => t.kind === 'signal')!;
+    expect(light.turnOnRed).toBe('allowed');
+    expect(light.estimate!.sources).toEqual(expect.arrayContaining(['osm', 'mapillary']));
+    expect(light.estimate!.basis).toContain('right turn on red');
+    expect(light.estimate!.waitS).toBeGreaterThanOrEqual(6);
+    expect(light.estimate!.waitS).toBeLessThanOrEqual(10);
+    expect(mapillaryCalls().length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('without a MAPILLARY_TOKEN there are zero Mapillary calls and turnOnRed stays unknown', async () => {
+    const { a, b } = rightTurnScene({ sign: true });
+    const { status, body } = await postRoutes(request({ waypoints: [a, b] }));
+    expect(status).toBe(200);
+    const light = body.candidates.find((c) => c.id === 'osm-1')!.trafficControls!.find((t) => t.kind === 'signal')!;
+    expect(mapillaryCalls()).toHaveLength(0);
+    expect(light.turnOnRed).toBeUndefined();
+    expect(light.estimate!.sources).toEqual(['osm']);
+    expect(light.estimate!.waitS).toBeGreaterThanOrEqual(6);
+    expect(light.estimate!.waitS).toBeLessThanOrEqual(10);
+  });
+
+  it('a failing Mapillary (HTTP 500) never fails the route: estimates are still produced, token not leaked', async () => {
+    process.env.MAPILLARY_TOKEN = MAPILLARY_SECRET;
+    const { a, b } = rightTurnScene({ sign: true });
+    const inner = upstream;
+    upstream = (url, init) => (url.hostname === 'graph.mapillary.com' ? new Response('boom', { status: 500 }) : inner(url, init));
+    const logs = spyOnConsole();
+    try {
+      const res = await realFetch(`${base}/api/routes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request({ waypoints: [a, b] })) });
+      const raw = await res.text();
+      expect(res.status).toBe(200);
+      const body = JSON.parse(raw) as RouteResponse;
+      const light = body.candidates.find((c) => c.id === 'osm-1')!.trafficControls!.find((t) => t.kind === 'signal')!;
+      expect(mapillaryCalls().length).toBeGreaterThanOrEqual(1);
+      expect(light.turnOnRed).toBeUndefined();
+      expect(light.estimate).toMatchObject({ sources: ['osm'] });
+      expect(controlsWarned(body.warnings)).toBe(false);
+      expect(raw).not.toContain(MAPILLARY_SECRET);
+      expect(logs.text()).not.toContain(MAPILLARY_SECRET);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('a Manhattan route prohibits turn-on-red by the NYC rule, with a city-rule source and no Mapillary call', async () => {
+    process.env.MAPILLARY_TOKEN = MAPILLARY_SECRET; // even with a token, NYC needs no lookup
+    const a = uniq(TIMES_SQUARE);
+    const b = uniq(CENTRAL_PARK);
+    const straight = path(a, b, 60, 0); // OSRM candidate 0: straight along the line
+    const arterial = path(a, b, 60, 2500); // candidate 1
+    const base = defaultUpstream();
+    const overpass = { elements: [...overpassFor(straight, [{ i: 10, id: 9001, tags: SIGNAL_TAGS, cross: true }]).elements, ...overpassFor(arterial, [{ i: 12, id: 9002, tags: SIGNAL_TAGS, cross: true }]).elements] };
+    upstream = (url, init) => (isOverpass(url.hostname) ? json(overpass) : base(url, init));
+    const { status, body } = await postRoutes(request({ waypoints: [a, b] }));
+    expect(status).toBe(200);
+    const lights = body.candidates.flatMap((c) => c.trafficControls ?? []).filter((t) => t.kind === 'signal');
+    expect(lights.length).toBeGreaterThanOrEqual(1);
+    for (const light of lights) {
+      expect(light.turnOnRed).toBe('prohibited');
+      expect(light.estimate!.sources).toEqual(expect.arrayContaining(['osm', 'city-rule']));
+      expect(light.estimate!.sources).not.toContain('mapillary');
+    }
+    expect(mapillaryCalls()).toHaveLength(0);
+  });
+
+  it('a Jersey City route (outside NYC) is not covered by the city rule', async () => {
+    const a = uniq({ lat: 40.7178, lng: -74.0431 }); // Jersey City, NJ
+    const b = uniq({ lat: 40.7282, lng: -74.0776 });
+    const pts = path(a, b, 60, 2500);
+    const base = defaultUpstream();
+    const overpass = overpassFor(pts, [{ i: 12, id: 9101, tags: SIGNAL_TAGS, cross: true }]);
+    upstream = (url, init) => (isOverpass(url.hostname) ? json(overpass) : base(url, init));
+    const { status, body } = await postRoutes(request({ waypoints: [a, b] }));
+    expect(status).toBe(200);
+    const lights = body.candidates.flatMap((c) => c.trafficControls ?? []).filter((t) => t.kind === 'signal');
+    expect(lights.length).toBeGreaterThanOrEqual(1);
+    for (const light of lights) {
+      expect(light.turnOnRed).toBeUndefined();
+      expect(light.estimate!.sources).not.toContain('city-rule');
+    }
   });
 });
 
