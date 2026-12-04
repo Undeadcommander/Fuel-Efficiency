@@ -177,3 +177,14 @@ Lessons:
     morning labelled evening, late-night minor approaches, and a turn tie-break.
   - Open user decision: the TomTom free-tier budget at scale (~36 calls/h per open tab with 5-min auto-refresh,
     ≈8 users × 8 h/day).
+- The server fixer merged (`769d883`, 1185 tests).
+  - Overpass: a per-endpoint breaker with backoff and half-open probes; latency-ranked endpoints with a race from t=0
+    when latency is unknown or slow; slow-cancel strikes (catches overpass-api.de hanging).
+  - Mapillary: its own 1.5 s budget (stretched while elevation runs), 16 calls, concurrency 8, 2 s timeout,
+    negative caching and auth/429 cool-downs, in-flight dedupe, a facing-direction window, and absence → undefined.
+  - Model: NYC polygon traced from OSM Queens, city-rule on right turns only, an early-morning regime, a late-night
+    reduction for all approaches, waits capped at 0.6×cycle, turn tie-breaks and lane sanitising.
+  - Live result: plans with lights went 0/3 → 2/3. The suburb plan missed by 110 ms at the 5 s soft deadline; its
+    chunk then cached in the background.
+  - Engine note: the features.ts stopWaitS calls only reach stop signs (certain stops), so settings don't matter there
+    today.
