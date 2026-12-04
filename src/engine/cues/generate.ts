@@ -3,12 +3,12 @@
  * exactly where and how to accelerate, cruise, coast, brake and stop, plus
  * hills, traffic and (at spirited/exhilarating) fun-but-legal technique.
  */
-import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey } from '../../shared/signals';
-import type { CueKind, DrivingCue, Maneuver, RouteCandidate, SignalSettings, TrafficControlKind, TrafficSeverity } from '../../shared/types';
+import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey, stopChance, stopWaitS } from '../../shared/signals';
+import type { CueKind, DrivingCue, Maneuver, RouteCandidate, SignalSettings, TrafficControl, TrafficControlKind, TrafficSeverity } from '../../shared/types';
 import { mphToMs } from '../../shared/units';
 import { coastDistanceM, coastSpeedAfter, stoppedFuel } from '../physics';
-import { controlKey, siteExpectation, type ControlStopDelta } from './controls';
-import type { Hill, PlannedStop, SlowPoint, TwistySection } from './features';
+import { controlKey, siteExpectation, siteStopChance, siteWaitS, type ControlStopDelta } from './controls';
+import { validControls, type ControlSite, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './features';
 import { M_ACCEL, M_BRAKE, M_COAST, M_CRUISE, modeRuns, type SpeedPlan } from './profile';
 import { gridIndex, kindAt, type RouteGrid } from './sampling';
 import {
@@ -59,6 +59,8 @@ interface PrecomputedControl {
   at: number;
   lim: number;
   key: string | undefined;
+  /** Cross street for the cue: the mapped one, else the nearest maneuver's street (see lightName). */
+  name: string | undefined;
   corridor: boolean;
   matchedIdx: number;
   turnTag: string | undefined;
@@ -109,6 +111,42 @@ interface PrecomputedCueState {
   idleRate: number;
   baseEntries: RawEntry[];
   controls: PrecomputedControl[];
+  corridors: Corridor[];
+  followUps: FollowUpLight[];
+}
+
+/** >= 3 lights within CORRIDOR_MAX_GAP_M of each other: one cue at the start, worded per the lights' red chances. */
+interface Corridor {
+  members: PrecomputedControl[];
+  startAtM: number;
+  endAtM: number;
+  lat: number;
+  lng: number;
+  targetSpeedMs: number;
+  lim: number;
+  spanM: number;
+}
+
+/**
+ * A light that gets no decision-point cue of its own: absorbed into a stop within CONTROL_MERGE_RADIUS_M (its cost is
+ * that stop's), or right at the destination (not counted). It still gets a short keyed cue so its red chance and
+ * wait stay editable from the cue sheet.
+ */
+interface FollowUpLight {
+  control: TrafficControl;
+  site: ControlSite | undefined;
+  at: number;
+  cueAtM: number;
+  lat: number;
+  lng: number;
+  key: string;
+  name: string | undefined;
+  relation: 'after' | 'before' | 'at' | 'destination';
+  /** 'stop sign', 'all-way stop', 'U-turn', 'stop' (for 'after' / 'before' / 'at'). */
+  stopWhat: string;
+  stopName: string | undefined;
+  gapM: number;
+  lim: number;
 }
 
 const precomputeCache = new WeakMap<SpeedPlan, PrecomputedCueState>();
@@ -143,6 +181,45 @@ const SEVERITY_WORD: Record<TrafficSeverity, string> = {
 };
 
 const CORRIDOR_MAX_GAP_M = 410;
+
+/** A light without a mapped cross street borrows the street of a maneuver this close to it. */
+export const LIGHT_NAME_RADIUS_M = 60;
+
+/**
+ * Cross street to name a light by: the mapped one, else the street of the nearest turn/keep maneuver within
+ * LIGHT_NAME_RADIUS_M. Never the street the route is on as it reaches the intersection (the street of the last
+ * maneuver before that window); undefined then ("Light ahead").
+ */
+function lightNamer(route: RouteCandidate): (c: TrafficControl, atM: number) => string | undefined {
+  const mans = route.maneuvers.filter((m) => Number.isFinite(m.distanceM)).sort((a, b) => a.distanceM - b.distanceM);
+  const norm = (x: string) => x.trim().toLowerCase();
+  return (c, atM) => {
+    const ref = Number.isFinite(c.distanceM) ? c.distanceM : atM;
+    let lo = 0;
+    let hi = mans.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (mans[mid].distanceM < ref - LIGHT_NAME_RADIUS_M) lo = mid + 1;
+      else hi = mid;
+    }
+    const current = lo > 0 ? streetOf(mans[lo - 1]) : undefined;
+    const usable = (x: string | undefined): x is string => !!x && x.trim().length > 0 && (!current || norm(x) !== norm(current));
+    if (usable(c.crossStreet)) return c.crossStreet;
+    let best: Maneuver | undefined;
+    let bestD = Infinity;
+    for (let k = lo; k < mans.length && mans[k].distanceM <= ref + LIGHT_NAME_RADIUS_M; k++) {
+      const m = mans[k];
+      if (m.type === 'depart' || m.type === 'arrive') continue;
+      const dd = Math.abs(m.distanceM - ref);
+      if (dd < bestD) {
+        bestD = dd;
+        best = m;
+      }
+    }
+    const st = streetOf(best);
+    return usable(st) ? st : undefined;
+  };
+}
 
 function pointAtGrid(grid: RouteGrid, atM: number): { lat: number; lng: number } {
   if (grid.n <= 1) return { lat: grid.lat[0] ?? 0, lng: grid.lng[0] ?? 0 };
@@ -515,10 +592,11 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
   const idleRate = stoppedFuel(ctx.model, 1);
   const allDeltas = inp.controlDeltas ?? [];
 
-  // Ensure absorbed controls (e.g. a light within 90 m of a stop sign or likelyStop turn) are still named.
+  // Absorbed yields (within 90 m of a stop sign or likelyStop turn) are named on that stop's cue. Absorbed lights
+  // get their own short keyed cue instead (followUps below), so their red chance stays editable.
   let stopCursor = 0;
   for (const d of allDeltas) {
-    if (!d.drawnAsStop || !d.site.absorbed) continue;
+    if (!d.drawnAsStop || !d.site.absorbed || isLight(d.control.kind)) continue;
     const name = d.control.crossStreet;
     if (!name) continue;
     const at = d.site.distanceM;
@@ -534,8 +612,10 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
 
   const probDeltas = allDeltas.filter((d) => !d.drawnAsStop);
 
-  // Signalized corridors: >= 3 lights within CORRIDOR_MAX_GAP_M of each other.
+  // Signalized corridors: >= 3 lights within CORRIDOR_MAX_GAP_M of each other. Geometry here; the wording depends
+  // on the lights' red chances, so the cue is built per SignalSettings in generateCues.
   const inCorridor = new Set<ControlStopDelta>();
+  const corridorGroups: Array<{ group: ControlStopDelta[]; geom: Omit<Corridor, 'members'> }> = [];
   const lightDeltas = probDeltas.filter((d) => isLight(d.control.kind));
   let gi = 0;
   while (gi < lightDeltas.length) {
@@ -548,28 +628,20 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
       const last = group[group.length - 1];
       const startAtM = Math.max(0, first.site.distanceM - 120);
       const startIdx = gridIndex(grid, startAtM);
-      const endIdx = last.idx;
-      const lim = minLimit(startIdx, endIdx);
+      const lim = minLimit(startIdx, last.idx);
       const frac = ctx.fun ? 1 : 0.85 + 0.15 * Math.min(1, ctx.t / 0.75);
-      const targetSpeedMs = Math.min(lim, lim * frac);
-      const spanM = Math.max(100, last.site.distanceM - startAtM);
-      const holdMph = mph(targetSpeedMs);
-      const limMph = mph(lim);
-      const title = `${group.length} lights in the next ${dist(spanM)}: hold a steady ~${holdMph} mph instead of sprinting between them`;
-      const how =
-        ctx.kind === 'ev'
-          ? 'Use smooth zero-power glides between blocks.'
-          : ctx.kind === 'hybrid'
-            ? 'Light pedal and gentle regen carry you between blocks.'
-            : 'Light throttle and early fuel cut-off keep you rolling with the wave.';
-      const detail = `Holding ~${holdMph} mph (within the ${limMph} mph limit) means fewer stops, and you arrive at the same time. ${how}`;
-      push('cruise', startIdx, title, detail, {
-        atDistanceM: startAtM,
-        endIdx,
-        endDistanceM: last.site.distanceM,
-        targetSpeedMs,
-        control: 'signal',
-        exempt: true,
+      const pt = pointAtGrid(grid, startAtM);
+      corridorGroups.push({
+        group,
+        geom: {
+          startAtM,
+          endAtM: last.site.distanceM,
+          lat: pt.lat,
+          lng: pt.lng,
+          targetSpeedMs: Math.min(lim, lim * frac),
+          lim,
+          spanM: Math.max(100, last.site.distanceM - startAtM),
+        },
       });
     }
     gi = gj;
@@ -600,6 +672,7 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
     }
     return res;
   };
+  const nameOf = lightNamer(route);
   const lookBackSteps = Math.round(240 / grid.step);
   const gradeBackSteps = Math.round(200 / grid.step);
 
@@ -677,6 +750,7 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
       at,
       lim,
       key,
+      name: isLight(c.kind) ? nameOf(c, at) : c.crossStreet,
       corridor,
       matchedIdx: matchedDecel ? matchedDecel.entryIdx : -1,
       turnTag,
@@ -705,6 +779,68 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
       latHigh: pHigh.lat,
       lngHigh: pHigh.lng,
     };
+  }
+
+  const byDelta = new Map<ControlStopDelta, PrecomputedControl>();
+  for (const pc of controls) byDelta.set(pc.delta, pc);
+  const corridors: Corridor[] = corridorGroups.map(({ group, geom }) => ({ ...geom, members: group.map((d) => byDelta.get(d)!) }));
+
+  // Lights without a decision-point cue of their own (absorbed into a nearby stop, or right at the destination).
+  const followUps: FollowUpLight[] = [];
+  if (inp.controlDeltas) {
+    const inSites = new Set<TrafficControl>();
+    for (const d of allDeltas) for (const m of d.site.members) inSites.add(m);
+    const lightsNeedingCue: Array<{ control: TrafficControl; site?: ControlSite; at: number }> = [];
+    for (const d of allDeltas) if (d.site.absorbed && isLight(d.control.kind)) lightsNeedingCue.push({ control: d.control, site: d.site, at: d.site.distanceM });
+    for (const c of validControls(route) ?? []) {
+      if (isLight(c.kind) && !inSites.has(c)) lightsNeedingCue.push({ control: c, at: Math.max(0, Math.min(grid.lengthM, c.distanceM)) });
+    }
+    for (const { control: c, site, at } of lightsNeedingCue) {
+      const key = Number.isFinite(c.lat) && Number.isFinite(c.lng) ? controlKey(c) : signalKey(pointAtGrid(grid, at));
+      let relation: FollowUpLight['relation'] = 'destination';
+      let stopWhat = 'stop';
+      let stopName: string | undefined;
+      let gapM = 0;
+      let cueAtM = Math.max(0, at - 60);
+      if (site) {
+        // The deterministic stop that absorbed it (nearest non-arrival stop).
+        let stop: PlannedStop | undefined;
+        for (const st of stopsByIdx) if (!st.arrival && (!stop || Math.abs(st.distanceM - at) < Math.abs(stop.distanceM - at))) stop = st;
+        if (stop) {
+          gapM = at - stop.distanceM;
+          stopWhat =
+            stop.control?.kind === 'stop-sign'
+              ? 'stop sign'
+              : stop.control?.kind === 'all-way-stop'
+                ? 'all-way stop'
+                : stop.maneuver.type === 'uturn'
+                  ? 'U-turn'
+                  : 'stop';
+          stopName = stop.control?.crossStreet ?? (stop.maneuver.type === 'straight' ? undefined : streetOf(stop.maneuver));
+          relation = Math.abs(gapM) < 15 ? 'at' : gapM > 0 ? 'after' : 'before';
+          // Right after the stop: a short cue between pulling away and the light.
+          if (relation === 'after') cueAtM = Math.max(stop.distanceM + 5, at - 60);
+        } else relation = 'at';
+      }
+      cueAtM = Math.min(cueAtM, Math.max(0, at - 1));
+      const pt = pointAtGrid(grid, cueAtM);
+      followUps.push({
+        control: c,
+        site,
+        at,
+        cueAtM,
+        lat: pt.lat,
+        lng: pt.lng,
+        key,
+        name: nameOf(c, at),
+        relation,
+        stopWhat,
+        stopName,
+        gapM,
+        lim: limit[Math.max(0, Math.min(n - 1, gridIndex(grid, at)))],
+      });
+    }
+    followUps.sort((a, b) => a.at - b.at);
   }
 
   // ---- Hills ---------------------------------------------------------------------
@@ -865,6 +1001,8 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
     idleRate,
     baseEntries: entries,
     controls,
+    corridors,
+    followUps,
   };
 }
 
@@ -897,7 +1035,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
 
   const signals = inp.signals ?? DEFAULT_SIGNAL_SETTINGS;
   const baseCount = pre.baseEntries.length;
-  const entries: RawEntry[] = new Array(baseCount + pre.controls.length);
+  const entries: RawEntry[] = new Array(baseCount + pre.controls.length + pre.corridors.length + pre.followUps.length);
   for (let i = 0; i < baseCount; i++) {
     const b = pre.baseEntries[i];
     entries[i] = { cue: { ...b.cue }, priority: b.priority, critical: b.critical, exempt: b.exempt, foldSaved: b.foldSaved };
@@ -966,12 +1104,24 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       }
     }
 
+    // A light right after the start: the decision point can't be farther back than the start itself.
+    decisionDistM = Math.min(decisionDistM, at);
+
     if (pc.matchedIdx >= 0) {
       const entry = entries[pc.matchedIdx];
       const dc = entry.cue;
+      // The merged cue must start by this light's decision point. A brake/coast segment that only starts later
+      // (e.g. braking ~10 m before a turn at a light) is moved back there, with a lift-off lead-in.
+      const decisionAtM = Math.max(0, at - decisionDistM);
+      const leadIn = dc.atDistanceM > decisionAtM + 5;
+      if (leadIn) {
+        dc.atDistanceM = decisionAtM;
+        dc.lat = lat;
+        dc.lng = lng;
+      }
       const mergedDistM = dc.kind === 'coast' && at - dc.atDistanceM >= 25 ? at - dc.atDistanceM : decisionDistM;
       const vLineMatched = coastSpeedAfter(ctx.model, pc.vDecelApproach, mergedDistM, pc.grade);
-      const { title, detail } = probabilisticControlText(ctx, c.kind, c.crossStreet, e.p, e.waitS, pc.lim, {
+      const { title, detail } = probabilisticControlText(ctx, c.kind, pc.name, e.p, e.waitS, pc.lim, {
         decisionDistM: mergedDistM,
         vApproach: pc.vDecelApproach,
         vLine: vLineMatched,
@@ -981,6 +1131,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
         turnTargetMph: pc.turnTargetMph,
         isBrakeCue: dc.kind === 'brake',
         existingBrakeDetail: dc.kind === 'brake' ? dc.detail : undefined,
+        leadIn: leadIn && dc.kind === 'brake',
       });
       dc.title = title;
       dc.detail = detail;
@@ -993,10 +1144,8 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       continue;
     }
 
-    // A light right after the start: the decision point can't be farther back than the start itself.
-    decisionDistM = Math.min(decisionDistM, at);
     const cueAtM = Math.max(0, at - decisionDistM);
-    const { title, detail } = probabilisticControlText(ctx, c.kind, c.crossStreet, e.p, e.waitS, pc.lim, {
+    const { title, detail } = probabilisticControlText(ctx, c.kind, pc.name, e.p, e.waitS, pc.lim, {
       decisionDistM,
       vApproach: pc.vApproach,
       vLine,
@@ -1026,8 +1175,157 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     prevCueAtM = cueAtM;
   }
 
+  // Corridors: one cue at the start, worded for how likely these lights are to be red (per-light overrides too).
+  for (const cor of pre.corridors) {
+    const ps = cor.members.map((m) => siteStopChance(m.delta.site, signals));
+    const { title, detail } = corridorText(ctx, ps, cor.members.map((m) => m.name), cor.targetSpeedMs, cor.lim, cor.spanM);
+    const cue: DrivingCue = {
+      id: `cruise-${Math.round(cor.startAtM)}-${seq++}`,
+      kind: 'cruise',
+      atDistanceM: cor.startAtM,
+      ...(cor.endAtM > cor.startAtM + 1 ? { endDistanceM: cor.endAtM } : {}),
+      lat: cor.lat,
+      lng: cor.lng,
+      title,
+      detail,
+      targetSpeedMs: cor.targetSpeedMs,
+      control: 'signal',
+    };
+    entries[writeIdx++] = { cue, priority: PRIORITY.cruise, critical: false, exempt: true, foldSaved: false };
+  }
+
+  // Lights with no decision-point cue (absorbed into a nearby stop, or at the destination): a short keyed cue each.
+  for (const f of pre.followUps) {
+    const p = f.site ? siteStopChance(f.site, signals) : stopChance(f.control, signals);
+    const waitS = f.site ? siteWaitS(f.site, signals) : stopWaitS(f.control, signals);
+    const { title, detail } = followUpText(ctx, f, p, waitS);
+    const cue: DrivingCue = {
+      id: `coast-${Math.round(f.cueAtM)}-${seq++}`,
+      kind: 'coast',
+      atDistanceM: f.cueAtM,
+      ...(f.at > f.cueAtM + 1 ? { endDistanceM: f.at } : {}),
+      lat: f.lat,
+      lng: f.lng,
+      title,
+      detail,
+      control: f.control.kind,
+      controlKey: f.key,
+    };
+    entries[writeIdx++] = { cue, priority: PRIORITY.coast, critical: false, exempt: true, foldSaved: false };
+  }
+
   entries.length = writeIdx;
   return dedupe(entries);
+}
+
+const lightLabel = (kind: TrafficControlKind, name: string | undefined): string => {
+  const base = kind === 'pedestrian-signal' ? 'Crosswalk light' : 'Light';
+  return name ? `${base} at ${name}` : `${base} ahead`;
+};
+
+const capitalize = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
+
+/** "A", "A and B", "A, B and 1 more". */
+function listNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
+
+/**
+ * Corridor cue text from the lights' effective red chances (incl. per-light overrides). Mostly red: expect stops and
+ * coast between them (never "fewer stops"); mostly green: hold a steady speed; mixed: hold steady, lift off for reds.
+ */
+function corridorText(
+  ctx: CueContext,
+  ps: number[],
+  names: Array<string | undefined>,
+  targetSpeedMs: number,
+  limitMs: number,
+  spanM: number,
+): { title: string; detail: string } {
+  const n = ps.length;
+  const avg = ps.reduce((a, b) => a + b, 0) / Math.max(1, n);
+  const avgPct = Math.round(avg * 100);
+  const likelyRed = ps.filter((p) => p >= 0.5).length;
+  const holdMph = mph(targetSpeedMs);
+  const limMph = mph(limitMs);
+  const named = (pred: (p: number) => boolean) => listNames(names.filter((nm, i): nm is string => !!nm && pred(ps[i])));
+  const head = `${n} lights in the next ${dist(spanM)}`;
+  const funSafety = ctx.fun ? ` Never run a yellow or red, and stay within the ${limMph} mph limit.` : '';
+
+  if (likelyRed * 2 > n || avg >= 0.6) {
+    const glide =
+      ctx.kind === 'ev'
+        ? 'ease to zero power and glide'
+        : ctx.kind === 'hybrid'
+          ? 'lift off for light regen'
+          : 'lift off in gear (fuel cut-off) and coast';
+    const finish =
+      ctx.kind === 'ev'
+        ? 'Let regen finish each stop.'
+        : ctx.kind === 'hybrid'
+          ? 'Regen does most of the slowing, and the engine shuts off on its own while you wait.'
+          : 'Brake gently to finish each stop.';
+    const greens = named(eLow);
+    return {
+      title: `${head}: expect to stop at most of them`,
+      detail: `Most of these are likely red (~${avgPct}% on average), so don’t speed up between them: pull away ${adverb(ctx)} to no more than ~${holdMph} mph (within the ${limMph} mph limit), then ${glide} early to each stop. ${finish}${greens ? ` ${capitalize(greens)} ${greens.includes(' and ') ? 'are' : 'is'} usually green.` : ''}${funSafety}`,
+    };
+  }
+
+  const how =
+    ctx.kind === 'ev'
+      ? 'Use smooth zero-power glides between blocks.'
+      : ctx.kind === 'hybrid'
+        ? 'Light pedal and gentle regen carry you between blocks.'
+        : 'Light throttle and early fuel cut-off keep you rolling with the wave.';
+  if (avg <= 0.2) {
+    const reds = named(eHigh);
+    return {
+      title: `${head}: mostly green, hold a steady ~${holdMph} mph`,
+      detail: `Usually green (~${avgPct}% red on average): holding ~${holdMph} mph (within the ${limMph} mph limit) instead of sprinting between them means fewer stops, and you arrive at the same time.${reds ? ` Plan to stop at ${reds}: usually red.` : ''} ${how}${funSafety}`,
+    };
+  }
+  const expectRed = Math.max(1, Math.round(avg * n));
+  const reds = named(eHigh);
+  return {
+    title: `${head}: hold a steady ~${holdMph} mph instead of sprinting between them`,
+    detail: `Holding ~${holdMph} mph (within the ${limMph} mph limit) means fewer stops, and you arrive at the same time. Expect about ${expectRed} of the ${n} to be red: when the next one is, lift off early and roll up to it.${reds ? ` Plan to stop at ${reds}: usually red.` : ''} ${how}${funSafety}`,
+  };
+}
+
+/** Short keyed cue for a light absorbed into a nearby stop, or right at the destination. */
+function followUpText(ctx: CueContext, f: FollowUpLight, p: number, waitS: number): { title: string; detail: string } {
+  const label = lightLabel(f.control.kind, f.name);
+  const ped = f.control.kind === 'pedestrian-signal';
+  const pct = Math.round(p * 100);
+  const chance = eLow(p) ? (ped ? 'usually clear' : 'usually green') : eHigh(p) ? `usually ${ped ? 'active' : 'red'} (~${pct}%)` : `${ped ? 'active' : 'red'} ~${pct}% of the time`;
+  const stopLine = ped ? 'stop for pedestrians if it’s active' : 'stop at the line if it’s red';
+  const waitNote = eLow(p) ? '' : waitAdviceText(ctx, waitS);
+  const funSafety = ctx.fun ? ` Never run a yellow or red, and stay within the ${mph(f.lim)} mph limit.` : '';
+  const ref = `${f.stopWhat}${f.stopName ? ` at ${f.stopName}` : ''}`;
+  const gap = feet(Math.abs(f.gapM));
+  let title: string;
+  let detail: string;
+  switch (f.relation) {
+    case 'after':
+      title = `${label}, right after the ${f.stopWhat}: ${chance}`;
+      detail = `It’s only ~${gap} past the ${ref}, so you won’t build much speed: pull away ${adverb(ctx)} with your eyes on the light, and ${stopLine}.`;
+      break;
+    case 'before':
+      title = `${label}, just before the ${f.stopWhat}: ${chance}`;
+      detail = `The ${ref} is only ~${gap} past it and you’re slowing for it anyway: lift off early, and ${stopLine} before you carry on.`;
+      break;
+    case 'at':
+      title = `${label}: ${chance}`;
+      detail = `Your ${ref} is at this light: ${stopLine}, and go only on a green${f.stopWhat === 'U-turn' ? ' where U-turns are allowed' : ''}.`;
+      break;
+    default:
+      title = `${label}, just before your destination: ${chance}`;
+      detail = `It’s the last light before you arrive: lift off early and ${stopLine}, then roll gently to your destination.`;
+  }
+  return { title, detail: `${detail}${funSafety}${waitNote}` };
 }
 
 /** Gear (manual) that puts revs near the middle of the band on a climb. */
@@ -1100,6 +1398,8 @@ interface ControlCueTextOpts {
   turnTargetMph?: number;
   isBrakeCue?: boolean;
   existingBrakeDetail?: string;
+  /** Merged brake cue moved back to the decision point: lift off first, then brake. */
+  leadIn?: boolean;
 }
 
 function probabilisticControlText(
@@ -1112,7 +1412,7 @@ function probabilisticControlText(
   opts: ControlCueTextOpts,
 ): { title: string; detail: string } {
   const pctRed = Math.round(p * 100);
-  const place = crossStreet ? ` at ${crossStreet}` : '';
+  const place = crossStreet ? ` at ${crossStreet}` : ' ahead';
   const placeWithTurn = opts.turnTag ? `${place} (${opts.turnTag})` : place;
   const lim = mph(limitMs);
   const distStr = dist(opts.decisionDistM);
@@ -1137,7 +1437,8 @@ function probabilisticControlText(
       : '';
 
   if (kind === 'yield') {
-    const title = `Yield${placeWithTurn}: scan early, carry momentum if clear`;
+    const yieldPlace = crossStreet ? placeWithTurn : opts.turnTag ? ` (${opts.turnTag})` : '';
+    const title = `Yield${yieldPlace}: scan early, carry momentum if clear`;
     const detail = ctx.fun
       ? `Check cross traffic ~${distStr} out (~${pctRed}% stop chance); ${glideOrCoast} if someone is coming, or merge cleanly without exceeding the ${lim} mph limit.${turnFinish}`
       : `Scan cross traffic ~${distStr} out (~${pctRed}% chance of stopping); yield if someone is coming, or ${glideOrCoast} to merge smoothly if clear.${turnFinish}`;
@@ -1149,8 +1450,17 @@ function probabilisticControlText(
     const label = kind === 'pedestrian-signal' ? 'Crosswalk light' : 'Light';
     const pctText = eLow(p) ? 'usually green' : `red ~${pctRed}%`;
     const meta = opts.turnTag ? ` (${opts.turnTag}, ${pctText})` : ` (${pctText})`;
-    const title = `${label}${place}${meta}: brake smoothly${opts.turnTargetMph && opts.turnTargetMph >= 3 ? ` to ${opts.turnTargetMph} mph` : ' for the intersection'}`;
-    const detail = `${opts.existingBrakeDetail} ${kind === 'pedestrian-signal' ? `Stops ~${pctRed}% of the time; watch for pedestrians.` : `Red ~${pctRed}% of the time.`}${funSafety}${waitNote}`;
+    const target = opts.turnTargetMph && opts.turnTargetMph >= 3 ? ` to ${opts.turnTargetMph} mph` : ' for the intersection';
+    const title = `${label}${place}${meta}: ${opts.leadIn ? `lift off ~${distStr} out, then brake smoothly` : 'brake smoothly'}${target}`;
+    const liftWord = ctx.kind === 'ev' ? 'Ease to zero power' : ctx.kind === 'hybrid' ? 'Lift off for light regen' : 'Lift off in gear (fuel cut-off)';
+    const chanceText = kind === 'pedestrian-signal' ? `Stops ~${pctRed}% of the time; watch for pedestrians.` : `Red ~${pctRed}% of the time.`;
+    // Inside a corridor the corridor cue carries the technique: keep the per-light cue short.
+    const body = opts.corridor
+      ? opts.leadIn
+        ? `${liftWord} ~${distStr} before the light, then ${brakeHow(ctx)}${target}.`
+        : `${capitalize(brakeHow(ctx))}${target}.`
+      : `${opts.leadIn ? `${liftWord} ~${distStr} before the light first. ` : ''}${opts.existingBrakeDetail}`;
+    const detail = `${body} ${chanceText}${funSafety}${waitNote}`;
     return { title, detail };
   }
 

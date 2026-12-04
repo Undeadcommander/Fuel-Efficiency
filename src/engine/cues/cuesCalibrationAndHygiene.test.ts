@@ -299,6 +299,50 @@ describe('3. close-together lights (corridors)', () => {
     }
   });
 
+  it('corridor advice follows the lights’ red chances (and per-light overrides) and agrees with the per-light cues', () => {
+    const r = straight({
+      id: 'corridor-3',
+      controls: [800, 1100, 1400].map((atM, i) => ({ atM, kind: 'signal' as const, crossStreet: `${['Ash', 'Birch', 'Cedar'][i]} St` })),
+    });
+    const [ash, birch, cedar] = r.trafficControls!;
+    const corridorOf = (p: DrivePlan) => {
+      const cs = p.cues.filter((c) => c.kind === 'cruise' && c.control === 'signal');
+      expect(cs).toHaveLength(1);
+      return cs[0];
+    };
+    for (const v of [CIVIC_2020, PRIUS_2021, MODEL3_2022, F150_2019]) {
+      // Mostly red: expect stops and coast between lights; never "fewer stops" / "hold a steady" next to "plan to stop".
+      const red = plan(r, v, 25, settings({ redChance: 0.7 }));
+      const cr = corridorOf(red);
+      expect(cr.title, v.id).toMatch(/expect to stop at most of them/);
+      expect(text(cr), v.id).not.toMatch(/fewer stops|hold a steady|arrive at the same time/);
+      expect(cr.detail, v.id).toMatch(/early to each stop/);
+      for (const c of r.trafficControls!) {
+        const q = cueFor(red, c)!;
+        expect(q, `${v.id} ${c.crossStreet}`).toBeDefined();
+        expect(text(q), `${v.id} ${c.crossStreet}`).toMatch(/usually red/);
+        expect(text(q), `${v.id} ${c.crossStreet}`).not.toMatch(/hold (your )?speed|carry/);
+        expect(q.detail.length, `${v.id} ${c.crossStreet}: short per-light cue`).toBeLessThan(160);
+      }
+      // Mostly green: hold a steady speed; per-light cues hold speed too.
+      const green = plan(r, v, 25, settings({ redChance: 0.1 }));
+      const cg = corridorOf(green);
+      expect(cg.title, v.id).toMatch(/mostly green, hold a steady ~\d+ mph/);
+      expect(cg.detail, v.id).toMatch(/fewer stops/);
+      for (const c of r.trafficControls!) expect(cueFor(green, c)!.title, v.id).toMatch(/usually green, hold speed/);
+      expect(cg.detail).not.toBe(cr.detail);
+    }
+    // Per-light overrides count: two of three overridden to red turn a green corridor into "expect to stop"…
+    const ov = plan(r, CIVIC_2020, 25, settings({ redChance: 0.1, overrides: { [signalKey(ash)]: 0.95, [signalKey(cedar)]: 0.95 } }));
+    expect(corridorOf(ov).title).toMatch(/expect to stop at most of them/);
+    expect(corridorOf(ov).detail).toMatch(/Birch St is usually green/);
+    // …and one usually-red light in a mixed corridor is named.
+    const one = plan(r, CIVIC_2020, 25, settings({ redChance: 0.25, overrides: { [signalKey(birch)]: 0.9 } }));
+    expect(corridorOf(one).title).toMatch(/hold a steady/);
+    expect(corridorOf(one).detail).toMatch(/Plan to stop at Birch St: usually red/);
+    expect(cueFor(one, birch)!.title).toMatch(/usually red \(~90%\)/);
+  });
+
   it('works for every powertrain, with powertrain-appropriate technique and no manual engine shut-off', () => {
     for (const v of [CIVIC_2020, PRIUS_2021, MODEL3_2022, F150_2019]) {
       const c = plan(route, v, 25).cues.find((x) => x.kind === 'cruise' && x.control === 'signal')!;
@@ -487,6 +531,29 @@ describe('6. calibration at exhilaration 25 (default signals)', () => {
     ['dense signalized grid (25 mph, lights every 130 m)', () => grid(25)],
     ['dense signalized grid (30 mph, lights every 130 m)', () => grid(30)],
   ];
+
+  it('dense 35 mph grid: an EV is inside its band once back-to-back stops at close lights overlap', () => {
+    const route = grid(35);
+    const p = buildDrivePlan(route, MODEL3_2022, ECO, PRICES, DEFAULT_SIGNAL_SETTINGS);
+    const gain = p.estimate.mpg / p.baselineEstimate.mpg - 1;
+    expect(gain, `${(gain * 100).toFixed(1)} %`).toBeGreaterThanOrEqual(0.05);
+    expect(gain, `${(gain * 100).toFixed(1)} %`).toBeLessThanOrEqual(0.15);
+  });
+
+  it('a stop at a light 130 m after another starts from that pull-away: the pair overlap is costed, isolated lights have none', () => {
+    const dense = analyzeRoute(grid(30), CIVIC_2020, ECO);
+    const lights = dense.controlDeltas.filter((d) => !d.drawnAsStop);
+    const paired = lights.filter((d) => d.prevSite);
+    expect(paired.length).toBeGreaterThan(lights.length * 0.8);
+    for (const d of paired) {
+      expect(d.basePairFuel!).toBeGreaterThan(0);
+      expect(d.basePairFuel!).toBeLessThanOrEqual(Math.max(0, d.baseFuel) + 1e-12);
+      expect(d.planPairFuel!).toBeLessThanOrEqual(Math.max(0, d.planFuel) + 1e-12);
+    }
+    // 400 m apart: each stop is back to cruise before the next light, so nothing overlaps.
+    const town = analyzeRoute(ftpLike(), CIVIC_2020, ECO);
+    expect(town.controlDeltas.filter((d) => d.prevSite && (d.planPairFuel! > 0 || d.basePairFuel! > 0))).toHaveLength(0);
+  });
 
   for (const [routeName, make] of routes) {
     describe(routeName, () => {

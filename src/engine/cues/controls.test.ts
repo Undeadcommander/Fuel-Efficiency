@@ -319,7 +319,8 @@ describe('traffic controls & probabilistic signal model', () => {
         expect(drawnStopDeltas.length).toBeGreaterThan(0);
         expect(probDeltas.length).toBeGreaterThan(0);
 
-        // Expected cost per intersection = chance × anticipation × (maneuver + wait × idle rate).
+        // Expected cost per intersection = chance × anticipation × (maneuver − chance the previous close light also
+        // stopped the car × the overlap of the two stops + wait × idle rate).
         const idleRate = stoppedFuel(model, 1);
         let expectedProbFuel = 0;
         let expectedProbTime = 0;
@@ -327,8 +328,10 @@ describe('traffic controls & probabilistic signal model', () => {
           const p = stopChance(d.control, signals);
           const anticipation = 1 - ANTICIPATION_DISCOUNT * a.plan.config.coastPreference * (1 - p);
           const wait = d.site.inJam ? 0 : stopWaitS(d.control, signals);
-          expectedProbFuel += p * anticipation * (Math.max(0, d.planFuel) + wait * idleRate);
-          expectedProbTime += p * anticipation * (Math.max(0, d.planTimeS) + wait);
+          const pPrev = d.prevSite ? stopChance(d.prevSite.control, signals) : 0;
+          const man = (c: number, o = 0) => Math.max(0, Math.max(0, c) - pPrev * o);
+          expectedProbFuel += p * anticipation * (man(d.planFuel, d.planPairFuel) + wait * idleRate);
+          expectedProbTime += p * anticipation * (man(d.planTimeS, d.planPairTimeS) + wait);
         }
 
         expect(a.planFuel).toBeCloseTo(a.plan.totalFuel + expectedProbFuel, 10);
@@ -830,7 +833,11 @@ describe('traffic controls & probabilistic signal model', () => {
       const stopCoveredPlan = buildDrivePlan(coveredByStopRoute, CIVIC_2020, ECO_STYLE, PRICES);
       const coveredKey = signalKey(coveredByStopRoute.trafficControls![0]);
       const uncoveredKey = signalKey(coveredByStopRoute.trafficControls![1]);
-      expect(stopCoveredPlan.cues.some((c) => c.controlKey === coveredKey)).toBe(false);
+      // The stop covers its cost; the light still gets exactly one short keyed cue (its red chance stays editable).
+      const coveredCues = stopCoveredPlan.cues.filter((c) => c.controlKey === coveredKey);
+      expect(coveredCues).toHaveLength(1);
+      expect(coveredCues[0].title).toMatch(/^Light at Mid Ave: /);
+      expect(coveredCues[0].savedFuel).toBeUndefined();
       expect(stopCoveredPlan.cues.some((c) => c.controlKey === uncoveredKey)).toBe(true);
 
       // Case B: brake cue covering a signal (downhill deceleration into a tight turn where coasting can't shed speed)
