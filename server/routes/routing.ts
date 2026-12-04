@@ -243,11 +243,10 @@ export const approxResponseBytes = (r: RouteResponse) =>
     0,
   );
 /**
- * Memory budget for one 128 MB Worker isolate: route responses 24 MB, map tiles
- * 24 MB, Overpass chunks 12 MB (trafficControls.ts), elevation samples (elevation.ts).
+ * Memory budget for one 128 MB Worker isolate: route responses 24 MB (OpenStreetMap-only answers; TomTom results
+ * are never cached), Overpass chunks 12 MB (trafficControls.ts), elevation samples (elevation.ts).
  */
 const ROUTE_CACHE_MAX_BYTES = 24 * 1024 * 1024;
-const TILE_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 const routeCache = new TtlLru<RouteResponse>(100, 60_000, ROUTE_CACHE_MAX_BYTES, approxResponseBytes);
 const routeInflight = new SharedInflight<RouteResponse>();
 /** Responses with partial/missing elevation or traffic controls: cached only briefly so a retry can fill them in. */
@@ -623,11 +622,22 @@ async function addTrafficControlsSafely(routes: RouteCandidate[], signal: AbortS
 routingRouter.post('/routes', async (req: Request, res: Response) => {
   const v = validateRouteRequest(req.body);
   if (!v.ok) return sendError(res, v.status, v.code, v.error);
+  const signal = clientAbort(res);
+  // TomTom's terms (§11.4) don't allow caching its results to serve other users, so while TomTom is in use every
+  // request is planned on its own: no shared cache, no shared in-flight work. OpenStreetMap-only answers may be shared.
+  if (tomtomKey()) {
+    try {
+      const response = await planRoutes(v.value, signal);
+      if (signal.aborted || res.headersSent) return;
+      return res.json(response);
+    } catch (err) {
+      return routeFailure(res, signal, err);
+    }
+  }
   const key = routeCacheKey(v.value);
   // "Refresh traffic now" asks for fresh data (?fresh=1); everything else may use the short-lived cache.
   const cached = req.query.fresh === '1' ? undefined : routeCache.get(key);
   if (cached) return res.json(cached);
-  const signal = clientAbort(res);
   const ttl = v.value.departAt ? 10 * 60_000 : 60_000;
   try {
     const response = await routeInflight.run(key, signal, async (shared) => {
@@ -635,18 +645,23 @@ routingRouter.post('/routes', async (req: Request, res: Response) => {
       // Only completed, un-aborted work is cached; partial elevation/controls only briefly.
       // Degraded answers (fallback routing while TomTom is configured, partial elevation/controls) are kept only briefly.
       const degraded = partialResponse.has(out) || (out.trafficSource === 'simulated' && tomtomConfigured());
-      if (!shared.aborted) routeCache.set(key, out, degraded ? 10_000 : ttl);
+      // Never share an answer that contains TomTom data (it can arrive here if the key appeared mid-request).
+      if (!shared.aborted && out.trafficSource === 'simulated') routeCache.set(key, out, degraded ? 10_000 : ttl);
       return out;
     });
     if (signal.aborted || res.headersSent) return;
     res.json(response);
   } catch (err) {
-    if (res.headersSent || signal.aborted) return;
-    if (err instanceof NoRouteError) return sendError(res, 422, 'NO_ROUTE', err.message);
-    console.error('[routes] failed:', err instanceof Error ? err.message : 'unknown error');
-    sendError(res, 502, 'UPSTREAM_FAILED', 'Route planning failed. Please try again.');
+    routeFailure(res, signal, err);
   }
 });
+
+function routeFailure(res: Response, signal: AbortSignal, err: unknown): void {
+  if (res.headersSent || signal.aborted) return;
+  if (err instanceof NoRouteError) return sendError(res, 422, 'NO_ROUTE', err.message);
+  console.error('[routes] failed:', err instanceof Error ? err.message : 'unknown error');
+  sendError(res, 502, 'UPSTREAM_FAILED', 'Route planning failed. Please try again.');
+}
 
 // ---------------------------------------------------------------------------
 // Geocoding
@@ -755,26 +770,30 @@ routingRouter.get('/geocode/search', async (req: Request, res: Response) => {
   }
 
   const key = `${q.toLowerCase()}|${near ? `${near.lat.toFixed(1)},${near.lng.toFixed(1)}` : ''}`;
+  const signal = clientAbort(res);
+  // TomTom results are never shared between users (TomTom terms §11.4): search each request on its own.
+  if (tomtomKey()) {
+    let own: GeocodeResult[] | undefined;
+    try {
+      own = await tomtomSearch(q, near, signal);
+    } catch {
+      own = undefined;
+    }
+    if (own) {
+      if (signal.aborted || res.headersSent) return;
+      return res.json(own.filter((r) => isInUnitedStates(r)));
+    }
+  }
   const cached = searchCache.get(key);
   if (cached) return res.json(cached);
-  const signal = clientAbort(res);
   let results: GeocodeResult[] | undefined;
   try {
     results = await searchInflight.run(key, signal, async (shared) => {
-      let found: GeocodeResult[] | undefined;
-      if (tomtomKey()) {
-        try {
-          found = await tomtomSearch(q, near, shared);
-        } catch {
-          found = undefined;
-        }
-      }
-      if (!found) {
-        try {
-          found = await photonSearch(q, near, shared);
-        } catch {
-          return undefined;
-        }
+      let found: GeocodeResult[];
+      try {
+        found = await photonSearch(q, near, shared);
+      } catch {
+        return undefined;
       }
       const usOnly = found.filter((r) => isInUnitedStates(r));
       if (!shared.aborted) searchCache.set(key, usOnly);
@@ -818,6 +837,7 @@ routingRouter.get('/geocode/reverse', async (req: Request, res: Response) => {
   const p = parseLatLng({ lat: req.query.lat, lng: req.query.lng });
   if (!p) return sendError(res, 400, 'BAD_REQUEST', 'Provide numeric lat and lng.');
   const key = `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`;
+  // Only OpenStreetMap-sourced labels are ever in this cache.
   const cached = reverseCache.get(key);
   if (cached) return res.json(cached);
   const signal = clientAbort(res);
@@ -829,10 +849,14 @@ routingRouter.get('/geocode/reverse', async (req: Request, res: Response) => {
     () => photonReverse(p, signal),
     () => nominatimReverse(p, signal),
   );
-  for (const provider of providers) {
+  let fromTomTom = false;
+  for (const [i, provider] of providers.entries()) {
     try {
       found = await provider();
-      if (found.label) break;
+      if (found.label) {
+        fromTomTom = i === 0 && Boolean(tomtomKey());
+        break;
+      }
     } catch {
       if (signal.aborted) return;
     }
@@ -843,7 +867,8 @@ routingRouter.get('/geocode/reverse', async (req: Request, res: Response) => {
     ...(found.countryCode ? { countryCode: found.countryCode } : {}),
     inUnitedStates,
   };
-  if (found.label) reverseCache.set(key, body);
+  // TomTom results are not cached for other users (TomTom terms §11.4); OpenStreetMap ones may be.
+  if (found.label && !fromTomTom) reverseCache.set(key, body);
   if (!res.headersSent) res.json(body);
 });
 
@@ -866,8 +891,6 @@ routingRouter.get('/geocode/timezone', (req: Request, res: Response) => {
 // ---------------------------------------------------------------------------
 
 const TILE_LAYERS: readonly TileLayer[] = ['basemap', 'basemap-night', 'traffic-flow', 'traffic-incidents'];
-const tileCache = new TtlLru<{ body: Buffer; contentType: string }>(4000, 24 * 3600_000, TILE_CACHE_MAX_BYTES, (v) => 256 + v.body.length);
-const tileInflight = new Map<string, Promise<{ body: Buffer; contentType: string }>>();
 
 export function parseTile(params: Record<string, string | undefined>): { layer: TileLayer; z: number; x: number; y: number } | undefined {
   const layer = params.layer as TileLayer;
@@ -886,23 +909,13 @@ routingRouter.get('/tiles/:layer/:z/:x/:y.png', async (req: Request, res: Respon
   const traffic = t.layer.startsWith('traffic');
   // Basemaps have their own night layer; `theme` only changes traffic overlays.
   const dark = traffic && req.query.theme === 'dark';
-  const key = `${t.layer}|${dark ? 'd' : 'l'}|${t.z}/${t.x}/${t.y}`;
   const maxAge = traffic ? 60 : 86_400;
-  let tile = tileCache.get(key);
-  const hit = Boolean(tile);
   try {
-    if (!tile) {
-      let pending = tileInflight.get(key);
-      if (!pending) {
-        pending = fetchTomTomTile(t.layer, t.z, t.x, t.y, dark).finally(() => tileInflight.delete(key));
-        tileInflight.set(key, pending);
-      }
-      tile = await pending;
-      tileCache.set(key, tile, maxAge * 1000);
-    }
+    // TomTom tiles are fetched per request and never cached server-side or at a shared edge (TomTom terms §11.4);
+    // `private` lets only this viewer's own browser keep them.
+    const tile = await fetchTomTomTile(t.layer, t.z, t.x, t.y, dark);
     res.setHeader('Content-Type', tile.contentType);
-    res.setHeader('Cache-Control', `public, max-age=${maxAge}`);
-    res.setHeader('X-Cache', hit ? 'HIT' : 'MISS');
+    res.setHeader('Cache-Control', `private, max-age=${maxAge}`);
     res.end(tile.body);
   } catch (err) {
     const status = err instanceof UpstreamError && err.status === 404 ? 404 : 502;

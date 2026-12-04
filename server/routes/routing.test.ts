@@ -465,6 +465,16 @@ describe('POST /api/routes with TomTom', () => {
     process.env.TOMTOM_API_KEY = 'test-secret-key';
   });
 
+  it('never answers one user from another user’s TomTom result (no shared cache, TomTom terms §11.4)', async () => {
+    const req = request();
+    expect((await postRoutes(req)).status).toBe(200);
+    const after1 = calls.filter((c) => c.url.pathname.includes('/calculateRoute/')).length;
+    expect((await postRoutes(req)).status).toBe(200);
+    const after2 = calls.filter((c) => c.url.pathname.includes('/calculateRoute/')).length;
+    expect(after1).toBeGreaterThan(0);
+    expect(after2).toBe(after1 * 2);
+  });
+
   it('requests eco, fastest (+alternatives) and thrilling with traffic, sections and the consumption model', async () => {
     const { status, body } = await postRoutes(request({ style: withExhilaration(DEFAULT_STYLE, 80) }));
     expect(status).toBe(200);
@@ -604,21 +614,22 @@ describe('tiles', () => {
     expect((await realFetch(`${base}/api/tiles/basemap/23/1/2.png`)).status).toBe(400);
   });
 
-  it('proxies, caches and never leaks the key', async () => {
+  it('proxies without sharing TomTom tiles between users, and never leaks the key', async () => {
     process.env.TOMTOM_API_KEY = 'test-secret-key';
     const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
     upstream = () => new Response(png, { status: 200, headers: { 'Content-Type': 'image/png' } });
     const first = await realFetch(`${base}/api/tiles/traffic-flow/12/655/1583.png?theme=dark`);
     expect(first.status).toBe(200);
     expect(first.headers.get('content-type')).toBe('image/png');
-    expect(first.headers.get('cache-control')).toBe('public, max-age=60');
-    expect(first.headers.get('x-cache')).toBe('MISS');
+    // Only the viewer's own browser may keep it (TomTom terms §11.4): no server cache, no shared edge cache.
+    expect(first.headers.get('cache-control')).toBe('private, max-age=60');
     expect(new Uint8Array(await first.arrayBuffer())).toEqual(png);
     expect(calls[0].url.pathname).toBe('/traffic/map/4/tile/flow/relative0-dark/12/655/1583.png');
-    const second = await realFetch(`${base}/api/tiles/traffic-flow/12/655/1583.png?theme=dark`);
-    expect(second.headers.get('x-cache')).toBe('HIT');
-    expect(calls).toHaveLength(1);
+    await realFetch(`${base}/api/tiles/traffic-flow/12/655/1583.png?theme=dark`);
+    expect(calls).toHaveLength(2);
     const basemap = await realFetch(`${base}/api/tiles/basemap/5/5/12.png`);
-    expect(basemap.headers.get('cache-control')).toBe('public, max-age=86400');
+    expect(basemap.headers.get('cache-control')).toBe('private, max-age=86400');
+    const body = await basemap.text();
+    expect(body).not.toContain('test-secret-key');
   });
 });
