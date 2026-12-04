@@ -67,6 +67,12 @@
  *  - A chunk that times out (or runs out of memory) is split in two and retried,
  *    within MAX_SPLIT_CALLS: awaited while MIN_SPLIT_WINDOW_MS of budget is left,
  *    otherwise in the background so a refresh finds the halves cached.
+ *  - Early split: an awaited chunk silent for EARLY_SPLIT_MS also gets its halves
+ *    fetched (once per chunk, same split budget, worker limit and pacing; never
+ *    for background chunks or while every endpoint is cooling down). The original
+ *    keeps running: whichever covers the stretch first is used, and the rest
+ *    only fill the cache. A cold-area query can hang ~7 s on every mirror while
+ *    its halves answer in ~2 s.
  *  - Our own cancellations (lost race, deadline, client gone) and local pacer
  *    rejections are not breaker events. A cancellation after SLOW_CANCEL_MS
  *    raises that endpoint's EWMA, and SLOW_STRIKES_TO_TRIP such slow
@@ -189,6 +195,12 @@ const TAIL_ISOLATE_MIN_POINTS = 30;
 const MAX_SPLIT_CALLS = 4;
 /** Split halves are awaited only when at least this much of the wait budget is left; otherwise they warm the cache. */
 const MIN_SPLIT_WINDOW_MS = 1_500;
+/**
+ * An awaited chunk with no answer after this long also gets its two halves fetched (the original keeps running;
+ * whichever covers the stretch first counts). A cold-area query can hang ~7 s on every mirror while its halves
+ * answer in ~2 s. Fast chunks never reach it, so normal routes make no extra calls.
+ */
+const EARLY_SPLIT_MS = 3_000;
 /** Unknown stretches closer than this are reported as one. */
 const UNKNOWN_MERGE_GAP_M = 30;
 
@@ -255,6 +267,8 @@ export interface OverpassFetchHints {
    * timer still covers a slow leader).
    */
   concurrent?: number;
+  /** Called once, when the first attempt actually leaves (after pacing): until then a cancellation costs the mirror nothing. */
+  onSent?: () => void;
 }
 
 export type OverpassFetcher = (query: string, signal?: AbortSignal, hints?: OverpassFetchHints) => Promise<OverpassResponse>;
@@ -778,6 +792,7 @@ export const defaultOverpassFetcher: OverpassFetcher = (query, signal, hints) =>
     let running = 0;
     let settled = false;
     let lastErr: unknown;
+    let sentReported = false;
     let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
     const attempts: AbortController[] = [];
 
@@ -812,6 +827,10 @@ export const defaultOverpassFetcher: OverpassFetcher = (query, signal, hints) =>
       running++;
       // The hedge clock starts when the request is actually sent, not while it waits for its pacing slot.
       const onSent = () => {
+        if (!settled && !sentReported) {
+          sentReported = true;
+          hints?.onSent?.();
+        }
         if (!settled && next < order.length && attempts[attempts.length - 1] === ac) hedgeTimer = setTimeout(launch, hedgeDelayMs(leader));
       };
       attemptEndpoint(ep, query, ac.signal, onSent).then(
@@ -2502,7 +2521,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     let inFlight = 0;
 
     const runChunk =
-      (spec: ChunkSpec, pendingAfter: () => number) =>
+      (spec: ChunkSpec, pendingAfter: () => number, onSent?: () => void) =>
       async (shared: AbortSignal): Promise<ParsedChunk> => {
         // Bounded even if the fetcher ignores its signal: background work never runs past CHUNK_TASK_MAX_MS.
         const ac = new AbortController();
@@ -2513,7 +2532,9 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
         life.addEventListener('abort', onAbort, { once: true });
         const timer = setTimeout(() => ac.abort(), CHUNK_TASK_MAX_MS);
         try {
-          const resp = await raceAbort(fetcher(spec.query, ac.signal, { concurrent: inFlight + pendingAfter() }), ac.signal);
+          // A custom fetcher has no pacing queue: its call is out as soon as it is made.
+          if (opts.fetcher) onSent?.();
+          const resp = await raceAbort(fetcher(spec.query, ac.signal, { concurrent: inFlight + pendingAfter(), onSent }), ac.signal);
           const parsed = parseOverpassResponse(resp, spec.corridor);
           if (gen === generation) storeChunk(spec.key, parsed);
           return parsed;
@@ -2530,6 +2551,19 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     /** Planned chunks not answered yet: an early right-on-red start only helps while some are still loading. */
     let awaitedLeft = queue.length;
     const splitBudget = { remaining: MAX_SPLIT_CALLS };
+    /** Chunks already split (after a failure or early): at most one split per chunk. */
+    const splitDone = new Set<string>();
+    /** Early splits: parent key -> halves, and half key -> its parent split. */
+    const earlyByParent = new Map<string, { parent: ChunkSpec; kids: ChunkSpec[] }>();
+    const earlyByKid = new Map<string, { parent: ChunkSpec; kids: ChunkSpec[] }>();
+    /** Parents whose halves both arrived: their stretch is covered even if the original never answers. */
+    const coveredByHalves = new Set<string>();
+    /** Awaited chunks nobody needs to wait for any more (the original or its halves already covered them). */
+    const released = new Set<string>();
+    const releaseWaiters = new Map<string, Array<() => void>>();
+    const earlyTimers = new Set<ReturnType<typeof setTimeout>>();
+    /** Early halves: dropped when their original wins before they were sent (a pacer cancellation, never a breaker event). */
+    const earlyHalves = new Map<string, { ac: AbortController; sent: boolean }>();
     const parallel = parallelLimit();
     const workers: Array<Promise<void>> = [];
     let activeWorkers = 0;
@@ -2537,7 +2571,13 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
 
     const startFetch = (spec: ChunkSpec, pendingAfter: () => number): Promise<ParsedChunk> => {
       inFlight++;
-      const pending = sharedChunks.run(spec.key, clientSignal, runChunk(spec, pendingAfter));
+      // An early half gets its own signal, so it can be dropped while it still waits for its pacing slot.
+      const half = earlyHalves.get(spec.key);
+      const pending = sharedChunks.run(
+        spec.key,
+        half?.ac.signal ?? clientSignal,
+        runChunk(spec, pendingAfter, half ? () => (half.sent = true) : undefined),
+      );
       // Registered before anyone awaits `pending`, so split halves are queued before the worker looks for more work.
       pending.catch((err: unknown) => onChunkFailed(spec, err));
       // We may stop waiting before it settles; it still fills the cache after the response (kept alive on Workers).
@@ -2554,14 +2594,16 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     /** A chunk that was too heavy for Overpass is split in two and retried (awaited while there is time, else in the background). */
     function onChunkFailed(spec: ChunkSpec, err: unknown): void {
       try {
-        if (!isQuerySpecificOverpassFailure(err) || splitBudget.remaining < 2) return;
+        if (!isQuerySpecificOverpassFailure(err) || splitBudget.remaining < 2 || splitDone.has(spec.key)) return;
+        // Its stretch is already covered (an early half whose original won, or an original whose halves won).
+        if (released.has(spec.key) || isCovered(spec.key)) return;
         if (gen !== generation || lifetime.signal.aborted || clientSignal.aborted) return;
         const kids = splitChunk(spec, chunks.length);
         if (!kids) return;
+        splitDone.add(spec.key);
         splitBudget.remaining -= kids.length;
         chunks.push(...kids);
-        const windowLeftMs = (extending ? hardMs : softMs) - (Date.now() - stageStart);
-        if (awaiting && !stop && deadline && !deadline.fired && windowLeftMs >= MIN_SPLIT_WINDOW_MS) {
+        if (awaiting && !stop && deadline && !deadline.fired && windowLeftMs() >= MIN_SPLIT_WINDOW_MS) {
           queue.unshift(...kids);
           awaitedLeft += kids.length;
           spawnWorkers();
@@ -2572,6 +2614,74 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
         // Splitting is best effort.
       }
     }
+
+    const windowLeftMs = () => (extending ? hardMs : softMs) - (Date.now() - stageStart);
+
+    const release = (key: string) => {
+      released.add(key);
+      const half = earlyHalves.get(key);
+      if (half && !half.sent) half.ac.abort(); // not sent yet: no call needed any more
+      for (const wake of releaseWaiters.get(key) ?? []) wake();
+      releaseWaiters.delete(key);
+    };
+    const RELEASED = Symbol('released');
+    const whenReleased = (key: string) =>
+      new Promise<typeof RELEASED>((resolve) => {
+        if (released.has(key)) return resolve(RELEASED);
+        const list = releaseWaiters.get(key) ?? [];
+        list.push(() => resolve(RELEASED));
+        releaseWaiters.set(key, list);
+      });
+
+    /** Bookkeeping once a chunk's data is in `results`: whichever of an original and its early halves wins, the rest stop being awaited. */
+    const onArrived = (spec: ChunkSpec) => {
+      const asParent = earlyByParent.get(spec.key);
+      if (asParent) for (const k of asParent.kids) release(k.key); // the original won: its halves only fill the cache
+      const asKid = earlyByKid.get(spec.key);
+      if (asKid && asKid.kids.every((k) => results.has(k.key))) {
+        coveredByHalves.add(asKid.parent.key);
+        release(asKid.parent.key); // the halves won: the original keeps running and fills the cache
+      }
+    };
+    /** Data for this chunk's stretch is in (itself, or both of its early halves). */
+    const isCovered = (key: string) => results.has(key) || coveredByHalves.has(key);
+
+    /**
+     * An awaited chunk silent for EARLY_SPLIT_MS: fetch its halves next to it (at most once per chunk, within the
+     * split budget, the worker limit and the endpoint pacing, and only while there is time to wait for them).
+     */
+    const maybeEarlySplit = (spec: ChunkSpec) => {
+      try {
+        if (!awaiting || stop || !deadline || deadline.fired || isCovered(spec.key) || released.has(spec.key)) return;
+        if (splitDone.has(spec.key) || splitBudget.remaining < 2 || windowLeftMs() < MIN_SPLIT_WINDOW_MS) return;
+        if (gen !== generation || lifetime.signal.aborted || clientSignal.aborted) return;
+        if (!opts.fetcher) {
+          const usable = availableEndpoints();
+          if (usable.length === 0) return; // every mirror cooling down: don't pile on
+          // Every usable mirror already runs its share of calls: more would only queue behind them.
+          if (!usable.some((e) => e.active < MAX_ACTIVE_PER_ENDPOINT)) return;
+        }
+        const kids = splitChunk(spec, chunks.length);
+        if (!kids) return;
+        splitDone.add(spec.key);
+        splitBudget.remaining -= kids.length;
+        chunks.push(...kids);
+        const group = { parent: spec, kids };
+        earlyByParent.set(spec.key, group);
+        for (const k of kids) {
+          earlyByKid.set(k.key, group);
+          const ac = new AbortController();
+          if (clientSignal.aborted) ac.abort();
+          else clientSignal.addEventListener('abort', () => ac.abort(), { once: true });
+          earlyHalves.set(k.key, { ac, sent: false });
+        }
+        queue.unshift(...kids);
+        awaitedLeft += kids.length;
+        spawnWorkers();
+      } catch {
+        // Best effort: the original is still running.
+      }
+    };
 
     /** Merges everything this request has (cached + fetched so far) into one corridor index and node/way set. */
     const snapshot = (): DataSnapshot => {
@@ -2635,7 +2745,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
      */
     const maybeStartEarly = () => {
       if (earlyStarted || !best || opts.signal?.aborted) return;
-      for (const id of best.chunkIds) if (!results.has(chunks[id].key)) return;
+      for (const id of best.chunkIds) if (!isCovered(chunks[id].key)) return;
       earlyStarted = true;
       try {
         best.outcome = matchPlan(best, snapshot());
@@ -2661,27 +2771,44 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       const worker = async () => {
         while (!stop && !dl.fired && queue.length) {
           const spec = queue.shift()!;
+          if (released.has(spec.key) || isCovered(spec.key)) {
+            // An early half whose original already answered: no call needed.
+            awaitedLeft--;
+            continue;
+          }
           const hit = chunkCache.get(spec.key);
           if (hit) {
             results.set(spec.key, hit);
+            onArrived(spec);
             awaitedLeft--;
             continue;
           }
           const pending = startFetch(spec, () => queue.length);
+          const earlyTimer = setTimeout(() => maybeEarlySplit(spec), EARLY_SPLIT_MS);
+          earlyTimers.add(earlyTimer);
           const out = await Promise.race([
             pending.then(
               (v) => ({ ok: true as const, v }),
               (e: unknown) => ({ ok: false as const, e }),
             ),
             dl.promise,
+            whenReleased(spec.key),
           ]);
+          clearTimeout(earlyTimer);
+          earlyTimers.delete(earlyTimer);
           if (out === DEADLINE) {
             stop = true;
             break;
           }
           awaitedLeft--;
+          if (out === RELEASED) {
+            // Covered by its early halves (or its original): the call keeps running and fills the cache.
+            if (awaitedLeft > 0) maybeStartEarly();
+            continue;
+          }
           if (out.ok) {
             results.set(spec.key, out.v);
+            onArrived(spec);
             // Only worth it while other chunks are still loading (otherwise the final lookup starts right away).
             if (awaitedLeft > 0) maybeStartEarly();
           } else if (isAllBlocked(out.e)) {
@@ -2706,6 +2833,8 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       for (let i = 0; i < workers.length; i++) await workers[i];
     }
     awaiting = false;
+    for (const t of earlyTimers) clearTimeout(t);
+    earlyTimers.clear();
 
     // ---- 3. Match per candidate (a failure only affects that candidate's unknown stretches) ----------
     let snap: DataSnapshot | undefined;
@@ -2726,7 +2855,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       const outcome = (plan.outcome ??= matchPlan(plan, (snap ??= snapshot())));
       if (outcome === 'ok') continue;
       // Stretches left out only by the call budget are "skipped"; anything that was asked for and didn't arrive is a failure.
-      const missing = [...plan.chunkIds].some((id) => !results.has(chunks[id].key));
+      const missing = [...plan.chunkIds].some((id) => !isCovered(chunks[id].key));
       if (outcome === 'failed' || missing || !plan.budgetCut) failedAny = true;
       else skippedAny = true;
     }
