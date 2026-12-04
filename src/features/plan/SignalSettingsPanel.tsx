@@ -15,6 +15,7 @@ export const TYPING_COMMIT_DELAY_MS = 700;
 
 interface RangeControlProps {
   label: string;
+  sublabel?: string;
   numberAriaLabel: string;
   value: number;
   unit: '%' | 's';
@@ -27,7 +28,7 @@ interface RangeControlProps {
 
 const unitText = (n: number, unit: '%' | 's') => (unit === '%' ? `${n}%` : `${n} s`);
 
-function RangeControl({ label, numberAriaLabel, value, unit, sliderMax, inputMax, onCommit, compact = false }: RangeControlProps) {
+function RangeControl({ label, sublabel, numberAriaLabel, value, unit, sliderMax, inputMax, onCommit, compact = false }: RangeControlProps) {
   const sliderId = useId();
   const [draft, setDraft] = useState(value);
   const timerRef = useRef<number | undefined>(undefined);
@@ -63,7 +64,8 @@ function RangeControl({ label, numberAriaLabel, value, unit, sliderMax, inputMax
     <div className={`signal-control ${compact ? 'is-compact' : ''}`}>
       <div className="signal-control-head">
         <label htmlFor={sliderId} className="signal-control-label">
-          {label}: <strong>{unitText(draft, unit)}</strong>
+          {label}
+          {sublabel ? <span className="subtle"> ({sublabel})</span> : null}: <strong>{unitText(draft, unit)}</strong>
         </label>
         <div className="signal-number-wrap">
           <DraftNumberInput
@@ -102,6 +104,7 @@ function RangeControl({ label, numberAriaLabel, value, unit, sliderMax, inputMax
 }
 
 export function SignalSettingsPanel() {
+  const smartSwitchId = useId();
   const signals = useAppStore((s) => s.signals);
   const setSignalChances = useAppStore((s) => s.setSignalChances);
   const clearSignalOverrides = useAppStore((s) => s.clearSignalOverrides);
@@ -110,6 +113,8 @@ export function SignalSettingsPanel() {
   const pedPct = Math.round(signals.pedestrianRedChance * 100);
   const waitS = Math.round(signals.redWaitS);
   const overrideCount = countOverrides(signals);
+  const smartOn = signals.smartDefaults;
+  const fallbackSublabel = smartOn ? 'default for lights without an estimate' : undefined;
 
   return (
     <section className="panel signal-panel stack" aria-labelledby="signal-settings-h">
@@ -129,9 +134,32 @@ export function SignalSettingsPanel() {
         </div>
       </div>
 
+      <div className="signal-smart-row">
+        <label htmlFor={smartSwitchId} className="signal-switch">
+          <input
+            id={smartSwitchId}
+            type="checkbox"
+            role="switch"
+            className="signal-switch-input"
+            checked={smartOn}
+            onChange={(e) => setSignalChances({ smartDefaults: e.target.checked })}
+          />
+          <span className="signal-switch-track" aria-hidden>
+            <span className="signal-switch-thumb" />
+          </span>
+          <span className="signal-switch-text">Estimate each light from road type and time of day</span>
+        </label>
+        <p className="subtle signal-panel-note">
+          {smartOn
+            ? 'Each light uses an intersection estimate (road types, turns, spacing, and time of day). The defaults below apply only to lights without an estimate.'
+            : 'Using the global defaults below for every traffic light unless overridden per light.'}
+        </p>
+      </div>
+
       <div className="signal-controls-grid">
         <RangeControl
           label="Lights are red when I arrive"
+          sublabel={fallbackSublabel}
           numberAriaLabel="Lights are red percentage"
           value={redPct}
           unit="%"
@@ -141,6 +169,7 @@ export function SignalSettingsPanel() {
         />
         <RangeControl
           label="Typical wait at a red light"
+          sublabel={fallbackSublabel}
           numberAriaLabel="Typical wait at a red light, seconds"
           value={waitS}
           unit="s"
@@ -150,6 +179,7 @@ export function SignalSettingsPanel() {
         />
         <RangeControl
           label="Pedestrian crossing lights"
+          sublabel={fallbackSublabel}
           numberAriaLabel="Pedestrian crossing lights percentage"
           value={pedPct}
           unit="%"

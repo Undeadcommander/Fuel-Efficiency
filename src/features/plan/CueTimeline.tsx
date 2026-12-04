@@ -1,12 +1,23 @@
 /** WORKSTREAM C: driving cues grouped by mile; click to focus a cue on the map and chart. */
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { CueKind, DrivingCue, SignalSettings, VehicleProfile } from '../../shared/types';
+import { isLight, signalKey } from '../../shared/signals';
+import type { CueKind, DrivingCue, RouteCandidate, SignalEstimate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
 import { formatMiles, formatMph, metersToMiles } from '../../shared/units';
 import { useAppStore } from '../../state/store';
 import { ControlGlyph } from './ControlGlyph';
 import { CONTROL_META, CUE_META, CUE_ORDER, cueColor } from './cueMeta';
 import { stableCueKeys } from '../map/geometry';
-import { LightEditor, lightSummary, lightValues, type LightValues } from './LightEditor';
+import {
+  controlForCue,
+  isEstimatedValues,
+  isRightTurnAtControl,
+  LightEditor,
+  lightSummary,
+  lightValues,
+  sameEstimate,
+  sameLightValues,
+  type LightValues,
+} from './LightEditor';
 import { cueSavingText } from './planFormat';
 
 export interface CueTimelineProps {
@@ -18,6 +29,8 @@ export interface CueTimelineProps {
   onSignalOverride?: (key: string, redChance: number | undefined) => void;
   /** Per-light red-wait override (seconds); defaults to the app store. */
   onSignalWaitOverride?: (key: string, waitS: number | undefined) => void;
+  /** Selected route for per-light estimates and turn-on-red context (defaults to app store). */
+  route?: RouteCandidate;
 }
 
 export function CueTimeline({
@@ -28,13 +41,31 @@ export function CueTimeline({
   signals: signalsProp,
   onSignalOverride,
   onSignalWaitOverride,
+  route: routeProp,
 }: CueTimelineProps) {
   const storeSignals = useAppStore((s) => s.signals);
   const storeSetOverride = useAppStore((s) => s.setSignalOverride);
   const storeSetWaitOverride = useAppStore((s) => s.setSignalWaitOverride);
+  const storeRoute = useAppStore((s) => {
+    const id = s.plan?.routeId ?? s.routes.selectedRouteId;
+    return s.routes.scored.find((r) => r.route.id === id)?.route;
+  });
   const signals = signalsProp ?? storeSignals;
   const setOverride = onSignalOverride ?? storeSetOverride;
   const setWaitOverride = onSignalWaitOverride ?? storeSetWaitOverride;
+  const route = routeProp ?? storeRoute;
+
+  const lightsByKey = useMemo(() => {
+    const m = new Map<string, TrafficControl[]>();
+    for (const ctrl of route?.trafficControls ?? []) {
+      if (!isLight(ctrl.kind)) continue;
+      const k = signalKey(ctrl);
+      const list = m.get(k);
+      if (list) list.push(ctrl);
+      else m.set(k, [ctrl]);
+    }
+    return m;
+  }, [route?.trafficControls]);
 
   const [hidden, setHidden] = useState<Set<CueKind>>(() => new Set());
   const listRef = useRef<HTMLOListElement>(null);
@@ -116,18 +147,25 @@ export function CueTimeline({
             <li key={g.mile} className="cue-group">
               <div className="eyebrow cue-mile">{g.mile === 0 ? 'Start · mile 0' : `Mile ${g.mile}`}</div>
               <ol className="cue-list">
-                {g.cues.map((c) => (
-                  <CueRow
-                    key={keys.get(c)}
-                    cue={c}
-                    active={c.id === activeCueId}
-                    saving={cueSavingText(vehicle, c.savedFuel)}
-                    light={c.controlKey ? lightValues(c.controlKey, c.control, signals) : undefined}
-                    onSelect={onSelect}
-                    onOverride={setOverride}
-                    onWaitOverride={setWaitOverride}
-                  />
-                ))}
+                {g.cues.map((c) => {
+                  const control = c.controlKey ? controlForCue(c, lightsByKey) : undefined;
+                  const estimate = signals.smartDefaults ? control?.estimate : undefined;
+                  const noTurnOnRed = Boolean(control?.turnOnRed === 'prohibited' && isRightTurnAtControl(control, route?.maneuvers));
+                  return (
+                    <CueRow
+                      key={keys.get(c)}
+                      cue={c}
+                      active={c.id === activeCueId}
+                      saving={cueSavingText(vehicle, c.savedFuel)}
+                      light={c.controlKey ? lightValues(c.controlKey, c.control, signals, estimate) : undefined}
+                      estimate={estimate}
+                      noTurnOnRed={noTurnOnRed}
+                      onSelect={onSelect}
+                      onOverride={setOverride}
+                      onWaitOverride={setWaitOverride}
+                    />
+                  );
+                })}
               </ol>
             </li>
           ))}
@@ -136,15 +174,6 @@ export function CueTimeline({
     </div>
   );
 }
-
-const sameValues = (a?: LightValues, b?: LightValues) =>
-  a === b ||
-  (a !== undefined &&
-    b !== undefined &&
-    a.chancePct === b.chancePct &&
-    a.chanceCustom === b.chanceCustom &&
-    a.waitS === b.waitS &&
-    a.waitCustom === b.waitCustom);
 
 /** Same cue as far as the row shows it (a re-plan rebuilds every cue object). */
 export const sameCueContent = (a: DrivingCue, b: DrivingCue) =>
@@ -164,6 +193,8 @@ interface CueRowProps {
   active: boolean;
   saving?: string;
   light?: LightValues;
+  estimate?: SignalEstimate;
+  noTurnOnRed: boolean;
   onSelect: (cueId: string) => void;
   onOverride: (key: string, redChance: number | undefined) => void;
   onWaitOverride: (key: string, waitS: number | undefined) => void;
@@ -174,7 +205,7 @@ interface CueRowProps {
  * usually changes few of them, so unchanged rows are skipped instead of re-rendered.
  */
 const CueRow = memo(
-  function CueRow({ cue: c, active, saving, light, onSelect, onOverride, onWaitOverride }: CueRowProps) {
+  function CueRow({ cue: c, active, saving, light, estimate, noTurnOnRed, onSelect, onOverride, onWaitOverride }: CueRowProps) {
     const span = c.endDistanceM !== undefined && c.endDistanceM - c.atDistanceM >= 80 ? c.endDistanceM - c.atDistanceM : undefined;
     return (
       <li className={`cue-entry ${active ? 'active' : ''}`} style={{ ['--item-cue' as string]: cueColor(c.kind) }}>
@@ -203,7 +234,15 @@ const CueRow = memo(
           </span>
         </button>
         {c.controlKey && light && (
-          <LightChip controlKey={c.controlKey} cueTitle={c.title} values={light} onOverride={onOverride} onWaitOverride={onWaitOverride} />
+          <LightChip
+            controlKey={c.controlKey}
+            cueTitle={c.title}
+            values={light}
+            estimate={estimate}
+            noTurnOnRed={noTurnOnRed}
+            onOverride={onOverride}
+            onWaitOverride={onWaitOverride}
+          />
         )}
       </li>
     );
@@ -211,25 +250,31 @@ const CueRow = memo(
   (a, b) =>
     a.active === b.active &&
     a.saving === b.saving &&
+    a.noTurnOnRed === b.noTurnOnRed &&
     a.onSelect === b.onSelect &&
     a.onOverride === b.onOverride &&
     a.onWaitOverride === b.onWaitOverride &&
-    sameValues(a.light, b.light) &&
+    sameLightValues(a.light, b.light) &&
+    sameEstimate(a.estimate, b.estimate) &&
     sameCueContent(a.cue, b.cue),
 );
 
-/** The per-light chip ("Red ~40% · 30 s") and its inline editor. Re-renders only when its light changes. */
+/** The per-light chip ("Red ~40% · 30 s" / "Red ~70% · 38 s · est.") and its inline editor. */
 const LightChip = memo(
   function LightChip({
     controlKey,
     cueTitle,
     values,
+    estimate,
+    noTurnOnRed,
     onOverride,
     onWaitOverride,
   }: {
     controlKey: string;
     cueTitle: string;
     values: LightValues;
+    estimate?: SignalEstimate;
+    noTurnOnRed: boolean;
     onOverride: (key: string, redChance: number | undefined) => void;
     onWaitOverride: (key: string, waitS: number | undefined) => void;
   }) {
@@ -238,8 +283,10 @@ const LightChip = memo(
     const inputRef = useRef<HTMLInputElement>(null);
     const focusOnOpen = useRef(false);
     const custom = values.chanceCustom || values.waitCustom;
+    const estimated = isEstimatedValues(values);
     const summary = lightSummary(values);
     const visibleText = custom ? `${summary} · custom` : summary;
+    const accessibleSummary = estimated ? summary.replace(' · est.', ' · estimated') : visibleText;
 
     useEffect(() => {
       if (open && focusOnOpen.current) inputRef.current?.focus();
@@ -254,30 +301,37 @@ const LightChip = memo(
 
     return (
       <div className="cue-light-actions">
-        <button
-          ref={chipRef}
-          type="button"
-          className={`chip cue-light-chip ${custom ? 'is-custom' : ''}`}
-          aria-expanded={open}
-          aria-label={`${visibleText}: light settings for ${cueTitle}`}
-          onClick={(e) => {
-            // Opening from the keyboard (detail 0) moves focus into the editor.
-            focusOnOpen.current = !open && e.detail === 0;
-            setOpen((v) => !v);
-          }}
-        >
-          <span className={values.chanceCustom ? 'cue-light-val is-set' : 'cue-light-val'}>
-            Red {values.chanceCustom ? '' : '~'}
-            {values.chancePct}%
-          </span>
-          {values.waitS !== undefined && (
-            <>
-              {' · '}
-              <span className={values.waitCustom ? 'cue-light-val is-set' : 'cue-light-val'}>{values.waitS} s</span>
-            </>
-          )}
-          {custom && <span className="cue-light-tag"> · custom</span>}
-        </button>
+        <div className="row wrap gap-xs cue-light-row">
+          <button
+            ref={chipRef}
+            type="button"
+            className={`chip cue-light-chip ${custom ? 'is-custom' : estimated ? 'is-estimated' : ''}`}
+            aria-expanded={open}
+            aria-label={`${accessibleSummary}: light settings for ${cueTitle}`}
+            onClick={(e) => {
+              // Opening from the keyboard (detail 0) moves focus into the editor.
+              focusOnOpen.current = !open && e.detail === 0;
+              setOpen((v) => !v);
+            }}
+          >
+            <span className={values.chanceCustom ? 'cue-light-val is-set' : 'cue-light-val'}>
+              Red {values.chanceCustom ? '' : '~'}
+              {values.chancePct}%
+            </span>
+            {values.waitS !== undefined && (
+              <>
+                {' · '}
+                <span className={values.waitCustom ? 'cue-light-val is-set' : 'cue-light-val'}>{values.waitS} s</span>
+              </>
+            )}
+            {custom ? (
+              <span className="cue-light-tag"> · custom</span>
+            ) : estimated ? (
+              <span className="cue-light-tag"> · est.</span>
+            ) : null}
+          </button>
+          {noTurnOnRed && <span className="badge warn cue-light-ntor">No turn on red</span>}
+        </div>
 
         {open && (
           <div
@@ -298,6 +352,9 @@ const LightChip = memo(
               onChance={onOverride}
               onWait={onWaitOverride}
               firstInputRef={inputRef}
+              estimate={estimate}
+              noTurnOnRed={noTurnOnRed}
+              hideTurnOnRedNote
             />
             <div className="row">
               <button type="button" className="btn sm" onClick={close}>
@@ -312,7 +369,9 @@ const LightChip = memo(
   (a, b) =>
     a.controlKey === b.controlKey &&
     a.cueTitle === b.cueTitle &&
+    a.noTurnOnRed === b.noTurnOnRed &&
     a.onOverride === b.onOverride &&
     a.onWaitOverride === b.onWaitOverride &&
-    sameValues(a.values, b.values),
+    sameLightValues(a.values, b.values) &&
+    sameEstimate(a.estimate, b.estimate),
 );

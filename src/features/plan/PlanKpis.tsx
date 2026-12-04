@@ -1,6 +1,8 @@
 /** WORKSTREAM C: headline numbers for the selected plan vs a typical driver. */
+import { isLight } from '../../shared/signals';
 import type { DrivePlan, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatUsd } from '../../shared/units';
+import { useAppStore } from '../../state/store';
 import { clockTime, isElectricVehicle, mpgText, savedQuantity, smallDurationText, smallFuelText } from './planFormat';
 
 export function PlanKpis({
@@ -8,13 +10,27 @@ export function PlanKpis({
   vehicle,
   departureTime,
   timeZone,
+  smartDefaults: smartDefaultsProp,
+  hasEstimatedLights: hasEstimatedLightsProp,
 }: {
   plan: DrivePlan;
   vehicle?: VehicleProfile;
   departureTime?: string;
   /** Route start zone for the arrival clock. */
   timeZone?: string;
+  /** Override smartDefaults from store (mainly for tests). */
+  smartDefaults?: boolean;
+  /** Override whether the selected route has estimated lights (mainly for tests). */
+  hasEstimatedLights?: boolean;
 }) {
+  const storeSmartDefaults = useAppStore((s) => s.signals.smartDefaults);
+  const storeHasEstimatedLights = useAppStore((s) => {
+    const id = s.plan?.routeId ?? s.routes.selectedRouteId;
+    const route = s.routes.scored.find((r) => r.route.id === id)?.route;
+    return Boolean(route?.trafficControls?.some((c) => isLight(c.kind) && c.estimate !== undefined));
+  });
+  const smartDefaults = smartDefaultsProp ?? storeSmartDefaults;
+  const hasEstimatedLights = hasEstimatedLightsProp ?? storeHasEstimatedLights;
   const electric = isElectricVehicle(vehicle);
   const saved = savedQuantity(vehicle, plan.estimate, plan.baselineEstimate);
   const usd = plan.baselineEstimate.costUsd - plan.estimate.costUsd;
@@ -87,6 +103,9 @@ export function PlanKpis({
         </div>
       ) : (
         <p className="subtle plan-controls-note">Stop sign &amp; light data unavailable for this route.</p>
+      )}
+      {smartDefaults && hasEstimatedLights && (
+        <p className="muted plan-controls-note">Light timings estimated per intersection</p>
       )}
     </div>
   );

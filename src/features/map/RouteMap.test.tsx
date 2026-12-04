@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SIGNAL_SETTINGS, signalKey } from '../../shared/signals';
 import { SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE, SAMPLE_THRILLING_ROUTE } from '../../shared/fixtures/routes';
-import type { DrivingCue, Waypoint } from '../../shared/types';
+import type { DrivingCue, ManeuverType, RouteCandidate, SignalEstimate, TrafficControl, Waypoint } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 
 vi.mock('./mapEnv', async (orig) => ({
@@ -270,5 +270,222 @@ describe('RouteMap (contract used by the plan view)', () => {
     expect(container.querySelectorAll('.leaflet-marker-icon .rm-ctrl')).toHaveLength(0);
 
     expect(() => unmount()).not.toThrow();
+  });
+});
+
+describe('RouteMap: per-light signal estimates', () => {
+  const BASIS = ['minor street onto a major road', 'PM peak'];
+  const MAPILLARY: SignalEstimate = { redChance: 0.7, waitS: 38, basis: BASIS, sources: ['mapillary'] };
+  const CITY_RULE: SignalEstimate = { redChance: 0.7, waitS: 38, basis: ['NYC no turn on red'], sources: ['city-rule'] };
+  const OSM: SignalEstimate = { redChance: 0.55, waitS: 25, basis: ['busy arterial'], sources: ['osm'] };
+
+  const ALMA = 'Traffic light at Alma St · Red ~70% · 38 s · est.';
+  const ECR = 'Traffic light at El Camino Real · Red ~70% · 38 s · est.';
+  const SAND_HILL = 'Traffic light at Sand Hill Rd · Red ~55% · 25 s · est.';
+  const ALMA_DEFAULT = 'Traffic light at Alma St · Red ~40% · 30 s';
+
+  /** Eco route: Alma (straight, Mapillary), El Camino at 1200 m (right turn, NYC rule), Sand Hill (left turn, OSM). */
+  function makeRoute(rightTurnType: ManeuverType = 'turn-right'): RouteCandidate {
+    const trafficControls = SAMPLE_ECO_ROUTE.trafficControls!.map((c): TrafficControl => {
+      if (c.kind !== 'signal') return c;
+      if (c.crossStreet === 'Alma St') return { ...c, estimate: MAPILLARY, turnOnRed: 'prohibited' };
+      if (c.crossStreet === 'El Camino Real' && c.distanceM === 1200) return { ...c, estimate: CITY_RULE, turnOnRed: 'prohibited' };
+      if (c.crossStreet === 'Sand Hill Rd') return { ...c, estimate: OSM, turnOnRed: 'prohibited' };
+      return c;
+    });
+    const maneuvers = SAMPLE_ECO_ROUTE.maneuvers.map((m) => (m.distanceM === 1200 ? { ...m, type: rightTurnType } : m));
+    return { ...SAMPLE_ECO_ROUTE, trafficControls, maneuvers };
+  }
+
+  const alma = () => SAMPLE_ECO_ROUTE.trafficControls!.find((c) => c.crossStreet === 'Alma St')!;
+  const popup = (container: HTMLElement) => container.querySelector<HTMLElement>('.leaflet-popup-content')!;
+
+  async function renderMap(route: RouteCandidate = makeRoute()) {
+    const utils = render(<RouteMap routes={[route]} selectedRouteId={route.id} />);
+    await waitFor(() => expect(utils.container.querySelector('.leaflet-container')).not.toBeNull());
+    return utils;
+  }
+
+  it('titles the marker with the estimate and shows it with its basis, Mapillary credit and no stray tags in the popup', async () => {
+    const { container } = await renderMap();
+    const marker = screen.getByTitle(ALMA);
+    expect(marker).toBeInTheDocument();
+
+    fireEvent.click(marker);
+    await screen.findByLabelText('Red chance %');
+    const p = popup(container);
+    expect(p.querySelector('.rm-ctrl-status')).toHaveTextContent('Red ~70% · 38 s · est.');
+    // The "(default)" tag is for defaults only; the estimate gets a screen-reader "(estimated)".
+    expect(p.querySelector('.rm-ctrl-status')).not.toHaveTextContent('(default)');
+    expect(p.querySelector('.rm-ctrl-status')).toHaveTextContent('(estimated)');
+    expect(screen.getByLabelText('Red chance %')).toHaveValue(70);
+    expect(screen.getByLabelText('Wait (s)')).toHaveValue(38);
+
+    expect(p).toHaveTextContent(BASIS.join(' · '));
+    expect(p.querySelector('.light-editor-source')!.textContent).toMatch(/Sign data\s*©\s*Mapillary/);
+    const link = p.querySelector<HTMLAnchorElement>('a[href="https://www.mapillary.com"]')!;
+    expect(link).not.toBeNull();
+    expect(link.querySelector('svg')).not.toBeNull();
+    expect(p).not.toHaveTextContent('NYC rule');
+    // Alma is a straight-through light even though turn on red is prohibited there.
+    expect(p).not.toHaveTextContent('No turn on red');
+    expect(screen.getByRole('button', { name: 'Use estimate for Traffic light at Alma St' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Use default/ })).toBeNull();
+  });
+
+  it('shows the "NYC rule" badge and "No turn on red" (right turn) in the popup', async () => {
+    const { container } = await renderMap();
+    fireEvent.click(screen.getByTitle(ECR));
+    await screen.findByLabelText('Red chance %');
+    const p = popup(container);
+    expect(p).toHaveTextContent('NYC rule');
+    expect(p).toHaveTextContent('NYC no turn on red');
+    expect(p).toHaveTextContent('No turn on red');
+    expect(p.querySelector('.light-editor-ntor')).toHaveClass('badge', 'warn');
+    expect(p).not.toHaveTextContent('Sign data');
+    expect(p.querySelector('a[href="https://www.mapillary.com"]')).toBeNull();
+  });
+
+  it('shows "No turn on red" for sharp-right too, but not for straight or left movements', async () => {
+    for (const type of ['sharp-right', 'straight', 'turn-left'] as const) {
+      const { container, unmount } = await renderMap(makeRoute(type));
+      fireEvent.click(screen.getByTitle(ECR));
+      await screen.findByLabelText('Red chance %');
+      if (type === 'sharp-right') expect(popup(container)).toHaveTextContent('No turn on red');
+      else expect(popup(container)).not.toHaveTextContent('No turn on red');
+      unmount();
+    }
+
+    // Sand Hill: the route turns left there, so the prohibition does not apply.
+    const { container } = await renderMap();
+    fireEvent.click(screen.getByTitle(SAND_HILL));
+    await screen.findByLabelText('Red chance %');
+    expect(popup(container)).toHaveTextContent('busy arterial');
+    expect(popup(container)).not.toHaveTextContent('No turn on red');
+    expect(popup(container)).not.toHaveTextContent('Sign data');
+    expect(popup(container)).not.toHaveTextContent('NYC rule');
+  });
+
+  it('replaces the estimate with custom values and "Use estimate" clears both overrides in the store', async () => {
+    const key = signalKey(alma());
+    await renderMap();
+    fireEvent.click(screen.getByTitle(ALMA));
+    const red = await screen.findByLabelText('Red chance %');
+
+    fireEvent.focus(red);
+    fireEvent.change(red, { target: { value: '90' } });
+    fireEvent.keyDown(red, { key: 'Enter' });
+    const wait = screen.getByLabelText('Wait (s)');
+    fireEvent.focus(wait);
+    fireEvent.change(wait, { target: { value: '75' } });
+    fireEvent.blur(wait);
+    expect(useAppStore.getState().signals.overrides[key]).toBe(0.9);
+    expect(useAppStore.getState().signals.waitOverrides[key]).toBe(75);
+
+    expect(screen.getByTitle('Traffic light at Alma St · Red 90% · 75 s (custom)')).toBeInTheDocument();
+    expect(screen.queryByTitle(ALMA)).toBeNull();
+    expect(screen.getByText('(custom)')).toBeInTheDocument();
+
+    const useEstimate = screen.getByRole('button', { name: 'Use estimate for Traffic light at Alma St' });
+    expect(useEstimate).toBeEnabled();
+    fireEvent.click(useEstimate);
+    expect(useAppStore.getState().signals.overrides[key]).toBeUndefined();
+    expect(useAppStore.getState().signals.waitOverrides[key]).toBeUndefined();
+    expect(screen.getByTitle(ALMA)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use estimate for Traffic light at Alma St' })).toBeDisabled();
+  });
+
+  it('reverts marker title and popup to the global defaults when smartDefaults is OFF', async () => {
+    useAppStore.setState({ signals: { ...DEFAULT_SIGNAL_SETTINGS, smartDefaults: false, overrides: {} } });
+    const { container } = await renderMap();
+    expect(screen.queryByTitle(ALMA)).toBeNull();
+    fireEvent.click(screen.getByTitle(ALMA_DEFAULT));
+    await screen.findByLabelText('Red chance %');
+    const p = popup(container);
+    expect(p.querySelector('.rm-ctrl-status')).toHaveTextContent('Red ~40% · 30 s');
+    expect(p.querySelector('.rm-ctrl-status')).not.toHaveTextContent('est.');
+    expect(screen.getByText('(default)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Red chance %')).toHaveValue(40);
+    expect(screen.getByLabelText('Wait (s)')).toHaveValue(30);
+    expect(p).not.toHaveTextContent(BASIS.join(' · '));
+    expect(p).not.toHaveTextContent('Sign data');
+    expect(screen.queryByRole('button', { name: /Use estimate/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Use default red chance for Traffic light at Alma St' })).toBeInTheDocument();
+  });
+
+  it('flips live between estimate and defaults when the setting is toggled while a popup is open', async () => {
+    const { container } = await renderMap();
+    fireEvent.click(screen.getByTitle(ALMA));
+    await screen.findByLabelText('Red chance %');
+    expect(popup(container)).toHaveTextContent('Sign data');
+
+    act(() => useAppStore.getState().setSignalChances({ smartDefaults: false }));
+    expect(screen.getByTitle(ALMA_DEFAULT)).toBeInTheDocument();
+    expect(screen.queryByTitle(ALMA)).toBeNull();
+    expect(screen.getByText('(default)')).toBeInTheDocument();
+    expect(popup(container)).not.toHaveTextContent('Sign data');
+
+    act(() => useAppStore.getState().setSignalChances({ smartDefaults: true }));
+    expect(screen.getByTitle(ALMA)).toBeInTheDocument();
+    expect(popup(container)).toHaveTextContent('Sign data');
+  });
+
+  it('lights without an estimate keep the global defaults while estimated ones use theirs', async () => {
+    await renderMap();
+    // The second El Camino Real light (18,200 m) has no estimate.
+    expect(screen.getByTitle('Traffic light at El Camino Real · Red ~40% · 30 s')).toBeInTheDocument();
+    expect(screen.getByTitle(ECR)).toBeInTheDocument();
+  });
+
+  describe('Mapillary attribution in the Leaflet attribution control', () => {
+    const attribution = (container: HTMLElement) => container.querySelector<HTMLElement>('.leaflet-control-attribution')!;
+    const mapillaryLink = (container: HTMLElement) => attribution(container).querySelector<HTMLAnchorElement>('a[href="https://www.mapillary.com"]');
+
+    it('credits Mapillary only while the selected route has a Mapillary-sourced control', async () => {
+      const withMapillary = makeRoute();
+      const without: RouteCandidate = SAMPLE_THRILLING_ROUTE;
+      const { container, rerender } = render(<RouteMap routes={[withMapillary, without]} selectedRouteId={withMapillary.id} />);
+      await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+
+      expect(attribution(container)).toHaveTextContent(/Sign data\s*©\s*Mapillary/);
+      const link = mapillaryLink(container)!;
+      expect(link).not.toBeNull();
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link.getAttribute('rel')).toContain('noopener');
+      expect(link.querySelector('svg')).not.toBeNull();
+      // The tile attribution is still there alongside it.
+      expect(attribution(container)).toHaveTextContent('OpenStreetMap');
+
+      rerender(<RouteMap routes={[withMapillary, without]} selectedRouteId={without.id} />);
+      expect(mapillaryLink(container)).toBeNull();
+      expect(attribution(container)).not.toHaveTextContent('Mapillary');
+      expect(attribution(container)).toHaveTextContent('OpenStreetMap');
+
+      rerender(<RouteMap routes={[withMapillary, without]} selectedRouteId={withMapillary.id} />);
+      expect(mapillaryLink(container)).not.toBeNull();
+      // Exactly one credit, even after switching back and forth.
+      expect(attribution(container).querySelectorAll('a[href="https://www.mapillary.com"]')).toHaveLength(1);
+    });
+
+    it('does not credit Mapillary for routes with only OSM or city-rule estimates, or no estimates', async () => {
+      const osmOnly: RouteCandidate = {
+        ...SAMPLE_ECO_ROUTE,
+        id: 'osm-only',
+        trafficControls: SAMPLE_ECO_ROUTE.trafficControls!.map((c) => (c.kind === 'signal' ? { ...c, estimate: { ...OSM, sources: ['osm', 'city-rule'] as SignalEstimate['sources'] } } : c)),
+      };
+      const { container } = await renderMap(osmOnly);
+      expect(mapillaryLink(container)).toBeNull();
+      expect(attribution(container)).not.toHaveTextContent('Mapillary');
+
+      cleanup();
+      const plain = await renderMap(SAMPLE_ECO_ROUTE);
+      expect(mapillaryLink(plain.container)).toBeNull();
+    });
+
+    it('removes the credit when the map unmounts without throwing', async () => {
+      const { container, unmount } = await renderMap();
+      expect(mapillaryLink(container)).not.toBeNull();
+      expect(() => unmount()).not.toThrow();
+    });
   });
 });

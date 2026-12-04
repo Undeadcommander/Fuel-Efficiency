@@ -34,6 +34,16 @@
   color: var(--text-2);
   font-size: 0.7rem;
 }
+.rm-mly-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.rm-mly-mark {
+  display: inline-block;
+  flex: none;
+  vertical-align: -2px;
+}
 .rm .leaflet-bar a {
   background: var(--surface);
   color: var(--text);
