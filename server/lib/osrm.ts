@@ -21,6 +21,7 @@ import {
   shortRoadName,
   type Interval,
   type RoadStretch,
+  UpstreamError,
 } from './routingShared';
 
 export const OSRM_BASE = process.env.OSRM_BASE_URL || 'https://router.project-osrm.org';
@@ -171,6 +172,36 @@ export async function fetchOsrmRoutes(coords: LatLng[], opts: OsrmRouteOptions =
   const routes = body.routes.filter((r) => typeof r.geometry === 'string');
   if (!routes.length) throw Object.assign(new Error('OSRM: route without geometry'), { osrmCode: body.code });
   return routes.map(toOsrmRoute);
+}
+
+/** OSRM could not route between the points (an end point on an island, a lake, a disconnected service road). */
+export function isOsrmNoRoute(err: unknown): boolean {
+  const code =
+    err instanceof UpstreamError ? (err.status === 400 ? err.providerCode : undefined) : (err as { osrmCode?: unknown } | undefined)?.osrmCode;
+  return code === 'NoRoute' || code === 'NoSegment';
+}
+
+const NEAREST_TIMEOUT_MS = 3_000;
+
+/**
+ * The nearest point on a drivable road (OSRM nearest), or undefined when OSRM has none. Used to retry a route whose
+ * end point is away from roads, instead of falling back to a straight line that never gets real road data.
+ */
+export async function snapToNearestRoad(p: LatLng, opts: { signal?: AbortSignal } = {}): Promise<LatLng | undefined> {
+  try {
+    const body = await fetchJson<{ code?: string; waypoints?: Array<{ location?: unknown }> }>(
+      `${OSRM_BASE}/nearest/v1/driving/${coordPath([p])}?number=1`,
+      { provider: OSRM_PROVIDER, timeoutMs: NEAREST_TIMEOUT_MS, signal: opts.signal },
+    );
+    const loc = body.code === 'Ok' ? body.waypoints?.[0]?.location : undefined;
+    if (!Array.isArray(loc) || !Number.isFinite(loc[0]) || !Number.isFinite(loc[1])) return undefined;
+    const lng = Number(loc[0]);
+    const lat = Number(loc[1]);
+    return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : undefined;
+  } catch (err) {
+    if (opts.signal?.aborted) throw err;
+    return undefined;
+  }
 }
 
 /** Matchings below this confidence are noise (OSRM reports 0..1). */

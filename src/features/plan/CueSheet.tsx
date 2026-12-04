@@ -1,5 +1,6 @@
 /** WORKSTREAM C: printable cue sheet (hidden on screen, the only thing printed while the plan is open). */
 import { memo, useMemo } from 'react';
+import { validControls } from '../../engine/cues/features';
 import { isLight, signalKey } from '../../shared/signals';
 import type { DrivePlan, DrivingCue, ScoredRoute, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatMph, metersToMiles } from '../../shared/units';
@@ -25,7 +26,8 @@ export function CueSheet({
   const keys = useMemo(() => stableCueKeys(plan.cues), [plan.cues]);
   const lightsByKey = useMemo(() => {
     const m = new Map<string, TrafficControl[]>();
-    for (const ctrl of route?.route.trafficControls ?? []) {
+    // Validated list: a light with a NaN/null position would make signalKey() throw.
+    for (const ctrl of (route && validControls(route.route)) ?? []) {
       if (!isLight(ctrl.kind)) continue;
       const k = signalKey(ctrl);
       const list = m.get(k);
@@ -33,7 +35,7 @@ export function CueSheet({
       else m.set(k, [ctrl]);
     }
     return m;
-  }, [route?.route.trafficControls]);
+  }, [route]);
 
   return (
     <section className="cue-sheet" aria-hidden>

@@ -18,7 +18,7 @@ import { resetTrafficControlsState, TRAFFIC_CONTROLS_PARTIAL_WARNING, TRAFFIC_CO
 const controlsWarned = (warnings: string[]) => warnings.some((w) => w === TRAFFIC_CONTROLS_WARNING || w === TRAFFIC_CONTROLS_PARTIAL_WARNING);
 
 /** Lets a test make addTrafficControls throw, to prove the route request survives it. */
-const tcHooks = vi.hoisted(() => ({ throwNext: false }));
+const tcHooks = vi.hoisted(() => ({ throwNext: false, throwAfterMatchNext: false }));
 vi.mock('../lib/trafficControls', async (importOriginal) => {
   const mod = await importOriginal<typeof import('../lib/trafficControls')>();
   return {
@@ -27,6 +27,12 @@ vi.mock('../lib/trafficControls', async (importOriginal) => {
       if (tcHooks.throwNext) {
         tcHooks.throwNext = false;
         throw new Error('injected traffic-controls failure');
+      }
+      if (tcHooks.throwAfterMatchNext) {
+        // A failure after the controls were matched (e.g. a late step) must not wipe them.
+        tcHooks.throwAfterMatchNext = false;
+        await mod.addTrafficControls(...args);
+        throw new Error('injected late traffic-controls failure');
       }
       return mod.addTrafficControls(...args);
     },
@@ -328,6 +334,31 @@ describe('POST /api/routes without a TomTom key', () => {
     expect(calls.some((c) => c.url.hostname.includes('overpass'))).toBe(false);
   });
 
+  it('snaps a destination away from roads to the nearest road instead of drawing a straight line', async () => {
+    const base = defaultUpstream();
+    let refused = false;
+    upstream = (url, init) => {
+      if (url.hostname === 'router.project-osrm.org' && url.pathname.startsWith('/route/') && !refused) {
+        refused = true;
+        return json({ code: 'NoRoute', message: 'Impossible route between points' }, 400);
+      }
+      if (url.hostname === 'router.project-osrm.org' && url.pathname.startsWith('/nearest/')) {
+        const [lng, lat] = decodeURIComponent(url.pathname.split('/driving/')[1]).split(',').map(Number);
+        return json({ code: 'Ok', waypoints: [{ location: [lng + 0.0004, lat], distance: 35 }] });
+      }
+      return base(url, init);
+    };
+    const { status, body } = await postRoutes(request());
+    expect(status).toBe(200);
+    expect(body.warnings.join(' ')).not.toMatch(/straight-line estimate/);
+    expect(body.warnings.join(' ')).toMatch(/nearest road/);
+    expectWellFormed(body);
+    expect(calls.filter((c) => c.url.pathname.startsWith('/nearest/'))).toHaveLength(2);
+    // Real roads again, so they are looked up for stop signs and lights.
+    expect(calls.some((c) => isOverpass(c.url.hostname))).toBe(true);
+    expect(body.candidates.every((c) => Array.isArray(c.trafficControls))).toBe(true);
+  });
+
   it('reports missing elevation as a warning instead of failing', async () => {
     const base = defaultUpstream();
     upstream = (url, init) =>
@@ -419,6 +450,15 @@ describe('POST /api/routes without a TomTom key', () => {
     const body = await planRoutes(v.value, new AbortController().signal);
     expect(body.warnings).toContain(TRAFFIC_CONTROLS_WARNING);
     expect(body.candidates.every((c) => c.trafficControls === undefined)).toBe(true);
+  });
+
+  it('keeps controls already matched when the traffic-controls stage throws afterwards', async () => {
+    tcHooks.throwAfterMatchNext = true;
+    const v = validateRouteRequest(request());
+    if (!v.ok) throw new Error('expected valid request');
+    const body = await planRoutes(v.value, new AbortController().signal);
+    expect(body.candidates.every((c) => Array.isArray(c.trafficControls))).toBe(true); // was: all wiped
+    expect(body.warnings).toContain(TRAFFIC_CONTROLS_PARTIAL_WARNING);
   });
 
   it('treats an Overpass timed-out remark (HTTP 200) as a failure: warning, nothing cached', async () => {

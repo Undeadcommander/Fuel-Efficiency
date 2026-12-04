@@ -14,7 +14,7 @@ import { getPhysicsModel } from '../physics';
 import { analyzeRoute, buildDrivePlan, routeFeatures } from '../routePlan';
 import { scoreRoutes } from '../routeScoring';
 import { controlSimStats, simulateLocalStop } from './controls';
-import { CONTROL_CLUSTER_RADIUS_M, CONTROL_MERGE_RADIUS_M } from './features';
+import { CONTROL_CLUSTER_RADIUS_M, CONTROL_MERGE_RADIUS_M, unknownControlSpans, validControls } from './features';
 import { MIN_ACCEL_CUE_M, MIN_ACCEL_TARGET_MS } from './generate';
 import { planConfig, planSpeeds } from './profile';
 import { gridIndex } from './sampling';
@@ -194,6 +194,24 @@ describe('1. malformed controls and settings', () => {
     const nullCtl: RouteCandidate = { ...good, id: 'null-ctl', trafficControls: null as unknown as undefined };
     expect(buildDrivePlan(nullCtl, CIVIC_2020, ECO, PRICES).controls).toBeUndefined();
   });
+
+  it('drops controls with a NaN or null position (signalKey would throw on them)', () => {
+    const good = straight({ id: 'pos-good', controls: [{ atM: 1500, kind: 'signal' }] });
+    const bad: RouteCandidate = {
+      ...good,
+      id: 'pos-bad',
+      trafficControls: [
+        ...good.trafficControls!,
+        { lat: NaN, lng: -122.13, distanceM: 2500, kind: 'signal' },
+        { lat: 37.44, lng: null as unknown as number, distanceM: 3500, kind: 'signal' },
+      ],
+    };
+    expect(validControls(bad)).toHaveLength(1);
+    expect(() => validControls(bad)!.map(signalKey)).not.toThrow();
+    const plan = buildDrivePlan(bad, CIVIC_2020, ECO, PRICES);
+    expect(plan.controls!.signals).toBe(1);
+    expect(plan.estimate.mpg).toBe(buildDrivePlan(good, CIVIC_2020, ECO, PRICES).estimate.mpg);
+  });
 });
 
 describe('2. turn maneuver ↔ control matching', () => {
@@ -362,6 +380,49 @@ describe('5. mixed candidates (some without control data)', () => {
       expect(Math.abs(u.fuel.mpg - k.fuel.mpg) / k.fuel.mpg).toBeLessThan(0.03);
       expect(Math.abs(u.timeS - k.timeS)).toBeLessThan(30);
     }
+  });
+});
+
+describe('5b. partly known controls (some stretches could not be loaded)', () => {
+  const lights: Ctl[] = [];
+  for (let d = 300; d < 4800; d += 300) lights.push({ atM: d, kind: 'signal' });
+  const known = straight({ id: 'known-busy', controls: lights });
+  /** Same road and lights, but only the first half's lights could be loaded. */
+  const half = (spans?: Array<{ startM: number; endM: number }>): RouteCandidate => ({
+    ...straight({ id: spans ? 'partial-busy' : 'half-busy', controls: lights.filter((l) => l.atM < 2_400) }),
+    travelTimeS: known.travelTimeS,
+    noTrafficTravelTimeS: known.noTrafficTravelTimeS,
+    ...(spans ? { trafficControlsUnknownSpans: spans } : {}),
+  });
+
+  it('validates, clips and merges the unknown spans', () => {
+    const r = half([{ startM: 3_000, endM: 9_000 }, { startM: 2_400, endM: 3_100 }, { startM: NaN, endM: 1 }, null as unknown as { startM: number; endM: number }]);
+    expect(unknownControlSpans(r)).toEqual([{ startM: 2_400, endM: r.lengthM }]);
+    expect(unknownControlSpans(known)).toEqual([]);
+    expect(unknownControlSpans({ ...r, trafficControls: undefined })).toEqual([]);
+  });
+
+  it('prices the unknown stretch pro rata from known roads, so a partly known route does not look light-free there', () => {
+    for (const rc of [0.4, 1]) {
+      const scored = scoreRoutes([known, half([{ startM: 2_400, endM: 5_000 }])], CIVIC_2020, ECO, PRICES, settings({ redChance: rc }));
+      const k = scored.find((r) => r.route.id === 'known-busy')!;
+      const p = scored.find((r) => r.route.id === 'partial-busy')!;
+      const h = scoreRoutes([known, half()], CIVIC_2020, ECO, PRICES, settings({ redChance: rc })).find((r) => r.route.id === 'half-busy')!;
+      // Imputed: close to the fully known route with the same lights.
+      expect(Math.abs(p.fuel.mpg - k.fuel.mpg) / k.fuel.mpg).toBeLessThan(0.03);
+      expect(Math.abs(p.timeS - k.timeS)).toBeLessThan(30);
+      expect(p.reasons).toContain('Stop/light data missing; estimated from similar roads');
+      // Without the unknown spans, the half-known route would look cheaper (it claims no lights in its second half).
+      expect(h.fuel.mpg).toBeGreaterThan(p.fuel.mpg);
+      expect(h.reasons.join(' ')).not.toMatch(/missing/);
+    }
+  });
+
+  it('a single partly known route learns from its own known stretch', () => {
+    const at = (redChance: number) => scoreRoutes([half([{ startM: 2_400, endM: 5_000 }])], CIVIC_2020, ECO, PRICES, settings({ redChance }))[0];
+    expect(at(1).fuel.liters!).toBeGreaterThan(at(0).fuel.liters!);
+    const plain = (redChance: number) => scoreRoutes([half()], CIVIC_2020, ECO, PRICES, settings({ redChance }))[0];
+    expect(at(1).fuel.liters! - at(0).fuel.liters!).toBeGreaterThan(plain(1).fuel.liters! - plain(0).fuel.liters!);
   });
 });
 

@@ -28,12 +28,14 @@
  *    (30 km) and <= CHUNK_MAX_POINTS (150) polyline points: up to ~240 km of new
  *    non-motorway corridor per request (less on winding roads). This is the only
  *    budget; cached corridor is free.
- *  - Candidates are planned whole, in rank order (the caller sorts fixed/eco/
- *    fastest first). A candidate that doesn't fit is skipped by design and gets
- *    `undefined` with TRAFFIC_CONTROLS_SKIPPED_WARNING; leftover budget warms the
- *    cache for the first skipped one, so retries converge (each retry only pays
- *    for corridor that is still missing). Warm-up chunks run in the background
- *    once the planned chunks are in: the response never waits for them.
+ *  - Candidates are planned in rank order (the caller sorts fixed/eco/fastest
+ *    first), their pieces in route order. Pieces that don't fit the budget are
+ *    left out: only those stretches are unknown (TRAFFIC_CONTROLS_SKIPPED_WARNING),
+ *    and retries converge (each retry only pays for corridor still missing).
+ *  - Destination tail: when a candidate's new corridor would be one heavy call
+ *    (>= TAIL_ISOLATE_MIN_POINTS), its last TAIL_ISOLATE_M get their own call.
+ *    Every alternative shares that stretch and odd end points live there, so a
+ *    failure there costs only the tail.
  *  - Long trips are mostly motorway with short town stretches: chunking works on
  *    contiguous non-motorway spans, and spans shorter than MIN_INTERIOR_SPAN_M
  *    between two motorway sections (interchange connectors) are skipped.
@@ -53,12 +55,18 @@
  *    An error fails over to the next endpoint at once. The first answer wins
  *    and the other attempts are cancelled.
  *  - Circuit breaker, per endpoint (one endpoint never blocks another):
- *    breaker events are HTTP 429/5xx, time-outs, unreachable (DNS), non-JSON
- *    bodies (HTML served with 200) and `remark` runtime errors. Each opens that
- *    endpoint for BREAKER_BASE_COOLDOWN_MS, doubling per consecutive event up to
- *    BREAKER_MAX_COOLDOWN_MS (429: at least BREAKER_RATE_LIMIT_COOLDOWN_MS). After
- *    the cool-down the endpoint is half-open: one probe at a time; a success
- *    closes it, a failure re-opens it for longer.
+ *    HTTP 429/5xx, unreachable (DNS) and non-JSON bodies (HTML served with 200)
+ *    open that endpoint for BREAKER_BASE_COOLDOWN_MS, doubling per consecutive
+ *    event up to BREAKER_MAX_COOLDOWN_MS (429: at least BREAKER_RATE_LIMIT_COOLDOWN_MS).
+ *    A time-out or a timed-out/out-of-memory `remark` may only mean one heavy
+ *    query: it is a strike, and SLOW_STRIKES_TO_TRIP in a row open the breaker.
+ *    After the cool-down the endpoint is half-open: one probe at a time; a success
+ *    closes it, a failure re-opens it for longer. When every endpoint is open, one
+ *    opened by a single strike at least STALE_STRIKE_PROBE_MS ago (not a 429) gets
+ *    an early probe, so a stale strike never blanks the next request.
+ *  - A chunk that times out (or runs out of memory) is split in two and retried,
+ *    within MAX_SPLIT_CALLS: awaited while MIN_SPLIT_WINDOW_MS of budget is left,
+ *    otherwise in the background so a refresh finds the halves cached.
  *  - Our own cancellations (lost race, deadline, client gone) and local pacer
  *    rejections are not breaker events. A cancellation after SLOW_CANCEL_MS
  *    raises that endpoint's EWMA, and SLOW_STRIKES_TO_TRIP such slow
@@ -76,8 +84,12 @@
  *    runs past the hard cap; with less than MIN_MAPILLARY_WINDOW_MS left no
  *    Mapillary call is started (the NYC city rule still applies, it is offline).
  *
- * Failures never throw: affected candidates keep `trafficControls = undefined`
- * and the caller gets a single warning instead.
+ * Partial results: each candidate is matched against every chunk that arrived
+ * (plus the cache). Stretches no arrived corridor covers go to
+ * `trafficControlsUnknownSpans` (no false "no light" there); `trafficControls`
+ * stays undefined only when nothing along the candidate is known. Failures
+ * never throw, and controls matched before a later failure are kept; the caller
+ * gets a single warning instead.
  */
 import { bearingDeg, haversineM, pointAtDistance } from '../../src/shared/geo';
 import type {
@@ -140,6 +152,11 @@ const BREAKER_MAX_COOLDOWN_MS = 120_000;
 const BREAKER_RATE_LIMIT_COOLDOWN_MS = 30_000;
 const SLOW_CANCEL_MS = 3_000;
 const SLOW_STRIKES_TO_TRIP = 2;
+/**
+ * When every endpoint is cooling down, one whose breaker was opened by a single strike at least this long ago
+ * (not a 429) may take one early probe, so a stale strike never blanks the next request.
+ */
+const STALE_STRIKE_PROBE_MS = 3_000;
 const LATENCY_EWMA_ALPHA = 0.3;
 const UNKNOWN_LATENCY_MS = 2_500;
 /** Expected latency added per call already running on an endpoint (spreads concurrent chunks). */
@@ -162,6 +179,16 @@ const COVER_SAMPLE_M = 8;
 const COVER_TOL_M = 9;
 const COVER_PAD_M = 40;
 const UNCOVERED_MERGE_GAP_M = 250;
+/** The last stretch before the destination (shared by every alternative, where odd geometry lives) gets its own call. */
+const TAIL_ISOLATE_M = 1_500;
+/** ...only when the rest is big enough that one call for everything would be heavy (simplified query points). */
+const TAIL_ISOLATE_MIN_POINTS = 30;
+/** Extra calls per request for splitting a chunk that timed out (each split costs two). */
+const MAX_SPLIT_CALLS = 4;
+/** Split halves are awaited only when at least this much of the wait budget is left; otherwise they warm the cache. */
+const MIN_SPLIT_WINDOW_MS = 1_500;
+/** Unknown stretches closer than this are reported as one. */
+const UNKNOWN_MERGE_GAP_M = 30;
 
 // Cache (memory budget for a 128 MB Worker isolate; see approxChunkBytes)
 const CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -184,7 +211,7 @@ export const TRAFFIC_CONTROLS_WARNING =
   'Stop signs and traffic lights could not be loaded for this route; stop estimates use turn data only.';
 /** Some candidates have their stop signs and lights, others don't: don't make it sound like the shown route failed. */
 export const TRAFFIC_CONTROLS_PARTIAL_WARNING =
-  'Stop signs and traffic lights could not be loaded for some route options; their stop estimates are approximate. Refresh to try again.';
+  'Stop signs and traffic lights could not be loaded for part of the route; stop estimates there are approximate. Refresh to try again.';
 export const TRAFFIC_CONTROLS_SKIPPED_WARNING =
   'Stop signs and traffic lights were skipped on some long stretches to keep planning fast; stop estimates there use turn data only. Refresh to load more.';
 
@@ -431,8 +458,11 @@ interface EndpointState {
   probing: boolean;
   /** EWMA of recent latencies, ms (successes, plus lower bounds from slow cancellations and time-outs). */
   ewmaMs?: number;
-  /** Consecutive cancellations after SLOW_CANCEL_MS. */
+  /** Consecutive cancellations after SLOW_CANCEL_MS, time-outs and timed-out/out-of-memory remarks. */
   slowStrikes: number;
+  /** When the breaker last opened, and whether a 429 opened it (rate limits are always respected). */
+  openedAt: number;
+  rateLimited: boolean;
 }
 
 const makeEndpoints = (paceMs: number): EndpointState[] =>
@@ -445,6 +475,8 @@ const makeEndpoints = (paceMs: number): EndpointState[] =>
     failures: 0,
     probing: false,
     slowStrikes: 0,
+    openedAt: 0,
+    rateLimited: false,
   }));
 
 let endpoints = makeEndpoints(PACE_MS);
@@ -512,6 +544,16 @@ function rankedEndpoints(now = Date.now()): EndpointState[] {
     .sort((a, b) => Number(a.failures > 0) - Number(b.failures > 0) || score(a) - score(b) || a.rank - b.rank);
 }
 
+/**
+ * Every endpoint is cooling down: one opened by a single, not-recent strike that was not a rate limit may take one
+ * early probe (the oldest strike first). Repeated failures and 429s keep their full cool-down.
+ */
+function earlyProbeEndpoint(now = Date.now()): EndpointState | undefined {
+  return endpoints
+    .filter((e) => e.failures === 1 && !e.rateLimited && !e.probing && breakerState(e, now) === 'open' && now - e.openedAt >= STALE_STRIKE_PROBE_MS)
+    .sort((a, b) => a.openedAt - b.openedAt || a.rank - b.rank)[0];
+}
+
 const availableEndpoints = (now = Date.now()) => endpoints.filter((e) => isUsable(e, now));
 
 function allBlockedError(): UpstreamError {
@@ -526,6 +568,15 @@ export function isOverpassBreakerEvent(err: unknown): boolean {
   if (err.providerCode === 'CANCELLED' || err.providerCode === 'ALL_BLOCKED') return false;
   if (err.status === 429 || (err.status !== undefined && err.status >= 500)) return true;
   return err.providerCode === 'TIMEOUT' || err.providerCode === 'UNREACHABLE' || err.providerCode === 'BAD_BODY' || err.providerCode === 'REMARK';
+}
+
+/**
+ * Failures that may say more about the query than the endpoint: no answer in time, or a timed-out / out-of-memory
+ * remark. One of them is a strike (two in a row open the breaker), and the chunk may be split and retried.
+ */
+export function isQuerySpecificOverpassFailure(err: unknown): boolean {
+  if (!(err instanceof UpstreamError) || err.provider !== 'Overpass') return false;
+  return err.providerCode === 'TIMEOUT' || err.providerCode === 'REMARK' || err.status === 504;
 }
 
 const isCancellation = (err: unknown) => err instanceof UpstreamError && err.provider === 'Overpass' && err.providerCode === 'CANCELLED';
@@ -550,15 +601,23 @@ function openBreaker(e: EndpointState, err?: unknown): void {
   e.failures++;
   e.slowStrikes = 0;
   let cooldown = Math.min(BREAKER_MAX_COOLDOWN_MS, BREAKER_BASE_COOLDOWN_MS * 2 ** (e.failures - 1));
-  if (err instanceof UpstreamError && err.status === 429) cooldown = Math.max(cooldown, BREAKER_RATE_LIMIT_COOLDOWN_MS);
-  e.blockedUntil = Math.max(e.blockedUntil, Date.now() + cooldown);
+  const rateLimited = err instanceof UpstreamError && err.status === 429;
+  if (rateLimited) cooldown = Math.max(cooldown, BREAKER_RATE_LIMIT_COOLDOWN_MS);
+  e.rateLimited = rateLimited;
+  e.openedAt = Date.now();
+  e.blockedUntil = Math.max(e.blockedUntil, e.openedAt + cooldown);
+}
+
+/** A slow cancellation, time-out or timed-out remark: SLOW_STRIKES_TO_TRIP of them in a row open the breaker. */
+function recordStrike(e: EndpointState, err?: unknown): void {
+  if (++e.slowStrikes >= SLOW_STRIKES_TO_TRIP) openBreaker(e, err);
 }
 
 /** Our own cancellation of a sent call: not a failure, but a slow one is a health signal. */
 function recordCancellation(e: EndpointState, elapsedMs: number): void {
   if (elapsedMs < SLOW_CANCEL_MS) return;
   blendLatency(e, elapsedMs * 1.25, true); // it would have taken longer than this
-  if (++e.slowStrikes >= SLOW_STRIKES_TO_TRIP) openBreaker(e);
+  recordStrike(e);
 }
 
 /** Rejects as soon as `signal` aborts, even when `p` ignores the signal. */
@@ -661,7 +720,9 @@ async function attemptEndpoint(ep: EndpointState, query: string, signal: AbortSi
   } catch (err) {
     if (isOverpassBreakerEvent(err)) {
       if (err instanceof UpstreamError && err.providerCode === 'TIMEOUT') blendLatency(ep, REQUEST_TIMEOUT_MS, true);
-      openBreaker(ep, err);
+      // A probe that fails re-opens at once; otherwise one heavy query's time-out is a strike, not an outage.
+      if (isQuerySpecificOverpassFailure(err) && (err as UpstreamError).status !== 504 && !probe) recordStrike(ep, err);
+      else openBreaker(ep, err);
     } else if (sentAt !== undefined && isCancellation(err)) {
       recordCancellation(ep, Date.now() - sentAt);
     }
@@ -688,7 +749,13 @@ const saturated = (hints: OverpassFetchHints | undefined) => (hints?.concurrent 
  */
 export const defaultOverpassFetcher: OverpassFetcher = (query, signal, hints) => {
   const order = rankedEndpoints();
-  if (!order.length) return Promise.reject(allBlockedError());
+  /** Set when every endpoint is cooling down and a stale single strike gets one early probe. */
+  let earlyProbe: EndpointState | undefined;
+  if (!order.length) {
+    earlyProbe = earlyProbeEndpoint();
+    if (!earlyProbe) return Promise.reject(allBlockedError());
+    order.push(earlyProbe);
+  }
   if (signal?.aborted) return Promise.reject(new UpstreamError('Overpass request was cancelled', 'Overpass', undefined, 'CANCELLED'));
 
   return new Promise<OverpassResponse>((resolve, reject) => {
@@ -718,7 +785,7 @@ export const defaultOverpassFetcher: OverpassFetcher = (query, signal, hints) =>
       let ep: EndpointState | undefined;
       while (next < order.length && !ep) {
         const candidate = order[next++];
-        if (isUsable(candidate)) ep = candidate;
+        if (isUsable(candidate) || (candidate === earlyProbe && !candidate.probing)) ep = candidate;
       }
       if (!ep) {
         if (running === 0) finish(() => reject(lastErr instanceof Error ? lastErr : allBlockedError()));
@@ -740,7 +807,8 @@ export const defaultOverpassFetcher: OverpassFetcher = (query, signal, hints) =>
         (err) => {
           running--;
           if (settled) return;
-          lastErr = err;
+          // A time-out (the query may be too heavy) is reported over a later unrelated failure: it decides whether the chunk is split.
+          if (!isQuerySpecificOverpassFailure(lastErr) || isQuerySpecificOverpassFailure(err)) lastErr = err;
           launch();
         },
       );
@@ -794,7 +862,10 @@ function extractSpanPoints(points: RoutePoint[], startM: number, endM: number): 
   if (points.length < 2 || endM <= startM) return [];
   const out: LatLng[] = [pointAtDistance(points, startM)];
   for (const p of points) {
-    if (p.distanceM > startM && p.distanceM < endM) out.push(p);
+    // Duplicate / coincident vertices (common where a route ends off-road) add nothing but zero-length segments.
+    if (p.distanceM > startM && p.distanceM < endM && Number.isFinite(p.lat) && Number.isFinite(p.lng) && haversineM(out[out.length - 1], p) > 0.2) {
+      out.push(p);
+    }
   }
   const endPt = pointAtDistance(points, endM);
   const last = out[out.length - 1];
@@ -896,8 +967,11 @@ export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly 
     piecesOrPoints.length > 0 && Array.isArray(piecesOrPoints[0])
       ? (piecesOrPoints as readonly (readonly LatLng[])[])
       : [piecesOrPoints as readonly LatLng[]];
+  // Tag filter first: Overpass then scans only highway control nodes near the route instead of every node
+  // (building outlines, sidewalks), which halved the time of a dense San Francisco corridor (6-7 s -> 2-4 s, same answer).
   const aroundLines = pieces.map(
-    (pts) => `  node(around:${AROUND_RADIUS_M},${pts.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',')});`,
+    (pts) =>
+      `  node["highway"~"^(traffic_signals|stop|give_way|crossing)$"](around:${AROUND_RADIUS_M},${pts.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',')});`,
   );
   const notOtherSignals = `["traffic_signals"!~"^(${[...NON_INTERSECTION_SIGNALS].join('|')})$"]`;
   return [
@@ -1363,12 +1437,16 @@ function projectOntoRoute(p: LatLng, routePoints: readonly RoutePoint[], grid: R
     const dx = bx - ax;
     const dy = by - ay;
     const len2 = dx * dx + dy * dy;
-    const t = len2 > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
+    // A zero-length segment (duplicated vertex) has no direction: its point is covered by the neighbouring segments,
+    // and a made-up bearing of 0 could wrongly accept or reject a control there.
+    if (!(len2 > 1e-4)) continue;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
     const perpDistM = Math.hypot(ax + t * dx, ay + t * dy);
-    if (perpDistM > MAX_MATCH_DIST_M) continue;
+    if (!(perpDistM <= MAX_MATCH_DIST_M)) continue;
 
     const distanceM = a.distanceM + t * (b.distanceM - a.distanceM);
-    const bearing = len2 > 0 ? ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360 : 0;
+    if (!Number.isFinite(distanceM)) continue;
+    const bearing = ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
     hits.push({ distanceM, perpDistM, bearing });
   }
 
@@ -1755,15 +1833,31 @@ export function matchControls(
   const grid = buildRouteGrid(route.points);
   const waysByNode = indexParentWays(nodes, ways);
   const rawMatches: Array<{ control: TrafficControl; features?: LightOsmFeatures }> = [];
+  // One malformed control (or a corner case in the geometry code) skips only that control. When most of them fail,
+  // the problem is systematic: rethrow so the caller reports "unknown" instead of a misleading "no controls".
+  let attempted = 0;
+  let errors = 0;
+  let firstError: unknown;
 
   for (const node of nodes) {
+    attempted++;
+    try {
+      matchNode(node);
+    } catch (err) {
+      errors++;
+      firstError ??= err;
+    }
+  }
+  if (errors > 0 && errors * 2 >= attempted) throw firstError;
+
+  function matchNode(node: OverpassNode): void {
     const tags = node.tags;
-    if (!isControlNode(tags)) continue;
+    if (!isControlNode(tags)) return;
     const parentRefs = waysByNode.get(node.id);
-    if (!parentRefs?.length) continue;
+    if (!parentRefs?.length) return;
 
     const passes = projectOntoRoute({ lat: node.lat, lng: node.lon }, route.points, grid);
-    if (!passes.length) continue;
+    if (!passes.length) return;
 
     const parentBearings = parentRefs.map((ref) => ({
       ref,
@@ -1965,15 +2059,38 @@ interface ChunkSpec {
   corridor: Float64Array[];
 }
 
+/**
+ * 'ok' = every queryable stretch is known; 'partial' = some stretches are unknown (their chunk failed, timed out,
+ * was cut by the deadline or did not fit the budget); 'unknown' = no stretch is known; 'failed' = matching threw.
+ */
+type MatchOutcome = 'ok' | 'partial' | 'unknown' | 'failed';
+
 interface CandidatePlan {
   route: RouteCandidate;
-  status: 'empty' | 'planned' | 'skipped';
+  status: 'empty' | 'planned' | 'skipped' | 'failed';
+  /** Queryable (non-motorway) stretches. */
+  spans: Span[];
   /** Planned chunk ids (this request) this candidate needs. */
   chunkIds: Set<number>;
-  /** Cached chunks (captured now, so eviction during the request can't lose them). */
-  cached: Map<string, ParsedChunk>;
+  /** Some of its uncovered stretches did not fit the per-request call budget. */
+  budgetCut: boolean;
   /** Set once matched (early for the best candidate, so its right-on-red lookups can start sooner). */
-  outcome?: 'ok' | 'incomplete' | 'failed';
+  outcome?: MatchOutcome;
+}
+
+interface QueryPiece {
+  pts: LatLng[];
+  lenM: number;
+  /** Within TAIL_ISOLATE_M of the destination: packed into the tail's own call. */
+  tail?: boolean;
+}
+
+/** Everything fetched or cached for this request: one corridor index and one deduplicated node/way set. */
+interface DataSnapshot {
+  keys: string[];
+  index: CorridorIndex;
+  nodes: OverpassNode[];
+  ways: OverpassWay[];
 }
 
 const toFlat = (pts: readonly LatLng[]) => {
@@ -2044,28 +2161,103 @@ function coverRoute(
   return { uncovered: mergeSpans(raw), localKeys, cachedKeys };
 }
 
-function mergeSpans(list: Span[]): Span[] {
+function mergeSpans(list: Span[], gapM = UNCOVERED_MERGE_GAP_M): Span[] {
   const sorted = list.filter((s) => s.end > s.start).sort((a, b) => a.start - b.start);
   const out: Span[] = [];
   for (const s of sorted) {
     const last = out.at(-1);
-    if (last && s.start <= last.end + UNCOVERED_MERGE_GAP_M) last.end = Math.max(last.end, s.end);
+    if (last && s.start <= last.end + gapM) last.end = Math.max(last.end, s.end);
     else out.push({ ...s });
   }
   return out;
 }
 
-/** Simplified, length/point-capped query pieces for the given stretches of a route. */
-function piecesFor(route: RouteCandidate, stretches: Span[]): Array<{ pts: LatLng[]; lenM: number }> {
-  const pieces: Array<{ pts: LatLng[]; lenM: number }> = [];
+/**
+ * Stretches of `spans` that no corridor in `index` covers: what this request knows nothing about. Same sampling
+ * and tolerance as planning (coverRoute), so a sample counts as known exactly when every node the matcher could
+ * use there is in the data. Each unknown run is padded by half the sample spacing.
+ */
+function unknownStretches(route: RouteCandidate, spans: Span[], index: CorridorIndex): Span[] {
+  const raw: Span[] = [];
+  const always = () => true;
+  let hint: CorridorHit | undefined;
+  for (const span of spans) {
+    let runStart: number | undefined;
+    let runEnd = 0;
+    const closeRun = () => {
+      if (runStart === undefined) return;
+      raw.push({ start: Math.max(span.start, runStart - COVER_SAMPLE_M / 2), end: Math.min(span.end, runEnd + COVER_SAMPLE_M / 2) });
+      runStart = undefined;
+    };
+    const steps = Math.max(1, Math.ceil((span.end - span.start) / COVER_SAMPLE_M));
+    for (let s = 0; s <= steps; s++) {
+      const d = span.start + ((span.end - span.start) * s) / steps;
+      const p = pointAtDistance(route.points, d);
+      const hit = index.find(p.lat, p.lng, COVER_TOL_M, always, hint);
+      if (hit) {
+        hint = hit;
+        closeRun();
+        continue;
+      }
+      runStart ??= d;
+      runEnd = d;
+    }
+    closeRun();
+  }
+  return mergeSpans(raw, UNKNOWN_MERGE_GAP_M);
+}
+
+/** Drops consecutive points that print the same in the query (`around:25,A,A,...` adds nothing). */
+function dedupeAtQueryPrecision(pts: readonly LatLng[]): LatLng[] {
+  const out: LatLng[] = [];
+  let prev = '';
+  for (const p of pts) {
+    const k = `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+    if (k !== prev) out.push(p);
+    prev = k;
+  }
+  return out;
+}
+
+/** Simplified, deduplicated, length/point-capped query pieces for the given stretches of a route. */
+function piecesFor(route: RouteCandidate, stretches: Span[], tail = false): QueryPiece[] {
+  const pieces: QueryPiece[] = [];
   for (const st of stretches) {
     const raw = extractSpanPoints(route.points, st.start, st.end);
     if (raw.length < 2) continue;
-    for (const pts of splitPolylineChunks(simplifyPolyline(raw, SIMPLIFY_TOLERANCE_M))) {
-      pieces.push({ pts, lenM: polylineLengthM(pts) });
+    for (const pts of splitPolylineChunks(dedupeAtQueryPrecision(simplifyPolyline(raw, SIMPLIFY_TOLERANCE_M)))) {
+      const lenM = polylineLengthM(pts);
+      if (!(lenM >= 1)) continue; // nothing to query around
+      pieces.push(tail ? { pts, lenM, tail } : { pts, lenM });
     }
   }
   return pieces;
+}
+
+/**
+ * Query pieces for a candidate's uncovered stretches. When they would all go into one call that is heavy enough
+ * (TAIL_ISOLATE_MIN_POINTS), the last TAIL_ISOLATE_M before the destination is marked for its own call: every
+ * alternative shares it, odd end points (parks, lakes, lots) live there, and a failure there then costs only that
+ * stretch instead of the whole route. Longer candidates already span several calls, so they are left as they are.
+ */
+function planPieces(route: RouteCandidate, uncovered: Span[]): QueryPiece[] {
+  const pieces = piecesFor(route, uncovered);
+  const tailFrom = route.lengthM - TAIL_ISOLATE_M;
+  const pts = pieces.reduce((s, p) => s + p.pts.length, 0);
+  const lenM = pieces.reduce((s, p) => s + p.lenM, 0);
+  if (pts < TAIL_ISOLATE_MIN_POINTS || pts > CHUNK_MAX_POINTS || lenM > CHUNK_MAX_M || tailFrom < TAIL_ISOLATE_M) return pieces;
+  const head: Span[] = [];
+  const tail: Span[] = [];
+  for (const st of uncovered) {
+    if (st.end <= tailFrom) head.push(st);
+    else if (st.start >= tailFrom) tail.push(st);
+    else {
+      head.push({ start: st.start, end: tailFrom });
+      tail.push({ start: tailFrom, end: st.end });
+    }
+  }
+  if (!tail.length) return pieces;
+  return [...piecesFor(route, head), ...piecesFor(route, tail, true)];
 }
 
 const DEADLINE = Symbol('deadline');
@@ -2126,238 +2318,328 @@ export interface TrafficControlsOptions {
   extendWhile?: Promise<unknown>;
 }
 
+/** A two-point piece shorter than twice this is not worth splitting further. */
+const MIN_SPLIT_PIECE_M = 200;
+
+const clearControls = (route: RouteCandidate) => {
+  delete route.trafficControls;
+  delete route.trafficControlsUnknownSpans;
+};
+
+/**
+ * Two halves of a chunk whose query was too heavy (timed out / out of memory): its pieces in two groups of about
+ * the same size, or its single piece cut in half (sharing the middle vertex, so the corridor stays continuous).
+ */
+function splitChunk(spec: ChunkSpec, firstId: number): ChunkSpec[] | undefined {
+  let groups: LatLng[][][];
+  if (spec.pieces.length >= 2) {
+    let acc = 0;
+    let cut = 1;
+    for (let i = 0; i < spec.pieces.length - 1; i++) {
+      acc += spec.pieces[i].length;
+      cut = i + 1;
+      if (acc >= spec.pts / 2) break;
+    }
+    groups = [spec.pieces.slice(0, cut), spec.pieces.slice(cut)];
+  } else {
+    const pts = spec.pieces[0];
+    if (!pts) return undefined;
+    if (pts.length >= 3) {
+      const mid = Math.floor(pts.length / 2);
+      groups = [[pts.slice(0, mid + 1)], [pts.slice(mid)]];
+    } else if (pts.length === 2 && polylineLengthM(pts) >= 2 * MIN_SPLIT_PIECE_M) {
+      const m = { lat: (pts[0].lat + pts[1].lat) / 2, lng: (pts[0].lng + pts[1].lng) / 2 };
+      groups = [[[pts[0], m]], [[m, pts[1]]]];
+    } else {
+      return undefined;
+    }
+  }
+  return groups.map((pieces, i) => ({
+    id: firstId + i,
+    pieces,
+    pts: pieces.reduce((s, p) => s + p.length, 0),
+    lenM: pieces.reduce((s, p) => s + polylineLengthM(p), 0),
+    key: chunkCacheKey(pieces),
+    query: buildOverpassQuery(pieces),
+    corridor: pieces.map(toFlat),
+  }));
+}
+
 /**
  * Populates `route.trafficControls` on each candidate (mutates the routes).
- * Routes are expected in rank order (most important first). Returns one
- * warning when any candidate failed (TRAFFIC_CONTROLS_WARNING) or was skipped
- * by the per-request budget (TRAFFIC_CONTROLS_SKIPPED_WARNING). Never throws.
+ * Routes are expected in rank order (most important first).
+ *
+ * Partial results: a chunk that fails, times out, is cut by the deadline or does not fit the call budget loses
+ * only its own stretch. Each candidate is matched against all data that arrived (plus the cache); the stretches
+ * none of it covers go to `trafficControlsUnknownSpans`, so nothing claims "no light" where we never looked.
+ * `trafficControls` stays undefined only when nothing along the candidate is known.
+ *
+ * Returns one warning: TRAFFIC_CONTROLS_WARNING when nothing could be loaded at all,
+ * TRAFFIC_CONTROLS_PARTIAL_WARNING when some stretches failed, TRAFFIC_CONTROLS_SKIPPED_WARNING when stretches
+ * were only left out by the per-request budget. Never throws: whatever was matched before a failure stays.
  */
 export async function addTrafficControls(routes: RouteCandidate[], opts: TrafficControlsOptions = {}): Promise<string | undefined> {
   if (!routes.length) return undefined;
   const fetcher = opts.fetcher ?? defaultOverpassFetcher;
   const hardMs = opts.deadlineMs ?? DEADLINE_MS;
   const softMs = Math.min(hardMs, opts.softDeadlineMs ?? SOFT_DEADLINE_MS);
-
-  // ---- 1. Plan one deduplicated corridor, candidates in rank order -------------------------------
-  const local = new CorridorIndex();
-  const chunks: ChunkSpec[] = [];
-  const plans: CandidatePlan[] = [];
-  const cachedSeen = new Map<string, ParsedChunk | undefined>();
-  const acceptCached = (key: string) => {
-    if (!cachedSeen.has(key)) cachedSeen.set(key, chunkCache.get(key));
-    return cachedSeen.get(key) !== undefined;
-  };
-  let open: ChunkSpec | undefined;
-  let firstSkipped: RouteCandidate | undefined;
-  /** Chunks with an id at or above this only warm the cache for a skipped candidate; nobody waits on them. */
-  let warmFrom = Infinity;
-
-  const callsUsed = () => chunks.length;
-  /** Packs pieces into the open chunk / new chunks; returns the chunk ids used. */
-  const pack = (pieces: Array<{ pts: LatLng[]; lenM: number }>, maxCalls: number): Set<number> | undefined => {
-    const before = { len: chunks.length, openPieces: open?.pieces.length ?? 0, openPts: open?.pts ?? 0, openLen: open?.lenM ?? 0, open };
-    const ids = new Set<number>();
-    for (const piece of pieces) {
-      if (!open || open.pieces.length === 0 || open.pts + piece.pts.length > CHUNK_MAX_POINTS || open.lenM + piece.lenM > CHUNK_MAX_M) {
-        if (!open || open.pieces.length > 0) {
-          open = { id: chunks.length, pieces: [], pts: 0, lenM: 0, key: '', query: '', corridor: [] };
-          chunks.push(open);
-        }
-      }
-      open.pieces.push(piece.pts);
-      open.pts += piece.pts.length;
-      open.lenM += piece.lenM;
-      ids.add(open.id);
-    }
-    if (callsUsed() > maxCalls) {
-      // Roll back: the candidate doesn't fit as a whole.
-      chunks.length = before.len;
-      open = before.open;
-      if (open) {
-        open.pieces.length = before.openPieces;
-        open.pts = before.openPts;
-        open.lenM = before.openLen;
-      }
-      return undefined;
-    }
-    return ids;
-  };
-
-  for (const route of routes) {
-    const plan: CandidatePlan = { route, status: 'empty', chunkIds: new Set(), cached: new Map() };
-    plans.push(plan);
-    const spans = queryableSpans(route);
-    const totalM = spans.reduce((s, x) => s + (x.end - x.start), 0);
-    if (!spans.length || route.points.length < 2) continue;
-    if (totalM > MAX_CANDIDATE_QUERY_M) {
-      plan.status = 'skipped';
-      continue;
-    }
-    const cover = coverRoute(route, spans, local, acceptCached);
-    const pieces = piecesFor(route, cover.uncovered);
-    const ids = pack(pieces, MAX_OVERPASS_CALLS);
-    if (!ids) {
-      plan.status = 'skipped';
-      firstSkipped ??= route;
-      continue;
-    }
-    plan.status = 'planned';
-    for (const id of ids) plan.chunkIds.add(id);
-    for (const k of cover.localKeys) plan.chunkIds.add(Number(k));
-    for (const k of cover.cachedKeys) plan.cached.set(k, cachedSeen.get(k)!);
-    for (const id of ids) local.add(String(id), undefined, chunks[id].pieces.map(toFlat));
-  }
-
-  // Leftover budget warms the cache for the first candidate that didn't fit, so a retry can complete it.
-  if (firstSkipped && callsUsed() < MAX_OVERPASS_CALLS) {
-    const spans = queryableSpans(firstSkipped);
-    const cover = coverRoute(firstSkipped, spans, local, acceptCached);
-    open = undefined; // warm-up pieces get their own chunks (fetched in the background)
-    warmFrom = chunks.length;
-    for (const piece of piecesFor(firstSkipped, cover.uncovered)) {
-      if (!pack([piece], MAX_OVERPASS_CALLS)) break;
-    }
-  }
-
-  for (const c of chunks) {
-    c.key = chunkCacheKey(c.pieces);
-    c.query = buildOverpassQuery(c.pieces);
-    c.corridor = c.pieces.map(toFlat);
-  }
-
-  // ---- 2. Fetch new chunks (rank order, concurrent, bounded) -------------------------------------
-  const results = new Map<string, ParsedChunk>();
-  const uncached = chunks.filter((c) => {
-    const hit = chunkCache.get(c.key);
-    if (hit) results.set(c.key, hit);
-    return !hit;
-  });
-  // Planned candidates wait on `queue`; warm-up chunks never delay the response (they start once it is fetched).
-  const queue = uncached.filter((c) => c.id < warmFrom);
-  const warmQueue = uncached.filter((c) => c.id >= warmFrom);
-
   const stageStart = Date.now();
-  // Only Overpass work waits on this deadline; right on red gets its own budget below.
-  const deadline = queue.length ? createDeadline(hardMs, softMs, opts.extendWhile, opts.signal) : undefined;
+  let deadline: ReturnType<typeof createDeadline> | undefined;
+  /** Stops the early right-on-red lookup's waiting at the hard cap or when the stage ends; its calls finish in the background. */
+  const earlyAc = new AbortController();
 
-  const clientSignal = opts.signal ?? new AbortController().signal;
-  const parallelLimit = () => (opts.fetcher ? MAX_PARALLEL_CUSTOM : Math.max(1, availableEndpoints().length * MAX_ACTIVE_PER_ENDPOINT));
-  const gen = generation;
-  /** Chunk fetches of this stage running or still queued (a fan-out hint for the default fetcher). */
-  let inFlight = 0;
-
-  const runChunk =
-    (spec: ChunkSpec, pendingAfter: () => number) =>
-    async (shared: AbortSignal): Promise<ParsedChunk> => {
-      // Bounded even if the fetcher ignores its signal: background warming never runs past CHUNK_TASK_MAX_MS.
-      const ac = new AbortController();
-      const onAbort = () => ac.abort();
-      const life = lifetime.signal;
-      if (shared.aborted || life.aborted) ac.abort();
-      shared.addEventListener('abort', onAbort, { once: true });
-      life.addEventListener('abort', onAbort, { once: true });
-      const timer = setTimeout(() => ac.abort(), CHUNK_TASK_MAX_MS);
-      try {
-        const resp = await raceAbort(fetcher(spec.query, ac.signal, { concurrent: inFlight + pendingAfter() }), ac.signal);
-        const parsed = parseOverpassResponse(resp, spec.corridor);
-        if (gen === generation) storeChunk(spec.key, parsed);
-        return parsed;
-      } finally {
-        clearTimeout(timer);
-        shared.removeEventListener('abort', onAbort);
-        life.removeEventListener('abort', onAbort);
-      }
+  try {
+    // ---- 1. Plan one deduplicated corridor, candidates in rank order -------------------------------
+    const local = new CorridorIndex();
+    const chunks: ChunkSpec[] = [];
+    const plans: CandidatePlan[] = [];
+    /** Cached chunks looked up while planning (captured now, so eviction during the request can't lose them). */
+    const cachedSeen = new Map<string, ParsedChunk | undefined>();
+    const acceptCached = (key: string) => {
+      if (!cachedSeen.has(key)) cachedSeen.set(key, chunkCache.get(key));
+      return cachedSeen.get(key) !== undefined;
     };
-
-  /** Background cache warming for the first skipped candidate: bounded, never awaited by this request. */
-  const startWarmUp = () => {
-    if (!warmQueue.length || clientSignal.aborted || lifetime.signal.aborted) return;
-    const warmWorker = async () => {
-      while (warmQueue.length && !clientSignal.aborted && gen === generation) {
-        const spec = warmQueue.shift()!;
-        if (chunkCache.get(spec.key)) continue;
-        inFlight++;
-        try {
-          await sharedChunks.run(spec.key, clientSignal, runChunk(spec, () => warmQueue.length));
-        } catch (err) {
-          if (isAllBlocked(err)) return; // every endpoint cooling down: stop warming
-        } finally {
-          inFlight--;
+    let open: ChunkSpec | undefined;
+    let openTail: ChunkSpec | undefined;
+    const newChunk = (): ChunkSpec => {
+      const c: ChunkSpec = { id: chunks.length, pieces: [], pts: 0, lenM: 0, key: '', query: '', corridor: [] };
+      chunks.push(c);
+      return c;
+    };
+    /**
+     * Packs pieces (in route order) into the open chunks / new chunks while the call budget lasts. A piece that
+     * doesn't fit is left out (its stretch stays unknown) instead of dropping the whole candidate.
+     */
+    const pack = (pieces: QueryPiece[]): { ids: Set<number>; complete: boolean } => {
+      const ids = new Set<number>();
+      let complete = true;
+      for (const piece of pieces) {
+        let target = piece.tail ? openTail : open;
+        if (!target || target.pts + piece.pts.length > CHUNK_MAX_POINTS || target.lenM + piece.lenM > CHUNK_MAX_M) {
+          if (chunks.length >= MAX_OVERPASS_CALLS) {
+            complete = false;
+            continue;
+          }
+          target = newChunk();
+          if (piece.tail) openTail = target;
+          else open = target;
         }
+        target.pieces.push(piece.pts);
+        target.pts += piece.pts.length;
+        target.lenM += piece.lenM;
+        ids.add(target.id);
       }
+      return { ids, complete };
     };
-    for (let i = 0; i < Math.min(parallelLimit(), warmQueue.length); i++) keepAlive(warmWorker());
-  };
 
-  /** Matches one planned candidate from its chunks; a failure only affects that candidate. */
-  const matchPlan = (plan: CandidatePlan): 'ok' | 'incomplete' | 'failed' => {
-    const route = plan.route;
-    const data: ParsedChunk[] = [...plan.cached.values()];
-    const usedKeys = [...plan.cached.keys()];
-    for (const id of plan.chunkIds) {
-      const key = chunks[id].key;
-      const d = results.get(key);
-      if (!d) {
-        delete route.trafficControls;
-        return 'incomplete';
+    for (const route of routes) {
+      const plan: CandidatePlan = { route, status: 'empty', spans: [], chunkIds: new Set(), budgetCut: false };
+      plans.push(plan);
+      try {
+        const spans = queryableSpans(route);
+        if (!spans.length || route.points.length < 2) continue;
+        plan.spans = spans;
+        if (spans.reduce((s, x) => s + (x.end - x.start), 0) > MAX_CANDIDATE_QUERY_M) {
+          plan.status = 'skipped';
+          continue;
+        }
+        const cover = coverRoute(route, spans, local, acceptCached);
+        const { ids, complete } = pack(planPieces(route, cover.uncovered));
+        plan.status = 'planned';
+        plan.budgetCut = !complete;
+        for (const id of ids) plan.chunkIds.add(id);
+        for (const k of cover.localKeys) plan.chunkIds.add(Number(k));
+        for (const id of ids) local.add(String(id), undefined, chunks[id].pieces.map(toFlat));
+      } catch {
+        // Bad geometry on one candidate must not cost the others their lights.
+        plan.status = 'failed';
       }
-      data.push(d);
-      usedKeys.push(key);
     }
-    try {
+
+    for (const c of chunks) {
+      c.key = chunkCacheKey(c.pieces);
+      c.query = buildOverpassQuery(c.pieces);
+      c.corridor = c.pieces.map(toFlat);
+    }
+
+    // ---- 2. Fetch new chunks (rank order, concurrent, bounded) -------------------------------------
+    const results = new Map<string, ParsedChunk>();
+    const queue = chunks.filter((c) => {
+      const hit = chunkCache.get(c.key);
+      if (hit) results.set(c.key, hit);
+      return !hit;
+    });
+    // Only Overpass work waits on this deadline; right on red gets its own budget below.
+    deadline = queue.length ? createDeadline(hardMs, softMs, opts.extendWhile, opts.signal) : undefined;
+    let extending = Boolean(opts.extendWhile);
+    const extendSettled = () => {
+      extending = false;
+    };
+    opts.extendWhile?.then(extendSettled, extendSettled);
+
+    const clientSignal = opts.signal ?? new AbortController().signal;
+    const parallelLimit = () => (opts.fetcher ? MAX_PARALLEL_CUSTOM : Math.max(1, availableEndpoints().length * MAX_ACTIVE_PER_ENDPOINT));
+    const gen = generation;
+    /** Chunk fetches of this stage running or still queued (a fan-out hint for the default fetcher). */
+    let inFlight = 0;
+
+    const runChunk =
+      (spec: ChunkSpec, pendingAfter: () => number) =>
+      async (shared: AbortSignal): Promise<ParsedChunk> => {
+        // Bounded even if the fetcher ignores its signal: background work never runs past CHUNK_TASK_MAX_MS.
+        const ac = new AbortController();
+        const onAbort = () => ac.abort();
+        const life = lifetime.signal;
+        if (shared.aborted || life.aborted) ac.abort();
+        shared.addEventListener('abort', onAbort, { once: true });
+        life.addEventListener('abort', onAbort, { once: true });
+        const timer = setTimeout(() => ac.abort(), CHUNK_TASK_MAX_MS);
+        try {
+          const resp = await raceAbort(fetcher(spec.query, ac.signal, { concurrent: inFlight + pendingAfter() }), ac.signal);
+          const parsed = parseOverpassResponse(resp, spec.corridor);
+          if (gen === generation) storeChunk(spec.key, parsed);
+          return parsed;
+        } finally {
+          clearTimeout(timer);
+          shared.removeEventListener('abort', onAbort);
+          life.removeEventListener('abort', onAbort);
+        }
+      };
+
+    /** True while the response still waits on Overpass. */
+    let awaiting = true;
+    let stop = false;
+    /** Planned chunks not answered yet: an early right-on-red start only helps while some are still loading. */
+    let awaitedLeft = queue.length;
+    const splitBudget = { remaining: MAX_SPLIT_CALLS };
+    const parallel = parallelLimit();
+    const workers: Array<Promise<void>> = [];
+    let activeWorkers = 0;
+    let spawnWorkers = () => {};
+
+    const startFetch = (spec: ChunkSpec, pendingAfter: () => number): Promise<ParsedChunk> => {
+      inFlight++;
+      const pending = sharedChunks.run(spec.key, clientSignal, runChunk(spec, pendingAfter));
+      // Registered before anyone awaits `pending`, so split halves are queued before the worker looks for more work.
+      pending.catch((err: unknown) => onChunkFailed(spec, err));
+      // We may stop waiting before it settles; it still fills the cache after the response (kept alive on Workers).
+      keepAlive(pending.finally(() => inFlight--));
+      return pending;
+    };
+
+    /** Split halves the response no longer waits for: they warm the cache so a refresh converges. */
+    const fetchInBackground = (spec: ChunkSpec) => {
+      if (chunkCache.get(spec.key)) return;
+      void startFetch(spec, () => 0);
+    };
+
+    /** A chunk that was too heavy for Overpass is split in two and retried (awaited while there is time, else in the background). */
+    function onChunkFailed(spec: ChunkSpec, err: unknown): void {
+      try {
+        if (!isQuerySpecificOverpassFailure(err) || splitBudget.remaining < 2) return;
+        if (gen !== generation || lifetime.signal.aborted || clientSignal.aborted) return;
+        const kids = splitChunk(spec, chunks.length);
+        if (!kids) return;
+        splitBudget.remaining -= kids.length;
+        chunks.push(...kids);
+        const windowLeftMs = (extending ? hardMs : softMs) - (Date.now() - stageStart);
+        if (awaiting && !stop && deadline && !deadline.fired && windowLeftMs >= MIN_SPLIT_WINDOW_MS) {
+          queue.unshift(...kids);
+          awaitedLeft += kids.length;
+          spawnWorkers();
+        } else {
+          for (const k of kids) fetchInBackground(k);
+        }
+      } catch {
+        // Splitting is best effort.
+      }
+    }
+
+    /** Merges everything this request has (cached + fetched so far) into one corridor index and node/way set. */
+    const snapshot = (): DataSnapshot => {
+      const data = new Map<string, ParsedChunk>();
+      for (const [k, v] of cachedSeen) if (v) data.set(k, v);
+      for (const [k, v] of results) data.set(k, v);
+      const index = new CorridorIndex();
       const nodeMap = new Map<number, OverpassNode>();
       const wayMap = new Map<string, OverpassWay>();
-      for (const chunk of data) {
+      for (const [k, chunk] of data) {
+        index.add(k, undefined, chunk.corridor);
         for (const n of chunk.nodes) nodeMap.set(n.id, n);
         for (const w of chunk.ways) wayMap.set(`${w.id}/${w.nodes?.[0] ?? w.geometry?.[0]?.lat}/${w.geometry?.length}`, w);
       }
-      route.trafficControls = matchControls(route, [...nodeMap.values()], [...wayMap.values()]);
-      applyControlStopsToManeuvers(route);
-      return 'ok';
-    } catch {
-      // Bad data must never fail the route request: this candidate becomes "unknown" and its chunks are refetched next time.
-      delete route.trafficControls;
-      for (const k of usedKeys) chunkCache.delete(k);
-      return 'failed';
-    }
-  };
+      return { keys: [...data.keys()], index, nodes: [...nodeMap.values()], ways: [...wayMap.values()] };
+    };
 
-  // Right on red shares one call budget across the early lookup (best candidate) and the final one (all candidates).
-  const mapillaryBudget = { remaining: MAX_MAPILLARY_CALLS };
-  /** Stops the early lookup's waiting at the hard cap or when the stage ends; its calls finish in the background. */
-  const earlyAc = new AbortController();
-  const best = plans.find((p) => p.status === 'planned');
-  let earlyStarted = false;
-  /**
-   * Once the best candidate's own chunks are in, match it and start its right-on-red lookups while the
-   * alternatives' chunks are still loading. The final lookup joins these calls (shared in-flight / cache).
-   */
-  const maybeStartEarly = () => {
-    if (earlyStarted || !best || opts.signal?.aborted) return;
-    for (const id of best.chunkIds) if (!results.has(chunks[id].key)) return;
-    earlyStarted = true;
-    if ((best.outcome = matchPlan(best)) !== 'ok') return;
-    const earlyTimer = setTimeout(() => earlyAc.abort(), Math.max(0, hardMs - (Date.now() - stageStart)));
-    keepAlive(
-      populateRightOnRed([best.route], {
-        signal: earlyAc.signal,
-        fetcher: opts.mapillaryFetcher,
-        turnOnRedSourceByControl: controlTurnOnRedSources,
-        callBudget: mapillaryBudget,
-      }).finally(() => clearTimeout(earlyTimer)),
-    );
-  };
+    /** Matches one candidate against the data that arrived; unknown stretches are recorded, never guessed. */
+    const matchPlan = (plan: CandidatePlan, snap: DataSnapshot): MatchOutcome => {
+      const route = plan.route;
+      let unknown: Span[];
+      try {
+        unknown = unknownStretches(route, plan.spans, snap.index);
+      } catch {
+        clearControls(route);
+        return 'failed';
+      }
+      const totalM = plan.spans.reduce((s, x) => s + (x.end - x.start), 0);
+      const unknownM = unknown.reduce((s, x) => s + (x.end - x.start), 0);
+      if (totalM - unknownM < 1) {
+        clearControls(route);
+        return 'unknown';
+      }
+      try {
+        route.trafficControls = matchControls(route, snap.nodes, snap.ways);
+      } catch {
+        // Systematically bad data must never fail the route request: this candidate becomes "unknown" and its data is refetched next time.
+        clearControls(route);
+        for (const k of snap.keys) chunkCache.delete(k);
+        return 'failed';
+      }
+      try {
+        applyControlStopsToManeuvers(route);
+      } catch {
+        // likelyStop hints are an extra: keep the matched controls.
+      }
+      if (unknown.length) route.trafficControlsUnknownSpans = unknown.map((s) => ({ startM: s.start, endM: s.end }));
+      else delete route.trafficControlsUnknownSpans;
+      return unknown.length ? 'partial' : 'ok';
+    };
 
-  try {
+    // Right on red shares one call budget across the early lookup (best candidate) and the final one (all candidates).
+    const mapillaryBudget = { remaining: MAX_MAPILLARY_CALLS };
+    const best = plans.find((p) => p.status === 'planned');
+    let earlyStarted = false;
+    /**
+     * Once the best candidate's own chunks are in, match it and start its right-on-red lookups while the
+     * alternatives' chunks are still loading. The final lookup joins these calls (shared in-flight / cache).
+     */
+    const maybeStartEarly = () => {
+      if (earlyStarted || !best || opts.signal?.aborted) return;
+      for (const id of best.chunkIds) if (!results.has(chunks[id].key)) return;
+      earlyStarted = true;
+      try {
+        best.outcome = matchPlan(best, snapshot());
+        if (best.outcome !== 'ok' && best.outcome !== 'partial') return;
+        const earlyTimer = setTimeout(() => earlyAc.abort(), Math.max(0, hardMs - (Date.now() - stageStart)));
+        keepAlive(
+          populateRightOnRed([best.route], {
+            signal: earlyAc.signal,
+            fetcher: opts.mapillaryFetcher,
+            turnOnRedSourceByControl: controlTurnOnRedSources,
+            callBudget: mapillaryBudget,
+          }).finally(() => clearTimeout(earlyTimer)),
+        );
+      } catch {
+        best.outcome = undefined; // matched again in the final pass
+      }
+    };
+
     if (queue.length && deadline) {
-      const parallel = parallelLimit();
-      let stop = false;
-      /** Planned chunks not answered yet: an early right-on-red start only helps while some are still loading. */
-      let awaitedLeft = queue.length;
+      const dl = deadline;
       maybeStartEarly(); // the best candidate may already be fully cached while alternatives still load
 
       const worker = async () => {
-        while (!stop && !deadline.fired && queue.length) {
+        while (!stop && !dl.fired && queue.length) {
           const spec = queue.shift()!;
           const hit = chunkCache.get(spec.key);
           if (hit) {
@@ -2365,16 +2647,13 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
             awaitedLeft--;
             continue;
           }
-          inFlight++;
-          const pending = sharedChunks.run(spec.key, clientSignal, runChunk(spec, () => queue.length));
-          // We may stop waiting before it settles; it still fills the cache after the response (kept alive on Workers).
-          keepAlive(pending.finally(() => inFlight--));
+          const pending = startFetch(spec, () => queue.length);
           const out = await Promise.race([
             pending.then(
               (v) => ({ ok: true as const, v }),
               (e: unknown) => ({ ok: false as const, e }),
             ),
-            deadline.promise,
+            dl.promise,
           ]);
           if (out === DEADLINE) {
             stop = true;
@@ -2390,28 +2669,40 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           }
         }
       };
-      await Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, worker));
-      // Warm-up only uses budget the planned candidates didn't need, so it is skipped after a deadline or all-blocked stop.
-      if (!stop && !deadline.fired) startWarmUp();
-    } else {
-      startWarmUp();
+      spawnWorkers = () => {
+        for (let n = Math.min(parallel - activeWorkers, queue.length); n > 0; n--) {
+          activeWorkers++;
+          workers.push(worker().finally(() => activeWorkers--));
+        }
+      };
+      spawnWorkers();
+      // Split halves may add workers while we wait.
+      for (let i = 0; i < workers.length; i++) await workers[i];
     }
+    awaiting = false;
 
-    // ---- 3. Match per candidate (a failure only affects that candidate) -----------------------------
-    let failed = 0;
-    let skipped = 0;
-    // Warnings follow candidate outcomes (a failed warm-up chunk alone is not worth one).
+    // ---- 3. Match per candidate (a failure only affects that candidate's unknown stretches) ----------
+    let snap: DataSnapshot | undefined;
+    let failedAny = false;
+    let skippedAny = false;
     for (const plan of plans) {
       if (plan.status === 'empty') {
         plan.route.trafficControls = [];
+        delete plan.route.trafficControlsUnknownSpans;
         continue;
       }
-      if (plan.status === 'skipped') {
-        delete plan.route.trafficControls;
-        skipped++;
+      if (plan.status === 'skipped' || plan.status === 'failed') {
+        clearControls(plan.route);
+        if (plan.status === 'skipped') skippedAny = true;
+        else failedAny = true;
         continue;
       }
-      if ((plan.outcome ??= matchPlan(plan)) !== 'ok') failed++;
+      const outcome = (plan.outcome ??= matchPlan(plan, (snap ??= snapshot())));
+      if (outcome === 'ok') continue;
+      // Stretches left out only by the call budget are "skipped"; anything that was asked for and didn't arrive is a failure.
+      const missing = [...plan.chunkIds].some((id) => !results.has(chunks[id].key));
+      if (outcome === 'failed' || missing || !plan.budgetCut) failedAny = true;
+      else skippedAny = true;
     }
 
     // ---- 4. Right-on-red (NYC city rule + Mapillary NTOR signs) with its own short budget -------
@@ -2436,14 +2727,20 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           turnOnRedSourceByControl: controlTurnOnRedSources,
           callBudget: mapillaryBudget,
         });
+      } catch {
+        // Right on red is an extra: the matched controls stay.
       } finally {
         budget?.cancel();
       }
     }
 
-    if (failed) return routes.some((r) => r.trafficControls !== undefined) ? TRAFFIC_CONTROLS_PARTIAL_WARNING : TRAFFIC_CONTROLS_WARNING;
-    if (skipped) return TRAFFIC_CONTROLS_SKIPPED_WARNING;
+    if (failedAny) return routes.some((r) => r.trafficControls !== undefined) ? TRAFFIC_CONTROLS_PARTIAL_WARNING : TRAFFIC_CONTROLS_WARNING;
+    if (skippedAny) return TRAFFIC_CONTROLS_SKIPPED_WARNING;
     return undefined;
+  } catch {
+    // Never throws: controls matched before the failure stay; the rest are unknown.
+    for (const r of routes) if (r.trafficControls === undefined) delete r.trafficControlsUnknownSpans;
+    return routes.some((r) => r.trafficControls !== undefined) ? TRAFFIC_CONTROLS_PARTIAL_WARNING : TRAFFIC_CONTROLS_WARNING;
   } finally {
     deadline?.cancel();
     earlyAc.abort();
