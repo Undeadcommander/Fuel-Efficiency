@@ -1,6 +1,6 @@
 /** Map environment hooks: which tile provider to use and whether the UI is dark (WORKSTREAM B). */
 import { useEffect, useState } from 'react';
-import { api } from '../../api/client';
+import { getHealth } from '../../api/client';
 
 export interface MapProviders {
   status: 'loading' | 'ready';
@@ -8,17 +8,12 @@ export interface MapProviders {
   tomtom: boolean;
 }
 
-let healthPromise: Promise<boolean> | undefined;
-
+/** Shares the app's single /api/health request (see getHealth); a failed check falls back to no TomTom and retries next mount. */
 function loadTomTomConfigured(): Promise<boolean> {
-  healthPromise ??= api.health().then(
+  return getHealth().then(
     (h) => h.tomtomConfigured,
-    () => {
-      healthPromise = undefined; // retry next mount
-      return false;
-    },
+    () => false,
   );
-  return healthPromise;
 }
 
 export function useMapProviders(): MapProviders {

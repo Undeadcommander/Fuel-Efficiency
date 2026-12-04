@@ -1,6 +1,6 @@
 /** App shell: header, stepper, step content, setup sidebar. PARENT-OWNED. */
 import { useEffect, useRef, useState } from 'react';
-import { api } from './api/client';
+import { getHealth } from './api/client';
 import { CoachPanel } from './features/coach/CoachPanel';
 import { StyleSelector } from './features/coach/StyleSelector';
 import { DrivePlanView } from './features/plan/DrivePlanView';
@@ -20,9 +20,11 @@ const STEPS: Array<{ id: Step; label: string; hint: string }> = [
 function useHealth() {
   const [health, setHealth] = useState<HealthResponse | undefined>();
   useEffect(() => {
-    const c = new AbortController();
-    api.health(c.signal).then(setHealth, () => undefined);
-    return () => c.abort();
+    let alive = true;
+    getHealth().then((h) => alive && setHealth(h), () => undefined);
+    return () => {
+      alive = false;
+    };
   }, []);
   return health;
 }

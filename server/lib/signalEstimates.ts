@@ -27,7 +27,7 @@ import type {
   TrafficControl,
 } from '../../src/shared/types';
 import { TtlLru, USER_AGENT } from './routingShared';
-import { usTimeZoneAt } from './simulatedTraffic';
+import { createLocalClock, usTimeZoneAt } from './simulatedTraffic';
 
 // ---------------------------------------------------------------------------
 // Types & Constants
@@ -346,7 +346,40 @@ export function localTimeAtLight(
   const get = (t: string) => parts.find((x) => x.type === t)?.value ?? '0';
   const hour = (Number(get('hour')) % 24) + Number(get('minute')) / 60;
   const weekday = Math.max(0, WEEKDAYS.indexOf(get('weekday')));
+  return { hour, weekday, regime: timeRegime(hour, weekday), timeZone };
+}
 
+/** IANA zone at `p` (tz-lookup, falling back to the coarse US table). */
+export function timeZoneAt(p: LatLng): string {
+  try {
+    return tzlookup(p.lat, p.lng);
+  } catch {
+    return usTimeZoneAt(p);
+  }
+}
+
+/** Spacing of the zone checks along a route; a route that is in one zone at every check uses it for every light. */
+const ZONE_PROBE_SPACING_M = 10_000;
+
+/**
+ * Zone resolver for one route: when tz-lookup gives the same zone at the start, the end and every
+ * ZONE_PROBE_SPACING_M in between (almost every trip), that zone is used for every light without another
+ * lookup; a route that crosses a zone line looks each light up on its own. When the probes would cost more
+ * lookups than `maxProbes` (a long trip with few lights), each light is simply looked up.
+ */
+export function routeZoneResolver(route: Pick<RouteCandidate, 'points' | 'lengthM'>, maxProbes = Infinity): (p: LatLng) => string {
+  if (route.points.length < 2 || !(route.lengthM > 0)) return timeZoneAt;
+  const steps = Math.max(1, Math.ceil(route.lengthM / ZONE_PROBE_SPACING_M));
+  if (steps + 1 > maxProbes) return timeZoneAt;
+  const first = timeZoneAt(route.points[0]);
+  for (let i = 1; i <= steps; i++) {
+    if (timeZoneAt(pointAtDistance(route.points, (route.lengthM * i) / steps)) !== first) return timeZoneAt;
+  }
+  return () => first;
+}
+
+/** Signal timing regime for a local fractional hour and weekday (0 = Sunday). */
+export function timeRegime(hour: number, weekday: number): TimeRegime {
   let regime: TimeRegime;
   if (hour >= 23 || hour < 5) {
     regime = 'late-night';
@@ -363,7 +396,7 @@ export function localTimeAtLight(
   } else {
     regime = 'evening'; // 19:00-23:00
   }
-  return { hour, weekday, regime, timeZone };
+  return regime;
 }
 
 // ---------------------------------------------------------------------------
@@ -680,6 +713,9 @@ export function applySignalEstimates(route: RouteCandidate, opts: ApplySignalEst
   const baseMs = Number.isNaN(baseDate.getTime()) ? Date.now() : baseDate.getTime();
   const totalLen = Math.max(1, route.lengthM);
   const totalTimeMs = Math.max(0, route.travelTimeS) * 1000;
+  // One zone lookup per route (unless it crosses a zone line) and one Intl call per zone and quarter hour.
+  let zoneAt: ((p: LatLng) => string) | undefined;
+  const clock = createLocalClock();
 
   // Precompute indices & distances of intersection signals for neighbor spacing and maneuver binding.
   const signalIndices: number[] = [];
@@ -715,7 +751,9 @@ export function applySignalEstimates(route: RouteCandidate, opts: ApplySignalEst
 
     const movement = movementAtControl(route.maneuvers, c.distanceM, signalDistances);
     const atLightMs = baseMs + (Math.min(1, Math.max(0, c.distanceM / totalLen)) * totalTimeMs);
-    const { regime } = localTimeAtLight(new Date(atLightMs), c);
+    zoneAt ??= routeZoneResolver(route, controls.filter((x) => x.kind === 'signal' || x.kind === 'pedestrian-signal').length);
+    const { hour, weekday } = clock(new Date(atLightMs), zoneAt(c));
+    const regime = timeRegime(hour, weekday);
 
     c.estimate = estimateSignal({
       kind: c.kind,
@@ -756,6 +794,10 @@ export function applySignalEstimates(route: RouteCandidate, opts: ApplySignalEst
 //    and keeps running (to warm the cache) after the request that started it stops waiting.
 //  - At most MAX_MAPILLARY_CALLS new calls per request (MAPILLARY_CONCURRENCY at a time), spent on the
 //    best-ranked route's right-turn lights first, then later routes, each in order from the start.
+//  - Right-turn lights within MAPILLARY_CLUSTER_RADIUS_M of a cluster's first light share one call: its bbox
+//    covers every member's own bbox, and each member keeps (and caches) only the signs inside its own bbox,
+//    so matching and cache entries are exactly what a per-light call would give. Urban routes need about
+//    half the calls (and round-trip waves).
 
 export const MAPILLARY_ENDPOINT = 'https://graph.mapillary.com/map_features';
 export const MAPILLARY_NTOR_OBJECT_VALUES = [
@@ -768,6 +810,10 @@ export const MAPILLARY_NTOR_OBJECT_VALUES = [
 export const MAX_MAPILLARY_CALLS = 16;
 const MAPILLARY_CONCURRENCY = 8;
 const MAPILLARY_BBOX_RADIUS_M = 60;
+/** Lights within this distance of a cluster's first light share one Mapillary call. */
+export const MAPILLARY_CLUSTER_RADIUS_M = 200;
+/** Mapillary `limit` per call; a multi-light answer this long may be truncated, so its empty members aren't cached. */
+const MAPILLARY_PAGE_LIMIT = 100;
 /** Straight-line limit between the light node and a sign, m. */
 const MAPILLARY_MATCH_DIST_M = 45;
 const MAPILLARY_SIGN_MAX_BEFORE_M = 40;
@@ -852,12 +898,34 @@ export function buildMapillaryBbox(center: LatLng, radiusM = MAPILLARY_BBOX_RADI
   ].join(',');
 }
 
-export function buildMapillaryUrl(center: LatLng, radiusM = MAPILLARY_BBOX_RADIUS_M): string {
+/** Smallest bbox (lng,lat,lng,lat) that contains every center's own `radiusM` bbox. */
+export function buildMapillaryClusterBbox(centers: readonly LatLng[], radiusM = MAPILLARY_BBOX_RADIUS_M): string {
+  if (centers.length === 1) return buildMapillaryBbox(centers[0], radiusM);
+  let w = Infinity;
+  let s = Infinity;
+  let e = -Infinity;
+  let n = -Infinity;
+  for (const c of centers) {
+    const [cw, cs, ce, cn] = buildMapillaryBbox(c, radiusM).split(',').map(Number);
+    w = Math.min(w, cw);
+    s = Math.min(s, cs);
+    e = Math.max(e, ce);
+    n = Math.max(n, cn);
+  }
+  return [w, s, e, n].map((v) => v.toFixed(6)).join(',');
+}
+
+const signInBbox = (sign: LatLng, bbox: string) => {
+  const [w, s, e, n] = bbox.split(',').map(Number);
+  return sign.lng >= w && sign.lng <= e && sign.lat >= s && sign.lat <= n;
+};
+
+export function buildMapillaryUrl(center: LatLng | readonly LatLng[], radiusM = MAPILLARY_BBOX_RADIUS_M): string {
   const params = new URLSearchParams({
     fields: 'id,object_value,geometry,aligned_direction',
-    bbox: buildMapillaryBbox(center, radiusM),
+    bbox: Array.isArray(center) ? buildMapillaryClusterBbox(center, radiusM) : buildMapillaryBbox(center as LatLng, radiusM),
     object_values: MAPILLARY_NTOR_OBJECT_VALUES.join(','),
-    limit: '100',
+    limit: String(MAPILLARY_PAGE_LIMIT),
   });
   return `${MAPILLARY_ENDPOINT}?${params.toString()}`;
 }
@@ -948,33 +1016,61 @@ function httpStatusOf(err: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
-/** One shared, bounded lookup per light: resolves to the parsed signs, or undefined on any failure. */
-function lookupSigns(key: string, center: LatLng, fetcher: MapillaryFetcher, headers: Record<string, string>): Promise<ParsedMapillarySign[] | undefined> {
-  const existing = mapillaryInflight.get(key);
-  if (existing) return existing;
+interface ClusterMember {
+  key: string;
+  center: LatLng;
+}
+
+/**
+ * One shared, bounded call for a cluster of nearby lights. Each member's in-flight entry resolves to the signs
+ * inside its own bbox, or undefined on any failure (or when a truncated multi-light answer found nothing there).
+ */
+function lookupCluster(
+  members: readonly ClusterMember[],
+  fetcher: MapillaryFetcher,
+  headers: Record<string, string>,
+): Promise<ParsedMapillarySign[] | undefined>[] {
   const life = mapillaryLifetime;
   const signal = AbortSignal.any([AbortSignal.timeout(MAPILLARY_TIMEOUT_MS), life.signal]);
-  let p!: Promise<ParsedMapillarySign[] | undefined>;
-  p = (async () => {
+  const url = buildMapillaryUrl(members.length === 1 ? members[0].center : members.map((m) => m.center));
+  const shared = (async (): Promise<Map<string, ParsedMapillarySign[] | undefined>> => {
+    const out = new Map<string, ParsedMapillarySign[] | undefined>();
     try {
       // Bounded even when a custom fetcher ignores its signal.
-      const resp = await raceSignal(fetcher(buildMapillaryUrl(center), headers, signal), signal);
+      const resp = await raceSignal(fetcher(url, headers, signal), signal);
       const signs = parseMapillarySigns(resp);
-      if (!life.signal.aborted) mapillaryCache.set(key, signs, signs.length ? MAPILLARY_CACHE_TTL_MS : MAPILLARY_EMPTY_TTL_MS);
-      return signs;
+      const raw = (resp as MapillaryResponse | undefined)?.data;
+      const truncated = members.length > 1 && Array.isArray(raw) && raw.length >= MAPILLARY_PAGE_LIMIT;
+      for (const m of members) {
+        const box = buildMapillaryBbox(m.center);
+        const own = members.length === 1 ? signs : signs.filter((x) => signInBbox(x, box));
+        if (truncated && !own.length) {
+          out.set(m.key, undefined); // can't tell "none" from "cut off": undecided, not cached
+          continue;
+        }
+        if (!life.signal.aborted) mapillaryCache.set(m.key, own, own.length ? MAPILLARY_CACHE_TTL_MS : MAPILLARY_EMPTY_TTL_MS);
+        out.set(m.key, own);
+      }
     } catch (err) {
-      if (life.signal.aborted) return undefined;
+      if (life.signal.aborted) return out;
       const status = httpStatusOf(err);
       if (status === 401 || status === 403) mapillaryBlockedUntil = Math.max(mapillaryBlockedUntil, Date.now() + MAPILLARY_AUTH_COOLDOWN_MS);
       else if (status === 429) mapillaryBlockedUntil = Math.max(mapillaryBlockedUntil, Date.now() + MAPILLARY_RATE_COOLDOWN_MS);
-      mapillaryFailures.set(key, true);
-      return undefined; // never fail or spam logs on Mapillary errors/timeouts
-    } finally {
-      if (mapillaryInflight.get(key) === p) mapillaryInflight.delete(key);
+      for (const m of members) mapillaryFailures.set(m.key, true);
+      // never fail or spam logs on Mapillary errors/timeouts
     }
+    return out;
   })();
-  mapillaryInflight.set(key, p);
-  return p;
+  return members.map((m) => {
+    let p!: Promise<ParsedMapillarySign[] | undefined>;
+    p = shared
+      .then((byKey) => byKey.get(m.key))
+      .finally(() => {
+        if (mapillaryInflight.get(m.key) === p) mapillaryInflight.delete(m.key);
+      });
+    mapillaryInflight.set(m.key, p);
+    return p;
+  });
 }
 
 /** Rejects when `signal` aborts, even if `p` ignores it. */
@@ -1010,6 +1106,11 @@ export interface RightOnRedOptions {
   signal?: AbortSignal;
   fetcher?: MapillaryFetcher;
   turnOnRedSourceByControl?: WeakMap<TrafficControl, TurnOnRedSource> | Map<TrafficControl, TurnOnRedSource>;
+  /**
+   * New Mapillary calls this request may still start (default: a fresh MAX_MAPILLARY_CALLS). Pass the same object
+   * to several calls of one request (an early lookup for the best route, then all routes) so they share the cap.
+   */
+  callBudget?: { remaining: number };
 }
 
 /**
@@ -1064,7 +1165,9 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
   };
 
   const joined: Array<Promise<void>> = [];
-  const toFetch: Array<{ key: string; targets: RightTurnTarget[] }> = [];
+  const budget = opts.callBudget ?? { remaining: MAX_MAPILLARY_CALLS };
+  /** New calls in priority order; nearby lights join the first cluster whose seed light is within the radius. */
+  const clusters: Array<{ seed: LatLng; members: Array<ClusterMember & { targets: RightTurnTarget[] }> }> = [];
   for (const [key, targets] of byKey) {
     // Cache hits cost no network round trip, so apply them even when the fetch signal is already aborted.
     const cached = mapillaryCache.get(key);
@@ -1079,19 +1182,26 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
       joined.push(untilAborted(inflight, opts.signal).then((signs) => apply(targets, signs)));
       continue;
     }
-    if (toFetch.length < MAX_MAPILLARY_CALLS) toFetch.push({ key, targets });
+    const center = targets[0].control;
+    const member = { key, center, targets };
+    const home = clusters.find((c) => haversineM(c.seed, center) <= MAPILLARY_CLUSTER_RADIUS_M);
+    if (home) home.members.push(member);
+    else if (budget.remaining > 0) {
+      budget.remaining--;
+      clusters.push({ seed: center, members: [member] });
+    }
   }
 
-  if (opts.signal?.aborted || (!joined.length && !toFetch.length)) return;
+  if (opts.signal?.aborted || (!joined.length && !clusters.length)) return;
 
   let next = 0;
   const worker = async () => {
-    while (next < toFetch.length) {
+    while (next < clusters.length) {
       if (opts.signal?.aborted || mapillaryBlockedUntil > Date.now()) return;
-      const item = toFetch[next++];
-      const signs = await untilAborted(lookupSigns(item.key, item.targets[0].control, fetcher, authHeaders), opts.signal);
-      apply(item.targets, signs);
+      const { members } = clusters[next++];
+      const pending = lookupCluster(members, fetcher, authHeaders);
+      await Promise.all(members.map(async (m, i) => apply(m.targets, await untilAborted(pending[i], opts.signal))));
     }
   };
-  await Promise.all([...joined, ...Array.from({ length: Math.min(MAPILLARY_CONCURRENCY, toFetch.length) }, worker)]);
+  await Promise.all([...joined, ...Array.from({ length: Math.min(MAPILLARY_CONCURRENCY, clusters.length) }, worker)]);
 }

@@ -234,41 +234,102 @@ export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (it
 }
 
 /**
- * Spaces calls to a polite provider (e.g. Nominatim: 1 request/second).
- * Each caller reserves the next free slot. Waits are abortable (an aborted
- * caller gives its slot back when it was the last one reserved) and the
- * backlog is capped, so a burst can't queue minutes of work behind it.
+ * Sliding-window pacer: at most `limit` calls start in any `windowMs`, at
+ * least `minGapMs` apart. Waiters are served FIFO by one timer; an aborted
+ * waiter leaves the queue without taking a slot, so the callers behind it
+ * move up (cancelled hedges never delay later calls). The backlog is capped,
+ * so a burst can't queue minutes of work behind it.
  */
-export class MinInterval {
-  private nextFree = 0;
+export class WindowPacer {
+  /** Start times of recent grants, oldest first (at most `limit` kept). */
+  private readonly grants: number[] = [];
+  private readonly waiters: Array<{ grant: () => void }> = [];
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
   constructor(
-    private readonly intervalMs: number,
+    private readonly limit: number,
+    private readonly windowMs: number,
     private readonly maxQueue = 8,
+    private readonly minGapMs = 0,
   ) {}
+
+  /** Earliest time a new call may start, from the recorded grants alone. */
+  private nextFreeAt(now: number): number {
+    while (this.grants.length > this.limit) this.grants.shift();
+    let t = now;
+    if (this.grants.length >= this.limit) t = Math.max(t, this.grants[this.grants.length - this.limit] + this.windowMs);
+    const last = this.grants[this.grants.length - 1];
+    if (last !== undefined) t = Math.max(t, last + this.minGapMs);
+    return t;
+  }
+
+  /** Waiting callers (tests, diagnostics). */
+  get queued(): number {
+    return this.waiters.length;
+  }
 
   wait(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.reject(new UpstreamError('request was cancelled', 'pacer'));
     const now = Date.now();
-    const slot = Math.max(now, this.nextFree);
-    // Queued slots ahead of us, rounded up: a fraction of a slot already elapsed still means the slot is taken.
-    if (Math.ceil((slot - now) / this.intervalMs) >= this.maxQueue) {
+    const free = this.nextFreeAt(now);
+    if (!this.waiters.length && free <= now) {
+      this.grants.push(now);
+      return Promise.resolve();
+    }
+    // Slots ahead of this caller: everyone queued, plus the slot still cooling down.
+    if (this.waiters.length + (free > now ? 1 : 0) >= this.maxQueue) {
       return Promise.reject(new UpstreamError('provider is busy; try again shortly', 'pacer', 503));
     }
-    this.nextFree = slot + this.intervalMs;
-    const delay = slot - now;
-    if (delay <= 0) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve();
-      }, delay);
+      const waiter = {
+        grant: () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        },
+      };
       const onAbort = () => {
-        clearTimeout(timer);
-        if (this.nextFree === slot + this.intervalMs) this.nextFree = slot; // give the slot back
+        const i = this.waiters.indexOf(waiter);
+        if (i >= 0) this.waiters.splice(i, 1); // never granted: no slot is used
+        if (!this.waiters.length) this.clearTimer();
         reject(new UpstreamError('request was cancelled', 'pacer'));
       };
       signal?.addEventListener('abort', onAbort, { once: true });
+      this.waiters.push(waiter);
+      this.schedule();
     });
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private schedule(): void {
+    if (this.timer !== undefined || !this.waiters.length) return;
+    const now = Date.now();
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.drain();
+    }, Math.max(0, this.nextFreeAt(now) - now));
+  }
+
+  private drain(): void {
+    const now = Date.now();
+    while (this.waiters.length && this.nextFreeAt(now) <= now) {
+      this.grants.push(now);
+      this.waiters.shift()!.grant();
+    }
+    this.schedule();
+  }
+}
+
+/**
+ * Spaces calls to a polite provider (e.g. Nominatim: 1 request/second): one
+ * call per `intervalMs`, FIFO, abortable without leaking a slot, capped backlog.
+ */
+export class MinInterval extends WindowPacer {
+  constructor(intervalMs: number, maxQueue = 8) {
+    super(1, intervalMs, maxQueue);
   }
 }
 

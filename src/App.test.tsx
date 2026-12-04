@@ -15,6 +15,7 @@ vi.mock('./api/client', () => ({
     routes: (...args: unknown[]) => routesMock(...args),
     health: () => new Promise(() => {}),
   },
+  getHealth: () => new Promise(() => {}),
 }));
 
 const { useTrafficAutoRefresh } = await import('./App');

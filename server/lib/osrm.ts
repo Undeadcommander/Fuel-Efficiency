@@ -62,14 +62,73 @@ export interface OsrmLeg {
 export interface OsrmRoute {
   distance: number;
   duration: number;
+  /** Decoded from OSRM's polyline6 `geometry` string; coordinates are [lng, lat] like GeoJSON. */
   geometry: { type?: string; coordinates: Array<[number, number]> };
   legs: OsrmLeg[];
+}
+
+/** A route/matching exactly as OSRM returns it with `geometries=polyline6`. */
+export interface OsrmRawRoute extends Omit<OsrmRoute, 'geometry'> {
+  geometry: string;
+  /** Map-matching only: 0..1 match quality. */
+  confidence?: number;
 }
 
 export interface OsrmResponse {
   code: string;
   message?: string;
-  routes?: OsrmRoute[];
+  routes?: OsrmRawRoute[];
+}
+
+export interface OsrmMatchResponse {
+  code: string;
+  message?: string;
+  matchings?: OsrmRawRoute[];
+}
+
+// ---------------------------------------------------------------------------
+// Polyline6
+// ---------------------------------------------------------------------------
+
+/**
+ * Decodes a Google-style encoded polyline with 1e6 precision (OSRM
+ * `geometries=polyline6`). Returns [] for an empty string and stops cleanly at
+ * truncated input instead of emitting a half-decoded vertex.
+ */
+export function decodePolyline6(encoded: string): LatLng[] {
+  const out: LatLng[] = [];
+  const n = encoded.length;
+  let i = 0;
+  let lat = 0;
+  let lng = 0;
+  /** Reads one zigzag varint, or undefined when the string ends mid-value. */
+  const next = (): number | undefined => {
+    let result = 0;
+    let shift = 0;
+    let byte: number;
+    do {
+      if (i >= n) return undefined;
+      byte = encoded.charCodeAt(i++) - 63;
+      // Multiplication instead of << keeps values correct past 31 bits.
+      result += (byte & 0x1f) * 2 ** shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    return result % 2 === 1 ? -(result + 1) / 2 : result / 2;
+  };
+  while (i < n) {
+    const dLat = next();
+    const dLng = next();
+    if (dLat === undefined || dLng === undefined) break;
+    lat += dLat;
+    lng += dLng;
+    out.push({ lat: lat / 1e6, lng: lng / 1e6 });
+  }
+  return out;
+}
+
+function toOsrmRoute(raw: OsrmRawRoute): OsrmRoute {
+  const { geometry, confidence: _confidence, ...rest } = raw;
+  return { ...rest, geometry: { type: 'LineString', coordinates: decodePolyline6(geometry).map((p) => [p.lng, p.lat]) } };
 }
 
 // ---------------------------------------------------------------------------
@@ -86,11 +145,13 @@ export interface OsrmRouteOptions {
   signal?: AbortSignal;
 }
 
+const OSRM_PROVIDER = 'OpenStreetMap routing (OSRM)';
+const coordPath = (coords: LatLng[]) => coords.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+
 export async function fetchOsrmRoutes(coords: LatLng[], opts: OsrmRouteOptions = {}): Promise<OsrmRoute[]> {
-  const path = coords.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
   const params = new URLSearchParams({
     overview: 'full',
-    geometries: 'geojson',
+    geometries: 'polyline6',
     steps: 'true',
     annotations: 'distance,duration,speed',
     continue_straight: 'default',
@@ -99,27 +160,72 @@ export async function fetchOsrmRoutes(coords: LatLng[], opts: OsrmRouteOptions =
   if (opts.bearings) params.set('bearings', opts.bearings.join(';'));
   if (opts.radiuses) params.set('radiuses', opts.radiuses.join(';'));
   if (opts.viaOnly && coords.length > 2) params.set('waypoints', `0;${coords.length - 1}`);
-  const body = await fetchJson<OsrmResponse>(`${OSRM_BASE}/route/v1/driving/${path}?${params}`, {
-    provider: 'OpenStreetMap routing (OSRM)',
+  const body = await fetchJson<OsrmResponse>(`${OSRM_BASE}/route/v1/driving/${coordPath(coords)}?${params}`, {
+    provider: OSRM_PROVIDER,
     timeoutMs: TIMEOUT_MS,
     signal: opts.signal,
   });
   if (body.code !== 'Ok' || !body.routes?.length) {
     throw Object.assign(new Error(body.message || `OSRM: ${body.code}`), { osrmCode: body.code });
   }
-  return body.routes;
+  return body.routes.map(toOsrmRoute);
+}
+
+/** Matchings below this confidence are noise (OSRM reports 0..1). */
+const MIN_MATCH_CONFIDENCE = 0.2;
+/** Snap radius per trace point for map matching. */
+const MATCH_RADIUS_M = 25;
+
+/**
+ * Snaps a GPS trace to the road network with OSRM's map-matching service.
+ * Resolves undefined when OSRM cannot match it (NoMatch/NoSegment/TooBig, any
+ * 4xx, no matchings, confidence too low) or is down (5xx/timeout) so the caller
+ * can fall back to /route. Cancellation is re-thrown.
+ */
+export async function fetchOsrmMatch(coords: LatLng[], opts: { signal?: AbortSignal } = {}): Promise<OsrmRoute | undefined> {
+  const params = new URLSearchParams({
+    overview: 'full',
+    geometries: 'polyline6',
+    steps: 'true',
+    annotations: 'distance,duration,speed',
+    radiuses: coords.map(() => MATCH_RADIUS_M).join(';'),
+    gaps: 'ignore',
+    tidy: 'true',
+  });
+  if (coords.length > 2) params.set('waypoints', `0;${coords.length - 1}`);
+  try {
+    const body = await fetchJson<OsrmMatchResponse>(`${OSRM_BASE}/match/v1/driving/${coordPath(coords)}?${params}`, {
+      provider: OSRM_PROVIDER,
+      timeoutMs: TIMEOUT_MS,
+      signal: opts.signal,
+    });
+    const m = body.code === 'Ok' ? body.matchings?.[0] : undefined;
+    if (!m || typeof m.geometry !== 'string' || (m.confidence ?? 1) < MIN_MATCH_CONFIDENCE) return undefined;
+    return toOsrmRoute(m);
+  } catch (e) {
+    if (opts.signal?.aborted) throw e;
+    return undefined;
+  }
 }
 
 /**
- * Follows a user-supplied path (GPX) by routing through evenly spaced via
- * points with travel-direction bearings. Tries progressively fewer via points
- * and keeps the first result whose length matches the path (+-12%).
+ * Follows a user-supplied path (GPX): first snaps it with OSRM map matching
+ * (one request, follows the recorded track), then falls back to routing
+ * through evenly spaced via points with travel-direction bearings, trying
+ * progressively fewer via points. Keeps the first result whose length matches
+ * the path (+-12%).
  */
 export async function followPathWithOsrm(path: LatLng[], signal?: AbortSignal): Promise<OsrmRoute | undefined> {
   const pts = withCumulativeDistance(path);
   const total = pts.at(-1)!.distanceM;
   const first = Math.min(25, Math.max(2, Math.ceil(total / 3000) + 1));
   let best: { route: OsrmRoute; err: number } | undefined;
+  const consider = (route: OsrmRoute): boolean => {
+    const err = Math.abs(route.distance - total) / Math.max(1, total);
+    if (!best || err < best.err) best = { route, err };
+    return err <= 0.12;
+  };
+  let matchedOnce = false;
   for (const n of [...new Set([first, Math.ceil(first / 2), Math.ceil(first / 4), 2])].filter((x) => x >= 2)) {
     const coords: LatLng[] = [];
     const bearings: string[] = [];
@@ -131,6 +237,11 @@ export async function followPathWithOsrm(path: LatLng[], signal?: AbortSignal): 
       coords.push(p);
       bearings.push(a.lat === b.lat && a.lng === b.lng ? '' : `${Math.round(bearingDeg(a, b))},60`);
     }
+    if (!matchedOnce) {
+      matchedOnce = true;
+      const matched = await fetchOsrmMatch(coords, { signal });
+      if (matched && consider(matched)) return matched;
+    }
     try {
       const [route] = await fetchOsrmRoutes(coords, {
         bearings,
@@ -138,9 +249,7 @@ export async function followPathWithOsrm(path: LatLng[], signal?: AbortSignal): 
         viaOnly: true,
         signal,
       });
-      const err = Math.abs(route.distance - total) / Math.max(1, total);
-      if (!best || err < best.err) best = { route, err };
-      if (err <= 0.12) return route;
+      if (consider(route)) return route;
     } catch (e) {
       if (signal?.aborted) throw e;
     }

@@ -162,6 +162,60 @@ describe('settings that change the server request', () => {
     await vi.waitFor(() => expect(routesMock).toHaveBeenCalledTimes(2));
   });
 
+  it('do not re-fetch when the user is not on the plan step; the next explicit plan uses the new style', async () => {
+    await planOnce();
+    for (const step of ['route', 'style', 'vehicle'] as const) {
+      useAppStore.setState({ step });
+      useAppStore.getState().setStylePreferences({ avoidHighways: true });
+      useAppStore.getState().setStylePreferences({ avoidHighways: false });
+      useAppStore.getState().setExhilaration(100);
+      useAppStore.getState().setExhilaration(0);
+    }
+    expect(routesMock).toHaveBeenCalledTimes(1);
+    useAppStore.getState().setStylePreferences({ avoidTolls: true });
+    routesMock.mockResolvedValueOnce(fresh());
+    await useAppStore.getState().planRoutes();
+    expect((routesMock.mock.calls[1][0] as { style: { preferences: { avoidTolls: boolean } } }).style.preferences.avoidTolls).toBe(true);
+  });
+
+  it('do not re-fetch when the trip was edited after planning (stale plan)', async () => {
+    await planOnce();
+    expect(useAppStore.getState().step).toBe('plan');
+    const [a] = useAppStore.getState().waypoints;
+    useAppStore.getState().setWaypoints([a, { id: 'c', kind: 'end', label: 'Philadelphia', lat: 39.9526, lng: -75.1652 }]);
+    expect(isPlanStale(useAppStore.getState())).toBe(true);
+    useAppStore.getState().setStylePreferences({ avoidHighways: true });
+    useAppStore.getState().setExhilaration(100);
+    expect(routesMock).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().style.preferences.avoidHighways).toBe(true);
+    expect(useAppStore.getState().style.exhilaration).toBe(100);
+  });
+
+  it('catches up with one silent re-fetch when the user returns to the plan step after changing avoid settings elsewhere', async () => {
+    await planOnce();
+    useAppStore.getState().setStep('style');
+    useAppStore.getState().setStylePreferences({ avoidTolls: true });
+    expect(routesMock).toHaveBeenCalledTimes(1);
+    routesMock.mockResolvedValueOnce(fresh());
+    useAppStore.getState().setStep('plan');
+    await vi.waitFor(() => expect(routesMock).toHaveBeenCalledTimes(2));
+    expect((routesMock.mock.calls[1][0] as { style: { preferences: { avoidTolls: boolean } } }).style.preferences.avoidTolls).toBe(true);
+    // Back and forth with nothing request-relevant changed: no further fetch.
+    useAppStore.getState().setStep('style');
+    useAppStore.getState().setStep('plan');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(routesMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('still re-fetches on a fresh plan step', async () => {
+    await planOnce();
+    expect(useAppStore.getState().step).toBe('plan');
+    expect(isPlanStale(useAppStore.getState())).toBe(false);
+    routesMock.mockResolvedValueOnce(fresh());
+    useAppStore.getState().setStylePreferences({ avoidTolls: true });
+    await vi.waitFor(() => expect(routesMock).toHaveBeenCalledTimes(2));
+  });
+
   it('an imported route has no thrilling option, so the slider never re-fetches it', async () => {
     useAppStore.setState({ fixedPath: [{ lat: 37.4419, lng: -122.143 }, { lat: 37.5, lng: -122.2 }, { lat: 37.5507, lng: -122.3138 }] });
     await planOnce();

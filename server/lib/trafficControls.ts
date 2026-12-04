@@ -32,7 +32,8 @@
  *    fastest first). A candidate that doesn't fit is skipped by design and gets
  *    `undefined` with TRAFFIC_CONTROLS_SKIPPED_WARNING; leftover budget warms the
  *    cache for the first skipped one, so retries converge (each retry only pays
- *    for corridor that is still missing).
+ *    for corridor that is still missing). Warm-up chunks run in the background
+ *    once the planned chunks are in: the response never waits for them.
  *  - Long trips are mostly motorway with short town stretches: chunking works on
  *    contiguous non-motorway spans, and spans shorter than MIN_INTERIOR_SPAN_M
  *    between two motorway sections (interchange connectors) are skipped.
@@ -44,8 +45,11 @@
  *    endpoints use UNKNOWN_LATENCY_MS, ties by preference), plus a penalty per
  *    call already running there. Calls start at most once per PACE_MS per endpoint.
  *  - The best endpoint starts immediately. When its latency is unknown or above
- *    RACE_FROM_START_ABOVE_MS, the second-best starts at t=0 too (a race);
- *    otherwise a hedge starts after 2x its EWMA (HEDGE_MIN_MS..HEDGE_MAX_MS).
+ *    RACE_FROM_START_ABOVE_MS, the second-best starts at t=0 too (a race), unless
+ *    the stage has more chunks in flight than usable endpoints (they then fan out
+ *    one per endpoint); otherwise a hedge starts after 2x its EWMA (HEDGE_MIN_MS..HEDGE_MAX_MS).
+ *    Pacers are FIFO queues: a cancelled hedge that was still waiting for its slot
+ *    leaves the queue without using one.
  *    An error fails over to the next endpoint at once. The first answer wins
  *    and the other attempts are cancelled.
  *  - Circuit breaker, per endpoint (one endpoint never blocks another):
@@ -95,6 +99,7 @@ import {
   USER_AGENT,
 } from './routingShared';
 import {
+  MAX_MAPILLARY_CALLS,
   populateRightOnRed,
   resetMapillaryCache,
   type LightOsmFeatures,
@@ -102,11 +107,15 @@ import {
   type TurnOnRedSource,
 } from './signalEstimates';
 
-/** Overpass endpoints in order of preference. Each has its own pacing and breaker. */
+/**
+ * Overpass endpoints in order of preference (ties in expected latency go to the earlier one). Each has its own
+ * pacing and breaker. openstreetmap.fr is the most reliable mirror in practice; private.coffee often fails DNS,
+ * so it is tried last.
+ */
 export const OVERPASS_ENDPOINTS = [
+  'https://overpass.openstreetmap.fr/api/interpreter',
   'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
-  'https://overpass.openstreetmap.fr/api/interpreter',
 ] as const;
 
 // Timing
@@ -209,7 +218,16 @@ export interface OverpassResponse {
   remark?: string;
 }
 
-export type OverpassFetcher = (query: string, signal?: AbortSignal) => Promise<OverpassResponse>;
+export interface OverpassFetchHints {
+  /**
+   * Chunk fetches this stage has running or queued, this one included. When there are more of them than usable
+   * endpoints, every endpoint already gets its own chunk, so a second endpoint is not raced from t=0 (the hedge
+   * timer still covers a slow leader).
+   */
+  concurrent?: number;
+}
+
+export type OverpassFetcher = (query: string, signal?: AbortSignal, hints?: OverpassFetchHints) => Promise<OverpassResponse>;
 
 export interface ParsedChunk {
   nodes: OverpassNode[];
@@ -659,12 +677,15 @@ const hedgeDelayMs = (e: EndpointState) => Math.min(HEDGE_MAX_MS, Math.max(HEDGE
 /** Race a second endpoint from t=0 when the leader's latency is unknown, slow or it is only being probed. */
 const raceFromStart = (e: EndpointState) => e.ewmaMs === undefined || e.ewmaMs > RACE_FROM_START_ABOVE_MS || e.failures > 0;
 
+/** More chunks in flight than usable endpoints: they fan out 1:1 instead of each doubling up on a second endpoint. */
+const saturated = (hints: OverpassFetchHints | undefined) => (hints?.concurrent ?? 1) > availableEndpoints().length;
+
 /**
  * Default fetcher: best endpoint first (latency EWMA + load), a second one raced
  * from t=0 when the first is unknown or slow, otherwise hedged after ~2x its
  * latency; failover on error. The first answer wins; the others are cancelled.
  */
-export const defaultOverpassFetcher: OverpassFetcher = (query, signal) => {
+export const defaultOverpassFetcher: OverpassFetcher = (query, signal, hints) => {
   const order = rankedEndpoints();
   if (!order.length) return Promise.reject(allBlockedError());
   if (signal?.aborted) return Promise.reject(new UpstreamError('Overpass request was cancelled', 'Overpass', undefined, 'CANCELLED'));
@@ -727,7 +748,7 @@ export const defaultOverpassFetcher: OverpassFetcher = (query, signal) => {
 
     const first = order[0];
     launch();
-    if (raceFromStart(first)) launch();
+    if (raceFromStart(first) && !saturated(hints)) launch();
   });
 };
 
@@ -1950,6 +1971,8 @@ interface CandidatePlan {
   chunkIds: Set<number>;
   /** Cached chunks (captured now, so eviction during the request can't lose them). */
   cached: Map<string, ParsedChunk>;
+  /** Set once matched (early for the best candidate, so its right-on-red lookups can start sooner). */
+  outcome?: 'ok' | 'incomplete' | 'failed';
 }
 
 const toFlat = (pts: readonly LatLng[]) => {
@@ -2125,6 +2148,8 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
   };
   let open: ChunkSpec | undefined;
   let firstSkipped: RouteCandidate | undefined;
+  /** Chunks with an id at or above this only warm the cache for a skipped candidate; nobody waits on them. */
+  let warmFrom = Infinity;
 
   const callsUsed = () => chunks.length;
   /** Packs pieces into the open chunk / new chunks; returns the chunk ids used. */
@@ -2186,7 +2211,8 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
   if (firstSkipped && callsUsed() < MAX_OVERPASS_CALLS) {
     const spans = queryableSpans(firstSkipped);
     const cover = coverRoute(firstSkipped, spans, local, acceptCached);
-    open = undefined; // warm-up pieces get their own chunks (fetched last)
+    open = undefined; // warm-up pieces get their own chunks (fetched in the background)
+    warmFrom = chunks.length;
     for (const piece of piecesFor(firstSkipped, cover.uncovered)) {
       if (!pack([piece], MAX_OVERPASS_CALLS)) break;
     }
@@ -2200,43 +2226,132 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
 
   // ---- 2. Fetch new chunks (rank order, concurrent, bounded) -------------------------------------
   const results = new Map<string, ParsedChunk>();
-  const queue = chunks.filter((c) => {
+  const uncached = chunks.filter((c) => {
     const hit = chunkCache.get(c.key);
     if (hit) results.set(c.key, hit);
     return !hit;
   });
+  // Planned candidates wait on `queue`; warm-up chunks never delay the response (they start once it is fetched).
+  const queue = uncached.filter((c) => c.id < warmFrom);
+  const warmQueue = uncached.filter((c) => c.id >= warmFrom);
 
   const stageStart = Date.now();
   // Only Overpass work waits on this deadline; right on red gets its own budget below.
   const deadline = queue.length ? createDeadline(hardMs, softMs, opts.extendWhile, opts.signal) : undefined;
 
+  const clientSignal = opts.signal ?? new AbortController().signal;
+  const parallelLimit = () => (opts.fetcher ? MAX_PARALLEL_CUSTOM : Math.max(1, availableEndpoints().length * MAX_ACTIVE_PER_ENDPOINT));
+  const gen = generation;
+  /** Chunk fetches of this stage running or still queued (a fan-out hint for the default fetcher). */
+  let inFlight = 0;
+
+  const runChunk =
+    (spec: ChunkSpec, pendingAfter: () => number) =>
+    async (shared: AbortSignal): Promise<ParsedChunk> => {
+      // Bounded even if the fetcher ignores its signal: background warming never runs past CHUNK_TASK_MAX_MS.
+      const ac = new AbortController();
+      const onAbort = () => ac.abort();
+      const life = lifetime.signal;
+      if (shared.aborted || life.aborted) ac.abort();
+      shared.addEventListener('abort', onAbort, { once: true });
+      life.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(() => ac.abort(), CHUNK_TASK_MAX_MS);
+      try {
+        const resp = await raceAbort(fetcher(spec.query, ac.signal, { concurrent: inFlight + pendingAfter() }), ac.signal);
+        const parsed = parseOverpassResponse(resp, spec.corridor);
+        if (gen === generation) storeChunk(spec.key, parsed);
+        return parsed;
+      } finally {
+        clearTimeout(timer);
+        shared.removeEventListener('abort', onAbort);
+        life.removeEventListener('abort', onAbort);
+      }
+    };
+
+  /** Background cache warming for the first skipped candidate: bounded, never awaited by this request. */
+  const startWarmUp = () => {
+    if (!warmQueue.length || clientSignal.aborted || lifetime.signal.aborted) return;
+    const warmWorker = async () => {
+      while (warmQueue.length && !clientSignal.aborted && gen === generation) {
+        const spec = warmQueue.shift()!;
+        if (chunkCache.get(spec.key)) continue;
+        inFlight++;
+        try {
+          await sharedChunks.run(spec.key, clientSignal, runChunk(spec, () => warmQueue.length));
+        } catch (err) {
+          if (isAllBlocked(err)) return; // every endpoint cooling down: stop warming
+        } finally {
+          inFlight--;
+        }
+      }
+    };
+    for (let i = 0; i < Math.min(parallelLimit(), warmQueue.length); i++) void warmWorker();
+  };
+
+  /** Matches one planned candidate from its chunks; a failure only affects that candidate. */
+  const matchPlan = (plan: CandidatePlan): 'ok' | 'incomplete' | 'failed' => {
+    const route = plan.route;
+    const data: ParsedChunk[] = [...plan.cached.values()];
+    const usedKeys = [...plan.cached.keys()];
+    for (const id of plan.chunkIds) {
+      const key = chunks[id].key;
+      const d = results.get(key);
+      if (!d) {
+        delete route.trafficControls;
+        return 'incomplete';
+      }
+      data.push(d);
+      usedKeys.push(key);
+    }
+    try {
+      const nodeMap = new Map<number, OverpassNode>();
+      const wayMap = new Map<string, OverpassWay>();
+      for (const chunk of data) {
+        for (const n of chunk.nodes) nodeMap.set(n.id, n);
+        for (const w of chunk.ways) wayMap.set(`${w.id}/${w.nodes?.[0] ?? w.geometry?.[0]?.lat}/${w.geometry?.length}`, w);
+      }
+      route.trafficControls = matchControls(route, [...nodeMap.values()], [...wayMap.values()]);
+      applyControlStopsToManeuvers(route);
+      return 'ok';
+    } catch {
+      // Bad data must never fail the route request: this candidate becomes "unknown" and its chunks are refetched next time.
+      delete route.trafficControls;
+      for (const k of usedKeys) chunkCache.delete(k);
+      return 'failed';
+    }
+  };
+
+  // Right on red shares one call budget across the early lookup (best candidate) and the final one (all candidates).
+  const mapillaryBudget = { remaining: MAX_MAPILLARY_CALLS };
+  /** Stops the early lookup's waiting at the hard cap or when the stage ends; its calls finish in the background. */
+  const earlyAc = new AbortController();
+  const best = plans.find((p) => p.status === 'planned');
+  let earlyStarted = false;
+  /**
+   * Once the best candidate's own chunks are in, match it and start its right-on-red lookups while the
+   * alternatives' chunks are still loading. The final lookup joins these calls (shared in-flight / cache).
+   */
+  const maybeStartEarly = () => {
+    if (earlyStarted || !best || opts.signal?.aborted) return;
+    for (const id of best.chunkIds) if (!results.has(chunks[id].key)) return;
+    earlyStarted = true;
+    if ((best.outcome = matchPlan(best)) !== 'ok') return;
+    const earlyTimer = setTimeout(() => earlyAc.abort(), Math.max(0, hardMs - (Date.now() - stageStart)));
+    void populateRightOnRed([best.route], {
+      signal: earlyAc.signal,
+      fetcher: opts.mapillaryFetcher,
+      turnOnRedSourceByControl: controlTurnOnRedSources,
+      callBudget: mapillaryBudget,
+    }).finally(() => clearTimeout(earlyTimer));
+  };
+
   try {
     if (queue.length && deadline) {
-      const clientSignal = opts.signal ?? new AbortController().signal;
-      const parallel = opts.fetcher ? MAX_PARALLEL_CUSTOM : Math.max(1, availableEndpoints().length * MAX_ACTIVE_PER_ENDPOINT);
+      const parallel = parallelLimit();
       let stop = false;
-      const gen = generation;
-
-      const runChunk = (spec: ChunkSpec) => async (shared: AbortSignal): Promise<ParsedChunk> => {
-        // Bounded even if the fetcher ignores its signal: background warming never runs past CHUNK_TASK_MAX_MS.
-        const ac = new AbortController();
-        const onAbort = () => ac.abort();
-        const life = lifetime.signal;
-        if (shared.aborted || life.aborted) ac.abort();
-        shared.addEventListener('abort', onAbort, { once: true });
-        life.addEventListener('abort', onAbort, { once: true });
-        const timer = setTimeout(() => ac.abort(), CHUNK_TASK_MAX_MS);
-        try {
-          const resp = await raceAbort(fetcher(spec.query, ac.signal), ac.signal);
-          const parsed = parseOverpassResponse(resp, spec.corridor);
-          if (gen === generation) storeChunk(spec.key, parsed);
-          return parsed;
-        } finally {
-          clearTimeout(timer);
-          shared.removeEventListener('abort', onAbort);
-          life.removeEventListener('abort', onAbort);
-        }
-      };
+      /** Planned chunks not answered yet: an early right-on-red start only helps while some are still loading. */
+      let awaitedLeft = queue.length;
+      maybeStartEarly(); // the best candidate may already be fully cached while alternatives still load
 
       const worker = async () => {
         while (!stop && !deadline.fired && queue.length) {
@@ -2244,10 +2359,12 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           const hit = chunkCache.get(spec.key);
           if (hit) {
             results.set(spec.key, hit);
+            awaitedLeft--;
             continue;
           }
-          const pending = sharedChunks.run(spec.key, clientSignal, runChunk(spec));
-          pending.catch(() => undefined); // we may stop waiting before it settles
+          inFlight++;
+          const pending = sharedChunks.run(spec.key, clientSignal, runChunk(spec, () => queue.length));
+          pending.catch(() => undefined).finally(() => inFlight--); // we may stop waiting before it settles
           const out = await Promise.race([
             pending.then(
               (v) => ({ ok: true as const, v }),
@@ -2259,65 +2376,38 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
             stop = true;
             break;
           }
+          awaitedLeft--;
           if (out.ok) {
             results.set(spec.key, out.v);
+            // Only worth it while other chunks are still loading (otherwise the final lookup starts right away).
+            if (awaitedLeft > 0) maybeStartEarly();
           } else if (isAllBlocked(out.e)) {
             stop = true;
           }
         }
       };
       await Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, worker));
+      // Warm-up only uses budget the planned candidates didn't need, so it is skipped after a deadline or all-blocked stop.
+      if (!stop && !deadline.fired) startWarmUp();
+    } else {
+      startWarmUp();
     }
 
     // ---- 3. Match per candidate (a failure only affects that candidate) -----------------------------
     let failed = 0;
     let skipped = 0;
     // Warnings follow candidate outcomes (a failed warm-up chunk alone is not worth one).
-    const chunkById = (id: number) => chunks[id];
     for (const plan of plans) {
-      const route = plan.route;
       if (plan.status === 'empty') {
-        route.trafficControls = [];
+        plan.route.trafficControls = [];
         continue;
       }
       if (plan.status === 'skipped') {
-        delete route.trafficControls;
+        delete plan.route.trafficControls;
         skipped++;
         continue;
       }
-      const data: ParsedChunk[] = [...plan.cached.values()];
-      const usedKeys = [...plan.cached.keys()];
-      let complete = true;
-      for (const id of plan.chunkIds) {
-        const key = chunkById(id).key;
-        const d = results.get(key);
-        if (!d) {
-          complete = false;
-          break;
-        }
-        data.push(d);
-        usedKeys.push(key);
-      }
-      if (!complete) {
-        delete route.trafficControls;
-        failed++;
-        continue;
-      }
-      try {
-        const nodeMap = new Map<number, OverpassNode>();
-        const wayMap = new Map<string, OverpassWay>();
-        for (const chunk of data) {
-          for (const n of chunk.nodes) nodeMap.set(n.id, n);
-          for (const w of chunk.ways) wayMap.set(`${w.id}/${w.nodes?.[0] ?? w.geometry?.[0]?.lat}/${w.geometry?.length}`, w);
-        }
-        route.trafficControls = matchControls(route, [...nodeMap.values()], [...wayMap.values()]);
-        applyControlStopsToManeuvers(route);
-      } catch {
-        // Bad data must never fail the route request: this candidate becomes "unknown" and its chunks are refetched next time.
-        delete route.trafficControls;
-        failed++;
-        for (const k of usedKeys) chunkCache.delete(k);
-      }
+      if ((plan.outcome ??= matchPlan(plan)) !== 'ok') failed++;
     }
 
     // ---- 4. Right-on-red (NYC city rule + Mapillary NTOR signs) with its own short budget -------
@@ -2340,6 +2430,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           signal: mapillaryAc.signal,
           fetcher: opts.mapillaryFetcher,
           turnOnRedSourceByControl: controlTurnOnRedSources,
+          callBudget: mapillaryBudget,
         });
       } finally {
         budget?.cancel();
@@ -2351,5 +2442,6 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     return undefined;
   } finally {
     deadline?.cancel();
+    earlyAc.abort();
   }
 }

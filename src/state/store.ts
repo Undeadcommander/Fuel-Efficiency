@@ -136,7 +136,15 @@ export const useAppStore = create<AppState>()(
       routes: { status: 'idle', scored: [], userSelected: false },
       trafficAutoRefresh: true,
 
-      setStep: (step) => set({ step }),
+      setStep: (step) => {
+        set({ step });
+        // Style changes made off the plan step skip the silent re-fetch (see setStyle); catch up when the user
+        // comes back to a current plan that was fetched for other avoid/thrill settings.
+        const s = get();
+        const fetchedFor = inflight ? inflightSig : s.routes.fetchedFor;
+        if (step !== 'plan' || !s.routes.response || !fetchedFor || isPlanStale(s)) return;
+        if (needsRefetch(fetchedFor, s.style, Boolean(s.fixedPath?.length))) void get().planRoutes({ isRefresh: true, silent: true });
+      },
       setVehicle: (vehicle) => {
         set({ vehicle });
         get().restyle();
@@ -147,8 +155,12 @@ export const useAppStore = create<AppState>()(
         get().restyle();
         // Avoid-highways/tolls and the "thrilling" level change which candidates the server returns.
         // Only re-fetch once a response exists so an initial in-flight plan finishes and scores with the latest style.
+        // Also only while the user is looking at a current plan: off the plan step, or after the trip was edited
+        // (stale), a silent re-fetch would spend routing/TomTom calls on a plan nobody sees; the next explicit
+        // "Plan" fetches with the new style anyway.
         const fixed = Boolean(get().fixedPath?.length);
-        if (get().routes.response && needsRefetch(baseline, get().style, fixed)) {
+        const s = get();
+        if (s.routes.response && s.step === 'plan' && !isPlanStale(s) && needsRefetch(baseline, s.style, fixed)) {
           void get().planRoutes({ isRefresh: true, silent: true });
         }
       },

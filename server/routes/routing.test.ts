@@ -93,6 +93,30 @@ function path(a: LatLng, b: LatLng, n: number, offsetM = 0): LatLng[] {
 
 const lineLength = (pts: LatLng[]) => pts.slice(1).reduce((s, p, i) => s + haversineM(pts[i], p), 0);
 
+/** Test-only polyline6 encoder (OSRM is asked for geometries=polyline6). */
+function encodePolyline6(points: LatLng[]): string {
+  let out = '';
+  let pLat = 0;
+  let pLng = 0;
+  const put = (v: number) => {
+    let n = v < 0 ? ~(v << 1) : v << 1;
+    while (n >= 0x20) {
+      out += String.fromCharCode((0x20 | (n & 0x1f)) + 63);
+      n >>= 5;
+    }
+    out += String.fromCharCode(n + 63);
+  };
+  for (const p of points) {
+    const lat = Math.round(p.lat * 1e6);
+    const lng = Math.round(p.lng * 1e6);
+    put(lat - pLat);
+    put(lng - pLng);
+    pLat = lat;
+    pLng = lng;
+  }
+  return out;
+}
+
 function osrmResponse(coordsParam: string, alternatives: number) {
   const pairs = coordsParam.split(';').map((s) => s.split(',').map(Number));
   const a = { lat: pairs[0][1], lng: pairs[0][0] };
@@ -106,7 +130,7 @@ function osrmResponse(coordsParam: string, alternatives: number) {
     return {
       distance: total,
       duration: total / speed + 60,
-      geometry: { type: 'LineString', coordinates: pts.map((p) => [p.lng, p.lat]) },
+      geometry: encodePolyline6(pts),
       legs: [
         {
           distance: total,
@@ -487,6 +511,8 @@ describe('POST /api/routes with TomTom', () => {
 
     const tt = calls.filter((c) => c.url.pathname.includes('/routing/1/calculateRoute/'));
     expect(tt.map((c) => c.url.searchParams.get('routeType')).sort()).toEqual(['eco', 'fastest', 'thrilling']);
+    // `fastest` (with alternatives, the slowest call) goes out first; the FIFO pacer keeps that order.
+    expect(tt.map((c) => c.url.searchParams.get('routeType'))).toEqual(['fastest', 'eco', 'thrilling']);
     for (const c of tt) {
       const q = c.url.searchParams;
       expect(q.get('key')).toBe('test-secret-key');
