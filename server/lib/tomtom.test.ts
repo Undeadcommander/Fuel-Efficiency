@@ -11,6 +11,8 @@ import {
   mapTomTomManeuver,
   normalizeTomTomRoute,
   normalizeTomTomSearch,
+  THRILL_MIN_EXHILARATION,
+  thrillLevel,
   tomtomTileUrl,
   trafficSeverity,
   type TomTomRoute,
@@ -544,6 +546,27 @@ describe('buildRouteQuery', () => {
     });
     expect(thrillingTwistyQ.get('hilliness')).toBe('high');
     expect(thrillingTwistyQ.get('windingness')).toBe('high');
+
+    // A thrilling request for an 'off' style (callers normally skip it) still sends valid values.
+    const thrillingOff = buildRouteQuery({ flavor: 'thrilling', style: DEFAULT_STYLE, includeConsumption: false });
+    expect(thrillingOff.get('hilliness')).toBe('normal');
+    expect(thrillingOff.get('windingness')).toBe('normal');
+  });
+
+  it('thrillLevel: off below exhilaration 50 (unless twisty roads are preferred), normal 50-74, high from 75', () => {
+    const at = (exhilaration: number, preferTwistyRoads = false): DrivingStyle => ({
+      ...DEFAULT_STYLE,
+      exhilaration,
+      preferences: { ...DEFAULT_STYLE.preferences, preferTwistyRoads },
+    });
+    expect(thrillLevel(at(0))).toBe('off');
+    expect(thrillLevel(at(25))).toBe('off');
+    expect(thrillLevel(at(THRILL_MIN_EXHILARATION - 1))).toBe('off');
+    expect(thrillLevel(at(THRILL_MIN_EXHILARATION))).toBe('normal');
+    expect(thrillLevel(at(74))).toBe('normal');
+    expect(thrillLevel(at(75))).toBe('high');
+    expect(thrillLevel(at(100))).toBe('high');
+    expect(thrillLevel(at(0, true))).toBe('high');
   });
 
   it('always avoids border crossings; adds motorway/toll avoidance only when preferences request it', () => {

@@ -7,7 +7,7 @@ import type { RouteResponse } from '../shared/types';
 const routesMock = vi.fn<(...args: unknown[]) => Promise<RouteResponse>>();
 vi.mock('../api/client', () => ({ api: { routes: (...args: unknown[]) => routesMock(...args) } }));
 
-const { useAppStore, isUsableVehicle, isPlanStale, DEFAULT_PRICES } = await import('./store');
+const { useAppStore, isUsableVehicle, isPlanStale, requestThrillLevel, DEFAULT_PRICES } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
 const { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings, signalKey, stopChance, stopWaitS } = await import('../shared/signals');
 
@@ -134,6 +134,49 @@ describe('settings that change the server request', () => {
     await planOnce();
     useAppStore.getState().setExhilaration(40);
     expect(routesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-fetch when the slider moves into a style that needs the thrilling route, not when it leaves one', async () => {
+    // Eco (default) plans skip the thrilling TomTom call; Balanced and up need it.
+    await planOnce();
+    expect(useAppStore.getState().routes.fetchedFor).toEqual({ avoidHighways: false, avoidTolls: false, thrill: 'off' });
+    routesMock.mockResolvedValue(fresh());
+    useAppStore.getState().setExhilaration(50);
+    await vi.waitFor(() => expect(routesMock).toHaveBeenCalledTimes(2));
+    expect((routesMock.mock.calls[1][0] as { style: { exhilaration: number } }).style.exhilaration).toBe(50);
+    await vi.waitFor(() => expect(useAppStore.getState().routes.fetchedFor?.thrill).toBe('normal'));
+    // Back to Eco: the plan already has every candidate an Eco request returns, so no new TomTom calls.
+    useAppStore.getState().setExhilaration(25);
+    // ...and returning to Balanced reuses the thrilling route the plan was fetched with.
+    useAppStore.getState().setExhilaration(60);
+    expect(routesMock).toHaveBeenCalledTimes(2);
+    // Spirited asks TomTom for a hillier, curvier thrilling route.
+    useAppStore.getState().setExhilaration(80);
+    await vi.waitFor(() => expect(routesMock).toHaveBeenCalledTimes(3));
+  });
+
+  it('re-fetch when "prefer twisty roads" is switched on at an Eco level', async () => {
+    await planOnce();
+    routesMock.mockResolvedValueOnce(fresh());
+    useAppStore.getState().setStylePreferences({ preferTwistyRoads: true });
+    await vi.waitFor(() => expect(routesMock).toHaveBeenCalledTimes(2));
+  });
+
+  it('an imported route has no thrilling option, so the slider never re-fetches it', async () => {
+    useAppStore.setState({ fixedPath: [{ lat: 37.4419, lng: -122.143 }, { lat: 37.5, lng: -122.2 }, { lat: 37.5507, lng: -122.3138 }] });
+    await planOnce();
+    useAppStore.getState().setExhilaration(100);
+    expect(routesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('requestThrillLevel mirrors the server thrillLevel (which decides the thrilling TomTom call)', async () => {
+    const { thrillLevel } = await import('../../server/lib/tomtom');
+    for (const preferTwistyRoads of [false, true]) {
+      for (let exhilaration = 0; exhilaration <= 100; exhilaration++) {
+        const style = { ...DEFAULT_STYLE, exhilaration, preferences: { ...DEFAULT_STYLE.preferences, preferTwistyRoads } };
+        expect(requestThrillLevel(style)).toBe(thrillLevel(style));
+      }
+    }
   });
 });
 
