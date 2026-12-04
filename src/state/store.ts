@@ -23,11 +23,13 @@ import type {
   RouteResponse,
   ScoredRoute,
   SignalSettings,
+  SpiritedDrive,
   VehicleProfile,
   Waypoint,
 } from '../shared/types';
 
-export type Step = 'vehicle' | 'style' | 'route' | 'plan';
+/** The four trip-planning steps, plus 'drives' (the Spirited drives finder, reachable from the stepper). */
+export type Step = 'vehicle' | 'style' | 'route' | 'plan' | 'drives';
 
 export type LocationStatus = 'unknown' | 'locating' | 'in-us' | 'outside-us' | 'denied' | 'unavailable';
 
@@ -114,6 +116,25 @@ export interface AppState {
    */
   restyle: (opts?: { keepSelection?: boolean }) => void;
   selectRoute: (routeId: string) => void;
+  /**
+   * Load a discovered spirited drive as the trip (its exact path, start = end), switch to the route step and plan it.
+   * Success moves on to the plan step and resolves true. Failure, Cancel or a newer plan resolve false; the route
+   * step then shows the error or the newer plan.
+   */
+  planDrive: (drive: SpiritedDrive) => Promise<boolean>;
+}
+
+/** Most path points sent for a planned spirited drive (the server accepts 20,000; fewer keeps requests small). */
+export const MAX_DRIVE_PATH_POINTS = 3_000;
+
+/** Evenly thins a path to at most `max` points, always keeping the first and last. */
+export function thinPath(path: readonly LatLng[], max = MAX_DRIVE_PATH_POINTS): LatLng[] {
+  const pts = path.map(({ lat, lng }) => ({ lat, lng }));
+  if (pts.length <= max || max < 2) return pts;
+  const out: LatLng[] = [];
+  const step = (pts.length - 1) / (max - 1);
+  for (let i = 0; i < max; i++) out.push(pts[Math.round(i * step)]);
+  return out;
 }
 
 export const DEFAULT_PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
@@ -359,6 +380,23 @@ export const useAppStore = create<AppState>()(
           routes: { ...routes, selectedRouteId: routeId, userSelected: routeId !== routes.scored[0]?.route.id },
           plan: buildDrivePlan(chosen.route, vehicle, style, prices, signals),
         });
+      },
+      planDrive: async (drive) => {
+        const path = thinPath(drive.route.points);
+        if (path.length < 2) return false;
+        const start = path[0];
+        const end = path[path.length - 1];
+        get().setWaypoints([
+          { id: `drive-start-${drive.id}`, label: `${drive.name} (start)`, kind: 'start', lat: start.lat, lng: start.lng },
+          { id: `drive-end-${drive.id}`, label: `${drive.name} (finish)`, kind: 'end', lat: end.lat, lng: end.lng },
+        ]);
+        get().setFixedPath(path);
+        // The route step shows planning progress, Cancel and any error; planRoutes() moves on to the plan step itself
+        // when it succeeds while the user is still waiting there.
+        get().setStep('route');
+        await get().planRoutes();
+        const s = get();
+        return s.routes.status === 'ready' && Boolean(s.plan) && s.routes.inputsKey === planInputsKey(s) && !isPlanStale(s);
       },
     }),
     {

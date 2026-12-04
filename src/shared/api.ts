@@ -3,7 +3,15 @@
  * Every endpoint lives under /api. The server keeps third-party keys (TomTom)
  * private: the browser never sees them.
  */
-import type { EpaVehicleRecord, LatLng, RouteRequest, RouteResponse, TrafficSource } from './types';
+import type {
+  DriveDiscoveryRequest,
+  DriveDiscoveryResponse,
+  EpaVehicleRecord,
+  LatLng,
+  RouteRequest,
+  RouteResponse,
+  TrafficSource,
+} from './types';
 
 export interface ApiError {
   error: string;
@@ -89,3 +97,17 @@ export interface TimeZoneResult extends LatLng {
 }
 
 export type TileLayer = 'basemap' | 'basemap-night' | 'traffic-flow' | 'traffic-incidents';
+
+// ----- Spirited drives (workstream D: server/routes/drives.ts) ---------------
+// POST /api/drives/discover   body DriveDiscoveryRequest -> DriveDiscoveryResponse
+//   400 BAD_REQUEST (bad body) · 400 OUTSIDE_US (center outside the US) · 502 UPSTREAM_FAILED (no routing provider)
+
+export type DrivesDiscoverRequestBody = DriveDiscoveryRequest;
+export type DrivesDiscoverResponseBody = DriveDiscoveryResponse;
+
+/** Allowed search radius, meters (5 to 60 miles). The server clamps into this range. */
+export const DRIVE_RADIUS_LIMITS_M = { min: 8_047, max: 96_561 } as const;
+/** Radius presets shown in the UI, miles. */
+export const DRIVE_RADIUS_PRESETS_MI = [10, 20, 35, 50] as const;
+/** The server returns at most this many drives per search. */
+export const MAX_DRIVES_PER_SEARCH = 5;

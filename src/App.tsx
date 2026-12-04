@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getHealth } from './api/client';
 import { CoachPanel } from './features/coach/CoachPanel';
 import { StyleSelector } from './features/coach/StyleSelector';
+import { SpiritedDrives } from './features/drives/SpiritedDrives';
 import { DrivePlanView } from './features/plan/DrivePlanView';
 import { RoutePlanner } from './features/route/RoutePlanner';
 import { VehiclePicker } from './features/vehicle/VehiclePicker';
@@ -92,9 +93,12 @@ export function App() {
   useTrafficAutoRefresh();
 
   const canVisit = (id: Step) =>
-    id === 'vehicle' || ((id === 'style' || id === 'route') && Boolean(vehicle)) || (id === 'plan' && hasPlan);
+    id === 'vehicle' ||
+    ((id === 'style' || id === 'route' || id === 'drives') && Boolean(vehicle)) ||
+    (id === 'plan' && hasPlan);
   const stepIndex = STEPS.findIndex((s) => s.id === step);
-  const next = STEPS[stepIndex + 1];
+  // The Spirited drives finder sits beside the steps, not in the sequence: it has no "Continue" footer.
+  const next = stepIndex >= 0 ? STEPS[stepIndex + 1] : undefined;
 
   // Move focus to the new step's heading so keyboard and screen-reader users land in the right place.
   const mainRef = useRef<HTMLElement>(null);
@@ -140,6 +144,21 @@ export function App() {
             </span>
           </button>
         ))}
+        <button
+          className={`step step-drives ${step === 'drives' ? 'active' : ''}`}
+          onClick={() => canVisit('drives') && setStep('drives')}
+          disabled={!canVisit('drives')}
+          aria-current={step === 'drives' ? 'page' : undefined}
+          title={vehicle ? undefined : 'Pick your car first'}
+        >
+          <span className="step-num" aria-hidden>
+            ★
+          </span>
+          <span className="step-text">
+            <span className="step-label">Spirited drives</span>
+            <span className="step-hint">Fun roads near you, for your car</span>
+          </span>
+        </button>
       </nav>
 
       <div className="app-body">
@@ -161,6 +180,7 @@ export function App() {
           )}
           {step === 'route' && <RoutePlanner />}
           {step === 'plan' && <DrivePlanView />}
+          {step === 'drives' && <SpiritedDrives />}
 
           {next && step !== 'route' && (
             <div className="row step-footer">

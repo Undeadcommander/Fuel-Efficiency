@@ -563,3 +563,121 @@ export interface DrivePlan {
     idleFuel: number;
   }; // added by parent (traffic controls)
 }
+
+// ---------------------------------------------------------------------------
+// Spirited drives: discover fun roads in an area (workstream D)
+// ---------------------------------------------------------------------------
+
+/** The area the user wants to explore: a center point (inside the US) and a search radius. */
+export interface DriveArea extends LatLng {
+  /** Search radius, meters. The server clamps it to DRIVE_RADIUS_LIMITS_M (src/shared/api.ts). */
+  radiusM: number;
+  /** Human-readable label of the center, e.g. "Santa Cruz, CA" or "Dropped pin". */
+  label?: string;
+}
+
+export type DriveHighlightKind = 'twisty' | 'sweepers' | 'climb' | 'descent' | 'open-road';
+
+/** A notable stretch of a drive, pinned on the map and described in the card. */
+export interface DriveHighlight extends LatLng {
+  kind: DriveHighlightKind;
+  /** Same distance axis as the drive's route points, meters. lat/lng is the stretch's midpoint. */
+  startDistanceM: number;
+  endDistanceM: number;
+  /** Short, vehicle-independent description, e.g. "14 corners in 2.1 mi on Skyline Blvd". */
+  description: string;
+  /** Road name when known. */
+  road?: string;
+}
+
+/**
+ * Objective, vehicle-independent description of a drive's roads (computed on the server from the route geometry,
+ * elevation, posted limits and road kinds). Shares are 0..1 fractions of the route length.
+ */
+export interface RoadCharacter {
+  /** Total heading change per km, degrees (resampled every ~25 m so GPS noise does not count). */
+  curvatureDegPerKm: number;
+  /** Distinct corners (a bend turning >= 30 deg in total) per km. */
+  cornersPerKm: number;
+  /** Of those corners: share that are tight (radius < 60 m, hairpins and switchbacks). */
+  tightCornerShare: number;
+  /** Of those corners: share that are sweepers (radius 60-300 m). The rest are gentler. */
+  sweeperShare: number;
+  /** Total climbing along the drive, m (0 when elevation is unknown). */
+  elevationGainM: number;
+  /** Highest minus lowest point, m. */
+  elevationRangeM: number;
+  /** Steepest grade sustained over >= 200 m, percent (absolute value). */
+  maxGradePct: number;
+  /** False when elevation could not be loaded (gain/range/grade are then 0). */
+  elevationKnown: boolean;
+  motorwayShare: number;
+  urbanShare: number;
+  /** Rural (non-motorway, non-urban, paved) share. */
+  ruralShare: number;
+  unpavedShare: number;
+  /** Length-weighted mean posted limit, m/s, when known. */
+  avgLimitMs?: number;
+  /** Share of the length posted 35-55 mph (the flowing back-road band). */
+  flowBandShare: number;
+  /** Expected full stops per 10 km (maneuvers with likelyStop, plus known stop signs and lights). */
+  stopsPer10Km: number;
+  /** Vehicle-independent 0-100 "how good a driving road is this" score; the server ranks drives by it. */
+  funScore: number;
+}
+
+/** One suggested spirited drive in the area. */
+export interface SpiritedDrive {
+  /** Unique within one DriveDiscoveryResponse. */
+  id: string;
+  /** Short name, e.g. "Skyline Blvd & CA-84 loop". */
+  name: string;
+  /** 'loop' ends where it starts; 'out-and-back' turns around at the far end and returns the same way. */
+  shape: 'loop' | 'out-and-back';
+  /** The full drive from the area center back to it (flavor 'thrilling' when TomTom planned it). */
+  route: RouteCandidate;
+  character: RoadCharacter;
+  /** 1-5 best stretches, ascending by startDistanceM. */
+  highlights: DriveHighlight[];
+}
+
+export interface DriveDiscoveryRequest {
+  area: DriveArea;
+  /** Lets the server bias candidate generation (e.g. how winding to ask for); the ranking stays vehicle-independent. */
+  vehicle?: VehicleProfile;
+  style?: DrivingStyle;
+  /** Drop drives with a meaningful unpaved share (default true). */
+  avoidUnpaved?: boolean;
+}
+
+export interface DriveDiscoveryResponse {
+  /** Best first by character.funScore; at most MAX_DRIVES_PER_SEARCH. May be empty (warnings say why). */
+  drives: SpiritedDrive[];
+  /** The area actually searched (radius after clamping). */
+  area: DriveArea;
+  /** 'tomtom' = TomTom "thrilling" routing; 'osm' = OpenStreetMap routing (OSRM), no live traffic. */
+  dataSource: 'tomtom' | 'osm';
+  fetchedAt: string;
+  warnings: string[];
+}
+
+/** How well one drive suits the user's specific car and style (client-side engine output). */
+export interface DriveFit {
+  driveId: string;
+  /** 0-100: how well this drive suits this car at this style. */
+  fitScore: number;
+  /** 1 = best fit. */
+  rank: number;
+  /** One line, specific to the car, e.g. "Tight and technical: right in your MX-5's wheelhouse." */
+  verdict: string;
+  /** 2-4 plain-English reasons, positive and negative, naming the car's traits (weight, power, drivetrain...). */
+  reasons: string[];
+  /** Car-specific how-to for this drive (gears, carrying momentum, descents, regen). Always legal and sane. */
+  tips: CoachTip[];
+  /** Things to watch for with this car (e.g. long descent in a heavy truck, EV range, unpaved stretch). */
+  cautions: string[];
+  /** Expected energy use and cost for this car at this style. */
+  fuel: FuelEstimate;
+  /** Expected drive time, s. */
+  timeS: number;
+}

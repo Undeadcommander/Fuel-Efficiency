@@ -12,7 +12,14 @@ import type {
   VehicleOption,
   VinDecodeResult,
 } from '../shared/api';
-import type { EpaVehicleRecord, LatLng, RouteRequest, RouteResponse } from '../shared/types';
+import type {
+  DriveDiscoveryRequest,
+  DriveDiscoveryResponse,
+  EpaVehicleRecord,
+  LatLng,
+  RouteRequest,
+  RouteResponse,
+} from '../shared/types';
 
 /** API origin. Empty in dev/same-origin; set VITE_API_BASE for the GitHub Pages build (Cloudflare Worker URL). */
 export const API_BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '');
@@ -86,6 +93,10 @@ export const api = {
   timeZone: (p: LatLng, signal?: AbortSignal) =>
     request<TimeZoneResult>(`/api/geocode/timezone?${qs({ lat: p.lat, lng: p.lng })}`, { signal }),
   tileUrl: (layer: TileLayer) => `${API_BASE}/api/tiles/${layer}/{z}/{x}/{y}.png`,
+
+  // Spirited drives: several routing calls plus elevation, so it gets the longer timeout.
+  discoverDrives: (body: DriveDiscoveryRequest, signal?: AbortSignal) =>
+    request<DriveDiscoveryResponse>('/api/drives/discover', { method: 'POST', body: JSON.stringify(body), signal, timeoutMs: 60_000 }),
 };
 
 let healthRequest: Promise<HealthResponse> | undefined;
