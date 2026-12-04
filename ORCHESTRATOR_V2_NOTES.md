@@ -147,3 +147,10 @@ Lessons:
     right-on-red (NYC city rule, Mapillary "No turn on red" signs behind an optional `MAPILLARY_TOKEN`);
   - UI: the smart-estimates switch, "· est." chips with reasons, "Use estimate", and Mapillary attribution.
 - **Haiku testers** run after the merge, per the user's standing preference.
+- Mapillary is set up. The parent registered a read-only "Throttle Coach" app on the user's account after they signed in,
+  and the token is in the gitignored .env as `MAPILLARY_TOKEN`; it isn't on the Worker yet. The UI builder's helper
+  flagged Mapillary Terms §5, which bans use "in connection with real-time navigation or route guidance". **User
+  decision (2026-12-03): keep Mapillary on**, treating Throttle Coach as pre-trip planning and coaching, with
+  attribution shown.
+- UI builder merged (`f32a73d`): smart-estimates switch, "· est." chips with reasons, "Use estimate", "No turn on red",
+  and the Mapillary dotcompass logo + link (Terms §11) shown only when a light's estimate used Mapillary.
