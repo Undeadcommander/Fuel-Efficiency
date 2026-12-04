@@ -89,6 +89,14 @@
 .rm .rm-hit {
   stroke: var(--route-alt);
 }
+.rm .rm-area {
+  stroke: var(--fun);
+  stroke-opacity: 0.8;
+  stroke-width: 2px;
+  stroke-dasharray: 8 6;
+  fill: var(--fun);
+  fill-opacity: 0.06;
+}
 .rm .rm-guide {
   stroke: var(--fun);
   stroke-opacity: 0.85;

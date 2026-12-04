@@ -1,0 +1,90 @@
+/** Area picker for the Spirited drives finder: center (typeahead / location / map click), radius, options (WORKSTREAM D). */
+import { useId, type FormEvent } from 'react';
+import { DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
+import type { Waypoint } from '../../shared/types';
+import { AddressInput } from '../route/AddressInput';
+import '../route/RoutePlanner.css';
+import type { DriveCenter } from './drivesStore';
+
+export const OUTSIDE_US_MESSAGE = 'Spirited-drive search works only inside the United States.';
+
+export interface AreaPickerProps {
+  center?: DriveCenter;
+  /** Inline error for the center (outside the US). */
+  centerError?: string;
+  radiusMi: number;
+  avoidUnpaved: boolean;
+  loading: boolean;
+  locating: boolean;
+  locationOff: boolean;
+  canFind: boolean;
+  onCenter: (center: DriveCenter | undefined) => void;
+  onRadius: (mi: number) => void;
+  onAvoidUnpaved: (on: boolean) => void;
+  onLocate: () => void;
+  onFind: () => void;
+}
+
+export function AreaPicker(p: AreaPickerProps) {
+  const uid = useId();
+  const value: Waypoint = {
+    id: 'drive-center',
+    kind: 'start',
+    label: p.center?.label ?? '',
+    lat: p.center?.lat ?? NaN,
+    lng: p.center?.lng ?? NaN,
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (p.canFind && !p.loading) p.onFind();
+  };
+
+  return (
+    <form className="sd-form stack" onSubmit={submit} noValidate aria-label="Search area">
+      <AddressInput
+        label="Center of the area"
+        value={value}
+        error={p.centerError}
+        placeholder="Address, town or place (or click the map)"
+        disabled={p.loading}
+        onSelect={(r) => p.onCenter({ lat: r.lat, lng: r.lng, label: r.label })}
+        onClear={() => p.onCenter(undefined)}
+        actions={
+          <button
+            type="button"
+            className="btn icon sm"
+            onClick={p.onLocate}
+            disabled={p.locating || p.loading}
+            aria-label="Use my location"
+            title="Use my location"
+          >
+            {p.locating ? <span className="spinner" aria-hidden /> : <span aria-hidden>◎</span>}
+          </button>
+        }
+      />
+      {p.locationOff && <p className="subtle">Location access is off. Type a place or click the map instead.</p>}
+
+      <fieldset className="sd-fieldset stack gap-xs" disabled={p.loading}>
+        <legend className="eyebrow">Search radius</legend>
+        <div className="sd-seg" role="radiogroup" aria-label="Search radius in miles">
+          {DRIVE_RADIUS_PRESETS_MI.map((mi) => (
+            <label key={mi} className={`sd-seg-opt ${p.radiusMi === mi ? 'is-on' : ''}`}>
+              <input type="radio" name={`${uid}-radius`} value={mi} checked={p.radiusMi === mi} onChange={() => p.onRadius(mi)} />
+              {mi} mi
+            </label>
+          ))}
+        </div>
+      </fieldset>
+
+      <label className="row gap-sm toggle">
+        <input type="checkbox" checked={p.avoidUnpaved} disabled={p.loading} onChange={(e) => p.onAvoidUnpaved(e.target.checked)} />
+        <span>Avoid unpaved roads</span>
+      </label>
+
+      <button type="submit" className="btn primary sd-go" disabled={!p.canFind || p.loading}>
+        Find spirited drives
+      </button>
+      {!p.center && <span className="subtle">Pick a center first: type a place, use your location, or click the map.</span>}
+    </form>
+  );
+}
