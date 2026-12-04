@@ -8,6 +8,7 @@ import {
   applyControlStopsToManeuvers,
   buildOverpassQuery,
   defaultOverpassFetcher,
+  earlySplitDelayMs,
   isOverpassBreakerEvent,
   matchControls,
   nonMotorwaySpans,
@@ -1882,6 +1883,19 @@ describe('trafficControls', () => {
         expect(counts['overpass.openstreetmap.fr']).toBe(2); // the original + the half already sent; the second never left
         const fr = overpassEndpointStatus().find((e) => e.url.includes('openstreetmap.fr'))!;
         expect(fr).toMatchObject({ state: 'closed', slowStrikes: 0 }); // dropping an unsent half is not a strike
+      });
+
+      it('with the real fetcher: the early-split trigger adapts to a mirror that is normally slow (max 4 s)', async () => {
+        useClock();
+        // Only .fr works and it normally answers in ~2.8 s: a 3.6 s answer is not "silent", so no halves go out.
+        const counts = mockOverpass((host, n) => (host === 'overpass.openstreetmap.fr' ? { delayMs: n === 1 ? 2_800 : 3_600, body: { elements: [] } } : 'dns-fail'));
+        await timed(addTrafficControls([twoKm()]));
+        expect(earlySplitDelayMs()).toBe(4_000);
+        const other = makeRoute([atRoute(10_000), atRoute(12_000)], { id: 'other' });
+        const res = await timed(addTrafficControls([other]));
+        expect(res.value).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(counts['overpass.openstreetmap.fr']).toBe(2); // one call per request, no halves
       });
 
       it('no early split for chunks the response no longer waits for', async () => {

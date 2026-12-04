@@ -201,6 +201,10 @@ const MIN_SPLIT_WINDOW_MS = 1_500;
  * answer in ~2 s. Fast chunks never reach it, so normal routes make no extra calls.
  */
 const EARLY_SPLIT_MS = 3_000;
+/** Adaptive ceiling: a mirror that normally answers in ~3-4 s waits this long (halves still fit the 6 s soft budget). */
+const EARLY_SPLIT_MAX_MS = 4_000;
+/** "Silent" means this many times slower than the best usable mirror's typical answer. */
+const EARLY_SPLIT_LATENCY_FACTOR = 1.5;
 /** Unknown stretches closer than this are reported as one. */
 const UNKNOWN_MERGE_GAP_M = 30;
 
@@ -557,6 +561,18 @@ function isUsable(e: EndpointState, now = Date.now()): boolean {
 }
 
 const expectedLatencyMs = (e: EndpointState) => e.ewmaMs ?? UNKNOWN_LATENCY_MS;
+
+/**
+ * How long an awaited chunk may stay silent before its halves start: EARLY_SPLIT_MS, stretched up to
+ * EARLY_SPLIT_MAX_MS when the best usable mirror is typically slow (so a normal 3.8 s answer doesn't cost two extra
+ * calls on the public mirrors), never later than that (a real hang still gets its halves inside the budget).
+ */
+export function earlySplitDelayMs(now = Date.now()): number {
+  const usable = endpoints.filter((e) => isUsable(e, now));
+  if (!usable.length) return EARLY_SPLIT_MS;
+  const typical = Math.min(...usable.map((e) => e.ewmaMs ?? 0));
+  return Math.min(EARLY_SPLIT_MAX_MS, Math.max(EARLY_SPLIT_MS, typical * EARLY_SPLIT_LATENCY_FACTOR));
+}
 
 /** Usable endpoints, best first: closed before half-open, then expected latency + load, then preference. */
 function rankedEndpoints(now = Date.now()): EndpointState[] {
@@ -2784,7 +2800,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
             continue;
           }
           const pending = startFetch(spec, () => queue.length);
-          const earlyTimer = setTimeout(() => maybeEarlySplit(spec), EARLY_SPLIT_MS);
+          const earlyTimer = setTimeout(() => maybeEarlySplit(spec), opts.fetcher ? EARLY_SPLIT_MS : earlySplitDelayMs());
           earlyTimers.add(earlyTimer);
           const out = await Promise.race([
             pending.then(
