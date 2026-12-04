@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ApiError, HealthResponse } from '../src/shared/api';
 import { rateLimit } from './lib/rateLimit';
+import { tomtomUsageContext, tomtomUsageSummary } from './lib/tomtomUsage';
 import { routingRouter } from './routes/routing';
 import { vehiclesRouter } from './routes/vehicles';
 
@@ -29,6 +30,8 @@ export function createApp() {
     next();
   });
   app.use(express.json({ limit: '4mb' }));
+  // Tags each API request with an anonymous client id so TomTom calls are counted per user per day (no raw IPs).
+  app.use('/api', tomtomUsageContext());
 
   app.get('/api/health', (_req, res) => {
     const tomtomConfigured = Boolean(process.env.TOMTOM_API_KEY);
@@ -40,11 +43,21 @@ export function createApp() {
     res.json(body);
   });
 
-  // Per-IP limits sized for one person using the app; they protect the TomTom free quota.
+  // TomTom calls today: totals, budget used, and calls per (anonymous) user. Also logged per call as `[tomtom] call ...`.
+  app.get('/api/usage', (_req, res) => {
+    res.set('Cache-Control', 'no-store').json(tomtomUsageSummary());
+  });
+
+  // Per-IP limits sized for one person using the app. TomTom budgets are counted in CALLS, not plans: the free tier is
+  // 2,500 routing + search calls per day (tiles have a separate, larger allowance). One plan costs 2 routing calls
+  // (eco, fastest + alternatives), 3 for fun-leaning styles (thrilling), 1 for an imported GPX route, plus 1 per
+  // consumption-model or 429 retry. An open, visible plan tab re-plans every 15 min (8-12 calls/hour; none while hidden).
   app.use('/api/tiles', rateLimit('map tile', { perMinute: 1200, burst: 400 }));
-  // 30/min sustained protects the TomTom free tier (~3 calls per plan, never shared between users); a burst of 20
-  // leaves room for quick re-plans and several people behind one shared IP.
+  // 30 plans/min sustained (60-90 TomTom calls/min) and a burst of 20 plans (40-60 calls) only stop runaway clients and
+  // leave room for quick re-plans and several people behind one shared IP; the daily call budget is watched via
+  // /api/usage and the `[tomtom] call` log line, never shared between users (no TomTom result is cached).
   app.use('/api/routes', rateLimit('route planning', { perMinute: 30, burst: 20 }));
+  // Address lookups use TomTom search (1 call each) when a key is set; typeahead is debounced client-side.
   app.use('/api/geocode', rateLimit('address lookup', { perMinute: 180, burst: 60 }));
   app.use('/api/vehicles', rateLimit('vehicle lookup', { perMinute: 300, burst: 100 }));
 

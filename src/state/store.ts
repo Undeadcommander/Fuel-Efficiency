@@ -45,6 +45,15 @@ export interface RoutesState {
   /** planInputsKey() of the inputs this response was planned for (detects edits after planning). */
   inputsKey?: string;
   lastFetchedAt?: string;
+  /** Style fields the current response was requested with (decides whether a style change needs a new request). */
+  fetchedFor?: RequestSignature;
+}
+
+/** The parts of a style that change which candidates the server fetches from TomTom. */
+export interface RequestSignature {
+  avoidHighways: boolean;
+  avoidTolls: boolean;
+  thrill: 'off' | 'normal' | 'high';
 }
 
 export interface TrafficNotice {
@@ -132,11 +141,12 @@ export const useAppStore = create<AppState>()(
         get().restyle();
       },
       setStyle: (style) => {
-        const before = requestSignature(get().style);
+        const fetchedFor = get().routes.fetchedFor ?? requestSignature(get().style);
         set({ style: withExhilaration(style, style.exhilaration) });
         get().restyle();
-        // Avoid-highways/tolls and the "thrilling" bucket change which candidates the server returns.
-        if (requestSignature(get().style) !== before && get().routes.response) void get().planRoutes({ isRefresh: true, silent: true });
+        // Avoid-highways/tolls and the "thrilling" level change which candidates the server returns.
+        const fixed = Boolean(get().fixedPath?.length);
+        if (get().routes.response && needsRefetch(fetchedFor, get().style, fixed)) void get().planRoutes({ isRefresh: true, silent: true });
       },
       setExhilaration: (x) => get().setStyle(withExhilaration(get().style, x)),
       setStylePreferences: (prefs) =>
@@ -274,6 +284,7 @@ export const useAppStore = create<AppState>()(
               userSelected: Boolean(keep),
               lastFetchedAt: response.fetchedAt,
               inputsKey,
+              fetchedFor: requestSignature(style),
             },
             plan,
             trafficNotice,
@@ -351,8 +362,11 @@ export const useAppStore = create<AppState>()(
   ),
 );
 
-/** Refresh interval for live-traffic re-planning while a plan is on screen. */
-export const TRAFFIC_REFRESH_MS = 5 * 60 * 1000;
+/**
+ * Refresh interval for live-traffic re-planning while a plan is on screen (and the tab is visible).
+ * Each re-plan costs 2-3 TomTom calls against a free tier of 2,500 calls/day, so 15 min = 8-12 calls/hour per tab.
+ */
+export const TRAFFIC_REFRESH_MS = 15 * 60 * 1000;
 
 /** Identity of the trip inputs a plan was made for (points, imported path, departure). */
 export function planInputsKey(s: Pick<AppState, 'waypoints' | 'fixedPath' | 'departAt'>): string {
@@ -371,10 +385,29 @@ function clearNoticeIfInputsChanged(s: AppState, patch: Partial<AppState>): Part
   return planInputsKey(next) !== planInputsKey(s) ? { ...patch, trafficNotice: undefined } : patch;
 }
 
-/** Style fields that change what the server fetches (mirrors server thrillLevel + avoid flags). */
-function requestSignature(s: DrivingStyle): string {
-  const thrill = s.exhilaration >= 75 || s.preferences.preferTwistyRoads ? 'high' : 'normal';
-  return `${s.preferences.avoidHighways}|${s.preferences.avoidTolls}|${thrill}`;
+/**
+ * Mirrors server/lib/tomtom.ts thrillLevel(): 'off' means the server skips the thrilling TomTom call
+ * (Hypermiler/Eco without "prefer twisty roads"); 'normal'/'high' set its hilliness/windingness.
+ */
+export function requestThrillLevel(s: DrivingStyle): 'off' | 'normal' | 'high' {
+  if (s.exhilaration >= 75 || s.preferences.preferTwistyRoads) return 'high';
+  return s.exhilaration >= 50 ? 'normal' : 'off';
+}
+
+export function requestSignature(s: DrivingStyle): RequestSignature {
+  return { avoidHighways: s.preferences.avoidHighways, avoidTolls: s.preferences.avoidTolls, thrill: requestThrillLevel(s) };
+}
+
+/**
+ * True when a style change needs new candidates from the server: the avoid flags differ from what the plan was
+ * fetched with, or the style now wants a (different) thrilling route than the plan has. Dropping to 'off' doesn't:
+ * the plan already holds every candidate an 'off' request returns (an extra thrilling route is just one more option),
+ * so those TomTom calls are saved until the next refresh. An imported (fixed) route has no thrilling option at all.
+ */
+export function needsRefetch(fetchedFor: RequestSignature, style: DrivingStyle, fixedPath = false): boolean {
+  const now = requestSignature(style);
+  if (now.avoidHighways !== fetchedFor.avoidHighways || now.avoidTolls !== fetchedFor.avoidTolls) return true;
+  return !fixedPath && now.thrill !== fetchedFor.thrill && now.thrill !== 'off';
 }
 
 // A function declaration (hoisted): persist hydrates synchronously inside create() above, before any

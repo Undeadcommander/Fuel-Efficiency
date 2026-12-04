@@ -35,6 +35,7 @@ import {
   type RoadStretch,
   UpstreamError,
 } from './routingShared';
+import { recordTomTomCall } from './tomtomUsage';
 
 const HOST = 'https://api.tomtom.com';
 const ROUTE_TIMEOUT_MS = 15_000;
@@ -178,9 +179,22 @@ export interface RouteQueryOptions {
   maxAlternatives?: number;
 }
 
-/** Thrilling roads get 'high' hilliness/windingness for spirited styles or when twisty roads are preferred. */
-export const thrillLevel = (style: DrivingStyle): 'normal' | 'high' =>
-  style.exhilaration >= 75 || style.preferences.preferTwistyRoads ? 'high' : 'normal';
+/** Below this exhilaration (and without "prefer twisty roads") the thrilling route is not requested at all. */
+export const THRILL_MIN_EXHILARATION = 50;
+
+/**
+ * Whether (and how hard) to ask TomTom for a thrilling route. 'off' skips that call: at Hypermiler/Eco
+ * (exhilaration < 50) route scoring weights fun at <= ~0.2 against >= ~0.47 for fuel, so a hillier, curvier
+ * thrilling route essentially never ranks first, and eco + fastest (+2 alternatives) still give real choices.
+ * 'high' gets high hilliness/windingness for spirited styles or when twisty roads are preferred.
+ * src/state/store.ts requestSignature() mirrors this so the app re-plans when the slider crosses a threshold.
+ */
+export const thrillLevel = (style: DrivingStyle): 'off' | 'normal' | 'high' =>
+  style.exhilaration >= 75 || style.preferences.preferTwistyRoads
+    ? 'high'
+    : style.exhilaration >= THRILL_MIN_EXHILARATION
+      ? 'normal'
+      : 'off';
 
 /** Query parameters for calculateRoute (without the key). Repeated params use repeated keys. */
 export function buildRouteQuery(o: RouteQueryOptions): URLSearchParams {
@@ -188,7 +202,8 @@ export function buildRouteQuery(o: RouteQueryOptions): URLSearchParams {
   const routeType = o.flavor === 'fixed' ? 'fastest' : o.flavor;
   q.set('routeType', routeType);
   if (routeType === 'thrilling') {
-    const level = thrillLevel(o.style);
+    // An explicit thrilling request (callers normally skip it when the style's level is 'off') still needs a valid value.
+    const level = thrillLevel(o.style) === 'high' ? 'high' : 'normal';
     q.set('hilliness', level);
     q.set('windingness', level);
   }
@@ -218,7 +233,7 @@ export function buildRouteQuery(o: RouteQueryOptions): URLSearchParams {
 export const tomtomDateTime = (iso: string) => new Date(iso).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 /**
- * TomTom's free tier allows about 5 routing queries per second. One route request makes 3 calls at once,
+ * TomTom's free tier allows about 5 routing queries per second. One route request makes 2-3 calls at once,
  * so two requests close together used to draw a per-second 429, which paused live traffic for everyone
  * for a minute. Space calls ~4.5/s and retry a 429 once before giving up.
  */
@@ -267,6 +282,7 @@ async function calculateRouteOnce(
   const q = new URLSearchParams(query);
   q.set('key', key);
   const url = `${HOST}/routing/1/calculateRoute/${loc}/json?${q}`;
+  recordTomTomCall('routing');
   const init: RequestInit | undefined = opts.supportingPoints
     ? {
         method: 'POST',
@@ -664,6 +680,7 @@ export async function tomtomSearch(q: string, near: LatLng | undefined, signal?:
     params.set('lat', near.lat.toFixed(5));
     params.set('lon', near.lng.toFixed(5));
   }
+  recordTomTomCall('search');
   const body = await fetchJson<{ results?: TomTomSearchResult[] }>(
     `${HOST}/search/2/search/${encodeURIComponent(q)}.json?${params}`,
     { provider: 'TomTom search', timeoutMs: SEARCH_TIMEOUT_MS, signal },
@@ -675,6 +692,7 @@ export async function tomtomReverse(p: LatLng, signal?: AbortSignal): Promise<{ 
   const key = tomtomKey();
   if (!key) throw new Error('TomTom is not configured');
   const params = new URLSearchParams({ key, language: 'en-US', radius: '200' });
+  recordTomTomCall('search');
   const body = await fetchJson<{ addresses?: Array<{ address?: { freeformAddress?: string; countryCode?: string } }> }>(
     `${HOST}/search/2/reverseGeocode/${p.lat.toFixed(6)},${p.lng.toFixed(6)}.json?${params}`,
     { provider: 'TomTom reverse geocode', timeoutMs: SEARCH_TIMEOUT_MS, signal },
@@ -704,5 +722,7 @@ export function tomtomTileUrl(layer: TileLayer, z: number, x: number, y: number,
 }
 
 export async function fetchTomTomTile(layer: TileLayer, z: number, x: number, y: number, dark: boolean) {
-  return fetchBinary(tomtomTileUrl(layer, z, x, y, dark), { provider: 'TomTom tiles', timeoutMs: 8000 });
+  const url = tomtomTileUrl(layer, z, x, y, dark);
+  recordTomTomCall('tiles');
+  return fetchBinary(url, { provider: 'TomTom tiles', timeoutMs: 8000 });
 }

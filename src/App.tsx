@@ -27,8 +27,20 @@ function useHealth() {
   return health;
 }
 
-/** Re-plans with fresh traffic every few minutes while a plan is on screen. */
-function useTrafficAutoRefresh() {
+/** Age of the current plan's traffic in ms (Infinity when unknown); a server clock ahead of ours reads as fresh. */
+function planAgeMs(): number {
+  const last = useAppStore.getState().routes.lastFetchedAt;
+  const t = last ? new Date(last).getTime() : NaN;
+  return Number.isFinite(t) ? Math.max(0, Date.now() - t) : Infinity;
+}
+
+/**
+ * Re-plans with fresh traffic every TRAFFIC_REFRESH_MS while a plan is on screen AND the tab is visible.
+ * Each re-plan spends 2-3 TomTom calls from a shared daily budget, so a hidden tab runs no timer at all; when it
+ * becomes visible again it re-plans at once if the traffic is stale, otherwise when the plan turns
+ * TRAFFIC_REFRESH_MS old. Any re-plan in between (manual refresh, settings change) pushes the next one back.
+ */
+export function useTrafficAutoRefresh() {
   const enabled = useAppStore((s) => s.trafficAutoRefresh);
   const step = useAppStore((s) => s.step);
   // Gate on having a plan, not on status: a failed refresh must not stop future refreshes.
@@ -38,19 +50,30 @@ function useTrafficAutoRefresh() {
   useEffect(() => {
     // Predicted (future departure) traffic doesn't change minute to minute.
     if (!enabled || step !== 'plan' || !hasPlan || departAt) return;
-    const refreshIfIdle = () => {
-      if (document.visibilityState === 'visible' && useAppStore.getState().routes.status !== 'loading') void planRoutes({ isRefresh: true });
+    let timer: number | undefined;
+    const stop = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
     };
-    const id = window.setInterval(refreshIfIdle, TRAFFIC_REFRESH_MS);
-    // Coming back to a tab that was hidden past the interval: refresh right away instead of showing stale traffic.
-    const onVisible = () => {
-      const last = useAppStore.getState().routes.lastFetchedAt;
-      if (document.visibilityState === 'visible' && (!last || Date.now() - new Date(last).getTime() >= TRAFFIC_REFRESH_MS)) refreshIfIdle();
+    // Re-plan if the traffic is stale (and no plan is already loading), then wait for the plan to age again.
+    const run = () => {
+      stop();
+      if (document.visibilityState === 'hidden') return;
+      const dueIn = TRAFFIC_REFRESH_MS - planAgeMs();
+      if (dueIn > 0) {
+        timer = window.setTimeout(run, dueIn);
+        return;
+      }
+      if (useAppStore.getState().routes.status !== 'loading') void planRoutes({ isRefresh: true });
+      // A failed refresh keeps the old fetch time: wait a full interval rather than retrying in a tight loop.
+      timer = window.setTimeout(run, TRAFFIC_REFRESH_MS);
     };
-    document.addEventListener('visibilitychange', onVisible);
+    const onVisibility = () => (document.visibilityState === 'hidden' ? stop() : run());
+    run();
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', onVisible);
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [enabled, step, hasPlan, departAt, planRoutes]);
 }
@@ -265,8 +288,8 @@ function SetupSidebar() {
       <label className="row gap-sm toggle">
         <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
         <span>
-          Re-check traffic every 5 min
-          <span className="subtle block">Updates the route and the drive plan when traffic changes.</span>
+          Re-check traffic every {Math.round(TRAFFIC_REFRESH_MS / 60_000)} min
+          <span className="subtle block">Updates the route and the drive plan when traffic changes. Paused while this tab is in the background.</span>
         </span>
       </label>
     </aside>

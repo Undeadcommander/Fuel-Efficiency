@@ -9,8 +9,9 @@ import { createApp } from '../app';
 import { CIVIC_2020, MODEL3_2022 } from '../../src/shared/fixtures/vehicles';
 import { bearingDeg, destination, haversineM } from '../../src/shared/geo';
 import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
-import type { LatLng, RouteRequest, RouteResponse } from '../../src/shared/types';
+import type { DrivingStyle, LatLng, RouteRequest, RouteResponse } from '../../src/shared/types';
 import { resetElevationState } from '../lib/elevation';
+import { resetTomTomUsage, tomtomUsageSummary } from '../lib/tomtomUsage';
 import { resetTrafficControlsState, TRAFFIC_CONTROLS_PARTIAL_WARNING, TRAFFIC_CONTROLS_WARNING } from '../lib/trafficControls';
 
 /** Every or only some candidates lost their stop signs/lights: either warning is correct. */
@@ -509,6 +510,58 @@ describe('POST /api/routes with TomTom', () => {
     expect(eco.providerFuelEstimate?.liters).toBe(1.4);
     expect(eco.traffic[0]).toMatchObject({ severity: 'queuing', delaySeconds: 180 });
     expect(new Set(body.candidates.map((c) => c.label)).size).toBe(body.candidates.length);
+  });
+
+  it('skips the thrilling call for Hypermiler/Eco styles: 2 TomTom calls per plan, not 3', async () => {
+    for (const exhilaration of [0, 25, 49]) {
+      calls.length = 0;
+      const { status, body } = await postRoutes(request({ style: withExhilaration(DEFAULT_STYLE, exhilaration) }));
+      expect(status).toBe(200);
+      const tt = calls.filter((c) => c.url.pathname.includes('/routing/1/calculateRoute/'));
+      expect(tt.map((c) => c.url.searchParams.get('routeType')).sort()).toEqual(['eco', 'fastest']);
+      expect(body.candidates.some((c) => c.flavor === 'thrilling')).toBe(false);
+      // Alternatives still give eco/balanced drivers real choices.
+      expect(body.candidates.length).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('counts every TomTom call per anonymous user per day (no raw IPs) for /api/usage and the log line', async () => {
+    resetTomTomUsage();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      calls.length = 0;
+      expect((await postRoutes(request())).status).toBe(200);
+      expect((await postRoutes(request({ style: withExhilaration(DEFAULT_STYLE, 80) }))).status).toBe(200);
+      const made = calls.filter((c) => c.url.hostname === 'api.tomtom.com').length;
+      expect(made).toBe(5);
+      const usage = tomtomUsageSummary();
+      expect(usage.callsToday).toBe(made);
+      expect(usage.totals.routing).toBe(made);
+      expect(usage.activeUsers).toBe(1);
+      const [user] = usage.callsPerUser;
+      expect(user).toMatchObject({ calls: 5, routing: 5 });
+      expect(user.user).toHaveLength(10);
+      expect(user.user).not.toBe('unknown');
+      const lines = info.mock.calls.map((a) => String(a[0])).filter((l) => l.startsWith('[tomtom] call'));
+      expect(lines).toHaveLength(5);
+      expect(lines[4]).toContain(`user=${user.user} userCallsToday=5 totalCallsToday=5 activeUsers=1 budget=2500`);
+      expect(lines.join(' ')).not.toMatch(/127\.0\.0\.1|::1|test-secret-key/);
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('requests the thrilling route from Balanced up (normal), and for "prefer twisty roads" at any level (high)', async () => {
+    const thrillingQuery = async (style: DrivingStyle) => {
+      calls.length = 0;
+      expect((await postRoutes(request({ style }))).status).toBe(200);
+      const tt = calls.filter((c) => c.url.pathname.includes('/routing/1/calculateRoute/'));
+      expect(tt).toHaveLength(3);
+      return tt.find((c) => c.url.searchParams.get('routeType') === 'thrilling')!.url.searchParams;
+    };
+    expect((await thrillingQuery(withExhilaration(DEFAULT_STYLE, 50))).get('hilliness')).toBe('normal');
+    const twisty = { ...DEFAULT_STYLE, exhilaration: 0, preferences: { ...DEFAULT_STYLE.preferences, preferTwistyRoads: true } };
+    expect((await thrillingQuery(twisty)).get('windingness')).toBe('high');
   });
 
   it('uses predicted traffic and the electric model for a future EV trip, honoring avoid prefs', async () => {
