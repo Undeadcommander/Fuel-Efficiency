@@ -42,7 +42,9 @@ export function createApp() {
 
   // Per-IP limits sized for one person using the app; they protect the TomTom free quota.
   app.use('/api/tiles', rateLimit('map tile', { perMinute: 1200, burst: 400 }));
-  app.use('/api/routes', rateLimit('route planning', { perMinute: 30, burst: 10 }));
+  // 30/min sustained protects the TomTom free tier (~3 calls per plan, never shared between users); a burst of 20
+  // leaves room for quick re-plans and several people behind one shared IP.
+  app.use('/api/routes', rateLimit('route planning', { perMinute: 30, burst: 20 }));
   app.use('/api/geocode', rateLimit('address lookup', { perMinute: 180, burst: 60 }));
   app.use('/api/vehicles', rateLimit('vehicle lookup', { perMinute: 300, burst: 100 }));
 
