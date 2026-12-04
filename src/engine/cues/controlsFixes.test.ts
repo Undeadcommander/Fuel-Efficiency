@@ -472,7 +472,8 @@ describe('typical-driver calibration', () => {
       expect(ratio, v.label).toBeGreaterThan(0.85);
       expect(ratio, v.label).toBeLessThan(1.2);
       const gain = p.estimate.mpg / p.baselineEstimate.mpg - 1;
-      expect(gain, v.label).toBeGreaterThan(0.05);
+      // Cruise is at the limit for every style (2026-12-03): the remaining gain is launches, coasting and stops.
+      expect(gain, v.label).toBeGreaterThan(0.03);
       expect(gain, v.label).toBeLessThan(0.2);
     }
   });

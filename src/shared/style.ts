@@ -100,8 +100,9 @@ export function styleDynamics(style: DrivingStyle): StyleDynamics {
     targetAccelMs2,
     accelIntensity,
     coastPreference: lerp(1, 0.35, t),
-    // Even exhilarating never plans above the posted limit.
-    maxCruiseFractionOfLimit: lerp(0.9, 1, Math.min(1, t * 1.6)),
+    // Every style cruises at the posted limit, never above it (user decision 2026-12-03): cruising a few mph
+    // under saves little and puts you out of step with traffic. Savings come from launches, coasting and stops.
+    maxCruiseFractionOfLimit: 1,
     brakeDecelMs2: lerp(1.2, 3.2, t),
     lateralAccelMs2: lerp(1.8, 4.5, t),
   };

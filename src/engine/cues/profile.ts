@@ -67,7 +67,8 @@ export function planConfig(style: DrivingStyle, model: PhysicsModel): DriverConf
     shiftRpm: shiftRpmForAccel(model, dyn.targetAccelMs2),
     cruiseFraction: Math.min(1, dyn.maxCruiseFractionOfLimit),
     cruiseOffsetMs: 0,
-    ecoBand: clamp(1 - t / 0.5, 0, 1),
+    // No freeway "sweet spot" pull-down: eco cruises at the posted limit like every style (user decision 2026-12-03).
+    ecoBand: 0,
     lateralMs2: dyn.lateralAccelMs2,
     coastPreference: dyn.coastPreference,
     brakeDecelMs2: dyn.brakeDecelMs2,

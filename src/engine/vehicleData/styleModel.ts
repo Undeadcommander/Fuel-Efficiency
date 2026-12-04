@@ -247,7 +247,8 @@ export function evaluateStyle(
 
   // --- highway ---
   const hwyMax = Math.round(TYPICAL_HIGHWAY_LIMIT_MPH * dyn.maxCruiseFractionOfLimit);
-  const hwyMin = Math.round(hwyMax - lerp(8, 3, t));
+  // Every style cruises at the posted limit (2026-12-03); allow ~2 mph of natural speed float below it.
+  const hwyMin = hwyMax - 2;
   const hwyMid = (hwyMin + hwyMax) / 2;
   const refHwy = highwaySpec(68 * MS_PER_MPH, 1.2, 2600, 0.2, 2.0);
   const styleHwy = highwaySpec(

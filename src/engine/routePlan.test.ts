@@ -119,16 +119,11 @@ describe('buildDrivePlan', () => {
       const funPlan = buildDrivePlan(r, CIVIC_2020, withExhilaration(DEFAULT_STYLE, 100), prices);
       expect(Math.abs(funPlan.travelTimeS / r.travelTimeS - 1)).toBeLessThanOrEqual(0.03);
 
+      // Eco also cruises at the posted limit (2026-12-03), so its ETA matches the at-limit reference too,
+      // and there is no "longer than the traffic ETA" explanation to give.
       const ecoPlan = buildDrivePlan(r, CIVIC_2020, DEFAULT_STYLE, prices);
-      const ecoRatio = ecoPlan.travelTimeS / r.travelTimeS - 1;
-      // Slower eco cruise explains the gap (~6% at 0.94 limit, ~9% with motorway sweet spot), not +13-16%.
-      expect(ecoRatio).toBeGreaterThan(0.04);
-      expect(ecoRatio).toBeLessThan(0.11);
-      expect(ecoPlan.travelTimeS - r.travelTimeS).toBeGreaterThan(60);
-      expect(ecoPlan.summary.some((s) => /longer than the traffic ETA/i.test(s) && /fuel savings/i.test(s))).toBe(true);
+      expect(Math.abs(ecoPlan.travelTimeS / r.travelTimeS - 1)).toBeLessThanOrEqual(0.03);
+      expect(ecoPlan.summary.some((s) => /longer than the traffic ETA/i.test(s))).toBe(false);
     }
-
-    const ruralEco = buildDrivePlan(rural55, CIVIC_2020, DEFAULT_STYLE, prices);
-    expect(ruralEco.summary.find((s) => /longer than the traffic ETA/i.test(s))).toMatch(/52 mph in 55 zones/);
   });
 });

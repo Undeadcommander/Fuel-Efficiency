@@ -444,7 +444,6 @@ function candidateTips(c: Ctx): TipCandidate[] {
   }
 
   // ----- cruising -----
-  const lo = Math.max(45, o.highwayCruiseMph.min);
   const p75 = speedPenaltyPct(m, 65, 75);
   const r65 = steadyRating(v, m, 65);
   const r75 = steadyRating(v, m, 75);
@@ -455,8 +454,8 @@ function candidateTips(c: Ctx): TipCandidate[] {
       'cruise-speed',
       'cruising',
       'high',
-      ev ? 'Speed is your biggest range lever' : `Your highway sweet spot: ${o.highwayCruiseMph.min}-${o.highwayCruiseMph.max} mph`,
-      `At a steady 75 mph your ${name} uses about ${pct(p75)} more ${fw} per mile than at 65 (≈${Math.round(r75)} vs ${Math.round(r65)} ${unit} steady), because drag grows with the square of speed. On a 70 mph interstate, ${o.highwayCruiseMph.min}-${o.highwayCruiseMph.max} mph in the right lane is a good balance; keep with the flow of traffic for safety.`,
+      ev ? 'Speed is your biggest range lever' : 'Cruise at the limit, not above it',
+      `At a steady 75 mph your ${name} uses about ${pct(p75)} more ${fw} per mile than at 65 (≈${Math.round(r75)} vs ${Math.round(r65)} ${unit} steady), because drag grows with the square of speed. So hold the posted limit (70 on a 70 mph interstate) instead of going over it; dropping well below it saves little and puts you out of step with traffic.`,
       clamp(p75 * 0.5, 2, 15),
     ),
   );
@@ -469,7 +468,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'cruising',
         'medium',
         'Save the fun for the bends, not the straights',
-        `On straight highways, cruise at or a touch under the limit (${lo}-${o.highwayCruiseMph.max} mph on a 70 mph road). That's where speed costs the most ${fw} and gives the least enjoyment.`,
+        `On straight highways, hold the limit (${o.highwayCruiseMph.max} mph on a 70 mph road) rather than pushing past it. That's where extra speed costs the most ${fw} and gives the least enjoyment.`,
         3,
       ),
     );
