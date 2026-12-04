@@ -67,7 +67,8 @@
  *  - A chunk that times out (or runs out of memory) is split in two and retried,
  *    within MAX_SPLIT_CALLS: awaited while MIN_SPLIT_WINDOW_MS of budget is left,
  *    otherwise in the background so a refresh finds the halves cached.
- *  - Early split: an awaited chunk silent for EARLY_SPLIT_MS also gets its halves
+ *  - Early split: an awaited chunk silent for earlySplitDelayMs() (3-3.5 s, adapted to
+ *    the best mirror's typical latency) also gets its halves
  *    fetched (once per chunk, same split budget, worker limit and pacing; never
  *    for background chunks or while every endpoint is cooling down). The original
  *    keeps running: whichever covers the stretch first is used, and the rest
@@ -196,13 +197,14 @@ const MAX_SPLIT_CALLS = 4;
 /** Split halves are awaited only when at least this much of the wait budget is left; otherwise they warm the cache. */
 const MIN_SPLIT_WINDOW_MS = 1_500;
 /**
- * An awaited chunk with no answer after this long also gets its two halves fetched (the original keeps running;
+ * Floor of the early-split trigger (see earlySplitDelayMs): an awaited chunk with no answer after this long (or a bit
+ * longer when the mirrors are typically slow) also gets its two halves fetched (the original keeps running;
  * whichever covers the stretch first counts). A cold-area query can hang ~7 s on every mirror while its halves
  * answer in ~2 s. Fast chunks never reach it, so normal routes make no extra calls.
  */
 const EARLY_SPLIT_MS = 3_000;
-/** Adaptive ceiling: a mirror that normally answers in ~3-4 s waits this long (halves still fit the 6 s soft budget). */
-const EARLY_SPLIT_MAX_MS = 4_000;
+/** Adaptive ceiling: a mirror that normally answers in ~3 s waits this long (halves keep ~2.5 s of the 6 s soft budget). */
+const EARLY_SPLIT_MAX_MS = 3_500;
 /** "Silent" means this many times slower than the best usable mirror's typical answer. */
 const EARLY_SPLIT_LATENCY_FACTOR = 1.5;
 /** Unknown stretches closer than this are reported as one. */
@@ -568,9 +570,10 @@ const expectedLatencyMs = (e: EndpointState) => e.ewmaMs ?? UNKNOWN_LATENCY_MS;
  * calls on the public mirrors), never later than that (a real hang still gets its halves inside the budget).
  */
 export function earlySplitDelayMs(now = Date.now()): number {
-  const usable = endpoints.filter((e) => isUsable(e, now));
-  if (!usable.length) return EARLY_SPLIT_MS;
-  const typical = Math.min(...usable.map((e) => e.ewmaMs ?? 0));
+  // Only mirrors we have measured: an unmeasured one says nothing about how slow "normal" is.
+  const measured = endpoints.filter((e) => isUsable(e, now) && e.ewmaMs !== undefined);
+  if (!measured.length) return EARLY_SPLIT_MS;
+  const typical = Math.min(...measured.map((e) => e.ewmaMs!));
   return Math.min(EARLY_SPLIT_MAX_MS, Math.max(EARLY_SPLIT_MS, typical * EARLY_SPLIT_LATENCY_FACTOR));
 }
 
@@ -2571,7 +2574,8 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     const splitDone = new Set<string>();
     /** Early splits: parent key -> halves, and half key -> its parent split. */
     const earlyByParent = new Map<string, { parent: ChunkSpec; kids: ChunkSpec[] }>();
-    const earlyByKid = new Map<string, { parent: ChunkSpec; kids: ChunkSpec[] }>();
+    /** Any split (early or after a failure): half key -> its parent split. Coverage propagates up through these. */
+    const splitByKid = new Map<string, { parent: ChunkSpec; kids: ChunkSpec[] }>();
     /** Parents whose halves both arrived: their stretch is covered even if the original never answers. */
     const coveredByHalves = new Set<string>();
     /** Awaited chunks nobody needs to wait for any more (the original or its halves already covered them). */
@@ -2579,7 +2583,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     const releaseWaiters = new Map<string, Array<() => void>>();
     const earlyTimers = new Set<ReturnType<typeof setTimeout>>();
     /** Early halves: dropped when their original wins before they were sent (a pacer cancellation, never a breaker event). */
-    const earlyHalves = new Map<string, { ac: AbortController; sent: boolean }>();
+    const earlyHalves = new Map<string, { ac: AbortController; sent: boolean; detach: () => void }>();
     const parallel = parallelLimit();
     const workers: Array<Promise<void>> = [];
     let activeWorkers = 0;
@@ -2596,6 +2600,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       );
       // Registered before anyone awaits `pending`, so split halves are queued before the worker looks for more work.
       pending.catch((err: unknown) => onChunkFailed(spec, err));
+      if (half) pending.then(half.detach, half.detach);
       // We may stop waiting before it settles; it still fills the cache after the response (kept alive on Workers).
       keepAlive(pending.finally(() => inFlight--));
       return pending;
@@ -2619,6 +2624,8 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
         splitDone.add(spec.key);
         splitBudget.remaining -= kids.length;
         chunks.push(...kids);
+        const group = { parent: spec, kids };
+        for (const k of kids) splitByKid.set(k.key, group);
         if (awaiting && !stop && deadline && !deadline.fired && windowLeftMs() >= MIN_SPLIT_WINDOW_MS) {
           queue.unshift(...kids);
           awaitedLeft += kids.length;
@@ -2636,7 +2643,10 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     const release = (key: string) => {
       released.add(key);
       const half = earlyHalves.get(key);
-      if (half && !half.sent) half.ac.abort(); // not sent yet: no call needed any more
+      if (half && !half.sent) {
+        half.ac.abort(); // not sent yet: no call needed any more
+        half.detach();
+      }
       for (const wake of releaseWaiters.get(key) ?? []) wake();
       releaseWaiters.delete(key);
     };
@@ -2653,13 +2663,14 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     const onArrived = (spec: ChunkSpec) => {
       const asParent = earlyByParent.get(spec.key);
       if (asParent) for (const k of asParent.kids) release(k.key); // the original won: its halves only fill the cache
-      const asKid = earlyByKid.get(spec.key);
-      if (asKid && asKid.kids.every((k) => results.has(k.key))) {
-        coveredByHalves.add(asKid.parent.key);
-        release(asKid.parent.key); // the halves won: the original keeps running and fills the cache
+      // Coverage propagates up: halves (or quarters of a half that failed and was split again) cover their parent.
+      for (let g = splitByKid.get(spec.key); g && !coveredByHalves.has(g.parent.key) && g.kids.every((k) => isCovered(k.key)); ) {
+        coveredByHalves.add(g.parent.key);
+        release(g.parent.key); // the halves won: an original still running only fills the cache
+        g = splitByKid.get(g.parent.key);
       }
     };
-    /** Data for this chunk's stretch is in (itself, or both of its early halves). */
+    /** Data for this chunk's stretch is in (itself, or all of its split halves, recursively). */
     const isCovered = (key: string) => results.has(key) || coveredByHalves.has(key);
 
     /**
@@ -2669,6 +2680,8 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     const maybeEarlySplit = (spec: ChunkSpec) => {
       try {
         if (!awaiting || stop || !deadline || deadline.fired || isCovered(spec.key) || released.has(spec.key)) return;
+        // It may have answered in the same tick the timer fired (cached before the worker resumed): no split needed.
+        if (chunkCache.get(spec.key)) return;
         if (splitDone.has(spec.key) || splitBudget.remaining < 2 || windowLeftMs() < MIN_SPLIT_WINDOW_MS) return;
         if (gen !== generation || lifetime.signal.aborted || clientSignal.aborted) return;
         if (!opts.fetcher) {
@@ -2685,11 +2698,12 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
         const group = { parent: spec, kids };
         earlyByParent.set(spec.key, group);
         for (const k of kids) {
-          earlyByKid.set(k.key, group);
+          splitByKid.set(k.key, group);
           const ac = new AbortController();
-          if (clientSignal.aborted) ac.abort();
-          else clientSignal.addEventListener('abort', () => ac.abort(), { once: true });
-          earlyHalves.set(k.key, { ac, sent: false });
+          const onClientAbort = () => ac.abort();
+          clientSignal.addEventListener('abort', onClientAbort, { once: true });
+          // Detached once the half settles, is dropped, or the stage ends, so nothing piles up on the client signal.
+          earlyHalves.set(k.key, { ac, sent: false, detach: () => clientSignal.removeEventListener('abort', onClientAbort) });
         }
         queue.unshift(...kids);
         awaitedLeft += kids.length;
@@ -2851,6 +2865,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     awaiting = false;
     for (const t of earlyTimers) clearTimeout(t);
     earlyTimers.clear();
+    for (const h of earlyHalves.values()) h.detach();
 
     // ---- 3. Match per candidate (a failure only affects that candidate's unknown stretches) ----------
     let snap: DataSnapshot | undefined;

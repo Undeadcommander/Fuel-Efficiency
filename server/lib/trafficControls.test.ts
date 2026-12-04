@@ -1733,7 +1733,7 @@ describe('trafficControls', () => {
       expect(route.trafficControls?.map((c) => Math.round(c.distanceM))).toEqual([300]);
     });
 
-    describe('early split of a silent chunk (halves start after 3 s, the original keeps running)', () => {
+    describe('early split of a silent chunk (halves start after 3-3.5 s, the original keeps running)', () => {
       /** 2 km north, one 2-point piece: splittable into [0, 1 km] and [1 km, 2 km]. Stops at 500 m and 1500 m. */
       const twoKm = (id = 'early') => makeRoute([atRoute(0), atRoute(2_000)], { id });
       type Part = 'full' | 'a' | 'b';
@@ -1755,6 +1755,29 @@ describe('trafficControls', () => {
         });
         return { fetcher, asked };
       }
+
+      it('coverage propagates through a half that failed and was split again (no wait for the hung original)', async () => {
+        useClock();
+        const route = twoKm();
+        const start = key5(route.points[0]);
+        const end = key5(route.points.at(-1)!);
+        let endHalves = 0;
+        const fetcher = vi.fn<OverpassFetcher>((q) => {
+          const hasStart = q.includes(start);
+          const hasEnd = q.includes(end);
+          if (hasStart && hasEnd) return new Promise(() => {}); // the original hangs
+          if (hasEnd && endHalves++ === 0) {
+            // Half b times out quickly; its quarters answer.
+            return new Promise((_, reject) => setTimeout(() => reject(new UpstreamError('Overpass did not answer within 7 s', 'Overpass', undefined, 'TIMEOUT')), 500));
+          }
+          return new Promise((resolve) => setTimeout(() => resolve(dataFor('full')), 300));
+        });
+        const res = await timed(addTrafficControls([route], { fetcher }));
+        expect(res.value).toBeUndefined();
+        expect(res.elapsedMs).toBeLessThan(5_000); // was: the 6 s soft deadline
+        expect(route.trafficControls?.map((c) => Math.round(c.distanceM))).toEqual([500, 1_500]);
+        expect(route.trafficControlsUnknownSpans).toBeUndefined();
+      });
 
       it('a chunk silent past 3 s gets its halves; their lights arrive within the budget', async () => {
         useClock();
@@ -1885,12 +1908,20 @@ describe('trafficControls', () => {
         expect(fr).toMatchObject({ state: 'closed', slowStrikes: 0 }); // dropping an unsent half is not a strike
       });
 
-      it('with the real fetcher: the early-split trigger adapts to a mirror that is normally slow (max 4 s)', async () => {
+      it('the early-split trigger stays at its 3 s floor for a fast mirror', async () => {
         useClock();
-        // Only .fr works and it normally answers in ~2.8 s: a 3.6 s answer is not "silent", so no halves go out.
-        const counts = mockOverpass((host, n) => (host === 'overpass.openstreetmap.fr' ? { delayMs: n === 1 ? 2_800 : 3_600, body: { elements: [] } } : 'dns-fail'));
+        mockOverpass((host) => (host === 'overpass.openstreetmap.fr' ? { delayMs: 400, body: { elements: [] } } : 'dns-fail'));
         await timed(addTrafficControls([twoKm()]));
-        expect(earlySplitDelayMs()).toBe(4_000);
+        expect(earlySplitDelayMs()).toBe(3_000);
+      });
+
+      it('with the real fetcher: the early-split trigger adapts to a mirror that is normally slow (max 3.5 s)', async () => {
+        useClock();
+        // Only .fr works and it normally answers in ~2.8 s: a 3.4 s answer is not "silent", so no halves go out.
+        const counts = mockOverpass((host, n) => (host === 'overpass.openstreetmap.fr' ? { delayMs: n === 1 ? 2_800 : 3_400, body: { elements: [] } } : 'dns-fail'));
+        expect(earlySplitDelayMs()).toBe(3_000); // nothing measured yet: the floor
+        await timed(addTrafficControls([twoKm()]));
+        expect(earlySplitDelayMs()).toBe(3_500);
         const other = makeRoute([atRoute(10_000), atRoute(12_000)], { id: 'other' });
         const res = await timed(addTrafficControls([other]));
         expect(res.value).toBeUndefined();
