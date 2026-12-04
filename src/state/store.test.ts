@@ -9,7 +9,7 @@ vi.mock('../api/client', () => ({ api: { routes: (...args: unknown[]) => routesM
 
 const { useAppStore, isUsableVehicle, isPlanStale, DEFAULT_PRICES } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
-const { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings, signalKey, stopChance } = await import('../shared/signals');
+const { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings, signalKey, stopChance, stopWaitS } = await import('../shared/signals');
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -236,5 +236,26 @@ describe('refresh where only stop-sign/light data changed', () => {
     await useAppStore.getState().planRoutes({ isRefresh: true });
     const n = useAppStore.getState().trafficNotice;
     if (n) expect(n.message).not.toMatch(/^Traffic changed/);
+  });
+});
+
+describe('smart per-light estimates', () => {
+  const light = { kind: 'signal' as const, lat: 1, lng: -2, estimate: { redChance: 0.7, waitS: 38, basis: ['minor street onto a major road'] } };
+  it('use the light’s estimate when on, the global default when off, and overrides always win', () => {
+    expect(stopChance(light, DEFAULT_SIGNAL_SETTINGS)).toBe(0.7);
+    expect(stopWaitS(light, DEFAULT_SIGNAL_SETTINGS)).toBe(38);
+    const off = { ...DEFAULT_SIGNAL_SETTINGS, smartDefaults: false };
+    expect(stopChance(light, off)).toBe(DEFAULT_SIGNAL_SETTINGS.redChance);
+    expect(stopWaitS(light, off)).toBe(DEFAULT_SIGNAL_SETTINGS.redWaitS);
+    const ov = { ...DEFAULT_SIGNAL_SETTINGS, overrides: { '1.0000,-2.0000': 0.1 }, waitOverrides: { '1.0000,-2.0000': 12 } };
+    expect(stopChance(light, ov)).toBe(0.1);
+    expect(stopWaitS(light, ov)).toBe(12);
+    expect(stopChance({ ...light, kind: 'stop-sign' }, DEFAULT_SIGNAL_SETTINGS)).toBe(1);
+  });
+  it('the setting persists through sanitizing and defaults to on', () => {
+    expect(sanitizeSignalSettings({}).smartDefaults).toBe(true);
+    expect(sanitizeSignalSettings({ smartDefaults: false }).smartDefaults).toBe(false);
+    useAppStore.getState().setSignalChances({ smartDefaults: false });
+    expect(useAppStore.getState().signals.smartDefaults).toBe(false);
   });
 });

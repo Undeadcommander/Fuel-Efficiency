@@ -80,7 +80,7 @@ export interface AppState {
   setStylePreferences: (prefs: Partial<DrivingStyle['preferences']>) => void;
   setPrices: (prices: Partial<Prices>) => void;
   /** Change the default red-light chances (0..1) and/or the average red-light wait (s). */
-  setSignalChances: (chances: Partial<Pick<SignalSettings, 'redChance' | 'pedestrianRedChance' | 'redWaitS'>>) => void;
+  setSignalChances: (chances: Partial<Pick<SignalSettings, 'redChance' | 'pedestrianRedChance' | 'redWaitS' | 'smartDefaults'>>) => void;
   /** Set one light's red chance (0..1) by signalKey(); `undefined` removes the override. */
   setSignalOverride: (key: string, redChance: number | undefined) => void;
   /** Set one light's red wait (s) by signalKey(); `undefined` removes the override. */

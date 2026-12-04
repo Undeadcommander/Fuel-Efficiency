@@ -352,6 +352,25 @@ export interface TrafficControl extends LatLng {
   kind: TrafficControlKind;
   /** Name of the crossing/controlled street when known, e.g. "Main St". */
   crossStreet?: string;
+  /**
+   * Server's estimate for THIS light as the car meets it (lights only), from the intersection's road types, lanes,
+   * the car's movement (straight/left/right, right-on-red), spacing to neighbouring lights and the local time of day.
+   * Used instead of the global defaults when SignalSettings.smartDefaults is on; per-light overrides still win.
+   */
+  estimate?: SignalEstimate; // added by parent (smart signal defaults)
+  /** Turning right on red here: 'prohibited' (a "No turn on red" sign, or a city-wide ban like NYC) or 'allowed'. */
+  turnOnRed?: 'allowed' | 'prohibited'; // added by parent (smart signal defaults)
+}
+
+export interface SignalEstimate {
+  /** Chance (0..1) the light stops the car. */
+  redChance: number;
+  /** Expected wait if stopped, s. */
+  waitS: number;
+  /** Short human-readable reasons, e.g. ["minor street onto a major road", "PM peak", "no turn on red"]. */
+  basis: string[];
+  /** Where the right-on-red knowledge came from, when it mattered (Mapillary data requires attribution). */
+  sources?: Array<'osm' | 'mapillary' | 'city-rule'>;
 }
 
 export interface RouteCandidate {
@@ -483,6 +502,11 @@ export interface SignalSettings {
   redWaitS: number;
   /** Per-light red-wait overrides in seconds, keyed by signalKey(control). */
   waitOverrides: Record<string, number>;
+  /**
+   * Use each light's own estimate (TrafficControl.estimate) instead of redChance/redWaitS when it has one.
+   * Default on. The global values then apply only to lights without an estimate.
+   */
+  smartDefaults: boolean;
 }
 
 export interface ScoredRoute {

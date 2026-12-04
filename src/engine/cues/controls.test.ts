@@ -96,7 +96,7 @@ function fuelQty(vehicle: VehicleProfile, plan: DrivePlan): number {
 }
 
 function sigSettings(redChance: number, overrides: Record<string, number> = {}, pedestrianRedChance = 0.15): SignalSettings {
-  return { redChance, pedestrianRedChance, overrides, redWaitS: 30, waitOverrides: {} };
+  return { redChance, pedestrianRedChance, overrides, redWaitS: 30, waitOverrides: {}, smartDefaults: true };
 }
 
 function assertPlanFiniteAndNonNegative(plan: DrivePlan, vehicle: VehicleProfile) {
