@@ -137,3 +137,13 @@ Lessons:
   databases), public timing sheets and ATSPM (don't scale), CCTV, GTFS-RT, trajectory ML.
   - **Side flag:** TomTom ToS §11.4 may bar the server's shared route cache (TomTom results reused across users). This
     needs a review; nothing has been changed.
+
+**Smart light estimates round (2026-12-03, late).** The user picked brainstorm ideas 1, 2 and 5, plus cutting caching.
+- Parent: contract (`TrafficControl.estimate` / `turnOnRed`, `SignalSettings.smartDefaults`; precedence is per-light
+  override > estimate > global default) and a caching cut. TomTom results (routes, search, reverse geocode, tiles) are no
+  longer shared between users (TomTom ToS §11.4); OSM-only answers keep their caches.
+- Two **Hydrogen** builders, each with Sonnet helpers for grunt work and Haiku helpers for quick tests:
+  - server: a per-light estimate model from OSM structure, movement, spacing and time of day (FHWA STM/HCM), plus
+    right-on-red (NYC city rule, Mapillary "No turn on red" signs behind an optional `MAPILLARY_TOKEN`);
+  - UI: the smart-estimates switch, "· est." chips with reasons, "Use estimate", and Mapillary attribution.
+- **Haiku testers** run after the merge, per the user's standing preference.
