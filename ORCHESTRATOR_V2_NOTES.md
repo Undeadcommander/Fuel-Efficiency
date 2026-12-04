@@ -125,3 +125,15 @@ Lessons:
   exploring less obvious ways to estimate red chance and wait per intersection. Ideas include TomTom short-leg routing
   probes, public timing sheets, street imagery, OSM features, light user feedback, open calibration datasets and agency
   partnerships. It reports a ranked shortlist; nothing is implemented.
+- The brainstorm agent reported back (Hydrogen + 3 Sonnet and 1 Haiku research helpers; no code changes). Ranked ideas:
+  1. a per-light prior from OSM structure already fetched (cross-street class, lanes, turn lanes, leg count), the
+     movement (straight/left/right with right-on-red) and signal spacing (coordinated corridors), using the HCM
+     platoon-ratio formula;
+  2. time-of-day/weekday scaling (peak / midday / evening / late-night flash) from the route's local departure time;
+  3. client-side import of timestamped GPX/OBD logs to calibrate the user's own lights;
+  4. one-tap "was it red? short/long" feedback with local Beta-Binomial memory;
+  5. later: Mapillary "No turn on red" signs.
+  Rejected: TomTom short-leg probing and flow-data mining (TomTom ToS §11.4/§11.6.1 bar shared caches and derived
+  databases), public timing sheets and ATSPM (don't scale), CCTV, GTFS-RT, trajectory ML.
+  - **Side flag:** TomTom ToS §11.4 may bar the server's shared route cache (TomTom results reused across users). This
+    needs a review; nothing has been changed.
