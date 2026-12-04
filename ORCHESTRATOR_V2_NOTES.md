@@ -238,3 +238,18 @@ Lessons:
   of truncated cluster answers, OSRM geometry guard and 3 s `/match` timeout.
   Lesson: a delegate started by one provider session can't be `task_cancel`ed after the parent thread switches
   provider; stop it from its own thread instead.
+
+**Partial stop-sign/light results round (2026-12-04).** User: "use orchestrator v2, do not use Hydrogen this session". Routing followed
+`~/.claude/CLAUDE.md` (the user clarified that **Main = the agent the user talks to**, i.e. the parent; CLAUDE.md now says so).
+- Scout: three **Haiku 5.5** read-only scouts (server failure paths, client path, live repro). The live repro was decisive: odd end points
+  were fine in Sacramento/NYC; an SF Stow Lake end produced one heavy Overpass chunk that timed out (7 s), wiping every candidate, and the
+  single timeout opened breakers so the next unrelated requests got ALL_BLOCKED.
+- Build: one **Opus 5.5** fixer in a worktree (`t3/preserve-partial-traffic-controls` @ `54baa47`): partial results + unknown spans
+  (new optional `RouteCandidate.trafficControlsUnknownSpans`), tag-filter-first query (~6.5 s → ~3 s), isolated destination tail,
+  split-and-retry, strike-based breaker, exception isolation, OSRM nearest-road retry, client hardening.
+- Review (high risk; Hydrogen swapped out): 2 **Sonnet 5.5 (high)** reviewers with disjoint mandates (A: state/races/recovery;
+  B: contracts/compat/security) + 1 **Haiku 5.5** hygiene. No blockers; the parent fixed every EASY item (`b6c2ded`, `49842e1`):
+  snap cap/US check, cross-candidate cache eviction, strike decay, one early probe at a time, probe tokens, route-card partial label.
+- Lessons: the perf test `perfControls` flaked under full-suite load on the *base* commit too; it now asserts relative to the
+  first physics build. Run reviewers' test suites knowing that concurrent worktree runs inflate timings.
+- Open decision for the user: start split retries early (~3 s) for cold areas where both public mirrors hang (Lake Merritt case).
