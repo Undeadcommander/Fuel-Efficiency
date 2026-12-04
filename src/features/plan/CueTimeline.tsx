@@ -9,6 +9,7 @@ import { CONTROL_META, CUE_META, CUE_ORDER, cueColor } from './cueMeta';
 import { stableCueKeys } from '../map/geometry';
 import {
   controlForCue,
+  hasEstimatedPart,
   isEstimatedValues,
   isRightTurnAtControl,
   LightEditor,
@@ -286,7 +287,7 @@ const LightChip = memo(
     const estimated = isEstimatedValues(values);
     const summary = lightSummary(values);
     const visibleText = custom ? `${summary} · custom` : summary;
-    const accessibleSummary = estimated ? summary.replace(' · est.', ' · estimated') : visibleText;
+    const accessibleSummary = visibleText.replace(' · est.', estimated ? ' · estimated' : ' · partly estimated');
 
     useEffect(() => {
       if (open && focusOnOpen.current) inputRef.current?.focus();
@@ -324,11 +325,9 @@ const LightChip = memo(
                 <span className={values.waitCustom ? 'cue-light-val is-set' : 'cue-light-val'}>{values.waitS} s</span>
               </>
             )}
-            {custom ? (
-              <span className="cue-light-tag"> · custom</span>
-            ) : estimated ? (
-              <span className="cue-light-tag"> · est.</span>
-            ) : null}
+            {/* A light can be part estimated, part custom (e.g. a custom red chance with an estimated wait). */}
+            {hasEstimatedPart(values) && <span className="cue-light-tag"> · est.</span>}
+            {custom && <span className="cue-light-tag"> · custom</span>}
           </button>
           {noTurnOnRed && <span className="badge warn cue-light-ntor">No turn on red</span>}
         </div>

@@ -315,9 +315,9 @@ describe('RouteMap: per-light signal estimates', () => {
     await screen.findByLabelText('Red chance %');
     const p = popup(container);
     expect(p.querySelector('.rm-ctrl-status')).toHaveTextContent('Red ~70% · 38 s · est.');
-    // The "(default)" tag is for defaults only; the estimate gets a screen-reader "(estimated)".
+    // The "(default)" tag is for defaults only; "· est." already says it's estimated (no duplicate sr-only text).
     expect(p.querySelector('.rm-ctrl-status')).not.toHaveTextContent('(default)');
-    expect(p.querySelector('.rm-ctrl-status')).toHaveTextContent('(estimated)');
+    expect(p.querySelector('.rm-ctrl-status')).not.toHaveTextContent('(estimated)');
     expect(screen.getByLabelText('Red chance %')).toHaveValue(70);
     expect(screen.getByLabelText('Wait (s)')).toHaveValue(38);
 
@@ -465,6 +465,18 @@ describe('RouteMap: per-light signal estimates', () => {
       expect(mapillaryLink(container)).not.toBeNull();
       // Exactly one credit, even after switching back and forth.
       expect(attribution(container).querySelectorAll('a[href="https://www.mapillary.com"]')).toHaveLength(1);
+    });
+
+    it('drops the Mapillary credit when smart estimates are switched off (its data is no longer shown)', async () => {
+      const withMapillary = makeRoute();
+      const { container, rerender } = render(<RouteMap routes={[withMapillary]} selectedRouteId={withMapillary.id} />);
+      await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+      expect(mapillaryLink(container)).not.toBeNull();
+      const off = { ...DEFAULT_SIGNAL_SETTINGS, smartDefaults: false };
+      rerender(<RouteMap routes={[withMapillary]} selectedRouteId={withMapillary.id} signalSettings={off} />);
+      expect(mapillaryLink(container)).toBeNull();
+      rerender(<RouteMap routes={[withMapillary]} selectedRouteId={withMapillary.id} signalSettings={DEFAULT_SIGNAL_SETTINGS} />);
+      expect(mapillaryLink(container)).not.toBeNull();
     });
 
     it('does not credit Mapillary for routes with only OSM or city-rule estimates, or no estimates', async () => {

@@ -250,7 +250,9 @@ export function RouteMap({
   const severities = useMemo(() => [...new Set((selected?.traffic ?? []).map((t) => t.severity))], [selected]);
   const cueKinds = useMemo(() => [...new Set(cues.map((c) => c.kind))], [cues]);
   const controlKinds = useMemo(() => [...new Set((selected?.trafficControls ?? []).map((c) => c.kind))], [selected]);
-  const usesMapillary = Boolean(selected?.trafficControls?.some((c) => c.estimate?.sources?.includes('mapillary')));
+  // Credit Mapillary only while its data is actually shown: estimates are hidden when smart defaults are off.
+  const usesMapillary =
+    signals.smartDefaults !== false && Boolean(selected?.trafficControls?.some((c) => c.estimate?.sources?.includes('mapillary')));
   const simulatedTraffic = selected?.dataSource === 'simulated' && (selected?.traffic.length ?? 0) > 0;
 
   const style: CSSProperties = { height: typeof height === 'number' ? `${height}px` : height };
@@ -966,11 +968,8 @@ const ControlMarker = memo(
               <div className="rm-ctrl-editor">
                 <div className="rm-ctrl-status">
                   {lightSummary(values)}
-                  {estimated ? (
-                    <span className="sr-only"> (estimated)</span>
-                  ) : (
-                    <span className="subtle"> {custom ? '(custom)' : '(default)'}</span>
-                  )}
+                  {/* "· est." is already in the summary: no extra screen-reader text. */}
+                  {(custom || !estimated) && <span className="subtle"> {custom ? '(custom)' : '(default)'}</span>}
                 </div>
                 <LightEditor
                   compact

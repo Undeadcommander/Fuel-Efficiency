@@ -307,8 +307,9 @@ describe('CueTimeline / LightEditor: per-light estimates', () => {
   it('"Use estimate" clears a single override when only one is set', () => {
     useAppStore.setState({ signals: { ...DEFAULT_SIGNAL_SETTINGS, overrides: { [almaKey]: 0.2 }, waitOverrides: {} } });
     renderTimeline();
-    const chip = screen.getByRole('button', { name: chipName('Red 20% · 38 s · custom', ALMA_TITLE) });
-    expect(chip).toHaveTextContent('Red 20% · 38 s · custom');
+    // Custom red chance, estimated wait: both are marked.
+    const chip = screen.getByRole('button', { name: chipName('Red 20% · 38 s · partly estimated · custom', ALMA_TITLE) });
+    expect(chip).toHaveTextContent('Red 20% · 38 s · est. · custom');
     fireEvent.click(chip);
     fireEvent.click(screen.getByRole('button', { name: `Use estimate for ${ALMA_TITLE}` }));
     expect(useAppStore.getState().signals.overrides[almaKey]).toBeUndefined();
@@ -318,7 +319,7 @@ describe('CueTimeline / LightEditor: per-light estimates', () => {
   it('keeps a wait-only override on top of the estimated red chance', () => {
     useAppStore.setState({ signals: { ...DEFAULT_SIGNAL_SETTINGS, overrides: {}, waitOverrides: { [almaKey]: 90 } } });
     renderTimeline();
-    expect(screen.getByRole('button', { name: chipName('Red ~70% · 90 s · custom', ALMA_TITLE) })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: chipName('Red ~70% · 90 s · partly estimated · custom', ALMA_TITLE) })).toBeInTheDocument();
   });
 
   describe('"No turn on red"', () => {

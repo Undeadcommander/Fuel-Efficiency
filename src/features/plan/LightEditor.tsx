@@ -48,15 +48,21 @@ export function lightValues(key: string, kind: TrafficControlKind | undefined, s
   };
 }
 
+/** Every shown value comes from the light's estimate (nothing overridden). */
 export function isEstimatedValues(v: LightValues): boolean {
-  return !v.chanceCustom && !v.waitCustom && Boolean(v.chanceEstimated || v.waitEstimated);
+  return !v.chanceCustom && !v.waitCustom && hasEstimatedPart(v);
 }
 
-/** "Red ~40% · 30 s" (defaults), "Red ~70% · 38 s · est." (estimated), or "Red 80% · 45 s" (custom). */
+/** At least one shown value comes from the estimate (e.g. a custom red chance with an estimated wait). */
+export function hasEstimatedPart(v: LightValues): boolean {
+  return Boolean(v.chanceEstimated || v.waitEstimated);
+}
+
+/** "Red ~40% · 30 s" (defaults), "Red ~70% · 38 s · est." (estimated, fully or in part), or "Red 80% · 45 s" (custom). */
 export function lightSummary(v: LightValues): string {
   const chance = `Red ${v.chanceCustom ? '' : '~'}${v.chancePct}%`;
   const base = v.waitS === undefined ? chance : `${chance} · ${v.waitS} s`;
-  return isEstimatedValues(v) ? `${base} · est.` : base;
+  return hasEstimatedPart(v) ? `${base} · est.` : base;
 }
 
 export function sameLightValues(a?: LightValues, b?: LightValues): boolean {
