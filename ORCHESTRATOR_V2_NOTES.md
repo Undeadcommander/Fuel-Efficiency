@@ -109,3 +109,15 @@ Lessons:
 - A research-only **Gemini 4 Hydrogen** agent (helpers: Sonnet for research, Haiku for quick lookups) is investigating
   whether per-intersection red-light timing data exists: open data, ATSPM, commercial APIs, and estimating it ourselves.
   It changes no code.
+- The red-light timing research finished (Hydrogen + 4 Sonnet research helpers, no code changes). Answer: **no free,
+  self-serve US data source for per-intersection red durations.**
+  - City open data has inventories only; Austin publishes a live `plan_id` but no durations.
+  - State ATSPMs hold real phase data but have no public API.
+  - USDOT CV-pilot datasets are small archival samples.
+  - OSM: ~2M signals, timing tags essentially empty.
+  - Commercial: TTS/Miovision live SPaT is OEM/enterprise only; INRIX, Iteris, TomTom Junction Analytics and Flow Labs
+    sell probe delay / arrivals-on-green to agencies; HERE, TomTom and Google expose no timing.
+  - Recommendation, if pursued: replace the flat 40%/30 s defaults with FHWA Signal Timing Manual / HCM priors by road
+    class of the route vs. the cross street (major arterial ~40% red / ~18 s wait if stopped; minor street onto a major
+    road ~70% / ~30-40 s). Optionally scale by time of day and TomTom congestion. Crowdsourcing only makes sense with a
+    future live-drive mode. Nothing was implemented, at the user's request.
