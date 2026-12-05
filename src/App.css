@@ -130,8 +130,27 @@
   height: 8px;
   border-radius: 999px;
   background: var(--style-gradient);
+  /* Taller invisible hit area so the knob is easy to grab; vertical scroll still works on touch. */
+  margin-block: 8px;
+  cursor: pointer;
+  touch-action: pan-y;
+  user-select: none;
+}
+.style-meter::before {
+  content: '';
+  position: absolute;
+  inset: -10px 0;
+}
+.style-meter.disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.style-meter:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 6px;
 }
 .style-meter span {
+  cursor: grab;
   position: absolute;
   top: 50%;
   width: 14px;

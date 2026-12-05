@@ -235,6 +235,63 @@ describe('findLoopDetours: harder spurs', () => {
   });
 });
 
+describe('findLoopDetours: driveways', () => {
+  const L = (x: number, y: number, mph = 45): Leg => ({ to: [x, y], mph });
+
+  it('flags a 60 m driveway at a via while the main road continues straight', () => {
+    const r = route([0, 0], [L(3000, 0), L(3000, 60), L(3000, 0), L(6000, 0)]);
+    const rep = findLoopDetours(r, [at(0, 0), at(3000, 80), at(0, 0)]);
+    expect(rep.detours).toHaveLength(1);
+    const d = rep.detours[0];
+    expect(d.kind).toBe('spur');
+    expect(Math.abs(d.startM - 3000)).toBeLessThan(30);
+    expect(Math.abs(d.endM - 3120)).toBeLessThan(30);
+    expect(haversineM(d.anchor, at(2940, 0))).toBeLessThan(80);
+  });
+
+  it('flags the same driveway when the route turns at the junction instead of going straight', () => {
+    const r = route([0, 0], [L(3000, 0), L(3000, 60), L(3000, 0), L(3000, -3000)]);
+    const rep = findLoopDetours(r, [at(0, 0), at(3000, 80), at(0, 0)]);
+    expect(rep.detours).toHaveLength(1);
+    expect(rep.detours[0].kind).toBe('spur');
+    expect(Math.abs(rep.detours[0].startM - 3000)).toBeLessThan(30);
+  });
+
+  it('leaves a tight hairpin (two carriageways 25 m apart) alone', () => {
+    const r = route([0, 0], [L(3100, 0), L(3100, 25), L(3000, 25), L(2800, 800)]);
+    expect(findLoopDetours(r, [at(0, 0), at(3100, 12), at(0, 0)]).detours).toEqual([]);
+  });
+
+  it('leaves a 20 m stub alone', () => {
+    const r = route([0, 0], [L(3000, 0), L(3000, 20), L(3000, 0), L(6000, 0)]);
+    expect(findLoopDetours(r, [at(0, 0), at(3000, 25), at(0, 0)]).detours).toEqual([]);
+  });
+
+  it('moves a start on an 80 m driveway to the road, 40 m past its end', () => {
+    const r = route([0, 80], [L(0, 0), L(3000, 0), L(3000, -3000), L(-3000, -3000), L(-3000, 0), L(0, 0), L(0, 80)]);
+    const rep = findLoopDetours(r, [at(0, 80), at(3000, -3000), at(0, 80)]);
+    expect(rep.detours).toEqual([]);
+    expect(rep.startOnSpur).toBe(true);
+    // 80 m stem + 40 m past the junction = 120 m along the route: 40 m east of the driveway's mouth.
+    expect(haversineM(rep.betterStart!, at(40, 0))).toBeLessThan(30);
+  });
+
+  it('keeps a start on a through road (leaves one way, returns another)', () => {
+    const r = route([0, 0], [L(3000, 0), L(3000, 3000), L(0, 3000), L(0, 0)]);
+    const rep = findLoopDetours(r, [at(0, 0), at(3000, 3000), at(0, 0)]);
+    expect(rep.betterStart).toBeUndefined();
+    expect(rep.startOnSpur).toBeUndefined();
+  });
+
+  it('leaves a long shared start stem (800 m) alone', () => {
+    const r = route([0, 0], [L(800, 0), L(800, 3000), L(4800, 3000), L(4800, 0), L(800, 0), L(0, 0)]);
+    const rep = findLoopDetours(r, [at(0, 0), at(4800, 3000), at(0, 0)]);
+    expect(rep.detours).toEqual([]);
+    expect(rep.betterStart).toBeUndefined();
+    expect(rep.startOnSpur).toBeUndefined();
+  });
+});
+
 describe('scanLoopForEnclaves (whole loop)', () => {
   /** 3 km through road, a 600 m pocket of local streets (an S through a subdivision), 3 km through road, home. */
   const pocket = (mph: number, town: boolean, source: RouteCandidate['dataSource'] = 'tomtom') =>

@@ -8,6 +8,7 @@
  * 2b. Repair neighborhood detours: a waypoint that routing snapped onto residential streets or a dead end is moved onto
  *    the through road the route left, and the loop is re-routed (a few extra calls per search; see loopDetours.ts).
  *    Loops that still detour are dropped. With a drawn box, a start on residential streets moves to the first through road.
+ *    A start that snapped onto a driveway moves to the road at its end, once per search (later loops reuse it).
  * 2c. Scan the whole loop for neighborhood stretches the router chose itself (loopDetours.scanLoopForEnclaves). On
  *    TomTom searches, probe the fastest way around the longest one and add a waypoint on it; loops with a lot of
  *    neighborhood left are dropped, the rest rank lower for what remains.
@@ -400,6 +401,11 @@ interface RepairBudget {
   calls: number;
   /** Loops dropped because they still detour into neighborhoods after repair. */
   dropped: number;
+  /**
+   * The search's start sits up a driveway: the road at its end, found by an earlier loop. Every loop shares the
+   * start, so later loops begin there and skip the extra routing call.
+   */
+  start?: LatLng;
 }
 
 /**
@@ -415,10 +421,12 @@ async function routeWithRepair(
   routePath?: LoopRouter,
 ): Promise<RoutedLoop | undefined> {
   const relocateStart = Boolean(ctx.req.area.bounds);
+  if (budget.start) skeleton = [budget.start, ...skeleton.slice(1, -1), budget.start];
   let best = await routeLoop(skeleton, ctx);
   if (!best || best.candidate.points.length < 2) return best;
   let bestSkeleton = skeleton;
   let report: DetourReport = findLoopDetours(best.candidate, bestSkeleton, { relocateStart, stretches: best.stretches });
+  const fixingStart = Boolean(report.startOnSpur);
   for (let round = 0; round < MAX_REPAIRS_PER_LOOP && (report.detours.length || report.betterStart); round++) {
     if (budget.calls <= 0 || ctx.signal.aborted) break;
     budget.calls--;
@@ -439,6 +447,9 @@ async function routeWithRepair(
     bestSkeleton = next;
     report = nextReport;
   }
+  // Share the moved start only once a loop has routed from it without the driveway (a start that broke off partway
+  // up a curving driveway would otherwise send every later loop up it).
+  if (fixingStart && !report.startOnSpur && bestSkeleton[0] !== skeleton[0]) budget.start ??= bestSkeleton[0];
   if (report.detours.length) {
     budget.dropped++;
     return undefined;

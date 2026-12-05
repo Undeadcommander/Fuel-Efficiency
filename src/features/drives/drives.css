@@ -239,9 +239,54 @@
   }
 }
 
-/* Preferences panel */
+/* Preferences panel: set apart from the area picker's Find button above it */
+.sd-prefs {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
 .sd-prefs-head {
   align-items: center;
+}
+
+/* Tooltips (hover with a mouse, or keyboard focus; Escape hides). Hidden otherwise, so they never widen the page. */
+.sd-hint {
+  position: relative;
+  display: inline-flex;
+}
+.sd-hint-text {
+  display: none;
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  z-index: 1100; /* above Leaflet panes and controls */
+  padding-bottom: 6px; /* hover bridge: the pointer can move onto the bubble without it closing */
+  width: max-content;
+  max-width: min(260px, calc(100vw - 2 * var(--space-4)));
+}
+.sd-hint-bubble {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: var(--shadow-md);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: normal;
+  text-align: left;
+}
+@media (hover: hover) {
+  .sd-hint:hover .sd-hint-text {
+    display: block;
+  }
+}
+.sd-hint:has(:focus-visible) .sd-hint-text {
+  display: block;
+}
+.sd-hint.is-dismissed .sd-hint-text {
+  display: none;
 }
 .sd-presets {
   display: flex;

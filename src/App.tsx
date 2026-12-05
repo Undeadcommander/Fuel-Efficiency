@@ -8,7 +8,7 @@ import { DrivePlanView } from './features/plan/DrivePlanView';
 import { RoutePlanner } from './features/route/RoutePlanner';
 import { VehiclePicker } from './features/vehicle/VehiclePicker';
 import type { HealthResponse } from './shared/api';
-import { levelById } from './shared/style';
+import { levelForExhilaration } from './shared/style';
 import { isPlanStale, TRAFFIC_REFRESH_MS, useAppStore, type Step } from './state/store';
 
 const STEPS: Array<{ id: Step; label: string; hint: string }> = [
@@ -215,16 +215,101 @@ function TrafficSourceChip({ health }: { health?: HealthResponse }) {
   );
 }
 
+const STYLE_COMMIT_DELAY_MS = 150;
+
+/** Sidebar style readout + gradient bar whose knob can be dragged (or moved with the arrow keys). */
+function StyleDragMeter({ disabled }: { disabled: boolean }) {
+  const exhilaration = useAppStore((s) => s.style.exhilaration);
+  const setExhilaration = useAppStore((s) => s.setExhilaration);
+  // Moves locally at once; commits to the store shortly after (re-planning can be heavy).
+  const [draft, setDraft] = useState(exhilaration);
+  const timer = useRef<number | undefined>(undefined);
+  const dragging = useRef(false);
+  const barRef = useRef<HTMLDivElement>(null);
+  useEffect(() => setDraft(exhilaration), [exhilaration]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const commit = (x: number, immediate = false) => {
+    const v = Math.min(100, Math.max(0, Math.round(x)));
+    setDraft(v);
+    window.clearTimeout(timer.current);
+    if (immediate) setExhilaration(v);
+    else timer.current = window.setTimeout(() => setExhilaration(v), STYLE_COMMIT_DELAY_MS);
+  };
+  const fromPointer = (clientX: number) => {
+    const rect = barRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    commit(((clientX - rect.left) / rect.width) * 100);
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    dragging.current = true;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    fromPointer(e.clientX);
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragging.current) fromPointer(e.clientX);
+  };
+  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    commit(draft, true);
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    const step = e.shiftKey ? 10 : 1;
+    let next: number | undefined;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = draft + step;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = draft - step;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = 100;
+    else if (e.key === 'PageUp') next = draft + 10;
+    else if (e.key === 'PageDown') next = draft - 10;
+    if (next === undefined) return;
+    e.preventDefault();
+    commit(next);
+  };
+
+  const level = levelForExhilaration(draft);
+  return (
+    <>
+      <div className="row gap-sm">
+        <strong>{level.name}</strong>
+        <span className="subtle">{draft}/100 exhilaration</span>
+      </div>
+      <div
+        className={`style-meter${disabled ? ' disabled' : ''}`}
+        ref={barRef}
+        role="slider"
+        tabIndex={disabled ? -1 : 0}
+        aria-label="Efficiency to exhilaration"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={draft}
+        aria-valuetext={`${level.name}, ${draft} of 100 exhilaration`}
+        aria-disabled={disabled}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onKeyDown={onKeyDown}
+      >
+        <span style={{ left: `${draft}%` }} />
+      </div>
+    </>
+  );
+}
+
 function SetupSidebar() {
   const vehicle = useAppStore((s) => s.vehicle);
-  const style = useAppStore((s) => s.style);
   const prices = useAppStore((s) => s.prices);
   const setPrices = useAppStore((s) => s.setPrices);
   const setStep = useAppStore((s) => s.setStep);
   const autoRefresh = useAppStore((s) => s.trafficAutoRefresh);
   const setAutoRefresh = useAppStore((s) => s.setTrafficAutoRefresh);
   const departAt = useAppStore((s) => s.departAt);
-  const level = levelById(style.levelId);
   const electric = vehicle?.powertrain === 'electric';
   const diesel = vehicle?.fuel.kind === 'diesel';
 
@@ -259,13 +344,7 @@ function SetupSidebar() {
             </button>
           )}
         </div>
-        <div className="row gap-sm">
-          <strong>{level.name}</strong>
-          <span className="subtle">{style.exhilaration}/100 exhilaration</span>
-        </div>
-        <div className="style-meter" aria-hidden>
-          <span style={{ left: `${style.exhilaration}%` }} />
-        </div>
+        <StyleDragMeter disabled={!vehicle} />
       </div>
 
       <hr className="divider" />

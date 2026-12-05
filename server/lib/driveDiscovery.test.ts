@@ -16,6 +16,7 @@ import {
   OSRM_LOOPS,
   OSRM_REPAIR_CALLS,
   resetDriveDiscoveryState,
+  TOMTOM_LOOPS,
   type LoopRouter,
   type ValidDriveRequest,
 } from './driveDiscovery';
@@ -303,6 +304,52 @@ describe('neighborhood detours', () => {
     const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
     expect(res.drives).toEqual([]);
     expect(res.warnings.join(' ')).toMatch(/cut through residential neighborhoods/);
+  });
+});
+
+describe('a search start up a driveway', () => {
+  it('moves the start onto the road once and shares it with the loops routed afterwards', async () => {
+    const center = loopSkeletons(AREA, TOMTOM_LOOPS)[0][0];
+    const calls: LatLng[][] = [];
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      calls.push(skeleton);
+      if (haversineM(skeleton[0], center) > 1) return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+      // The start snapped onto an 80 m driveway: out to the road, around the loop, and back up the same driveway.
+      const road = destination(center, 90, 80);
+      const base = throughSkeleton([road, ...skeleton.slice(1, -1), road], ctx.id, false);
+      const stem = [1, 2, 3, 4].map((i) => ({ lat: center.lat + ((road.lat - center.lat) * i) / 4, lng: center.lng + ((road.lng - center.lng) * i) / 4 }));
+      const back = [...stem].reverse().slice(1).concat(center);
+      const coords = [center, ...stem, ...base.points.slice(1).map((p) => ({ lat: p.lat, lng: p.lng })), ...back];
+      const points = withCumulativeDistance(coords);
+      const lengthM = points.at(-1)!.distanceM;
+      return {
+        candidate: {
+          ...base,
+          points,
+          lengthM,
+          speedLimits: [{ startDistanceM: 0, endDistanceM: lengthM, limitMs: mphToMs(45) }],
+          roadSections: [{ startDistanceM: 0, endDistanceM: lengthM, kind: 'rural' }],
+        },
+        stretches: [],
+      };
+    };
+    await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
+
+    const firstMoved = calls.find((s) => haversineM(s[0], center) > 1);
+    expect(firstMoved).toBeDefined();
+    const moved = firstMoved![0];
+    // The moved start is on the road past the 80 m driveway (120 m along the route), not the original center.
+    expect(haversineM(moved, center)).toBeGreaterThan(40);
+    expect(haversineM(moved, center)).toBeLessThan(200);
+    // Every skeleton that begins away from the center begins and ends on its own moved start.
+    for (const s of calls) {
+      if (haversineM(s[0], center) > 1) expect(s.at(-1)).toEqual(s[0]);
+    }
+    // Loops routed after the first one found the start begin at that shared point (3 run at once before it is known).
+    const onShared = calls.filter((s) => s[0].lat === moved.lat && s[0].lng === moved.lng && s.at(-1)!.lat === moved.lat && s.at(-1)!.lng === moved.lng);
+    expect(onShared.length).toBeGreaterThanOrEqual(TOMTOM_LOOPS - 3);
+    // The fix is shared, not repeated per loop: fewer than two routing calls per skeleton.
+    expect(calls.length).toBeLessThan(2 * TOMTOM_LOOPS);
   });
 });
 

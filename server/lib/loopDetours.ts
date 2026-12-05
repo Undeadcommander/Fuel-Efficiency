@@ -26,6 +26,23 @@ const STEP_M = 20;
 const RETRACE_TOLERANCE_M = 40;
 /** Shorter in-and-out wiggles (turning into a side street to reach the road's other carriageway) are ignored. */
 const MIN_SPUR_M = 150;
+/**
+ * A route that drives in and back out over its own geometry (a driveway, a farm lane, a short dead end) lines up
+ * within a few meters; this allows for an apex a few meters off. Hairpins and switchbacks are two separate carriageways, further apart than this, so a short
+ * spur is accepted only when it retraces this tightly.
+ */
+const TIGHT_RETRACE_M = 12;
+/** Tight retraces at least this long (one way) are spurs: a driveway into somebody's yard is never part of a drive. */
+const MIN_TIGHT_SPUR_M = 40;
+/** Apex search step for tight retraces (an apex off by x m puts the two sides 2x apart). */
+const TIGHT_APEX_STEP_M = 5;
+/**
+ * A loop that starts and ends this far up the same dead end (the start snapped onto a driveway or private lane) has
+ * its start moved onto the road at the end of it. Longer shared stems are the user's own way in and out.
+ */
+const MAX_START_SPUR_M = 300;
+/** The moved start sits this far past the end of the dead end, so routing snaps it onto the through road. */
+const START_PAST_JUNCTION_M = 40;
 /** A residential stretch shorter than this around a waypoint is just the junction, not a detour. */
 const MIN_EXCURSION_M = 250;
 /** Faster road this long ends a residential excursion (shorter fast bits are collector stubs inside the neighborhood). */
@@ -65,10 +82,16 @@ export interface DetourReport {
   /** Total detour length (overlaps merged), m. */
   detourM: number;
   /**
-   * Set when the loop starts or ends on residential streets and `relocateStart` was asked for: the first through-road
-   * point after the start, where the loop could begin instead.
+   * Where the loop could begin instead: the road at the end of the dead end the loop starts and ends on (always
+   * checked), or, when `relocateStart` was asked for and the loop starts on residential streets, the first
+   * through-road point after the start.
    */
   betterStart?: LatLng;
+  /**
+   * The loop starts and ends up a short dead end (driveway): `betterStart` is the road at its end. That point fits any
+   * loop from this start, whichever way the loop leaves.
+   */
+  startOnSpur?: boolean;
 }
 
 /** Road facts along a route, sampled by distance. */
@@ -119,23 +142,54 @@ function closestDistance(points: readonly RoutePoint[], p: LatLng, fromM: number
 
 /**
  * The longest in-and-out around `d`: the turnaround may be a little past the waypoint (end of the street, a
- * cul-de-sac bulb), so try apexes within APEX_SEARCH_M. Returns the apex and how far the route retraces either side.
+ * cul-de-sac bulb), so try apexes within APEX_SEARCH_M, every `apexStepM`. Returns the apex and how far the route
+ * retraces either side within `toleranceM`.
  */
-function spurAround(points: RoutePoint[], d: number, lengthM: number): { apexM: number; spurM: number } {
+function spurAround(
+  points: RoutePoint[],
+  d: number,
+  lengthM: number,
+  toleranceM = RETRACE_TOLERANCE_M,
+  apexStepM = STEP_M,
+): { apexM: number; spurM: number } {
   let best = { apexM: d, spurM: 0 };
-  for (let c = Math.max(0, d - APEX_SEARCH_M); c <= Math.min(lengthM, d + APEX_SEARCH_M); c += STEP_M) {
-    const s = retraceAround(points, c, lengthM);
+  for (let c = Math.max(0, d - APEX_SEARCH_M); c <= Math.min(lengthM, d + APEX_SEARCH_M); c += apexStepM) {
+    const s = retraceAround(points, c, lengthM, toleranceM);
     if (s > best.spurM) best = { apexM: c, spurM: s };
   }
   return best;
 }
 
-/** How far the route before `d` and after `d` run over the same road (m). */
-function retraceAround(points: RoutePoint[], d: number, lengthM: number): number {
+/**
+ * The spur at a waypoint: a long in-and-out on the loose test (dead-end roads, cul-de-sacs with a turning bulb), or a
+ * short one that retraces its own geometry (a driveway). Undefined when neither.
+ */
+function spurAt(points: RoutePoint[], d: number, lengthM: number): { apexM: number; spurM: number } | undefined {
+  const loose = spurAround(points, d, lengthM);
+  if (loose.spurM >= MIN_SPUR_M) return loose;
+  const tight = spurAround(points, d, lengthM, TIGHT_RETRACE_M, TIGHT_APEX_STEP_M);
+  return tight.spurM >= MIN_TIGHT_SPUR_M ? tight : undefined;
+}
+
+/**
+ * How far the loop's start and its end run back over the same road (m): the length of the dead end both sit on.
+ * 0 when the loop leaves one way and comes back another. Sampled every STEP_M, so up to STEP_M short.
+ */
+function startSpurM(points: RoutePoint[], lengthM: number): number {
+  let last = 0;
+  for (let s = STEP_M; 2 * s <= lengthM; s += STEP_M) {
+    if (haversineM(pointAtDistance(points, s), pointAtDistance(points, lengthM - s)) > TIGHT_RETRACE_M) break;
+    last = s;
+  }
+  return last;
+}
+
+/** How far the route before `d` and after `d` run over the same road (m), within `toleranceM`. */
+function retraceAround(points: RoutePoint[], d: number, lengthM: number, toleranceM = RETRACE_TOLERANCE_M): number {
   let s = STEP_M;
   let last = 0;
   while (d - s >= 0 && d + s <= lengthM) {
-    if (haversineM(pointAtDistance(points, d - s), pointAtDistance(points, d + s)) > RETRACE_TOLERANCE_M) break;
+    if (haversineM(pointAtDistance(points, d - s), pointAtDistance(points, d + s)) > toleranceM) break;
     last = s;
     s += STEP_M;
   }
@@ -193,14 +247,14 @@ export function findLoopDetours(
     const hit = closestDistance(points, skeleton[i], fromM, lengthM);
     if (hit.gapM > MAX_SNAP_M) continue;
     fromM = hit.d;
-    const { apexM, spurM } = spurAround(points, hit.d, lengthM);
+    const spur = spurAt(points, hit.d, lengthM);
     let startM = Infinity;
     let endM = -Infinity;
     let kind: LoopDetour['kind'] | undefined;
-    if (spurM >= MIN_SPUR_M && 2 * spurM <= maxDetourM) {
+    if (spur && 2 * spur.spurM <= maxDetourM) {
       kind = 'spur';
-      startM = apexM - spurM;
-      endM = apexM + spurM;
+      startM = spur.apexM - spur.spurM;
+      endM = spur.apexM + spur.spurM;
     }
     const res = residentialStretch(isRes, hit.d, lengthM);
     const resLen = res ? res.endM - res.startM : 0;
@@ -223,6 +277,14 @@ export function findLoopDetours(
   }
 
   let betterStart: LatLng | undefined;
+  let startOnSpur = false;
+  // The start snapped onto a driveway: begin at the road instead (the loop drives the same either way, minus the yard).
+  const stem = startSpurM(points, lengthM);
+  if (stem >= MIN_TIGHT_SPUR_M && stem <= MAX_START_SPUR_M && stem + START_PAST_JUNCTION_M < lengthM / 2) {
+    const p = pointAtDistance(points, stem + START_PAST_JUNCTION_M);
+    betterStart = { lat: p.lat, lng: p.lng };
+    startOnSpur = true;
+  }
   if (opts.relocateStart && isRes(0)) {
     for (let x = STEP_M; x <= Math.min(MAX_START_STEM_M, lengthM / 3); x += STEP_M) {
       if (isRes(x)) continue;
@@ -231,12 +293,18 @@ export function findLoopDetours(
       if (through) {
         const p = pointAtDistance(points, x + ANCHOR_BACKOFF_M);
         betterStart = { lat: p.lat, lng: p.lng };
+        startOnSpur = false; // this point depends on which way the loop leaves
         break;
       }
     }
   }
 
-  return { detours, detourM: mergedLength(detours), ...(betterStart ? { betterStart } : {}) };
+  return {
+    detours,
+    detourM: mergedLength(detours),
+    ...(betterStart ? { betterStart } : {}),
+    ...(startOnSpur ? { startOnSpur } : {}),
+  };
 }
 
 function mergedLength(ds: readonly LoopDetour[]): number {

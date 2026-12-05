@@ -143,6 +143,22 @@ describe('PreferencesPanel', () => {
     expect(fresh.usePreferencesStore.getState().presetId).toBe('twisties');
   });
 
+  it('gives presets and fine-tune options tooltips that also describe them, and Escape hides them', () => {
+    render(<SpiritedDrives />);
+    fineTune();
+    const twisties = screen.getByRole('button', { name: 'Twisties' });
+    expect(twisties).toHaveAccessibleDescription('Tight, technical back roads away from town.');
+    expect(screen.getByRole('radio', { name: 'Tight & technical' })).toHaveAccessibleDescription(/hairpins and tight corners/);
+    expect(screen.getByRole('radio', { name: 'None' })).toHaveAccessibleDescription('Drives with any highway rank lower.');
+    expect(screen.getByRole('checkbox', { name: 'Allow out-and-back drives' })).toHaveAccessibleDescription(/loops only/);
+    expect(screen.getByRole('button', { name: 'Reset to preset' })).toHaveAccessibleDescription(/Balanced preset/);
+    const tip = twisties.closest('.sd-hint')!;
+    fireEvent.keyDown(twisties, { key: 'Escape' });
+    expect(tip).toHaveClass('is-dismissed');
+    fireEvent.mouseLeave(tip);
+    expect(tip).not.toHaveClass('is-dismissed');
+  });
+
   it('every input has an accessible label', () => {
     render(<SpiritedDrives />);
     fineTune();
