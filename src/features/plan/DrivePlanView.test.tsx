@@ -116,6 +116,14 @@ describe('DrivePlanView', () => {
     expect(timeline().getByText(first.title).closest('button')).toHaveAttribute('aria-current', 'true');
   });
 
+  it('shows the cue list above the speed & elevation profile', () => {
+    loadPlan();
+    render(<DrivePlanView />);
+    const cues = screen.getByRole('region', { name: 'Where and how to drive' });
+    const profile = screen.getByRole('region', { name: /Speed & elevation profile/ });
+    expect(cues.compareDocumentPosition(profile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('cue filters hide kinds', () => {
     const { plan } = loadPlan();
     render(<DrivePlanView />);

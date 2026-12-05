@@ -173,14 +173,6 @@ export function DrivePlanView() {
         />
       </section>
 
-      <section className="card" aria-labelledby="profile-h">
-        <div className="row between wrap gap-sm">
-          <h3 id="profile-h">Speed &amp; elevation profile</h3>
-          <span className="subtle">Planned speed never exceeds the posted limit.</span>
-        </div>
-        <ProfileChart profile={plan.profile} cues={plan.cues} activeCueId={activeCueId} onCueClick={setActiveCueId} />
-      </section>
-
       <section className="card" aria-labelledby="cues-h">
         <div className="row between wrap gap-sm">
           <h3 id="cues-h">Where and how to drive</h3>
@@ -196,6 +188,14 @@ export function DrivePlanView() {
           onSignalWaitOverride={setSignalWaitOverride}
           route={selected?.route}
         />
+      </section>
+
+      <section className="card" aria-labelledby="profile-h">
+        <div className="row between wrap gap-sm">
+          <h3 id="profile-h">Speed &amp; elevation profile</h3>
+          <span className="subtle">Planned speed never exceeds the posted limit.</span>
+        </div>
+        <ProfileChart profile={plan.profile} cues={plan.cues} activeCueId={activeCueId} onCueClick={setActiveCueId} />
       </section>
 
       <PrintOnly>

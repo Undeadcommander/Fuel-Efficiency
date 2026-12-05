@@ -1,5 +1,5 @@
 /** WORKSTREAM C: driving cues grouped by mile; click to focus a cue on the map and chart. */
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { validControls } from '../../engine/cues/features';
 import { isLight, signalKey } from '../../shared/signals';
 import type { CueKind, DrivingCue, RouteCandidate, SignalEstimate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
@@ -108,6 +108,22 @@ export function CueTimeline({
     }
   }, [activeCueId]);
 
+  // Arrow keys step the selection by one cue; preventDefault keeps the page/list from scrolling instead.
+  const onListKeyDown = (e: KeyboardEvent<HTMLOListElement>) => {
+    if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const target = e.target as HTMLElement;
+    if (!target.matches('button.cue-item')) return;
+    e.preventDefault();
+    let base = visible.findIndex((c) => c.id === activeCueId);
+    if (base < 0) base = visible.findIndex((c) => c.id === target.dataset.cueId);
+    if (base < 0) return;
+    const next = Math.min(visible.length - 1, Math.max(0, base + (e.key === 'ArrowDown' ? 1 : -1)));
+    if (next === base) return;
+    const id = visible[next].id;
+    onSelect(id);
+    listRef.current?.querySelector<HTMLElement>(`[data-cue-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+  };
+
   const toggle = (k: CueKind) =>
     setHidden((prev) => {
       const next = new Set(prev);
@@ -145,7 +161,7 @@ export function CueTimeline({
       {visible.length === 0 ? (
         <p className="subtle">All cue types are hidden. Turn one back on above.</p>
       ) : (
-        <ol className="cue-groups" ref={listRef}>
+        <ol className="cue-groups" ref={listRef} onKeyDown={onListKeyDown}>
           {groups.map((g) => (
             <li key={g.mile} className="cue-group">
               <div className="eyebrow cue-mile">{g.mile === 0 ? 'Start · mile 0' : `Mile ${g.mile}`}</div>
