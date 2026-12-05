@@ -10,8 +10,8 @@
  * 2,048-character URLs). Apple: unified Maps URLs, https://maps.apple.com/directions with repeated `waypoint`
  * (iOS 18.4 / macOS 15.4 and later).
  */
-import { haversineM, pointAtDistance } from './geo';
-import type { LatLng, RouteCandidate } from './types';
+import { haversineM, pointAtDistance, withCumulativeDistance } from './geo';
+import type { LatLng, RouteCandidate, RoutePoint } from './types';
 
 export interface MapsLinks {
   /** https://www.google.com/maps/dir/?api=1&… */
@@ -44,6 +44,11 @@ export interface ExportStops {
 
 const JUNCTION_FREE = new Set<string>(['depart', 'arrive', 'straight']);
 
+/** Route distances (m) of the junction turns that stops must stay clear of. */
+export function exportTurnsM(route: Pick<RouteCandidate, 'maneuvers'>): number[] {
+  return route.maneuvers.filter((m) => !JUNCTION_FREE.has(m.type)).map((m) => m.distanceM);
+}
+
 /** The origin, destination and the stops that pin the route, in route order. */
 export function exportStops(route: ExportableRoute, max = MAX_EXPORT_STOPS): ExportStops | undefined {
   const { points } = route;
@@ -59,7 +64,7 @@ export function exportStops(route: ExportableRoute, max = MAX_EXPORT_STOPS): Exp
   // Never more stops than there is room for between the clear zones at the ends.
   n = Math.max(0, Math.min(n, Math.floor((length - 2 * CLEAR_OF_TURN_M) / (2 * CLEAR_OF_TURN_M))));
 
-  const turns = route.maneuvers.filter((m) => !JUNCTION_FREE.has(m.type)).map((m) => m.distanceM);
+  const turns = exportTurnsM(route);
   const lo = origin.distanceM + CLEAR_OF_TURN_M;
   const hi = destination.distanceM - CLEAR_OF_TURN_M;
   const clear = (d: number) => d >= lo && d <= hi && turns.every((t) => Math.abs(t - d) >= CLEAR_OF_TURN_M);
@@ -112,4 +117,303 @@ export function mapsLinksFor(route: ExportableRoute): MapsLinks | undefined {
   const s = exportStops(route);
   if (!s) return undefined;
   return { google: googleMapsUrl(s), apple: appleMapsUrl(s), stops: s.waypoints.length };
+}
+
+// ---------------------------------------------------------------------------
+// Router-checked stops (server: POST /api/export-stops)
+// ---------------------------------------------------------------------------
+
+/**
+ * Routes a fastest-route trip through `stops` in order (first = origin, last = destination), the way Google/Apple
+ * Maps would, and returns the full path. Should allow U-turns at stops (OSRM `continue_straight=false`), as the
+ * map apps do. Throws when no route can be found.
+ */
+export type StopsRouter = (stops: LatLng[], signal?: AbortSignal) => Promise<LatLng[]>;
+
+export interface RefinedStops extends ExportStops {
+  /** The router, through these stops, stayed on the route everywhere. */
+  verified: boolean;
+  /** Meters of the route the router still skips. */
+  offRouteM: number;
+  /** Router calls made. */
+  checks: number;
+}
+
+export interface RefineOptions {
+  max?: number;
+  /** Router calls allowed (default 5). */
+  maxChecks?: number;
+  signal?: AbortSignal;
+}
+
+/** A route point closer than this to the router's path counts as followed (map data differs by a few meters). */
+const CHECK_TOLERANCE_M = 60;
+/** Skipped stretches shorter than this are junction-shape noise, not a different road. */
+const MIN_SKIP_M = 250;
+/** Followed gaps shorter than this inside a skipped stretch don't split it. */
+const MERGE_GAP_M = 100;
+const SAMPLE_STEP_M = 25;
+/** The check starts from roughly one stop per this much road and adds stops only where the router leaves the route. */
+const SEED_SPACING_M = 8_000;
+/** Two stops closer than this pin nothing extra. */
+const MIN_STOP_GAP_M = 300;
+const DEFAULT_MAX_CHECKS = 5;
+
+interface Skip {
+  from: number;
+  to: number;
+}
+
+interface CheckResult {
+  /** Stretches of our route (route distances) the router did not drive. */
+  skips: Skip[];
+  skippedM: number;
+  /** Meters the router drove away from our route. */
+  extraM: number;
+}
+
+/** Point-to-polyline "within tolerance" tests through a coarse grid of the polyline's segments. */
+function nearIndex(line: LatLng[], tolM: number): (p: LatLng) => boolean {
+  if (!line.length) return () => false;
+  const lat0 = line[0].lat;
+  const kx = 111_320 * Math.cos((lat0 * Math.PI) / 180);
+  const ky = 110_540;
+  const xy = (p: LatLng) => [(p.lng - line[0].lng) * kx, (p.lat - lat0) * ky] as const;
+  const cell = Math.max(tolM * 2, 200);
+  const grid = new Map<string, number[]>();
+  const pts = line.map(xy);
+  for (let i = 0; i < pts.length; i++) {
+    const [ax, ay] = pts[i];
+    const [bx, by] = pts[Math.min(i + 1, pts.length - 1)];
+    for (let cx = Math.floor(Math.min(ax, bx) / cell); cx <= Math.floor(Math.max(ax, bx) / cell); cx++) {
+      for (let cy = Math.floor(Math.min(ay, by) / cell); cy <= Math.floor(Math.max(ay, by) / cell); cy++) {
+        const key = `${cx},${cy}`;
+        const list = grid.get(key);
+        if (list) list.push(i);
+        else grid.set(key, [i]);
+      }
+    }
+  }
+  const tol2 = tolM * tolM;
+  return (p) => {
+    const [px, py] = xy(p);
+    for (let cx = Math.floor((px - tolM) / cell); cx <= Math.floor((px + tolM) / cell); cx++) {
+      for (let cy = Math.floor((py - tolM) / cell); cy <= Math.floor((py + tolM) / cell); cy++) {
+        for (const i of grid.get(`${cx},${cy}`) ?? []) {
+          const [ax, ay] = pts[i];
+          const [bx, by] = pts[Math.min(i + 1, pts.length - 1)];
+          const dx = bx - ax;
+          const dy = by - ay;
+          const len2 = dx * dx + dy * dy;
+          const t = len2 > 0 ? Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+          const ex = ax + dx * t - px;
+          const ey = ay + dy * t - py;
+          if (ex * ex + ey * ey <= tol2) return true;
+        }
+      }
+    }
+    return false;
+  };
+}
+
+/** Points every `step` meters along a route (ends included), with their route distance. */
+function sampleAlong(points: RoutePoint[], step: number): RoutePoint[] {
+  const start = points[0].distanceM;
+  const end = points[points.length - 1].distanceM;
+  const out: RoutePoint[] = [];
+  for (let d = start; d < end; d += step) out.push(pointAtDistance(points, d));
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+/** Runs of `false` in `ok` (by sample distance), merging runs split by short `true` gaps, keeping long ones. */
+function offRuns(samples: RoutePoint[], ok: boolean[]): Skip[] {
+  const runs: Skip[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    if (ok[i]) continue;
+    const from = samples[i].distanceM;
+    while (i + 1 < samples.length && !ok[i + 1]) i++;
+    const to = samples[i].distanceM;
+    const last = runs[runs.length - 1];
+    if (last && from - last.to <= MERGE_GAP_M) last.to = to;
+    else runs.push({ from, to });
+  }
+  return runs.filter((r) => r.to - r.from >= MIN_SKIP_M);
+}
+
+/** Compares the router's path through the stops with our route, both ways. */
+function compareWithRoute(ourSamples: RoutePoint[], nearOurs: (p: LatLng) => boolean, path: LatLng[]): CheckResult {
+  const nearPath = nearIndex(path, CHECK_TOLERANCE_M);
+  const skips = offRuns(
+    ourSamples,
+    ourSamples.map((p) => nearPath(p)),
+  );
+  const pathSamples = path.length >= 2 ? sampleAlong(withCumulativeDistance(path), SAMPLE_STEP_M) : [];
+  const extra = offRuns(
+    pathSamples,
+    pathSamples.map((p) => nearOurs(p)),
+  );
+  const sum = (runs: Skip[]) => runs.reduce((a, r) => a + (r.to - r.from), 0);
+  return { skips, skippedM: sum(skips), extraM: sum(extra) };
+}
+
+const badness = (r: CheckResult) => r.skippedM + r.extraM;
+
+/**
+ * Stops checked with `router` (a stand-in for Google/Apple Maps routing). Starts from a few evenly spaced stops,
+ * asks the router to drive through them, and puts a stop in the middle of every stretch of our route it skipped
+ * (typically a twisty road it shortcuts, or one it left by U-turning at a stop), then checks again. Remaining
+ * stops (up to as many as the plain export uses) go where the route strays farthest from a straight line, since
+ * that is where a map app has the most to shortcut. Never throws on router failure: without any successful
+ * check it returns the plain `exportStops` result, unverified.
+ */
+export async function refineExportStops(route: ExportableRoute, router: StopsRouter, opts: RefineOptions = {}): Promise<RefinedStops | undefined> {
+  const max = opts.max ?? MAX_EXPORT_STOPS;
+  const maxChecks = Math.max(1, opts.maxChecks ?? DEFAULT_MAX_CHECKS);
+  const plain = exportStops(route, max);
+  if (!plain) return undefined;
+  const unverified: RefinedStops = { ...plain, verified: false, offRouteM: 0, checks: 0 };
+  const budget = plain.waypoints.length;
+  if (budget === 0) return unverified;
+
+  const { points } = route;
+  const start = points[0].distanceM;
+  const end = points[points.length - 1].distanceM;
+  const length = end - start;
+  const lo = start + CLEAR_OF_TURN_M;
+  const hi = end - CLEAR_OF_TURN_M;
+  const turns = exportTurnsM(route);
+  const isLoop = haversineM(plain.origin, plain.destination) <= LOOP_CLOSE_M;
+
+  const gapOk = (d: number, stops: number[]) => stops.every((s) => Math.abs(s - d) >= MIN_STOP_GAP_M);
+  const clearOfTurns = (d: number) => turns.every((t) => Math.abs(t - d) >= CLEAR_OF_TURN_M);
+  /** The free spot in [a, b] closest to `target`: clear of turns if possible, always clear of other stops. */
+  const spotNear = (target: number, a: number, b: number, stops: number[]): number | undefined => {
+    a = Math.max(a, lo);
+    b = Math.min(b, hi);
+    if (a > b) return undefined;
+    target = Math.min(b, Math.max(a, target));
+    const reach = Math.max(target - a, b - target);
+    let fallback: number | undefined;
+    for (let k = 0; k * NUDGE_STEP_M <= reach; k++) {
+      for (const d of [target + k * NUDGE_STEP_M, target - k * NUDGE_STEP_M]) {
+        if (d < a || d > b || !gapOk(d, stops)) continue;
+        if (clearOfTurns(d)) return d;
+        fallback ??= d;
+      }
+    }
+    return fallback;
+  };
+  const insert = (stops: number[], d: number) => [...stops, d].sort((x, y) => x - y);
+
+  // A few evenly spaced seed stops; a loop needs at least three or it has no shape.
+  const seedN = Math.min(budget, Math.max(isLoop ? MIN_LOOP_STOPS : 0, Math.floor(length / SEED_SPACING_M)));
+  let seeds: number[] = [];
+  for (let i = 1; i <= seedN; i++) {
+    const spacing = length / (seedN + 1);
+    const d = spotNear(start + spacing * i, start + spacing * (i - 0.5), start + spacing * (i + 0.5), seeds);
+    if (d !== undefined) seeds = insert(seeds, d);
+  }
+
+  const ourSamples = sampleAlong(points, SAMPLE_STEP_M);
+  const nearOurs = nearIndex(points, CHECK_TOLERANCE_M);
+  const stopsAt = (ds: number[]) => [plain.origin, ...ds.map((d) => pointAtDistance(points, d)).map(({ lat, lng }) => ({ lat, lng })), plain.destination];
+  let checks = 0;
+  const check = async (ds: number[]): Promise<CheckResult | undefined> => {
+    if (opts.signal?.aborted) return undefined;
+    checks++;
+    try {
+      return compareWithRoute(ourSamples, nearOurs, await router(stopsAt(ds), opts.signal));
+    } catch {
+      return undefined;
+    }
+  };
+
+  // Check, then pin every skipped stretch with a stop in its middle; repeat while that helps.
+  // One check is kept back for the final stop set.
+  let best: { stops: number[]; result: CheckResult } | undefined;
+  const stuck: Skip[] = [];
+  let tried: Skip[] = [];
+  let current = seeds;
+  while (checks < maxChecks - 1) {
+    const result = await check(current);
+    if (!result) break;
+    if (!best || badness(result) < badness(best.result)) best = { stops: current, result };
+    else stuck.push(...tried); // those stops didn't help: the router won't take that road even when pinned
+    if (badness(best.result) === 0) break;
+    const overlapsStuck = (r: Skip) => stuck.some((s) => r.from <= s.to && s.from <= r.to);
+    let next = best.stops;
+    tried = [];
+    for (const run of [...best.result.skips].sort((x, y) => y.to - y.from - (x.to - x.from))) {
+      if (overlapsStuck(run)) continue;
+      let kept = next;
+      if (next.length >= max) {
+        // Out of stops: give up the one pinning the straightest stretch (least for an app to shortcut). The next
+        // check keeps the swap only if the router does better.
+        const added = new Set(next.filter((d) => !best!.stops.includes(d)));
+        const ends = [start, ...next, end];
+        let drop = -1;
+        let least = Infinity;
+        for (let i = 1; i + 1 < ends.length; i++) {
+          if (added.has(ends[i]) || (ends[i] >= run.from && ends[i] <= run.to)) continue;
+          const excess = ends[i + 1] - ends[i - 1] - haversineM(pointAtDistance(points, ends[i - 1]), pointAtDistance(points, ends[i + 1]));
+          if (excess < least) {
+            least = excess;
+            drop = i - 1;
+          }
+        }
+        if (drop < 0) break;
+        kept = next.filter((_, i) => i !== drop);
+      }
+      const d = spotNear((run.from + run.to) / 2, run.from, run.to, kept);
+      if (d === undefined) {
+        stuck.push(run);
+        continue;
+      }
+      next = insert(kept, d);
+      tried.push(run);
+    }
+    if (!tried.length) break;
+    current = next;
+  }
+  if (!best) return checks > 0 || opts.signal?.aborted ? { ...unverified, checks } : unverified;
+
+  // Spend the rest of the budget where the route strays farthest from a straight line between stops.
+  let filled = best.stops;
+  const full = new Set<number>();
+  while (filled.length < Math.max(budget, best.stops.length) && filled.length < max) {
+    const ends = [start, ...filled, end];
+    let pick = -1;
+    let excess = -Infinity;
+    for (let i = 0; i + 1 < ends.length; i++) {
+      if (full.has(ends[i])) continue;
+      const e = ends[i + 1] - ends[i] - haversineM(pointAtDistance(points, ends[i]), pointAtDistance(points, ends[i + 1]));
+      if (e > excess) {
+        excess = e;
+        pick = i;
+      }
+    }
+    if (pick < 0) break;
+    const [a, b] = [ends[pick], ends[pick + 1]];
+    const d = spotNear((a + b) / 2, a + MIN_STOP_GAP_M, b - MIN_STOP_GAP_M, filled);
+    if (d === undefined) full.add(a);
+    else filled = insert(filled, d);
+  }
+
+  let final = best;
+  if (filled.length > best.stops.length) {
+    const result = await check(filled);
+    // More stops on the route only pin it harder; keep them unless the router did worse through them.
+    if (!result) final = { stops: filled, result: best.result };
+    else if (badness(result) <= badness(best.result)) final = { stops: filled, result };
+  }
+  const verified = badness(final.result) === 0;
+  return {
+    origin: plain.origin,
+    destination: plain.destination,
+    waypoints: stopsAt(final.stops).slice(1, -1),
+    verified,
+    offRouteM: Math.round(final.result.skippedM),
+    checks,
+  };
 }

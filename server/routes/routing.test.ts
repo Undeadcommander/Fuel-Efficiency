@@ -1173,3 +1173,55 @@ describe('tiles', () => {
     expect(body).not.toContain('test-secret-key');
   });
 });
+
+// ---------------------------------------------------------------------------
+// POST /api/export-stops
+// ---------------------------------------------------------------------------
+
+describe('POST /api/export-stops', () => {
+  const post = async (body: unknown) => {
+    const res = await realFetch(`${base}/api/export-stops`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: res.status, headers: res.headers, body: (await res.json()) as Record<string, any> };
+  };
+  const exportBody = (turnsM: number[] = [4000, 9000]) => ({ points: path(PALO_ALTO, SAN_MATEO, 40), turnsM });
+
+  it('rejects an invalid body with 400 BAD_REQUEST', async () => {
+    for (const bad of [{}, { points: [PALO_ALTO], turnsM: [] }, { points: path(PALO_ALTO, SAN_MATEO, 5) }, { points: [PALO_ALTO, { lat: 99, lng: 0 }], turnsM: [] }]) {
+      const r = await post(bad);
+      expect(r.status).toBe(400);
+      expect(r.body.code).toBe('BAD_REQUEST');
+      expect(typeof r.body.error).toBe('string');
+    }
+  });
+
+  it('rejects a route that starts outside the US with 400 OUTSIDE_US', async () => {
+    const r = await post({ points: [{ lat: 43.65, lng: -79.38 }, { lat: 43.7, lng: -79.4 }], turnsM: [] });
+    expect(r.status).toBe(400);
+    expect(r.body.code).toBe('OUTSIDE_US');
+  });
+
+  it('returns checked stops (origin, destination, at most 9 stops) with no-store caching', async () => {
+    const b = exportBody();
+    const r = await post(b);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('cache-control')).toBe('no-store');
+    expect(r.body.origin).toEqual(b.points[0]);
+    expect(r.body.destination).toEqual(b.points.at(-1));
+    expect(Array.isArray(r.body.waypoints)).toBe(true);
+    expect(r.body.waypoints.length).toBeLessThanOrEqual(9);
+    expect(typeof r.body.verified).toBe('boolean');
+    expect(typeof r.body.offRouteM).toBe('number');
+    expect(typeof r.body.checks).toBe('number');
+  });
+
+  it('still answers 200 with verified:false when OSRM is down', async () => {
+    upstream = () => new Response('down', { status: 503 });
+    const b = exportBody();
+    const r = await post(b);
+    expect(r.status).toBe(200);
+    expect(r.body.verified).toBe(false);
+    expect(r.body.origin).toEqual(b.points[0]);
+    expect(r.body.destination).toEqual(b.points.at(-1));
+    expect(r.body.waypoints.length).toBeLessThanOrEqual(9);
+  });
+});

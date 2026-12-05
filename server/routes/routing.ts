@@ -15,9 +15,10 @@ import tzlookup from '@photostructure/tz-lookup';
 import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { downsamplePath, pathLengthM } from '../../src/features/route/gpx';
-import type { ApiError, GeocodeResult, ReverseGeocodeResult, TileLayer, TimeZoneResult } from '../../src/shared/api';
+import type { ApiError, ExportStopsResponseBody, GeocodeResult, ReverseGeocodeResult, TileLayer, TimeZoneResult } from '../../src/shared/api';
 import { makeSyntheticRoute } from '../../src/shared/fixtures/routes';
 import { haversineM, withCumulativeDistance } from '../../src/shared/geo';
+import { refineExportStops } from '../../src/shared/mapLinks';
 import { DEFAULT_STYLE } from '../../src/shared/style';
 import type {
   DrivingStyle,
@@ -31,6 +32,7 @@ import type {
 } from '../../src/shared/types';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
 import { addElevation } from '../lib/elevation';
+import { exportRouteFromBody, osrmStopsRouter } from '../lib/exportCheck';
 import { applySignalEstimates } from '../lib/signalEstimates';
 import {
   addTrafficControls,
@@ -709,6 +711,49 @@ function routeFailure(res: Response, signal: AbortSignal, err: unknown): void {
   console.error('[routes] failed:', err instanceof Error ? err.message : 'unknown error');
   sendError(res, 502, 'UPSTREAM_FAILED', 'Route planning failed. Please try again.');
 }
+
+// ---------------------------------------------------------------------------
+// Maps export check
+// ---------------------------------------------------------------------------
+
+const EXPORT_CHECK_TIMEOUT_MS = 25_000;
+
+/** Stops for Google/Apple Maps links, checked against what a fastest-route router does through them (OSRM). */
+routingRouter.post('/export-stops', async (req: Request, res: Response) => {
+  const parsed = exportRouteFromBody(req.body);
+  if ('error' in parsed) return sendError(res, 400, 'BAD_REQUEST', parsed.error);
+  const { route } = parsed;
+  const start = route.points[0];
+  if (!isInUnitedStates(start)) {
+    return sendError(res, 400, 'OUTSIDE_US', `The route starts outside the United States (${fmt(start)}). Map links are available only for US routes.`);
+  }
+  // Abort when the client goes away or the check takes too long (timer created per request, never at module scope).
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) ac.abort();
+  });
+  const timer = setTimeout(() => ac.abort(), EXPORT_CHECK_TIMEOUT_MS);
+  try {
+    const refined = await refineExportStops(route, osrmStopsRouter, { signal: ac.signal });
+    if (res.headersSent || res.destroyed) return;
+    if (!refined) return sendError(res, 400, 'BAD_REQUEST', 'This route is too short to export as map links.');
+    const body: ExportStopsResponseBody = {
+      origin: refined.origin,
+      destination: refined.destination,
+      waypoints: refined.waypoints,
+      verified: refined.verified,
+      offRouteM: refined.offRouteM,
+      checks: refined.checks,
+    };
+    res.set('Cache-Control', 'no-store').json(body);
+  } catch (err) {
+    if (res.headersSent || res.destroyed) return;
+    console.error('[export-stops] failed:', err instanceof Error ? err.message : 'unknown error');
+    sendError(res, 502, 'UPSTREAM_FAILED', 'Checking the map links failed. Please try again.');
+  } finally {
+    clearTimeout(timer);
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Geocoding

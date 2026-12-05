@@ -279,6 +279,15 @@ describe('OSRM polyline6 requests', () => {
     expect(routes[0].legs).toHaveLength(1);
   });
 
+  it('fetchOsrmRoutes sets continue_straight only when asked', async () => {
+    handler = () => json({ code: 'Ok', routes: [rawRoute(TRACK)] });
+    const ends = [TRACK[0], TRACK.at(-1)!];
+    await fetchOsrmRoutes(ends);
+    await fetchOsrmRoutes(ends, { continueStraight: false });
+    await fetchOsrmRoutes(ends, { continueStraight: true });
+    expect(calls.map((u) => u.searchParams.get('continue_straight'))).toEqual(['default', 'false', 'true']);
+  });
+
   it('followPathWithOsrm uses map matching first and does not call /route on success', async () => {
     handler = () => json({ code: 'Ok', matchings: [rawRoute(TRACK, { confidence: 0.9 })], tracepoints: [] });
     const route = await followPathWithOsrm(TRACK);
