@@ -234,7 +234,35 @@ let routePace = new WindowPacer(ROUTE_QPS_LIMIT, ROUTE_QPS_WINDOW_MS, 24, ROUTE_
 export function resetTomTomPacer(): void {
   routePace = new WindowPacer(ROUTE_QPS_LIMIT, ROUTE_QPS_WINDOW_MS, 24, ROUTE_MIN_GAP_MS);
 }
+/** Retry delay = base + random jitter, so loops that failed together don't retry together. */
 const RATE_LIMIT_RETRY_MS = 1100;
+const RATE_LIMIT_JITTER_MS = 700;
+const TRANSIENT_RETRY_MS = 400;
+const TRANSIENT_JITTER_MS = 400;
+
+/** TomTom can't be used right now: no key, the circuit breaker is open, or the key/quota was refused. */
+export class TomTomUnavailableError extends Error {
+  constructor(message = 'TomTom is not configured') {
+    super(message);
+    this.name = 'TomTomUnavailableError';
+  }
+}
+
+/** True for "this request was cancelled by us" (as opposed to a provider time-out or network failure). */
+const isCancelled = (err: UpstreamError) => /cancelled/i.test(err.message);
+
+/**
+ * Milliseconds to wait before the single retry of a failed routing call, or undefined when it must not be
+ * retried. 429 -> 1100 + 0..700; 502/503/504 and time-outs/network errors -> 400 + 0..400. Never 400/403/404.
+ * Math.random is only called here (inside a function), never at module scope.
+ */
+function retryDelayMs(err: unknown): number | undefined {
+  if (!(err instanceof UpstreamError)) return undefined;
+  if (err.status === 429) return RATE_LIMIT_RETRY_MS + Math.random() * RATE_LIMIT_JITTER_MS;
+  const transient =
+    err.status === 502 || err.status === 503 || err.status === 504 || (err.status === undefined && !isCancelled(err));
+  return transient ? TRANSIENT_RETRY_MS + Math.random() * TRANSIENT_JITTER_MS : undefined;
+}
 
 export async function calculateRoute(
   locations: LatLng[],
@@ -245,11 +273,53 @@ export async function calculateRoute(
   try {
     return await calculateRouteOnce(locations, query, opts);
   } catch (err) {
-    if (!(err instanceof UpstreamError) || err.status !== 429 || opts.signal?.aborted) throw err;
-    await sleep(RATE_LIMIT_RETRY_MS, opts.signal);
+    if (opts.signal?.aborted) throw err;
+    const delay = retryDelayMs(err);
+    if (delay === undefined) throw err;
+    await sleep(delay, opts.signal);
     await routePace.wait(opts.signal);
     return calculateRouteOnce(locations, query, opts);
   }
+}
+
+const NO_ROUTE_CODES = new Set(['MAP_MATCHING_FAILURE', 'NO_ROUTE_FOUND', 'CANNOT_RESTORE_BASEROUTE']);
+
+/**
+ * TomTom is unusable for this call: not configured / breaker open, key refused (403), or still rate-limited
+ * (429) after calculateRoute's retry. Callers should stop sending more requests and fall back.
+ */
+export function isTomTomUnavailable(err: unknown): boolean {
+  if (err instanceof TomTomUnavailableError) return true;
+  return err instanceof UpstreamError && (err.status === 403 || err.status === 429);
+}
+
+/**
+ * TomTom answered but could not route these points (HTTP 400, or a known no-route provider code):
+ * "this skeleton has no route", not "TomTom is broken".
+ */
+export function isNoRouteError(err: unknown): boolean {
+  if (!(err instanceof UpstreamError)) return false;
+  if (err.status === 403 || err.status === 429) return false;
+  if (err.status === 400) return true;
+  return err.providerCode !== undefined && NO_ROUTE_CODES.has(err.providerCode);
+}
+
+/** Short, log-safe summary of a routing failure ("429", "400 MAP_MATCHING_FAILURE", "timeout"...). No URL, no key. */
+export function describeRoutingError(err: unknown): string {
+  if (err instanceof TomTomUnavailableError) return 'unavailable';
+  if (err instanceof UpstreamError) {
+    if (err.status !== undefined) {
+      const code = err.providerCode && /^[A-Za-z0-9_]{1,48}$/.test(err.providerCode) ? ` ${err.providerCode}` : '';
+      return `${err.status}${code}`;
+    }
+    if (isCancelled(err)) return 'aborted';
+    if (/did not answer/i.test(err.message)) return 'timeout';
+    if (/unreachable/i.test(err.message)) return 'unreachable';
+    if (/invalid json/i.test(err.message)) return 'invalid response';
+    return 'upstream error';
+  }
+  if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) return err.name === 'AbortError' ? 'aborted' : 'timeout';
+  return 'error';
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -273,7 +343,7 @@ async function calculateRouteOnce(
   opts: { supportingPoints?: LatLng[]; signal?: AbortSignal },
 ): Promise<TomTomRouteResponse> {
   const key = tomtomKey();
-  if (!key) throw new Error('TomTom is not configured');
+  if (!key) throw new TomTomUnavailableError('TomTom is not configured');
   const loc = locations.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join(':');
   const q = new URLSearchParams(query);
   q.set('key', key);

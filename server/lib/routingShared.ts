@@ -420,6 +420,10 @@ export interface RoadStretch {
   ref?: string;
   startDistanceM: number;
   endDistanceM: number;
+  /** Side streets passed along this stretch (OSRM step intersections after the maneuver point). */
+  crossings?: number; // added by B (OSRM road detail)
+  /** Typical OSRM speed (m/s) before the limit estimate: keeps the residential (~25 km/h) vs faster-road difference. */
+  rawSpeedMs?: number; // added by B (OSRM road detail)
 }
 
 const SUFFIXES: Array<[RegExp, string]> = [

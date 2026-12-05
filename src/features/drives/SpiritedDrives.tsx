@@ -5,11 +5,11 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { personalizeDrives } from '../../engine/drives/personalize';
-import { DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
+import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
 import { levelById } from '../../shared/style';
 import { milesToMeters } from '../../shared/units';
 import { isInUnitedStates } from '../../shared/usBoundary';
-import type { LatLng, SpiritedDrive, Waypoint } from '../../shared/types';
+import type { GeoBounds, LatLng, SpiritedDrive, Waypoint } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 import { RouteMap } from '../map/RouteMap';
 import { prefersReducedMotion } from '../map/mapEnv';
@@ -34,8 +34,9 @@ export function SpiritedDrives() {
   const setStep = useAppStore((s) => s.setStep);
   const planDrive = useAppStore((s) => s.planDrive);
 
-  const { center, radiusMi, avoidUnpaved, status, response, error, selectedDriveId } = useDrivesStore();
-  const { setCenter, setRadiusMi, setAvoidUnpaved, select, search, cancel } = useDrivesStore.getState();
+  const { center, bounds, drawnRadiusM, drawing, radiusMi, avoidUnpaved, status, response, error, selectedDriveId } = useDrivesStore();
+  const { setCenter, setRadiusMi, setAvoidUnpaved, startDrawing, cancelDrawing, setDrawnBounds, clearBounds, select, search, cancel } =
+    useDrivesStore.getState();
 
   const [planningId, setPlanningId] = useState<string>();
   const [locating, setLocating] = useState(false);
@@ -107,13 +108,34 @@ export function SpiritedDrives() {
   const loading = status === 'loading';
   const canFind = Boolean(center) && !outside;
   const waypoints: Waypoint[] = center ? [{ id: 'drive-center', kind: 'start', label: center.label, lat: center.lat, lng: center.lng }] : [];
-  const area = center ? { center: { lat: center.lat, lng: center.lng }, radiusM: milesToMeters(radiusMi) } : undefined;
+  const radiusM = bounds && drawnRadiusM !== undefined ? drawnRadiusM : milesToMeters(radiusMi);
+  const area = center ? { center: { lat: center.lat, lng: center.lng }, radiusM, ...(bounds ? { bounds } : {}) } : undefined;
   const searched = response?.area;
+  const sameBounds = (a?: GeoBounds, b?: GeoBounds) =>
+    !a || !b
+      ? !a === !b
+      : Math.abs(a.south - b.south) < 1e-4 && Math.abs(a.north - b.north) < 1e-4 && Math.abs(a.west - b.west) < 1e-4 && Math.abs(a.east - b.east) < 1e-4;
   const stale =
     Boolean(response && searched && center) &&
-    (Math.abs(searched!.lat - center!.lat) > 1e-6 || Math.abs(searched!.lng - center!.lng) > 1e-6 || Math.abs(searched!.radiusM - milesToMeters(radiusMi)) > 100);
+    (Math.abs(searched!.lat - center!.lat) > 1e-6 ||
+      Math.abs(searched!.lng - center!.lng) > 1e-6 ||
+      Math.abs(searched!.radiusM - radiusM) > 100 ||
+      !sameBounds(searched!.bounds, bounds));
 
   const find = () => void search(vehicle, style);
+
+  /** A box was dragged on the map: store it and search it straight away (when it is inside the US). */
+  const drawArea = (raw: GeoBounds) => {
+    setDrawnBounds(raw);
+    const c = useDrivesStore.getState().center;
+    if (c && isInUnitedStates(c)) void search(vehicle, style);
+  };
+
+  /** On phones the map sits below the form: bring it into view so the drag has somewhere to happen. */
+  const beginDrawing = () => {
+    startDrawing();
+    mapRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+  };
 
   const showOnMap = (id: string) => {
     select(id);
@@ -130,6 +152,7 @@ export function SpiritedDrives() {
   };
 
   const maxPreset = DRIVE_RADIUS_PRESETS_MI[DRIVE_RADIUS_PRESETS_MI.length - 1];
+  const canGrow = bounds ? radiusM < DRIVE_RADIUS_LIMITS_M.max - 100 : radiusMi < maxPreset;
 
   return (
     <section className="card sd stack" aria-labelledby="sd-title">
@@ -147,6 +170,8 @@ export function SpiritedDrives() {
         <div className="sd-form-area">
           <AreaPicker
             center={center}
+            bounds={bounds}
+            drawing={drawing}
             centerError={outside ? OUTSIDE_US_MESSAGE : undefined}
             radiusMi={radiusMi}
             avoidUnpaved={avoidUnpaved}
@@ -156,6 +181,9 @@ export function SpiritedDrives() {
             canFind={canFind}
             onCenter={(c: DriveCenter | undefined) => setCenter(c)}
             onRadius={setRadiusMi}
+            onStartDrawing={beginDrawing}
+            onCancelDrawing={cancelDrawing}
+            onClearBounds={clearBounds}
             onAvoidUnpaved={setAvoidUnpaved}
             onLocate={() => void onLocate()}
             onFind={find}
@@ -173,13 +201,23 @@ export function SpiritedDrives() {
             }}
             cues={cues}
             area={area}
-            onMapClick={loading ? undefined : (p) => placeCenter(p, 'Dropped pin', true)}
+            onMapClick={loading || drawing ? undefined : (p) => placeCenter(p, 'Dropped pin', true)}
+            onAreaDraw={drawing && !loading ? drawArea : undefined}
+            onAreaDrawCancel={cancelDrawing}
             initialCenter={center ?? (location.position && isInUnitedStates(location.position) ? location.position : undefined)}
             height="var(--sd-map-h)"
-            ariaLabel="Spirited drives map. Click to set the center of the search area."
+            ariaLabel={
+              drawing
+                ? 'Spirited drives map. Drag to draw the search area, or press Escape to cancel.'
+                : 'Spirited drives map. Click to set the center of the search area, or use Draw area on map.'
+            }
           />
           <p className="subtle sd-map-hint">
-            {center ? 'Click the map to move the center of the area.' : 'Click the map to set the center of the area.'}
+            {drawing
+              ? 'Drag on the map to draw the area.'
+              : center
+                ? 'Click the map to move the center of the area, or draw a different area.'
+                : 'Click the map to set the center of the area, or draw an area.'}
           </p>
         </div>
 
@@ -232,9 +270,13 @@ export function SpiritedDrives() {
                 <div className="card stack sd-empty">
                   <strong>No spirited drives found in this area.</strong>
                   <p className="subtle">
-                    {radiusMi < maxPreset
-                      ? 'Try a bigger radius, or move the center toward hillier, more rural roads.'
-                      : 'Try moving the center toward hillier, more rural roads.'}
+                    {bounds
+                      ? canGrow
+                        ? 'Try drawing a bigger area, or draw it over hillier, more rural roads.'
+                        : 'Try drawing the area over hillier, more rural roads.'
+                      : canGrow
+                        ? 'Try a bigger radius, or move the center toward hillier, more rural roads.'
+                        : 'Try moving the center toward hillier, more rural roads.'}
                   </p>
                 </div>
               ) : (

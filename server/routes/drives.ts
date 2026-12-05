@@ -3,10 +3,11 @@
  * POST /api/drives/discover  body DriveDiscoveryRequest -> DriveDiscoveryResponse
  */
 import { Router, type Request, type Response } from 'express';
-import type { ApiError } from '../../src/shared/api';
+import { DRIVE_RADIUS_LIMITS_M, type ApiError } from '../../src/shared/api';
+import { boxAreaStart, driveAreaFromBounds, isValidBounds } from '../../src/shared/geo';
 import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
-import type { DriveArea, DriveDiscoveryRequest, DrivingStyle, VehicleProfile } from '../../src/shared/types';
+import type { DriveArea, DriveDiscoveryRequest, DrivingStyle, GeoBounds, VehicleProfile } from '../../src/shared/types';
 import { clampRadiusM, discoverDrives, type ValidDriveRequest } from '../lib/driveDiscovery';
 import { UpstreamError } from '../lib/routingShared';
 import { parseLatLng, vehicleProblem } from './routing';
@@ -39,6 +40,14 @@ function parseStyle(s: unknown): DrivingStyle {
   );
 }
 
+/**
+ * The drive area for a drawn box, resized to the radius limits. Loops start at the box center, or (for a box over
+ * the coast or a border) at the in-US grid point nearest it. Undefined when no part of the box is in the US.
+ */
+function areaForBox(raw: GeoBounds, label: string | undefined): DriveArea | undefined {
+  return boxAreaStart(driveAreaFromBounds(raw, DRIVE_RADIUS_LIMITS_M, label), isInUnitedStates);
+}
+
 export function validateDriveRequest(body: unknown): Validation {
   if (!body || typeof body !== 'object') return bad('Send a JSON drive search.');
   const b = body as Partial<DriveDiscoveryRequest>;
@@ -46,11 +55,23 @@ export function validateDriveRequest(body: unknown): Validation {
   if (!center) return bad('Pick the center of the area to search (numeric latitude and longitude).');
   const r = (b.area as Partial<DriveArea>).radiusM;
   if (typeof r !== 'number' || !Number.isFinite(r) || r <= 0) return bad('Pick a search radius.');
-  if (!isInUnitedStates(center)) {
-    return bad('That area is outside the United States. Spirited-drive search works only inside the US.', 'OUTSIDE_US');
-  }
   const rawLabel = (b.area as Partial<DriveArea>).label;
   const label = typeof rawLabel === 'string' && rawLabel.trim() ? rawLabel.trim().slice(0, MAX_LABEL) : undefined;
+  const rawBounds = (b.area as Partial<DriveArea>).bounds;
+  let area: DriveArea;
+  if (rawBounds !== undefined && rawBounds !== null) {
+    if (!isValidBounds(rawBounds)) return bad('The drawn area is not a valid box. Draw it again.');
+    const boxed = areaForBox(rawBounds, label);
+    if (!boxed) {
+      return bad('That area is outside the United States. Spirited-drive search works only inside the US.', 'OUTSIDE_US');
+    }
+    area = boxed;
+  } else {
+    if (!isInUnitedStates(center)) {
+      return bad('That area is outside the United States. Spirited-drive search works only inside the US.', 'OUTSIDE_US');
+    }
+    area = { ...center, radiusM: clampRadiusM(r), ...(label ? { label } : {}) };
+  }
   let vehicle: VehicleProfile | undefined;
   if (b.vehicle !== undefined && b.vehicle !== null) {
     const problem = vehicleProblem(b.vehicle);
@@ -60,7 +81,7 @@ export function validateDriveRequest(body: unknown): Validation {
   return {
     ok: true,
     value: {
-      area: { ...center, radiusM: clampRadiusM(r), ...(label ? { label } : {}) },
+      area,
       vehicle,
       style: parseStyle(b.style),
       avoidUnpaved: b.avoidUnpaved !== false,

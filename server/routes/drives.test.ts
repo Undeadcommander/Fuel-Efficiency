@@ -11,6 +11,7 @@ import type { DriveDiscoveryResponse, LatLng } from '../../src/shared/types';
 import { resetDriveDiscoveryState } from '../lib/driveDiscovery';
 import { resetElevationState } from '../lib/elevation';
 import { validateDriveRequest } from './drives';
+import { isInUnitedStates } from '../../src/shared/usBoundary';
 
 const realFetch = globalThis.fetch;
 let server: Server;
@@ -165,6 +166,28 @@ describe('validateDriveRequest', () => {
     expect(huge.ok && huge.value.area.radiusM).toBe(DRIVE_RADIUS_LIMITS_M.max);
     expect(huge.ok && huge.value.avoidUnpaved).toBe(false);
     expect(huge.ok && huge.value.style.exhilaration).toBe(100);
+  });
+
+  it('accepts a drawn box, resizes it to the limits and starts loops inside the US', () => {
+    const tiny = { south: 37.2, west: -122.0, north: 37.21, east: -121.99 };
+    const ok = validateDriveRequest({ area: { lat: 37.205, lng: -121.995, radiusM: 1, bounds: tiny } });
+    expect(ok.ok).toBe(true);
+    if (!ok.ok) return;
+    expect(ok.value.area.radiusM).toBe(DRIVE_RADIUS_LIMITS_M.min);
+    expect(ok.value.area.bounds!.north - ok.value.area.bounds!.south).toBeGreaterThan(0.01);
+    // A box over the coast whose center is at sea starts on land.
+    const coast = { south: 36.5, west: -122.6, north: 36.8, east: -121.7 };
+    const c = validateDriveRequest({ area: { lat: 36.65, lng: -122.15, radiusM: 1, bounds: coast } });
+    expect(c.ok).toBe(true);
+    if (c.ok) expect(isInUnitedStates(c.value.area)).toBe(true);
+  });
+
+  it('rejects broken or foreign drawn boxes', () => {
+    const broken = validateDriveRequest({ area: { lat: 37.2, lng: -122, radiusM: 1, bounds: { south: 38, west: -122, north: 37, east: -121 } } });
+    expect(broken.ok).toBe(false);
+    const paris = validateDriveRequest({ area: { lat: 48.85, lng: 2.35, radiusM: 1, bounds: { south: 48.8, west: 2.3, north: 48.9, east: 2.4 } } });
+    expect(paris.ok).toBe(false);
+    if (!paris.ok) expect(paris.code).toBe('OUTSIDE_US');
   });
 
   it('checks the vehicle when one is sent', () => {

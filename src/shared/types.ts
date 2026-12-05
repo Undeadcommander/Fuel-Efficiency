@@ -568,12 +568,27 @@ export interface DrivePlan {
 // Spirited drives: discover fun roads in an area (workstream D)
 // ---------------------------------------------------------------------------
 
-/** The area the user wants to explore: a center point (inside the US) and a search radius. */
+/** An axis-aligned lat/lng box (degrees). south < north, west < east (boxes never cross the antimeridian). */
+export interface GeoBounds {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+}
+
+/**
+ * The area the user wants to explore: a center point (inside the US) and a search radius, or a box the user drew on
+ * the map. With `bounds`, lat/lng is where loops start (the box center, or the in-US point nearest it for a box over
+ * the coast or a border) and radiusM the box half-diagonal (see `driveAreaFromBounds`),
+ * and drives are kept inside the box.
+ */
 export interface DriveArea extends LatLng {
   /** Search radius, meters. The server clamps it to DRIVE_RADIUS_LIMITS_M (src/shared/api.ts). */
   radiusM: number;
   /** Human-readable label of the center, e.g. "Santa Cruz, CA" or "Dropped pin". */
   label?: string;
+  /** A box drawn on the map. The server resizes it to fit DRIVE_RADIUS_LIMITS_M (see `driveAreaFromBounds`). */
+  bounds?: GeoBounds; // added by parent (drag-to-draw area)
 }
 
 export type DriveHighlightKind = 'twisty' | 'sweepers' | 'climb' | 'descent' | 'open-road';
@@ -651,7 +666,7 @@ export interface DriveDiscoveryRequest {
 }
 
 export interface DriveDiscoveryResponse {
-  /** Best first by character.funScore; at most MAX_DRIVES_PER_SEARCH. May be empty (warnings say why). */
+  /** Best first by character.funScore (lowered for leftover neighborhood streets); at most MAX_DRIVES_PER_SEARCH. May be empty (warnings say why). */
   drives: SpiritedDrive[];
   /** The area actually searched (radius after clamping). */
   area: DriveArea;

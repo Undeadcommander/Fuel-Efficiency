@@ -14,14 +14,16 @@
  */
 import L from 'leaflet';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { Circle, MapContainer, Marker, Pane, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
+import { Circle, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
 import { validControls } from '../../engine/cues/features';
+import { boundsFromCorners, isValidBounds } from '../../shared/geo';
 import { isLight, signalKey } from '../../shared/signals';
 import { formatMph, formatDuration } from '../../shared/units';
 import type {
   CueKind,
   DrivingCue,
+  GeoBounds,
   LatLng,
   Maneuver,
   RouteCandidate,
@@ -90,8 +92,18 @@ export interface RouteMapProps {
   onSignalOverride?: (key: string, redChance: number | undefined) => void;
   /** Per-light red-wait handler (seconds) for control popups (defaults to app store). */
   onSignalWaitOverride?: (key: string, waitS: number | undefined) => void;
-  /** A search area drawn as a non-interactive circle; fitted when no routes are shown. */
-  area?: { center: LatLng; radiusM: number }; // added by D (spirited drives)
+  /**
+   * A search area drawn as a non-interactive shape; fitted when no routes are shown. With a valid
+   * `bounds` it is drawn as that rectangle (instead of the circle) and fitted to it.
+   */
+  area?: { center: LatLng; radiusM: number; bounds?: GeoBounds }; // added by D (spirited drives)
+  /**
+   * Draw mode: when defined, dragging on the map draws a rectangle and reports it on release
+   * (drags under 12 px are ignored). Map panning and `onMapClick` are off while it is defined.
+   */
+  onAreaDraw?: (bounds: GeoBounds) => void;
+  /** In draw mode, Escape clears any preview and calls this. */
+  onAreaDrawCancel?: () => void;
 }
 
 const US_CENTER: LatLng = { lat: 39.5, lng: -98.35 };
@@ -207,6 +219,9 @@ function validArea(area?: { center: LatLng; radiusM: number }): { center: LatLng
   return area && isFiniteLatLng(area.center) && Number.isFinite(area.radiusM) && area.radiusM > 0 ? area : undefined;
 }
 
+/** Smallest drag (container px, both axes) that counts as drawing an area. */
+const MIN_DRAW_PX = 12;
+
 /** Two opposite corners of the area's bounding box (enough for boundsOf). */
 function areaCorners({ center, radiusM }: { center: LatLng; radiusM: number }): LatLng[] {
   const dLat = radiusM / 111_320;
@@ -238,6 +253,8 @@ export function RouteMap({
   onSignalOverride,
   onSignalWaitOverride,
   area,
+  onAreaDraw,
+  onAreaDrawCancel,
 }: RouteMapProps) {
   const storeSignals = useAppStore((s) => s.signals);
   const storeSetOverride = useAppStore((s) => s.setSignalOverride);
@@ -259,10 +276,30 @@ export function RouteMap({
   const selected = routes.find((r) => r.id === selectedRouteId) ?? routes[0];
   const alternatives = routes.filter((r) => r !== selected);
 
-  const areaCircle = useMemo(() => validArea(area), [area?.center.lat, area?.center.lng, area?.radiusM]);
+  const areaBounds = useMemo(
+    () => (area?.bounds && isValidBounds(area.bounds) ? area.bounds : undefined),
+    [area?.bounds?.south, area?.bounds?.west, area?.bounds?.north, area?.bounds?.east],
+  );
+  const areaCircle = useMemo(
+    () => (areaBounds ? undefined : validArea(area)),
+    [areaBounds, area?.center.lat, area?.center.lng, area?.radiusM],
+  );
+  /** Two opposite corners of whatever area shape is drawn (what the map fits to). */
+  const areaFit = useMemo(
+    () =>
+      areaBounds
+        ? [
+            { lat: areaBounds.south, lng: areaBounds.west },
+            { lat: areaBounds.north, lng: areaBounds.east },
+          ]
+        : areaCircle
+          ? areaCorners(areaCircle)
+          : undefined,
+    [areaBounds, areaCircle],
+  );
 
   const start = useMemo(() => {
-    const b = boundsOf(routes, [...placed, ...(guidePath ?? []), ...(!routes.length && areaCircle ? areaCorners(areaCircle) : [])]);
+    const b = boundsOf(routes, [...placed, ...(guidePath ?? []), ...(!routes.length && areaFit ? areaFit : [])]);
     if (b) return { bounds: L.latLngBounds([b.south, b.west], [b.north, b.east]) };
     return { center: toLL(initialCenter ?? US_CENTER), zoom: initialCenter ? 11 : 4 };
     // Only for the first render; later changes are handled by <FitView>.
@@ -279,7 +316,7 @@ export function RouteMap({
   const simulatedTraffic = selected?.dataSource === 'simulated' && (selected?.traffic.length ?? 0) > 0;
 
   const style: CSSProperties = { height: typeof height === 'number' ? `${height}px` : height };
-  const classes = ['rm', className, onMapClick ? 'rm--pick' : '', !providers.tomtom && dark ? 'rm--dark-osm' : '']
+  const classes = ['rm', className, onMapClick && !onAreaDraw ? 'rm--pick' : '', !providers.tomtom && dark ? 'rm--dark-osm' : '']
     .filter(Boolean)
     .join(' ');
 
@@ -329,7 +366,19 @@ export function RouteMap({
         )}
 
         <Pane name="rm-area" style={{ zIndex: 405 }}>
-          {areaCircle && <Circle center={toLL(areaCircle.center)} radius={areaCircle.radiusM} {...{ className: 'rm-area' }} interactive={false} />}
+          {areaBounds ? (
+            <Rectangle
+              bounds={[
+                [areaBounds.south, areaBounds.west],
+                [areaBounds.north, areaBounds.east],
+              ]}
+              {...{ className: 'rm-area' }}
+              interactive={false}
+            />
+          ) : (
+            areaCircle && <Circle center={toLL(areaCircle.center)} radius={areaCircle.radiusM} {...{ className: 'rm-area' }} interactive={false} />
+          )}
+          {onAreaDraw && <AreaDrawer onDraw={onAreaDraw} onCancel={onAreaDrawCancel} />}
         </Pane>
         <Pane name="rm-alt" style={{ zIndex: 410 }}>
           {alternatives.map((r) => (
@@ -373,8 +422,8 @@ export function RouteMap({
         ))}
         <CueMarkers cues={cues} activeCueId={activeCueId} onCueClick={onCueClick} />
 
-        <FitView routes={routes} waypoints={placed} guidePath={guidePath} area={areaCircle} />
-        {onMapClick && <ClickCatcher onMapClick={onMapClick} ignoreUntil={() => lastDragAt.current + 600} />}
+        <FitView routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} />
+        {onMapClick && !onAreaDraw && <ClickCatcher onMapClick={onMapClick} ignoreUntil={() => lastDragAt.current + 600} />}
       </MapContainer>
 
       {providers.tomtom && (
@@ -704,12 +753,13 @@ function FitView({
   routes,
   waypoints,
   guidePath,
-  area,
+  areaCorners: area,
 }: {
   routes: RouteCandidate[];
   waypoints: Waypoint[];
   guidePath?: LatLng[];
-  area?: { center: LatLng; radiusM: number };
+  /** Two opposite corners of the area to fit when there are no routes. */
+  areaCorners?: LatLng[];
 }) {
   const map = useMap();
   // Leaving the step mid-animation used to throw "_leaflet_pos" from Leaflet's zoom-transition handler.
@@ -729,7 +779,7 @@ function FitView({
   const routeKey = routes.map((r) => `${r.id}:${Math.round(r.lengthM)}`).join('|');
   const wpKey = waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('|');
   const guideKey = guidePath?.length ? `${guidePath.length}:${guidePath[0].lat}` : '';
-  const areaKey = area ? `${area.center.lat.toFixed(5)},${area.center.lng.toFixed(5)}:${Math.round(area.radiusM)}` : '';
+  const areaKey = area ? area.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|') : '';
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {
@@ -743,7 +793,7 @@ function FitView({
       return;
     }
     if (area) {
-      const ab = boundsOf([], areaCorners(area));
+      const ab = boundsOf([], area);
       if (ab) map.fitBounds(L.latLngBounds([ab.south, ab.west], [ab.north, ab.east]), { padding: [28, 28], maxZoom: 14, animate });
       return;
     }
@@ -755,6 +805,118 @@ function FitView({
     else map.fitBounds(lb, { padding: [40, 40], maxZoom: 14, animate });
   }, [routeKey, wpKey, guideKey, areaKey]);
   return null;
+}
+
+/**
+ * Draw mode: drag on the map to draw a rectangle. Panning is switched off meanwhile (and restored
+ * after), pointer events on the map container drive the drag, and a dashed preview follows it.
+ */
+function AreaDrawer({ onDraw, onCancel }: { onDraw: (b: GeoBounds) => void; onCancel?: () => void }) {
+  const map = useMap();
+  const [draft, setDraft] = useState<GeoBounds | null>(null);
+  const onDrawRef = useRef(onDraw);
+  onDrawRef.current = onDraw;
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+
+  useEffect(() => {
+    const el = map.getContainer();
+    const wasDragging = map.dragging.enabled();
+    const wasBoxZoom = map.boxZoom.enabled();
+    map.dragging.disable();
+    map.boxZoom.disable();
+    el.classList.add('rm-drawing');
+
+    let drag: { pointerId: number; latlng: L.LatLng; px: L.Point } | null = null;
+    const release = () => {
+      if (drag) {
+        try {
+          el.releasePointerCapture?.(drag.pointerId);
+        } catch {
+          /* capture already gone */
+        }
+      }
+      drag = null;
+      setDraft(null);
+    };
+    const corners = (e: PointerEvent) => {
+      const end = map.mouseEventToLatLng(e).wrap();
+      return boundsFromCorners({ lat: drag!.latlng.lat, lng: drag!.latlng.lng }, { lat: end.lat, lng: end.lng });
+    };
+
+    const down = (e: PointerEvent) => {
+      // A second finger means a pinch, not a drawing.
+      if (e.isPrimary === false) return release();
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      // Controls, popups and markers keep their own clicks (Leaflet stops mousedown there, not pointerdown).
+      if ((e.target as Element | null)?.closest?.('.leaflet-control, .leaflet-popup, .leaflet-marker-icon')) return;
+      release();
+      drag = { pointerId: e.pointerId, latlng: map.mouseEventToLatLng(e).wrap(), px: map.mouseEventToContainerPoint(e) };
+      try {
+        el.setPointerCapture?.(e.pointerId);
+      } catch {
+        /* synthetic or already-ended pointer */
+      }
+      e.preventDefault();
+    };
+    const move = (e: PointerEvent) => {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      setDraft(corners(e));
+    };
+    const up = (e: PointerEvent) => {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      const end = map.mouseEventToContainerPoint(e);
+      const big = Math.abs(end.x - drag.px.x) >= MIN_DRAW_PX && Math.abs(end.y - drag.px.y) >= MIN_DRAW_PX;
+      const bounds = big ? corners(e) : undefined;
+      release();
+      if (bounds && isValidBounds(bounds)) onDrawRef.current(bounds);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      release();
+      onCancelRef.current?.();
+    };
+
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', release);
+    // Capture lost without a pointerup (context menu, focus change): drop the draft instead of leaving it stuck.
+    const lost = (e: PointerEvent) => {
+      if (drag && e.pointerId === drag.pointerId) release();
+    };
+    el.addEventListener('lostpointercapture', lost);
+    document.addEventListener('keydown', key);
+    return () => {
+      el.removeEventListener('pointerdown', down);
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', release);
+      el.removeEventListener('lostpointercapture', lost);
+      document.removeEventListener('keydown', key);
+      el.classList.remove('rm-drawing');
+      drag = null;
+      // The map may already be torn down on unmount.
+      try {
+        if (wasDragging) map.dragging.enable();
+        if (wasBoxZoom) map.boxZoom.enable();
+      } catch {
+        /* map already removed */
+      }
+    };
+  }, [map]);
+
+  if (!draft || !isValidBounds(draft)) return null;
+  return (
+    <Rectangle
+      bounds={[
+        [draft.south, draft.west],
+        [draft.north, draft.east],
+      ]}
+      {...{ className: 'rm-area-draft' }}
+      interactive={false}
+    />
+  );
 }
 
 function ClickCatcher({ onMapClick, ignoreUntil }: { onMapClick: (p: LatLng) => void; ignoreUntil: () => number }) {
