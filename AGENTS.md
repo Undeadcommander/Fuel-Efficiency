@@ -35,6 +35,15 @@ RoutePlanner  ──setWaypoints → planRoutes()─┤
      DrivePlanView (+ RouteMap with cue markers). Traffic auto-refresh re-runs planRoutes().
 ```
 
+Spirited drives (the ★ entry beside the steps):
+
+```
+SpiritedDrives (area: center + radius) ──api.discoverDrives──▶ POST /api/drives/discover
+     server: loop candidates (TomTom thrilling, else OSRM) + elevation → RoadCharacter + highlights → best by funScore
+     client: personalizeDrives(drives, vehicle, style, prices) → DriveFit[] (car-specific fit, tips, cautions, fuel)
+     "Plan this drive" → store.planDrive(drive): exact path as fixedPath → route step → drive plan
+```
+
 ## Ownership (parallel workstreams; edit only what you own)
 
 | Owner | Files |
@@ -43,6 +52,7 @@ RoutePlanner  ──setWaypoints → planRoutes()─┤
 | **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/fueleconomy.ts`, `server/lib/vpic.ts`, `src/engine/vehicleProfile.ts`, `src/engine/coach.ts`, `src/engine/vehicleData/**`, `src/features/vehicle/**`, `src/features/coach/**` |
 | **B: Map, Routing & Traffic** | `server/routes/routing.ts`, `server/lib/tomtom.ts`, `server/lib/osrm.ts`, `server/lib/elevation.ts`, `server/lib/simulatedTraffic.ts`, `server/lib/gpx.ts`, `server/lib/trafficControls.ts`, `server/lib/signalEstimates.ts`, `src/shared/usBoundary.ts`, `src/shared/usBoundaryData.ts`, `src/features/map/**`, `src/features/route/**` |
 | **C: Drive-plan engine** | `src/engine/physics.ts`, `src/engine/routePlan.ts`, `src/engine/routeScoring.ts`, `src/engine/cues/**`, `src/features/plan/**` |
+| **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/driveDiscovery.ts`, `server/lib/roadCharacter.ts`, `src/engine/drives/**`, `src/features/drives/**` |
 
 \* Workstreams may `npm install` a dependency if truly needed. Mention it in the final report, because the parent
 resolves `package.json` / `package-lock.json` merges.

@@ -1,0 +1,219 @@
+/**
+ * Personalizes discovered spirited drives for one car and style (WORKSTREAM D, engine). Pure and synchronous; the
+ * UI re-runs it whenever the car, style or prices change (no refetch).
+ *
+ * Fit model (all explainable, see fitModel.ts):
+ *   fit = softCap( funW * (funScore + sum(fun factors)) + energyW * energyScore + sum(practical factors) )
+ * - funScore is the objective, vehicle-independent road score from the server.
+ * - fun factors adjust it for this car: tight corners vs agility, sweepers vs power (momentum), climbs vs power,
+ *   motorway / town driving. They matter in proportion to how much the style cares about fun.
+ * - practical factors always apply in full: heavy-vehicle descents, unpaved road, EV range.
+ * - energyScore compares the drive's economy (from the shared route engine) with the car's rating and with the other
+ *   drives. funW / energyW come from styleToWeights (fuel vs fun), so low exhilaration weighs energy more.
+ */
+import { DEFAULT_SIGNAL_SETTINGS } from '../../shared/signals';
+import { styleToWeights } from '../../shared/style';
+import type { DriveFit, DrivingStyle, FuelEstimate, Prices, SignalSettings, SpiritedDrive, VehicleProfile } from '../../shared/types';
+import {
+  CO2_KG_PER_GAL_DIESEL,
+  CO2_KG_PER_GAL_GASOLINE,
+  CO2_KG_PER_KWH_GRID,
+  KWH_PER_GGE,
+  L_PER_GALLON,
+  formatGallons,
+  formatKwh,
+  formatUsd,
+  metersToMiles,
+} from '../../shared/units';
+import { scoreRoutes } from '../routeScoring';
+import { carTraits, formatInt, withArticle, type CarTraits } from './carTraits';
+import { buildCautions, buildTips } from './driveTips';
+import { roadFactors, roadMetrics, softCap, sumFactors, type Factor, type RoadMetrics } from './fitModel';
+
+const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+interface Evaluated {
+  drive: SpiritedDrive;
+  index: number;
+  metrics: RoadMetrics;
+  factors: Factor[];
+  fuel: FuelEstimate;
+  timeS: number;
+  energyScore: number;
+  fit: number;
+}
+
+/** Fuel and time from the shared route engine; a rated-MPG estimate only if the route cannot be scored. */
+function estimateEnergy(
+  drive: SpiritedDrive,
+  vehicle: VehicleProfile,
+  style: DrivingStyle,
+  prices: Prices,
+  signals: SignalSettings,
+): { fuel: FuelEstimate; timeS: number } {
+  const scored = scoreRoutes([drive.route], vehicle, style, prices, signals)[0];
+  if (scored) return { fuel: scored.fuel, timeS: scored.timeS };
+  const miles = metersToMiles(drive.route.lengthM);
+  const mpg = vehicle.ratedCombinedMpg > 0 ? vehicle.ratedCombinedMpg : 25;
+  const gallonsEq = miles / mpg;
+  if (vehicle.fuel.kind === 'electricity') {
+    const kWh = gallonsEq * KWH_PER_GGE;
+    return {
+      fuel: { kWh, mpg, costUsd: kWh * prices.electricityUsdPerKwh, co2Kg: kWh * CO2_KG_PER_KWH_GRID },
+      timeS: drive.route.travelTimeS,
+    };
+  }
+  const diesel = vehicle.fuel.kind === 'diesel';
+  return {
+    fuel: {
+      liters: gallonsEq * L_PER_GALLON,
+      mpg,
+      costUsd: gallonsEq * (diesel ? prices.dieselUsdPerGal : prices.gasUsdPerGal),
+      co2Kg: gallonsEq * (diesel ? CO2_KG_PER_GAL_DIESEL : CO2_KG_PER_GAL_GASOLINE),
+    },
+    timeS: drive.route.travelTimeS,
+  };
+}
+
+function fuelText(fuel: FuelEstimate): string {
+  const parts: string[] = [];
+  if (fuel.kWh !== undefined && fuel.kWh > 0) parts.push(formatKwh(fuel.kWh));
+  if (fuel.liters !== undefined && fuel.liters > 0) parts.push(formatGallons(fuel.liters));
+  parts.push(formatUsd(fuel.costUsd));
+  return parts.join(', ');
+}
+
+function mpgText(fuel: FuelEstimate, car: CarTraits): string {
+  return `${Math.round(fuel.mpg)} ${car.isEv ? 'MPGe' : 'MPG'}`;
+}
+
+type RoadKind = 'technical' | 'flowing' | 'open' | 'mixed';
+
+function roadKind(m: RoadMetrics): RoadKind {
+  if (m.tightN >= 0.5) return 'technical';
+  if (m.motorway >= 0.5) return 'open';
+  if (m.sweepN >= 0.4) return 'flowing';
+  return 'mixed';
+}
+
+function makeVerdict(
+  e: Evaluated,
+  car: CarTraits,
+  best: Evaluated,
+): string {
+  const m = e.metrics;
+  const model = car.model;
+  if (car.evRangeMi && m.lengthMi / car.evRangeMi > 0.9) {
+    return `Too long for one charge in your ${model}: charge fully first, or pick a shorter drive.`;
+  }
+  if (m.unpaved >= 0.15 && !car.offRoadCapable) {
+    return `Includes a good stretch of unpaved road, which is not ideal for ${withArticle(model)}.`;
+  }
+  switch (roadKind(m)) {
+    case 'technical':
+      if (car.lowAgility) {
+        const lead = m.climbN >= 0.4 ? 'Big climbs and hairpins are' : 'Tight bends and hairpins are';
+        const alt =
+          best.drive.id !== e.drive.id && best.fit - e.fit >= 5 ? `; the ${best.drive.name} suits it better` : '';
+        return `${lead} a handful in a ${formatInt(car.massLbRounded)}-lb ${model}${alt}.`;
+      }
+      if (car.agility >= 0.6) return `Tight and technical: right in your ${model}'s wheelhouse.`;
+      return `Tight and twisty: a rewarding challenge for your ${model} if you keep it smooth.`;
+    case 'flowing':
+      if (car.powerClass === 'low') return `Flowing sweepers reward momentum: just the kind of road ${withArticle(model)} shines on.`;
+      if (car.lowAgility) return `Flowing, open bends: relaxed and enjoyable even in a big vehicle like your ${model}.`;
+      return `Flowing, open bends: a great match for your ${model}.`;
+    case 'open':
+      return `Mostly open highway: easy miles in your ${model}, but not much of a driving road.`;
+    default:
+      return `A mix of road types: comfortable in your ${model}, with some good stretches.`;
+  }
+}
+
+/** Fallback sentences when fewer than two factors stand out. */
+function fallbackReasons(e: Evaluated, car: CarTraits): string[] {
+  const c = e.drive.character;
+  return [
+    `About ${(c.cornersPerKm * 1.609).toFixed(1)} corners per mile, ${pct(c.tightCornerShare)} of them tight and ${pct(c.sweeperShare)} flowing sweepers.`,
+    `Your ${car.displayName}: about ${car.hp} hp and ${formatInt(car.massLbRounded)} lb (${car.hpPer1000Lb} hp per 1,000 lb), ${car.drivetrain.toUpperCase()}, ${car.transmission === 'single-speed' ? 'single-speed' : car.transmission}.`,
+  ];
+}
+
+function makeReasons(e: Evaluated, car: CarTraits, funW: number, energyW: number, maxMpg: number): string[] {
+  const shown: Array<{ pts: number; text: string }> = e.factors.map((f) => ({
+    pts: f.kind === 'fun' ? f.points * funW : f.points,
+    text: f.text,
+  }));
+  const energyPts = energyW * (e.energyScore - 70);
+  if (Math.abs(energyPts) >= 1) {
+    const best = e.fuel.mpg >= maxMpg - 1e-9;
+    const text = best
+      ? `The most economical of these drives for your ${car.model}: about ${mpgText(e.fuel, car)} (${fuelText(e.fuel)}).`
+      : !(e.fuel.mpg > 0)
+        ? `Its energy use could not be estimated for your ${car.model}.`
+        : `Uses about ${Math.round((maxMpg / e.fuel.mpg - 1) * 100)}% more energy per mile than the most economical option (about ${mpgText(e.fuel, car)}, ${fuelText(e.fuel)}).`;
+    shown.push({ pts: energyPts, text });
+  }
+  shown.sort((a, b) => Math.abs(b.pts) - Math.abs(a.pts));
+  const reasons = shown.filter((s) => Math.abs(s.pts) >= 1).slice(0, 4).map((s) => s.text);
+  for (const fb of fallbackReasons(e, car)) {
+    if (reasons.length >= 2) break;
+    reasons.push(fb);
+  }
+  return reasons;
+}
+
+/** Returns one DriveFit per drive, sorted best fit first (rank 1 first). */
+export function personalizeDrives(
+  drives: readonly SpiritedDrive[],
+  vehicle: VehicleProfile,
+  style: DrivingStyle,
+  prices: Prices,
+  signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+): DriveFit[] {
+  if (drives.length === 0) return [];
+  const car = carTraits(vehicle);
+  const w = styleToWeights(style);
+  const funW = w.fun / (w.fun + w.fuel);
+  const energyW = 1 - funW;
+
+  const rows = drives.map((drive, index) => {
+    const metrics = roadMetrics(drive);
+    const { fuel, timeS } = estimateEnergy(drive, vehicle, style, prices, signals);
+    return { drive, index, metrics, factors: roadFactors(drive, metrics, car), fuel, timeS };
+  });
+
+  // Economy: half against the car's own rating, half against the best of these drives.
+  const mpgs = rows.map((r) => (Number.isFinite(r.fuel.mpg) && r.fuel.mpg > 0 ? r.fuel.mpg : 0));
+  const maxMpg = Math.max(...mpgs, 1e-6);
+  const rated = vehicle.ratedCombinedMpg;
+
+  const evaluated: Evaluated[] = rows.map((r, i) => {
+    const mpg = mpgs[i];
+    const rel = (100 * mpg) / maxMpg;
+    const abs = rated > 0 ? clamp((100 * (mpg / rated - 0.4)) / 0.8, 0, 100) : rel;
+    const energyScore = 0.5 * rel + 0.5 * abs;
+    const sums = sumFactors(r.factors);
+    const blended =
+      funW * (r.drive.character.funScore + sums.fun) + energyW * energyScore + sums.practical;
+    return { ...r, energyScore, fit: Math.round(clamp(softCap(blended), 0, 100)) };
+  });
+
+  const sorted = [...evaluated].sort(
+    (a, b) => b.fit - a.fit || b.drive.character.funScore - a.drive.character.funScore || a.index - b.index,
+  );
+  const best = sorted[0];
+
+  return sorted.map((e, i) => ({
+    driveId: e.drive.id,
+    fitScore: e.fit,
+    rank: i + 1,
+    verdict: makeVerdict(e, car, best),
+    reasons: makeReasons(e, car, funW, energyW, maxMpg),
+    tips: buildTips(e.drive, e.metrics, car, style),
+    cautions: buildCautions(e.drive, e.metrics, car),
+    fuel: e.fuel,
+    timeS: e.timeS,
+  }));
+}

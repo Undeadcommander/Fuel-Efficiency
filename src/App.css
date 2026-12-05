@@ -33,7 +33,7 @@
 
 .stepper {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--space-2);
 }
 .step {
@@ -78,6 +78,18 @@
 .step.done .step-num {
   background: var(--eco-soft);
   color: var(--eco-strong);
+}
+.step-drives .step-num {
+  background: var(--fun-soft);
+  color: var(--fun-strong);
+}
+.step-drives.active {
+  border-color: var(--fun);
+  box-shadow: 0 0 0 1px var(--fun) inset;
+}
+.step-drives.active .step-num {
+  background: var(--fun);
+  color: var(--surface);
 }
 .step-text {
   display: flex;
@@ -149,6 +161,12 @@
 }
 
 @media (max-width: 1020px) {
+  .stepper {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .step-drives {
+    grid-column: 1 / -1;
+  }
   .app-body {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -163,6 +181,9 @@
   }
   .stepper {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .step-drives {
+    grid-column: 1 / -1;
   }
   .step-hint {
     display: none;

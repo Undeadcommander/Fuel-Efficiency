@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { isLight } from '../../shared/signals';
 import { levelById } from '../../shared/style';
 import { useAppStore } from '../../state/store';
+import { OpenInMaps } from '../map/OpenInMaps';
 import { RouteMap } from '../map/RouteMap';
 import { CueSheet } from './CueSheet';
 import { CueTimeline } from './CueTimeline';
@@ -114,6 +115,7 @@ export function DrivePlanView() {
             Print cue sheet
           </button>
         </div>
+        {selected && <OpenInMaps route={selected.route} name={selected.route.label} size="sm" />}
         <TrafficStatusBar
           source={response?.trafficSource}
           fetchedAt={response?.fetchedAt}

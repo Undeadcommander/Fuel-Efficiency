@@ -1,0 +1,305 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { api, ApiRequestError } from '../../api/client';
+import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE, SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE } from '../../shared/fixtures/drives';
+import { MX5_2020 } from '../../shared/fixtures/vehicles';
+import { milesToMeters } from '../../shared/units';
+import type { DriveDiscoveryResponse, DriveFit, DrivingCue, LatLng, RouteCandidate, SpiritedDrive } from '../../shared/types';
+import { useAppStore } from '../../state/store';
+import { useDrivesStore } from './drivesStore';
+
+// The Leaflet map is replaced by buttons that "click" known points; its props are captured for assertions.
+interface MapProps {
+  onMapClick?: (p: LatLng) => void;
+  onSelectRoute?: (id: string) => void;
+  routes?: RouteCandidate[];
+  selectedRouteId?: string;
+  cues?: DrivingCue[];
+  waypoints?: { kind: string; lat: number; lng: number }[];
+  area?: { center: LatLng; radiusM: number };
+}
+let mapProps: MapProps = {};
+const LOS_GATOS = SAMPLE_DRIVE_CENTER;
+const WINDSOR = { lat: 42.3, lng: -83.03 };
+vi.mock('../map/RouteMap', () => ({
+  RouteMap: (props: MapProps) => {
+    mapProps = props;
+    return (
+      <div data-testid="map">
+        <button type="button" onClick={() => props.onMapClick?.(LOS_GATOS)}>
+          map-click-los-gatos
+        </button>
+        <button type="button" onClick={() => props.onMapClick?.(WINDSOR)}>
+          map-click-windsor
+        </button>
+      </div>
+    );
+  },
+}));
+
+vi.mock('../route/geocodeApi', () => ({
+  searchAddresses: vi.fn(async () => []),
+  reverseGeocode: vi.fn(async (p: LatLng) => ({ ...p, label: `Street near ${p.lat.toFixed(2)}`, inUnitedStates: true })),
+}));
+
+// Reverses the server order so the test proves cards follow the fit rank, not the response order.
+vi.mock('../../engine/drives/personalize', () => ({
+  personalizeDrives: vi.fn((drives: SpiritedDrive[]): DriveFit[] =>
+    [...drives].reverse().map((d, i) => ({
+      driveId: d.id,
+      fitScore: 90 - i * 20,
+      rank: i + 1,
+      verdict: `Verdict for ${d.name}`,
+      reasons: [`Reason ${i + 1}`],
+      tips: [{ id: `tip-${i}`, category: 'fun', title: `Tip ${i + 1}`, body: 'Tip body', impact: 'high' }],
+      cautions: i === 0 ? ['Mind the long descent'] : [],
+      fuel: { liters: 2, mpg: 30, costUsd: 7.5, co2Kg: 5 },
+      timeS: 3600,
+    })),
+  ),
+}));
+
+const { SpiritedDrives } = await import('./SpiritedDrives');
+
+// personalizeDrives (mock) ranks the response in reverse: open road, sweepers, twisty.
+const BEST_FIRST = [SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE];
+
+const findButton = () => screen.getByRole('button', { name: /find spirited drives/i });
+const chooseCenter = () => fireEvent.click(screen.getByText('map-click-los-gatos'));
+const lastRequest = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls[spy.mock.calls.length - 1][0];
+
+let discover: MockInstance<typeof api.discoverDrives>;
+
+beforeEach(() => {
+  mapProps = {};
+  useDrivesStore.getState().reset();
+  useAppStore.setState({
+    vehicle: MX5_2020,
+    location: { status: 'unknown' },
+    setStep: vi.fn(),
+    planDrive: vi.fn(async () => true),
+  });
+  discover = vi.spyOn(api, 'discoverDrives').mockResolvedValue(SAMPLE_DRIVE_RESPONSE);
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+async function search() {
+  render(<SpiritedDrives />);
+  chooseCenter();
+  fireEvent.click(findButton());
+  await screen.findAllByRole('article');
+}
+
+describe('SpiritedDrives', () => {
+  it('asks for a car first when none is chosen', () => {
+    useAppStore.setState({ vehicle: undefined });
+    render(<SpiritedDrives />);
+    expect(screen.getByText(/Pick your car first/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /pick your car/i }));
+    expect(useAppStore.getState().setStep).toHaveBeenCalledWith('vehicle');
+    expect(screen.queryByRole('button', { name: /find spirited drives/i })).toBeNull();
+  });
+
+  it('names the car and style, and sends the user to adjust the style', () => {
+    render(<SpiritedDrives />);
+    expect(screen.getByRole('heading', { name: 'Spirited drives' })).toBeInTheDocument();
+    expect(screen.getByText(/MX-5/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /adjust style/i }));
+    expect(useAppStore.getState().setStep).toHaveBeenCalledWith('style');
+  });
+
+  it('gives each drive card an Open in Google Maps link', async () => {
+    await search();
+    const first = BEST_FIRST[0];
+    expect(screen.getByRole('link', { name: `Open ${first.name} in Google Maps (opens in a new tab)` })).toHaveAttribute('href');
+  });
+
+  it('disables Find until a center is set', () => {
+    render(<SpiritedDrives />);
+    expect(findButton()).toBeDisabled();
+    chooseCenter();
+    expect(findButton()).toBeEnabled();
+    expect(mapProps.waypoints).toHaveLength(1);
+    expect(mapProps.waypoints?.[0]).toMatchObject({ kind: 'start', lat: LOS_GATOS.lat, lng: LOS_GATOS.lng });
+  });
+
+  it('shows an inline error and disables Find when the center is outside the US', () => {
+    render(<SpiritedDrives />);
+    fireEvent.click(screen.getByText('map-click-windsor'));
+    expect(screen.getByText('Spirited-drive search works only inside the United States.')).toBeInTheDocument();
+    expect(findButton()).toBeDisabled();
+    fireEvent.click(findButton());
+    expect(discover).not.toHaveBeenCalled();
+  });
+
+  it('uses the typed-in place and labels map clicks', async () => {
+    render(<SpiritedDrives />);
+    chooseCenter();
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /center of the area/i })).toHaveValue('Street near 37.24'));
+  });
+
+  it('sets the center from "Use my location"', async () => {
+    const getCurrentPosition = vi.fn((ok: (p: { coords: { latitude: number; longitude: number } }) => void) =>
+      ok({ coords: { latitude: LOS_GATOS.lat, longitude: LOS_GATOS.lng } }),
+    );
+    vi.stubGlobal('navigator', { ...navigator, geolocation: { getCurrentPosition } });
+    try {
+      render(<SpiritedDrives />);
+      fireEvent.click(screen.getByRole('button', { name: /use my location/i }));
+      await waitFor(() => expect(screen.getByRole('combobox', { name: /center of the area/i })).toHaveValue('Current location'));
+      expect(findButton()).toBeEnabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('searches and renders cards in fit-rank order with verdicts, KPIs and the data source', async () => {
+    await search();
+    const cards = screen.getAllByRole('article');
+    expect(cards).toHaveLength(3);
+    expect(cards.map((c) => within(c).getByRole('heading', { level: 3 }).textContent)).toEqual(BEST_FIRST.map((d) => d.name).map((n) => expect.stringContaining(n)));
+    BEST_FIRST.forEach((d, i) => expect(within(cards[i]).getByText(`Verdict for ${d.name}`)).toBeInTheDocument());
+    expect(within(cards[0]).getByText('90 fit')).toBeInTheDocument();
+    expect(within(cards[0]).getByText('0.53 gal')).toBeInTheDocument();
+    expect(within(cards[0]).getByText('$7.50')).toBeInTheDocument();
+    expect(within(cards[0]).getByText('1 h')).toBeInTheDocument();
+    expect(within(cards[0]).getByText('Mind the long descent')).toBeInTheDocument();
+    expect(within(cards[0]).getByText(/How to drive it in your/)).toBeInTheDocument();
+    expect(screen.getByText(/OpenStreetMap routing/)).toBeInTheDocument();
+    expect(screen.getByText(/within the posted limit/)).toBeInTheDocument();
+    // The twisty fixture has tight corners and a big climb.
+    const twisty = cards[2];
+    expect(within(twisty).getByText('Tight corners')).toBeInTheDocument();
+    expect(within(twisty).getByText('Big climbs')).toBeInTheDocument();
+  });
+
+  it('sends the area, vehicle, style and avoidUnpaved in the request', async () => {
+    await search();
+    expect(discover).toHaveBeenCalledTimes(1);
+    const req = lastRequest(discover);
+    expect(req.area.lat).toBe(LOS_GATOS.lat);
+    expect(req.area.lng).toBe(LOS_GATOS.lng);
+    expect(req.area.radiusM).toBeCloseTo(milesToMeters(20), 3);
+    expect(req.vehicle?.id).toBe(MX5_2020.id);
+    expect(req.style).toEqual(useAppStore.getState().style);
+    expect(req.avoidUnpaved).toBe(true);
+    expect(discover.mock.calls[0][1]).toBeInstanceOf(AbortSignal);
+  });
+
+  it('uses the chosen radius preset and the unpaved toggle', async () => {
+    render(<SpiritedDrives />);
+    expect(screen.getByRole('radio', { name: '20 mi' })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: '35 mi' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /avoid unpaved roads/i }));
+    chooseCenter();
+    expect(mapProps.area?.radiusM).toBeCloseTo(milesToMeters(35), 3);
+    fireEvent.click(findButton());
+    await screen.findAllByRole('article');
+    const req = lastRequest(discover);
+    expect(req.area.radiusM).toBeCloseTo(milesToMeters(35), 3);
+    expect(req.avoidUnpaved).toBe(false);
+  });
+
+  it('shows loading with Cancel, which aborts the request', async () => {
+    let signal: AbortSignal | undefined;
+    discover.mockImplementation((_body, s) => {
+      signal = s;
+      return new Promise<DriveDiscoveryResponse>(() => undefined);
+    });
+    render(<SpiritedDrives />);
+    chooseCenter();
+    fireEvent.click(findButton());
+    expect(await screen.findByText(/Scouting roads/)).toBeInTheDocument();
+    expect(findButton()).toBeDisabled();
+    expect(signal?.aborted).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+    expect(signal?.aborted).toBe(true);
+    expect(screen.queryByText(/Scouting roads/)).toBeNull();
+    expect(findButton()).toBeEnabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows an error and re-requests on Retry', async () => {
+    discover.mockRejectedValueOnce(new ApiRequestError('Too many searches. Wait a minute.', 429, 'RATE_LIMITED'));
+    render(<SpiritedDrives />);
+    chooseCenter();
+    fireEvent.click(findButton());
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Too many searches. Wait a minute.');
+    fireEvent.click(within(alert).getByRole('button', { name: /retry/i }));
+    await screen.findAllByRole('article');
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows the empty state with warnings and a bigger-radius suggestion', async () => {
+    discover.mockResolvedValue({ ...SAMPLE_DRIVE_RESPONSE, drives: [], warnings: ['Only a few roads were found nearby.'] });
+    render(<SpiritedDrives />);
+    chooseCenter();
+    fireEvent.click(findButton());
+    expect(await screen.findByText(/No spirited drives found/)).toBeInTheDocument();
+    expect(screen.getByText('Only a few roads were found nearby.')).toBeInTheDocument();
+    expect(screen.getByText(/Try a bigger radius/)).toBeInTheDocument();
+    expect(screen.queryAllByRole('article')).toHaveLength(0);
+  });
+
+  it('shows server warnings above the results', async () => {
+    discover.mockResolvedValue({ ...SAMPLE_DRIVE_RESPONSE, dataSource: 'tomtom', warnings: ['Elevation data was unavailable.'] });
+    await search();
+    expect(screen.getByText('Elevation data was unavailable.')).toBeInTheDocument();
+    expect(screen.getByText(/TomTom "thrilling"/)).toBeInTheDocument();
+  });
+
+  it('plans the chosen drive', async () => {
+    await search();
+    const cards = screen.getAllByRole('article');
+    fireEvent.click(within(cards[1]).getByRole('button', { name: /plan this drive/i }));
+    expect(useAppStore.getState().planDrive).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().planDrive).toHaveBeenCalledWith(BEST_FIRST[1]);
+  });
+
+  it('disables planning buttons while a plan is running', async () => {
+    let finish: (ok: boolean) => void = () => undefined;
+    useAppStore.setState({ planDrive: vi.fn(() => new Promise<boolean>((r) => (finish = r))) });
+    await search();
+    const cards = screen.getAllByRole('article');
+    fireEvent.click(within(cards[0]).getByRole('button', { name: /plan this drive/i }));
+    expect(within(cards[0]).getByText(/Planning/)).toBeInTheDocument();
+    screen.getAllByRole('button', { name: /plan this drive/i }).forEach((b) => expect(b).toBeDisabled());
+    await act(async () => finish(true));
+    screen.getAllByRole('button', { name: /plan this drive/i }).forEach((b) => expect(b).toBeEnabled());
+  });
+
+  it('passes the area, routes, selected route and highlights to the map and keeps selection in sync', async () => {
+    await search();
+    expect(mapProps.area?.center).toMatchObject(LOS_GATOS);
+    expect(mapProps.routes?.map((r) => r.id)).toEqual(BEST_FIRST.map((d) => d.route.id));
+    // The best fit is selected by default, with its highlights as map cues.
+    expect(mapProps.selectedRouteId).toBe(BEST_FIRST[0].route.id);
+    expect(mapProps.cues).toHaveLength(BEST_FIRST[0].highlights.length);
+    const cards = screen.getAllByRole('article');
+    expect(cards[0]).toHaveAttribute('aria-current', 'true');
+
+    // Clicking a route on the map selects its card.
+    act(() => mapProps.onSelectRoute?.(BEST_FIRST[2].route.id));
+    expect(mapProps.selectedRouteId).toBe(BEST_FIRST[2].route.id);
+    expect(screen.getAllByRole('article')[2]).toHaveAttribute('aria-current', 'true');
+    expect(screen.getAllByRole('article')[0]).not.toHaveAttribute('aria-current');
+
+    // "Show on map" selects the card's route.
+    fireEvent.click(within(screen.getAllByRole('article')[1]).getByRole('button', { name: /show .* on map/i }));
+    expect(mapProps.selectedRouteId).toBe(BEST_FIRST[1].route.id);
+    expect(within(screen.getAllByRole('article')[1]).getByRole('button', { name: /show .* on map/i })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps results when you come back to the step', async () => {
+    await search();
+    cleanup();
+    render(<SpiritedDrives />);
+    expect(screen.getAllByRole('article')).toHaveLength(3);
+  });
+});

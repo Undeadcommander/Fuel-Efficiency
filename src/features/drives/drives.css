@@ -1,0 +1,220 @@
+/* Spirited drives (WORKSTREAM D). Tokens + global utilities only. */
+.sd {
+  --sd-map-h: clamp(300px, 55vh, 560px);
+}
+.sd-intro .btn {
+  vertical-align: baseline;
+}
+.sd-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 1.25fr);
+  grid-template-areas:
+    'form map'
+    'results map';
+  gap: var(--space-5);
+  align-items: start;
+}
+.sd-form-area {
+  grid-area: form;
+  min-width: 0;
+}
+.sd-map {
+  grid-area: map;
+  position: sticky;
+  top: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.sd-map-hint {
+  margin: 0;
+}
+.sd-results {
+  grid-area: results;
+  min-width: 0;
+}
+.sd-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.sd-fieldset > legend {
+  padding: 0;
+  margin-bottom: var(--space-2);
+}
+.sd-go {
+  width: 100%;
+  min-height: 44px;
+  font-size: 1rem;
+}
+.sd-grow {
+  flex: 1;
+  min-width: 0;
+}
+.sd-loading,
+.sd-error {
+  align-items: center;
+}
+
+/* Segmented radius control */
+.sd-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  gap: 3px;
+  align-self: flex-start;
+  max-width: 100%;
+}
+.sd-seg-opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  border-radius: calc(var(--radius-md) - 3px);
+  font-weight: 600;
+  font-size: 0.875rem;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.sd-seg-opt input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.sd-seg-opt.is-on {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.sd-seg-opt:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.sd-fieldset:disabled .sd-seg-opt {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Result cards */
+.sd-cards {
+  gap: var(--space-4);
+}
+.sd-card {
+  border-left: 3px solid var(--border);
+  scroll-margin-top: var(--space-4);
+}
+.sd-card.is-selected {
+  border-left-color: var(--fun);
+  box-shadow: var(--shadow-md);
+}
+.sd-card-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sd-rank {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--fun);
+  color: var(--surface);
+  font-size: 0.8rem;
+  font-weight: 750;
+}
+.sd-verdict {
+  margin: 0;
+  font-weight: 600;
+}
+.sd-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+.sd-kpis dd,
+.sd-kpis dt {
+  margin: 0;
+}
+.sd-kpis .kpi-value {
+  font-size: 1.2rem;
+}
+.sd-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sd-list {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: grid;
+  gap: var(--space-1);
+  font-size: 0.9rem;
+}
+.sd-card .alert .sd-list {
+  padding-left: var(--space-4);
+}
+.sd-tips > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: var(--space-1) 0;
+}
+.sd-tips > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.sd-tip-list {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+.sd-tip {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--fun);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.sd-tip p {
+  margin: var(--space-1) 0 0;
+  color: var(--text-2);
+}
+.sd-fineprint {
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 860px) {
+  .sd-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'form'
+      'map'
+      'results';
+  }
+  .sd-map {
+    position: static;
+  }
+}
+@media (max-width: 480px) {
+  .sd-seg-opt {
+    padding: 0 var(--space-2);
+  }
+}

@@ -14,7 +14,7 @@
  */
 import L from 'leaflet';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { MapContainer, Marker, Pane, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
+import { Circle, MapContainer, Marker, Pane, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
 import { validControls } from '../../engine/cues/features';
 import { isLight, signalKey } from '../../shared/signals';
@@ -90,6 +90,8 @@ export interface RouteMapProps {
   onSignalOverride?: (key: string, redChance: number | undefined) => void;
   /** Per-light red-wait handler (seconds) for control popups (defaults to app store). */
   onSignalWaitOverride?: (key: string, waitS: number | undefined) => void;
+  /** A search area drawn as a non-interactive circle; fitted when no routes are shown. */
+  area?: { center: LatLng; radiusM: number }; // added by D (spirited drives)
 }
 
 const US_CENTER: LatLng = { lat: 39.5, lng: -98.35 };
@@ -200,6 +202,21 @@ function pinIcon(kind: Waypoint['kind'], text: string, outside: boolean): L.DivI
 
 const toLL = (p: LatLng): [number, number] => [p.lat, p.lng];
 
+/** The area when its center and radius are usable numbers. */
+function validArea(area?: { center: LatLng; radiusM: number }): { center: LatLng; radiusM: number } | undefined {
+  return area && isFiniteLatLng(area.center) && Number.isFinite(area.radiusM) && area.radiusM > 0 ? area : undefined;
+}
+
+/** Two opposite corners of the area's bounding box (enough for boundsOf). */
+function areaCorners({ center, radiusM }: { center: LatLng; radiusM: number }): LatLng[] {
+  const dLat = radiusM / 111_320;
+  const dLng = radiusM / (111_320 * Math.max(0.05, Math.cos((center.lat * Math.PI) / 180)));
+  return [
+    { lat: center.lat - dLat, lng: center.lng - dLng },
+    { lat: center.lat + dLat, lng: center.lng + dLng },
+  ];
+}
+
 export function RouteMap({
   routes = [],
   selectedRouteId,
@@ -220,6 +237,7 @@ export function RouteMap({
   signalSettings,
   onSignalOverride,
   onSignalWaitOverride,
+  area,
 }: RouteMapProps) {
   const storeSignals = useAppStore((s) => s.signals);
   const storeSetOverride = useAppStore((s) => s.setSignalOverride);
@@ -241,8 +259,10 @@ export function RouteMap({
   const selected = routes.find((r) => r.id === selectedRouteId) ?? routes[0];
   const alternatives = routes.filter((r) => r !== selected);
 
+  const areaCircle = useMemo(() => validArea(area), [area?.center.lat, area?.center.lng, area?.radiusM]);
+
   const start = useMemo(() => {
-    const b = boundsOf(routes, [...placed, ...(guidePath ?? [])]);
+    const b = boundsOf(routes, [...placed, ...(guidePath ?? []), ...(!routes.length && areaCircle ? areaCorners(areaCircle) : [])]);
     if (b) return { bounds: L.latLngBounds([b.south, b.west], [b.north, b.east]) };
     return { center: toLL(initialCenter ?? US_CENTER), zoom: initialCenter ? 11 : 4 };
     // Only for the first render; later changes are handled by <FitView>.
@@ -308,6 +328,9 @@ export function RouteMap({
           />
         )}
 
+        <Pane name="rm-area" style={{ zIndex: 405 }}>
+          {areaCircle && <Circle center={toLL(areaCircle.center)} radius={areaCircle.radiusM} {...{ className: 'rm-area' }} interactive={false} />}
+        </Pane>
         <Pane name="rm-alt" style={{ zIndex: 410 }}>
           {alternatives.map((r) => (
             <AltRoute key={`${r.id}-${Boolean(onSelectRoute)}`} route={r} onSelect={onSelectRoute} />
@@ -350,7 +373,7 @@ export function RouteMap({
         ))}
         <CueMarkers cues={cues} activeCueId={activeCueId} onCueClick={onCueClick} />
 
-        <FitView routes={routes} waypoints={placed} guidePath={guidePath} />
+        <FitView routes={routes} waypoints={placed} guidePath={guidePath} area={areaCircle} />
         {onMapClick && <ClickCatcher onMapClick={onMapClick} ignoreUntil={() => lastDragAt.current + 600} />}
       </MapContainer>
 
@@ -677,7 +700,17 @@ function AutoResize() {
 }
 
 /** Fits the view when the routes change; with only waypoints, moves only if one is off screen. */
-function FitView({ routes, waypoints, guidePath }: { routes: RouteCandidate[]; waypoints: Waypoint[]; guidePath?: LatLng[] }) {
+function FitView({
+  routes,
+  waypoints,
+  guidePath,
+  area,
+}: {
+  routes: RouteCandidate[];
+  waypoints: Waypoint[];
+  guidePath?: LatLng[];
+  area?: { center: LatLng; radiusM: number };
+}) {
   const map = useMap();
   // Leaving the step mid-animation used to throw "_leaflet_pos" from Leaflet's zoom-transition handler.
   // Finish any running animation before the map is torn down (the late timer then no-ops).
@@ -696,6 +729,7 @@ function FitView({ routes, waypoints, guidePath }: { routes: RouteCandidate[]; w
   const routeKey = routes.map((r) => `${r.id}:${Math.round(r.lengthM)}`).join('|');
   const wpKey = waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('|');
   const guideKey = guidePath?.length ? `${guidePath.length}:${guidePath[0].lat}` : '';
+  const areaKey = area ? `${area.center.lat.toFixed(5)},${area.center.lng.toFixed(5)}:${Math.round(area.radiusM)}` : '';
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {
@@ -708,13 +742,18 @@ function FitView({ routes, waypoints, guidePath }: { routes: RouteCandidate[]; w
       if (b) map.fitBounds(L.latLngBounds([b.south, b.west], [b.north, b.east]), { padding: [28, 28], maxZoom: 15, animate });
       return;
     }
+    if (area) {
+      const ab = boundsOf([], areaCorners(area));
+      if (ab) map.fitBounds(L.latLngBounds([ab.south, ab.west], [ab.north, ab.east]), { padding: [28, 28], maxZoom: 14, animate });
+      return;
+    }
     const b = boundsOf([], waypoints);
     if (!b) return;
     const lb = L.latLngBounds([b.south, b.west], [b.north, b.east]);
     if (map.getBounds().contains(lb)) return;
     if (waypoints.length === 1) map.setView(lb.getCenter(), Math.max(map.getZoom(), 12), { animate });
     else map.fitBounds(lb, { padding: [40, 40], maxZoom: 14, animate });
-  }, [routeKey, wpKey, guideKey]);
+  }, [routeKey, wpKey, guideKey, areaKey]);
   return null;
 }
 
