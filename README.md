@@ -23,3 +23,4 @@ traffic changes.
 | Fallback routing | OSRM public demo + simulated traffic | none |
 | Elevation | Open-Meteo (OpenTopoData fallback) | none; free daily quota |
 | Time zones | offline (`@photostructure/tz-lookup`) | none |
+| Population density (spirited drives "quieter roads") | offline grid built from the 2020 Census block-group centers of population (`scripts/build-population-grid.mjs`) | none |

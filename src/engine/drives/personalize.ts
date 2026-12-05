@@ -27,6 +27,7 @@ import {
 } from '../../shared/units';
 import { scoreRoutes } from '../routeScoring';
 import { carTraits, formatInt, withArticle, type CarTraits } from './carTraits';
+import { preferenceFactors, type DrivePreferences } from './preferences';
 import { buildCautions, buildTips } from './driveTips';
 import { roadFactors, roadMetrics, softCap, sumFactors, type Factor, type RoadMetrics } from './fitModel';
 
@@ -171,6 +172,7 @@ export function personalizeDrives(
   style: DrivingStyle,
   prices: Prices,
   signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
+  prefs?: DrivePreferences,
 ): DriveFit[] {
   if (drives.length === 0) return [];
   const car = carTraits(vehicle);
@@ -181,7 +183,7 @@ export function personalizeDrives(
   const rows = drives.map((drive, index) => {
     const metrics = roadMetrics(drive);
     const { fuel, timeS } = estimateEnergy(drive, vehicle, style, prices, signals);
-    return { drive, index, metrics, factors: roadFactors(drive, metrics, car), fuel, timeS };
+    return { drive, index, metrics, factors: [...roadFactors(drive, metrics, car), ...(prefs ? preferenceFactors(drive, metrics, prefs) : [])], fuel, timeS };
   });
 
   // Economy: half against the car's own rating, half against the best of these drives.

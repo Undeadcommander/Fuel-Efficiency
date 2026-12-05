@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { api, ApiRequestError } from '../../api/client';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
 import { boxAreaStart, driveAreaFromBounds } from '../../shared/geo';
+import { usePreferencesStore } from './preferencesStore';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { milesToMeters } from '../../shared/units';
 import type { DriveDiscoveryResponse, DrivingStyle, GeoBounds, LatLng, VehicleProfile } from '../../shared/types';
@@ -31,6 +32,8 @@ interface DrivesState {
   response?: DriveDiscoveryResponse;
   error?: string;
   errorCode?: string;
+  /** The avoidPopulated value the current `response` was searched with. */
+  searchedAvoidPopulated?: boolean;
   selectedDriveId?: string;
   /** Sets the center (address, my location, map click). Clears any drawn box and leaves draw mode. */
   setCenter: (center: DriveCenter | undefined) => void;
@@ -62,6 +65,7 @@ const initial = {
   response: undefined,
   error: undefined,
   errorCode: undefined,
+  searchedAvoidPopulated: undefined,
   selectedDriveId: undefined,
 };
 
@@ -90,6 +94,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
   search: async (vehicle, style) => {
     const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved } = get();
     if (!center) return;
+    const avoidPopulated = !usePreferencesStore.getState().prefs.allowPopulated;
     inflight?.abort();
     const controller = new AbortController();
     inflight = controller;
@@ -104,6 +109,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
           vehicle,
           style,
           avoidUnpaved,
+          avoidPopulated,
         },
         controller.signal,
       );
@@ -116,7 +122,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
         bounds && searched?.bounds && get().bounds === bounds
           ? { center: { lat: searched.lat, lng: searched.lng, label: center.label }, bounds: searched.bounds, drawnRadiusM: searched.radiusM }
           : {};
-      set({ status: 'ready', response, error: undefined, errorCode: undefined, selectedDriveId: undefined, ...adopt });
+      set({ status: 'ready', response, searchedAvoidPopulated: avoidPopulated, error: undefined, errorCode: undefined, selectedDriveId: undefined, ...adopt });
     } catch (err) {
       if (inflight !== controller) return; // cancelled or superseded
       inflight = undefined;

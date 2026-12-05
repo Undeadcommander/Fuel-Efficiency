@@ -298,5 +298,14 @@ export function buildCautions(drive: SpiritedDrive, m: RoadMetrics, car: CarTrai
       `Quite a lot of town driving and stops (${Math.round(m.urban * 100)}% urban, about ${Math.max(1, Math.round(m.expectedStops))} stops): expect it to be slower and less fun than the road character suggests.`,
     );
   }
+
+  const populated = drive.character.populatedShare;
+  if (typeof populated === 'number' && populated < 0.05 && m.lengthMi >= 40) {
+    out.push(
+      car.isEv
+        ? 'Long stretch far from towns: chargers are few and cell coverage can be patchy. Start well charged and watch for wildlife.'
+        : 'Long stretch far from towns: fuel stops are few and cell coverage can be patchy. Fill up first and watch for wildlife.',
+    );
+  }
   return out;
 }

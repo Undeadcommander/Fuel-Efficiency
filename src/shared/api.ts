@@ -110,4 +110,4 @@ export const DRIVE_RADIUS_LIMITS_M = { min: 8_047, max: 96_561 } as const;
 /** Radius presets shown in the UI, miles. */
 export const DRIVE_RADIUS_PRESETS_MI = [10, 20, 35, 50] as const;
 /** The server returns at most this many drives per search. */
-export const MAX_DRIVES_PER_SEARCH = 5;
+export const MAX_DRIVES_PER_SEARCH = 6;

@@ -30,6 +30,7 @@ import {
   type DetourReport,
   type EnclaveScan,
 } from './loopDetours';
+import { isPopulatedAt, populatedShareAround, populatedShareOfPath, populatedShareOfRoute, type PopulatedTest } from './populationGrid';
 import { analyzeCharacter, findHighlights } from './roadCharacter';
 import {
   breakerRemainingS,
@@ -60,6 +61,8 @@ export interface ValidDriveRequest {
   vehicle?: VehicleProfile;
   style: DrivingStyle;
   avoidUnpaved: boolean;
+  /** Keep loops out of towns and suburbs (default false: moderately populated areas are allowed). */
+  avoidPopulated: boolean;
 }
 
 /** One routed loop before scoring. */
@@ -93,6 +96,8 @@ export interface DiscoveryDeps {
    */
   nearestRoads?: (p: LatLng, signal: AbortSignal) => Promise<NearestRoad[]>;
   addElevation?: typeof addElevation;
+  /** Whether a point is in a town or suburb (default: the Census density grid). Tests inject their own. */
+  isPopulated?: PopulatedTest;
   now?: () => Date;
 }
 
@@ -115,6 +120,8 @@ const MAX_LENGTH_RADII = 7;
 const DUPLICATE_OVERLAP = 0.6;
 /** "Avoid unpaved" drops loops with more dirt than this. */
 const MAX_UNPAVED_SHARE = 0.03;
+/** "Avoid populated areas" sets aside loops with more than this share of town or suburb (ends excluded). */
+export const MAX_POPULATED_SHARE = 0.3;
 /** Loops scoring below this are town or motorway runs, not spirited drives, and are not offered. */
 export const MIN_FUN_SCORE = 12;
 /** Out-and-back: the return half retraces this much of the outbound half. */
@@ -160,7 +167,12 @@ export const clampRadiusM = (r: number) => Math.min(DRIVE_RADIUS_LIMITS_M.max, M
  * waypoint's bearing, so loops fill the box without leaving it. Skeleton points outside the US are pulled in toward
  * the center; a skeleton that still leaves the US is skipped. Deterministic for a given area.
  */
-export function loopSkeletons(area: DriveArea, count: number): LatLng[][] {
+export function loopSkeletons(
+  area: DriveArea,
+  count: number,
+  opts: { avoidPopulated?: boolean; isPopulated?: PopulatedTest } = {},
+): LatLng[][] {
+  if (opts.avoidPopulated) return quietSkeletons(area, count, opts.isPopulated ?? isPopulatedAt);
   const center = { lat: area.lat, lng: area.lng };
   const base = Number.parseInt(hashString(`${area.lat.toFixed(3)},${area.lng.toFixed(3)}`), 36) % Math.round(360 / count);
   const out: LatLng[][] = [];
@@ -183,6 +195,79 @@ export function loopSkeletons(area: DriveArea, count: number): LatLng[][] {
     }
   }
   return out;
+}
+
+const QUIET_HEADINGS = 24;
+const QUIET_SPACING = 0.7;
+
+/**
+ * Skeletons aimed away from towns: 24 headings x {long, short} reach are scored by how built-up their waypoints and
+ * the A-B leg are, populated waypoints slide a little to find quieter ground, and `count` are picked greedily with
+ * their headings spread apart. The legs to and from the center are not scored (the start may be in town).
+ */
+function quietSkeletons(area: DriveArea, count: number, test: PopulatedTest): LatLng[][] {
+  const center = { lat: area.lat, lng: area.lng };
+  const base = Number.parseInt(hashString(`${area.lat.toFixed(3)},${area.lng.toFixed(3)}`), 36) % Math.round(360 / count);
+  const maxReach = (bearing: number) => (area.bounds ? 0.9 * distanceToBoxEdge(center, bearing, area.bounds) : 0.75 * area.radiusM);
+  const reachTo = (bearing: number, long: boolean) =>
+    area.bounds ? (long ? 0.8 : 0.55) * distanceToBoxEdge(center, bearing, area.bounds) : (long ? 0.6 : 0.4) * area.radiusM;
+  const score = (a: LatLng, b: LatLng) =>
+    0.35 * populatedShareAround(a, 1500, test) + 0.35 * populatedShareAround(b, 1500, test) + 0.3 * populatedShareOfPath([a, b], test);
+  interface Cand { index: number; heading: number; a: LatLng; b: LatLng; score: number }
+  const cands: Cand[] = [];
+  for (let i = 0; i < QUIET_HEADINGS; i++) {
+    const heading = base + i * 15;
+    for (const long of [true, false]) {
+      let bearA = heading - 30;
+      let bearB = heading + 30;
+      let ra = reachTo(bearA, long);
+      let rb = reachTo(bearB, long);
+      if (Math.min(ra, rb) < MIN_WAYPOINT_REACH_M) continue;
+      for (let attempt = 0; attempt < 3; attempt++, ra /= 2, rb /= 2) {
+        let a = destination(center, bearA, ra);
+        let b = destination(center, bearB, rb);
+        if (!isInUnitedStates(a) || !isInUnitedStates(b)) continue;
+        let best = score(a, b);
+        const variants = (bear: number, r: number) =>
+          [[bear - 10, r], [bear + 10, r], [bear - 20, r], [bear + 20, r], [bear, r * 0.8], [bear, r * 1.2]] as const;
+        const slide = (which: 'a' | 'b') => {
+          const cur = which === 'a' ? a : b;
+          if (!test(cur)) return;
+          for (const [bear, r] of variants(which === 'a' ? bearA : bearB, which === 'a' ? ra : rb)) {
+            if (r > maxReach(bear) || r < MIN_WAYPOINT_REACH_M) continue;
+            const p = destination(center, bear, r);
+            if (!isInUnitedStates(p)) continue;
+            const sc = which === 'a' ? score(p, b) : score(a, p);
+            if (sc < best) {
+              best = sc;
+              if (which === 'a') a = p;
+              else b = p;
+            }
+          }
+        };
+        slide('a');
+        slide('b');
+        cands.push({ index: i, heading, a, b, score: best });
+        break;
+      }
+    }
+  }
+  const order = cands.map((c, n) => ({ c, n })).sort((x, y) => x.c.score - y.c.score || x.c.index - y.c.index || x.n - y.n).map((x) => x.c);
+  const minGap = QUIET_SPACING * (360 / count);
+  const gap = (x: number, y: number) => {
+    const d = Math.abs(x - y) % 360;
+    return Math.min(d, 360 - d);
+  };
+  const picked: Cand[] = [];
+  for (const c of order) {
+    if (picked.length >= count) break;
+    if (picked.every((p) => gap(p.heading, c.heading) >= minGap)) picked.push(c);
+  }
+  for (const c of order) {
+    if (picked.length >= count) break;
+    if (!picked.includes(c)) picked.push(c);
+  }
+  return picked.map((c) => [center, c.a, c.b, center]);
 }
 
 /** Meters from `p` (inside the box) to the box edge along `bearing` (flat-earth; boxes are at most ~120 km across). */
@@ -430,7 +515,10 @@ async function routeAll(
   const routeLoop = deps.routeLoop ?? defaultRouteLoop;
   const routePath = deps.routePath ?? (injected ? undefined : defaultRoutePath);
   const nearest = deps.nearestRoads ?? (injected ? undefined : defaultNearestRoads);
-  const skeletons = loopSkeletons(req.area, provider === 'tomtom' ? TOMTOM_LOOPS : OSRM_LOOPS);
+  const skeletons = loopSkeletons(req.area, provider === 'tomtom' ? TOMTOM_LOOPS : OSRM_LOOPS, {
+    avoidPopulated: req.avoidPopulated,
+    isPopulated: deps.isPopulated,
+  });
   const budget: RepairBudget = { calls: provider === 'tomtom' ? MAX_REPAIR_CALLS : OSRM_REPAIR_CALLS, dropped: 0 };
   const osmBudget: RepairBudget = { calls: OSRM_REPAIR_CALLS, dropped: 0 };
   const ctxFor = (p: LoopProvider, k: number) => ({ id: `${p === 'tomtom' ? 'tt' : 'osm'}-loop-${k}`, provider: p, req, departure, signal });
@@ -494,7 +582,7 @@ export async function discoverDrives(req: ValidDriveRequest, signal: AbortSignal
   // OSRM-only searches are cacheable: same area, same answer for 30 min.
   const b = req.area.bounds;
   const box = b ? `|${[b.south, b.west, b.north, b.east].map((x) => x.toFixed(3)).join(',')}` : '';
-  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${discoveryStyle(req).exhilaration}${box}`;
+  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${req.avoidPopulated}|${discoveryStyle(req).exhilaration}${box}`;
   const hit = osrmCache.get(key);
   if (hit) return { ...structuredClone(hit), area: req.area };
   const result = await osrmInflight.run(key, signal, (s) => discoverUncached(req, s, deps, false));
@@ -575,6 +663,9 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
   const scored: Array<SpiritedDrive> = [];
   /** Ranking key: funScore, lowered for the neighborhood streets a loop still has. */
   const rank = new Map<string, number>();
+  const isPopulated = deps.isPopulated ?? isPopulatedAt;
+  /** Town share per loop (ends excluded), only measured when avoiding populated areas. */
+  const quiet = new Map<string, number>();
   for (const l of sane) {
     const analysis = analyzeCharacter(l.candidate);
     if (req.avoidUnpaved && analysis.character.unpavedShare > MAX_UNPAVED_SHARE) {
@@ -589,7 +680,16 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
     const name = driveName(l, shape, compassName(farthestBearing(center, l.candidate.points)));
     l.candidate.label = name;
     const share = l.enclaves?.share ?? 0;
-    rank.set(l.candidate.id, analysis.character.funScore * (1 - Math.min(MAX_ENCLAVE_RANK_PENALTY, ENCLAVE_RANK_WEIGHT * share)));
+    let ranked = analysis.character.funScore * (1 - Math.min(MAX_ENCLAVE_RANK_PENALTY, ENCLAVE_RANK_WEIGHT * share));
+    analysis.character.populatedShare =
+      Math.round(populatedShareOfRoute(l.candidate.points, { isPopulated }) * 1000) / 1000;
+    if (req.avoidPopulated) {
+      const lengthM = l.candidate.points.at(-1)?.distanceM ?? 0;
+      const q = populatedShareOfRoute(l.candidate.points, { skipEndsM: Math.min(3000, 0.1 * lengthM), isPopulated });
+      quiet.set(l.candidate.id, q);
+      ranked *= 1 - Math.min(0.5, q);
+    }
+    rank.set(l.candidate.id, ranked);
     scored.push({
       id: l.candidate.id,
       name,
@@ -601,9 +701,25 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
   }
   if (droppedUnpaved) warnings.add(`${droppedUnpaved === 1 ? 'One loop was' : `${droppedUnpaved} loops were`} skipped for unpaved roads.`);
 
-  scored.sort((a, b) => (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0));
+  let pool = scored;
+  if (req.avoidPopulated) {
+    const quietOnes = scored.filter((d) => (quiet.get(d.id) ?? 0) <= MAX_POPULATED_SHARE);
+    const townish = scored.filter((d) => (quiet.get(d.id) ?? 0) > MAX_POPULATED_SHARE);
+    if (quietOnes.length) {
+      pool = quietOnes;
+      if (townish.length) warnings.add(`${townish.length === 1 ? 'One loop was' : `${townish.length} loops were`} skipped for running through towns.`);
+    } else if (townish.length) {
+      pool = townish;
+      pool.sort((a, b) => (quiet.get(a.id) ?? 0) - (quiet.get(b.id) ?? 0) || (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0));
+      warnings.add(
+        'This area is mostly towns and suburbs, so these are the quietest loops we could find. Try a larger area or move the center for quieter roads.',
+      );
+    }
+  }
+  const fallback = req.avoidPopulated && pool.length > 0 && pool.every((d) => (quiet.get(d.id) ?? 0) > MAX_POPULATED_SHARE);
+  if (!fallback) pool.sort((a, b) => (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0));
   const kept: SpiritedDrive[] = [];
-  for (const d of scored) {
+  for (const d of pool) {
     if (kept.length >= MAX_DRIVES_PER_SEARCH) break;
     const dup = kept.some(
       (k) => Math.max(overlapFraction(d.route.points, k.route.points), overlapFraction(k.route.points, d.route.points)) >= DUPLICATE_OVERLAP,

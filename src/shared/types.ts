@@ -639,6 +639,11 @@ export interface RoadCharacter {
   stopsPer10Km: number;
   /** Vehicle-independent 0-100 "how good a driving road is this" score; the server ranks drives by it. */
   funScore: number;
+  /**
+   * Share (0..1) of the length through towns, suburbs or cities (2020 Census density >= 150 people/km2 on a ~2 km
+   * grid, server/lib/populationGrid.ts). Absent when not measured (older cached responses, fixtures).
+   */
+  populatedShare?: number; // added by parent (drive preferences)
 }
 
 /** One suggested spirited drive in the area. */
@@ -663,6 +668,11 @@ export interface DriveDiscoveryRequest {
   style?: DrivingStyle;
   /** Drop drives with a meaningful unpaved share (default true). */
   avoidUnpaved?: boolean;
+  /**
+   * Aim loops away from towns and suburbs and drop loops that still run through them (default false: allowed). When
+   * the whole area is built up, the quietest loops come back anyway with a warning, never an empty list for this alone.
+   */
+  avoidPopulated?: boolean; // added by parent (drive preferences)
 }
 
 export interface DriveDiscoveryResponse {
