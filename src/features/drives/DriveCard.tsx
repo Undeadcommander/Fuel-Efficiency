@@ -2,6 +2,7 @@
 import { fuelText } from '../plan/planFormat';
 import { formatDuration, formatMiles, formatUsd, metersToFeet } from '../../shared/units';
 import type { DriveFit, SpiritedDrive, VehicleProfile } from '../../shared/types';
+import { OpenInMaps } from '../map/OpenInMaps';
 import { characterChips, fitBadgeClass, HIGHLIGHT_LABEL } from './driveFormat';
 
 const IMPACT_BADGE: Record<'high' | 'medium' | 'low', string> = { high: 'fun', medium: 'info', low: 'ok' };
@@ -145,6 +146,7 @@ export function DriveCard({ drive, fit, rank, vehicle, selected, planning, planD
           )}
         </button>
       </div>
+      <OpenInMaps route={drive.route} name={drive.name} size="sm" />
     </article>
   );
 }

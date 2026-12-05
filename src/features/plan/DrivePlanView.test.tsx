@@ -94,6 +94,14 @@ describe('DrivePlanView', () => {
     expect(mapProps.last?.routes).toHaveLength(scored.length);
   });
 
+  it('offers Google and Apple Maps links for the selected route', () => {
+    const { scored } = loadPlan();
+    render(<DrivePlanView />);
+    const label = scored[0].route.label;
+    expect(screen.getByRole('link', { name: `Open ${label} in Google Maps (opens in a new tab)` })).toHaveAttribute('href');
+    expect(screen.getByRole('link', { name: `Open ${label} in Apple Maps (opens in a new tab)` })).toHaveAttribute('href');
+  });
+
   it('clicking a cue (list or map) makes it active everywhere', () => {
     const { plan } = loadPlan();
     render(<DrivePlanView />);

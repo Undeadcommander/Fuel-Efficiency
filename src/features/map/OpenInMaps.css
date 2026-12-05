@@ -1,0 +1,33 @@
+.open-in-maps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 0.5rem);
+  min-width: 0;
+}
+
+.open-in-maps-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+}
+
+.open-in-maps-note {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.open-in-maps .btn {
+  text-decoration: none;
+}
+
+@media print {
+  .open-in-maps {
+    display: none;
+  }
+}
+
+.open-in-maps-status {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}

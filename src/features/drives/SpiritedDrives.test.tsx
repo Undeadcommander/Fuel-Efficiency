@@ -112,6 +112,12 @@ describe('SpiritedDrives', () => {
     expect(useAppStore.getState().setStep).toHaveBeenCalledWith('style');
   });
 
+  it('gives each drive card an Open in Google Maps link', async () => {
+    await search();
+    const first = BEST_FIRST[0];
+    expect(screen.getByRole('link', { name: `Open ${first.name} in Google Maps (opens in a new tab)` })).toHaveAttribute('href');
+  });
+
   it('disables Find until a center is set', () => {
     render(<SpiritedDrives />);
     expect(findButton()).toBeDisabled();
