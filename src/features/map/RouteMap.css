@@ -97,6 +97,21 @@
   fill: var(--fun);
   fill-opacity: 0.06;
 }
+.rm .rm-area-draft {
+  stroke: var(--fun);
+  stroke-opacity: 1;
+  stroke-width: 2px;
+  stroke-dasharray: 4 4;
+  fill: var(--fun);
+  fill-opacity: 0.14;
+}
+/* Draw mode: crosshair, and touch drags draw instead of scrolling the page. */
+.rm .rm-drawing.leaflet-container {
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
 .rm .rm-guide {
   stroke: var(--fun);
   stroke-opacity: 0.85;

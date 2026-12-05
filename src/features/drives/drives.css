@@ -58,6 +58,26 @@
   align-items: center;
 }
 
+/* Draw-an-area toggle and the drawn-area summary */
+.sd-draw {
+  align-self: flex-start;
+  min-height: 40px;
+}
+.sd-draw[aria-pressed='true'] {
+  border-color: var(--focus);
+}
+.sd-drawn {
+  align-items: center;
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.sd-drawn p {
+  margin: 0;
+}
+
 /* Segmented radius control */
 .sd-seg {
   display: inline-flex;

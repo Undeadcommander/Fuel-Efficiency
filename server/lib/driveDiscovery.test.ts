@@ -4,17 +4,21 @@ import { SAMPLE_DRIVE_CENTER, SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMP
 import { F150_2019, MX5_2020 } from '../../src/shared/fixtures/vehicles';
 import { DEFAULT_STYLE } from '../../src/shared/style';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
-import { withCumulativeDistance } from '../../src/shared/geo';
-import type { RouteCandidate } from '../../src/shared/types';
+import { destination, haversineM, inBounds, withCumulativeDistance } from '../../src/shared/geo';
+import { mphToMs } from '../../src/shared/units';
+import type { GeoBounds, LatLng, RouteCandidate } from '../../src/shared/types';
 import {
   discoverDrives,
   discoveryStyle,
+  distanceToBoxEdge,
   loopSkeletons,
+  OSRM_LOOPS,
+  OSRM_REPAIR_CALLS,
   resetDriveDiscoveryState,
   type LoopRouter,
   type ValidDriveRequest,
 } from './driveDiscovery';
-import { UpstreamError } from './routingShared';
+import { UpstreamError, type RoadStretch } from './routingShared';
 
 const AREA = { ...SAMPLE_DRIVE_CENTER, radiusM: 32_000 };
 const req = (over: Partial<ValidDriveRequest> = {}): ValidDriveRequest => ({ area: AREA, style: DEFAULT_STYLE, avoidUnpaved: true, ...over });
@@ -195,5 +199,267 @@ describe('discoverDrives', () => {
     const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop: async () => undefined, addElevation: noElevation });
     expect(res.drives).toEqual([]);
     expect(res.warnings.join(' ')).toMatch(/bigger radius/);
+  });
+});
+
+/**
+ * A plain 45 mph route straight through the skeleton. With `spur`, the first waypoint sits at the end of a 400 m
+ * dead-end side street (as when routing snaps it into a cul-de-sac): the route runs to the street's mouth, in to
+ * the waypoint and back out.
+ */
+function throughSkeleton(skeleton: LatLng[], id: string, spur: boolean): RouteCandidate {
+  const coords: LatLng[] = [skeleton[0]];
+  const line = (a: LatLng, b: LatLng) => {
+    const n = Math.max(1, Math.round(haversineM(a, b) / 25));
+    for (let i = 1; i <= n; i++) coords.push({ lat: a.lat + ((b.lat - a.lat) * i) / n, lng: a.lng + ((b.lng - a.lng) * i) / n });
+  };
+  for (let i = 1; i < skeleton.length; i++) {
+    if (spur && i === 1) {
+      const mouth = destination(skeleton[1], 180, 400);
+      line(skeleton[0], mouth);
+      line(mouth, skeleton[1]);
+      line(skeleton[1], mouth);
+    } else if (spur && i === 2) {
+      line(destination(skeleton[1], 180, 400), skeleton[2]);
+    } else line(skeleton[i - 1], skeleton[i]);
+  }
+  const points = withCumulativeDistance(coords);
+  const lengthM = points.at(-1)!.distanceM;
+  return {
+    ...structuredClone(SAMPLE_TWISTY_DRIVE.route),
+    id,
+    points,
+    lengthM,
+    maneuvers: [],
+    speedLimits: [{ startDistanceM: 0, endDistanceM: lengthM, limitMs: mphToMs(45) }],
+    roadSections: [{ startDistanceM: 0, endDistanceM: lengthM, kind: 'rural' }],
+  };
+}
+
+describe('neighborhood detours', () => {
+  it('moves a waypoint that dead-ends onto the through road and re-routes the loop', async () => {
+    const calls: LatLng[][] = [];
+    const repairedIds = new Set<string>();
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      calls.push(skeleton);
+      // The original waypoint (exactly as laid out) dead-ends; a moved one does not.
+      const original = loopSkeletons(AREA, OSRM_LOOPS).some((s) => s[1].lat === skeleton[1].lat && s[1].lng === skeleton[1].lng);
+      if (!original) repairedIds.add(ctx.id);
+      return { candidate: throughSkeleton(skeleton, ctx.id, original), stretches: [] };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    const firsts = loopSkeletons(AREA, OSRM_LOOPS);
+    expect(calls.length).toBe(firsts.length + OSRM_REPAIR_CALLS);
+    const repaired = calls.slice(firsts.length);
+    for (const sk of repaired) {
+      const orig = firsts.find((f) => haversineM(f[2], sk[2]) < 1)!;
+      // Moved out of the dead end, onto the road the route came in on (just before the side street).
+      const mouth = destination(orig[1], 180, 400);
+      expect(haversineM(sk[1], mouth)).toBeLessThan(120);
+      expect(haversineM(sk[1], orig[1])).toBeGreaterThan(250);
+    }
+    // Only repaired loops are offered: those that ran out of repair budget still dead-end, so they are dropped.
+    expect(repairedIds.size).toBe(OSRM_REPAIR_CALLS);
+    expect(res.drives.length).toBeGreaterThan(0);
+    for (const d of res.drives) expect(repairedIds.has(d.id)).toBe(true);
+  });
+
+  it('drops a loop whose waypoint still dead-ends after repair', async () => {
+    const routeLoop: LoopRouter = async (skeleton, ctx) => ({ candidate: throughSkeleton(skeleton, ctx.id, true), stretches: [] });
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    expect(res.drives).toEqual([]);
+    expect(res.warnings.join(' ')).toMatch(/cut through residential neighborhoods/);
+  });
+});
+
+describe('drawn areas', () => {
+  const box: GeoBounds = { south: AREA.lat - 0.15, north: AREA.lat + 0.15, west: AREA.lng - 0.1, east: AREA.lng + 0.1 };
+  const boxArea = { lat: AREA.lat, lng: AREA.lng, radiusM: 18_000, bounds: box };
+
+  it('measures the way to the box edge on a bearing', () => {
+    const c = { lat: 37, lng: -122 };
+    const b = { south: 36.9, north: 37.1, west: -122.2, east: -121.8 };
+    expect(distanceToBoxEdge(c, 0, b)).toBeCloseTo(0.1 * 111_320, -2);
+    expect(distanceToBoxEdge(c, 90, b)).toBeCloseTo(0.2 * 111_320 * Math.cos((37 * Math.PI) / 180), -2);
+  });
+
+  it('lays loops out inside the drawn box', () => {
+    const sks = loopSkeletons(boxArea, 8);
+    expect(sks).toHaveLength(8);
+    for (const s of sks) for (const p of s) expect(inBounds(p, box)).toBe(true);
+    // Uses the room: the long loops reach well toward the edges.
+    const far = Math.max(...sks.flatMap((s) => s.map((p) => haversineM(p, boxArea))));
+    expect(far).toBeGreaterThan(0.6 * distanceToBoxEdge(boxArea, 0, box));
+  });
+
+  it('skips loops with no room when the start sits on the box edge', () => {
+    const edgeStart = { ...boxArea, lng: box.east };
+    const sks = loopSkeletons(edgeStart, 8);
+    expect(sks.length).toBeGreaterThan(0);
+    expect(sks.length).toBeLessThan(8);
+    for (const sk of sks) for (const p of sk.slice(1, -1)) expect(haversineM(p, edgeStart)).toBeGreaterThan(500);
+  });
+
+  it('drops drives that wander out of the box', async () => {
+    const tiny: GeoBounds = { south: AREA.lat - 0.02, north: AREA.lat + 0.02, west: AREA.lng - 0.02, east: AREA.lng + 0.02 };
+    const area = { lat: AREA.lat, lng: AREA.lng, radiusM: 8_047, bounds: tiny };
+    // The sample loops are much bigger than this box.
+    const outside = SAMPLE_TWISTY_DRIVE.route.points.filter((p) => !inBounds(p, tiny, 0.1)).length;
+    expect(outside / SAMPLE_TWISTY_DRIVE.route.points.length).toBeGreaterThan(0.15);
+    const res = await discoverDrives(req({ area }), signal(), { useTomTom: false, routeLoop: cycling([SAMPLE_TWISTY_DRIVE.route]), addElevation: noElevation });
+    expect(res.drives).toEqual([]);
+    expect(res.warnings.join(' ')).toMatch(/drawing a bigger area/);
+    expect(res.area.bounds).toEqual(tiny);
+  });
+});
+
+/** Turns the middle of a synthetic loop into a 500 m subdivision cut-through (25 mph town streets, turned onto). */
+function withPocket(r: RouteCandidate, atShare = 0.5, lengthM = 500): { candidate: RouteCandidate; stretches: RoadStretch[] } {
+  const L = r.lengthM;
+  const a = L * atShare;
+  const b = a + lengthM;
+  const c = structuredClone(r);
+  c.speedLimits = [
+    { startDistanceM: 0, endDistanceM: a, limitMs: mphToMs(45) },
+    { startDistanceM: a, endDistanceM: b, limitMs: mphToMs(25) },
+    { startDistanceM: b, endDistanceM: L, limitMs: mphToMs(45) },
+  ];
+  c.roadSections = [
+    { startDistanceM: 0, endDistanceM: a, kind: 'rural' },
+    { startDistanceM: a, endDistanceM: b, kind: 'urban' },
+    { startDistanceM: b, endDistanceM: L, kind: 'rural' },
+  ];
+  const stretches: RoadStretch[] = [
+    { name: 'Skyline Blvd', startDistanceM: 0, endDistanceM: a },
+    { name: 'Maple Ct', startDistanceM: a, endDistanceM: b },
+    { name: 'Ridge Rd', startDistanceM: b, endDistanceM: L },
+  ];
+  return { candidate: c, stretches };
+}
+
+describe('whole-loop neighborhood scan in discovery', () => {
+  it('probes a way around a cut-through, adds a waypoint on it and keeps the cleaner loop', async () => {
+    const calls: Array<{ skeleton: LatLng[]; id: string }> = [];
+    const probes: LatLng[][] = [];
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      calls.push({ skeleton, id: ctx.id });
+      const plain = throughSkeleton(skeleton, ctx.id, false);
+      // The first try at each loop cuts through a subdivision; with the extra waypoint it stays on through roads.
+      return skeleton.length > 4 ? { candidate: plain, stretches: [] } : withPocket(plain);
+    };
+    const routePath: LoopRouter = async (points, ctx) => {
+      probes.push(points);
+      return { candidate: throughSkeleton(points, ctx.id, false), stretches: [] };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, routePath, addElevation: noElevation });
+    expect(probes.length).toBeGreaterThan(0);
+    const rerouted = calls.filter((c) => c.skeleton.length === 5);
+    expect(rerouted.length).toBe(probes.length);
+    expect(res.drives.length).toBeGreaterThan(0);
+    const reroutedIds = new Set(rerouted.map((c) => c.id));
+    // Loops whose bypass worked are offered as the clean version; the others still carry a 500 m pocket (kept,
+    // ranked lower) since 500 m is under the drop limit.
+    expect(reroutedIds.has(res.drives[0].id)).toBe(true);
+  });
+
+  it('drops loops with a long neighborhood stretch and says why', async () => {
+    const routeLoop: LoopRouter = async (skeleton, ctx) => withPocket(throughSkeleton(skeleton, ctx.id, false), 0.5, 900);
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    expect(res.drives).toEqual([]);
+    expect(res.warnings.join(' ')).toMatch(/cut through residential neighborhoods/);
+  });
+
+  it('ranks a loop with leftover neighborhood streets below an otherwise equal clean loop', async () => {
+    let k = 0;
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      const plain = throughSkeleton(skeleton, ctx.id, false);
+      return k++ === 0 ? withPocket(plain, 0.5, 400) : { candidate: plain, stretches: [] };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    expect(res.drives.length).toBeGreaterThan(1);
+    expect(res.drives[0].id).not.toBe('osm-loop-0');
+    expect(res.drives.findIndex((d) => d.id === 'osm-loop-0')).not.toBe(0);
+  });
+});
+
+describe('TomTom trouble mid-search', () => {
+  it('finishes loops on OpenStreetMap when TomTom is rate-limited, and says so', async () => {
+    let n = 0;
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      if (ctx.provider === 'tomtom' && n++ >= 2) throw new UpstreamError('rate limited', 'TomTom routing', 429);
+      return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
+    expect(res.dataSource).toBe('tomtom');
+    expect(res.drives.some((d) => d.id.startsWith('osm-'))).toBe(true);
+    expect(res.warnings.join(' ')).toMatch(/busy partway through/);
+    expect(res.warnings.join(' ')).not.toMatch(/could not be routed/);
+  });
+
+  it('reports OpenStreetMap as the source when every TomTom loop had to fall back', async () => {
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      if (ctx.provider === 'tomtom') throw new UpstreamError('rate limited', 'TomTom routing', 429);
+      return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
+    expect(res.dataSource).toBe('osm');
+    expect(res.drives.length).toBeGreaterThan(0);
+    expect(res.warnings.join(' ')).toMatch(/unavailable right now/);
+  });
+
+  it('does not answer a cancelled search with partial results', async () => {
+    const ctl = new AbortController();
+    let n = 0;
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      if (++n === 3) ctl.abort();
+      return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+    };
+    await expect(discoverDrives(req(), ctl.signal, { useTomTom: false, routeLoop, addElevation: noElevation })).rejects.toThrow();
+  });
+
+  it('skips skeletons TomTom cannot route without calling it a failure', async () => {
+    let n = 0;
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      if (n++ === 0) throw new UpstreamError('no route', 'TomTom routing', 400, 'NO_ROUTE_FOUND');
+      return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
+    expect(res.drives.length).toBeGreaterThan(0);
+    expect(res.warnings.join(' ')).not.toMatch(/could not be routed/);
+  });
+
+  it('routes at most three TomTom loops at once', async () => {
+    let active = 0;
+    let peak = 0;
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+    };
+    await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
+    expect(peak).toBeLessThanOrEqual(3);
+  });
+});
+
+describe('OSRM waypoint snapping', () => {
+  it('moves waypoints onto the most through-road-like nearby road before routing', async () => {
+    const skeletons: LatLng[][] = [];
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      skeletons.push(skeleton);
+      return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+    };
+    const nearest = async (p: LatLng) => [
+      { lat: p.lat + 0.001, lng: p.lng, name: 'Maple Ct', distanceM: 40 },
+      { lat: p.lat + 0.002, lng: p.lng, name: 'CA 9', distanceM: 120 },
+    ];
+    await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, nearestRoads: nearest, addElevation: noElevation });
+    const firsts = loopSkeletons(AREA, OSRM_LOOPS);
+    expect(skeletons.length).toBe(firsts.length);
+    for (const [i, sk] of skeletons.entries()) {
+      expect(sk[0]).toEqual(firsts[i][0]);
+      expect(sk[1].lat).toBeCloseTo(firsts[i][1].lat + 0.002, 6);
+    }
   });
 });

@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { api, ApiRequestError } from '../../api/client';
 import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE, SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE } from '../../shared/fixtures/drives';
 import { MX5_2020 } from '../../shared/fixtures/vehicles';
+import { boundsHalfDiagonalM } from '../../shared/geo';
 import { milesToMeters } from '../../shared/units';
-import type { DriveDiscoveryResponse, DriveFit, DrivingCue, LatLng, RouteCandidate, SpiritedDrive } from '../../shared/types';
+import type { DriveDiscoveryResponse, DriveFit, DrivingCue, GeoBounds, LatLng, RouteCandidate, SpiritedDrive } from '../../shared/types';
 import { useAppStore } from '../../state/store';
+import { isInUnitedStates } from '../../shared/usBoundary';
 import { useDrivesStore } from './drivesStore';
 
 // The Leaflet map is replaced by buttons that "click" known points; its props are captured for assertions.
@@ -17,8 +19,11 @@ interface MapProps {
   selectedRouteId?: string;
   cues?: DrivingCue[];
   waypoints?: { kind: string; lat: number; lng: number }[];
-  area?: { center: LatLng; radiusM: number };
+  area?: { center: LatLng; radiusM: number; bounds?: GeoBounds };
+  onAreaDraw?: (b: GeoBounds) => void;
+  onAreaDrawCancel?: () => void;
 }
+const DRAWN: GeoBounds = { south: 37.0, west: -122.2, north: 37.3, east: -121.8 };
 let mapProps: MapProps = {};
 const LOS_GATOS = SAMPLE_DRIVE_CENTER;
 const WINDSOR = { lat: 42.3, lng: -83.03 };
@@ -32,6 +37,9 @@ vi.mock('../map/RouteMap', () => ({
         </button>
         <button type="button" onClick={() => props.onMapClick?.(WINDSOR)}>
           map-click-windsor
+        </button>
+        <button type="button" onClick={() => props.onAreaDraw?.({ south: 37.0, west: -122.2, north: 37.3, east: -121.8 })}>
+          map-draw-box
         </button>
       </div>
     );
@@ -301,5 +309,98 @@ describe('SpiritedDrives', () => {
     cleanup();
     render(<SpiritedDrives />);
     expect(screen.getAllByRole('article')).toHaveLength(3);
+  });
+
+  describe('draw an area', () => {
+    const drawButton = () => screen.getByRole('button', { name: /draw area on map|cancel drawing/i });
+
+    it('puts the map in draw mode, with a hint, and cancels it again', () => {
+      render(<SpiritedDrives />);
+      expect(mapProps.onAreaDraw).toBeUndefined();
+      fireEvent.click(drawButton());
+      expect(mapProps.onAreaDraw).toBeDefined();
+      expect(mapProps.onMapClick).toBeUndefined();
+      expect(drawButton()).toHaveTextContent('Cancel drawing');
+      expect(screen.getByText('Drag on the map to draw the area to search. Press Escape to cancel.')).toBeInTheDocument();
+      act(() => mapProps.onAreaDrawCancel?.());
+      expect(mapProps.onAreaDraw).toBeUndefined();
+      expect(mapProps.onMapClick).toBeDefined();
+      expect(drawButton()).toHaveTextContent('Draw area on map');
+    });
+
+    it('searches the drawn box (adjusted bounds, half-diagonal radius) and shows a summary', async () => {
+      render(<SpiritedDrives />);
+      fireEvent.click(drawButton());
+      fireEvent.click(screen.getByText('map-draw-box'));
+      await screen.findAllByRole('article');
+      expect(discover).toHaveBeenCalledTimes(1);
+      const area = lastRequest(discover).area;
+      expect(area.bounds).toBeDefined();
+      expect(area.bounds!.south).toBeCloseTo(DRAWN.south, 2);
+      expect(area.bounds!.north).toBeCloseTo(DRAWN.north, 2);
+      expect(area.bounds!.west).toBeCloseTo(DRAWN.west, 2);
+      expect(area.bounds!.east).toBeCloseTo(DRAWN.east, 2);
+      expect(area.radiusM / boundsHalfDiagonalM(area.bounds!)).toBeCloseTo(1, 1);
+      expect(area.lat).toBeCloseTo(37.15, 3);
+      expect(area.lng).toBeCloseTo(-122.0, 3);
+      expect(mapProps.area?.bounds).toEqual(area.bounds);
+      expect(mapProps.area?.radiusM).toBeCloseTo(area.radiusM, 3);
+      // Back out of draw mode, radius presets replaced by the summary.
+      expect(mapProps.onAreaDraw).toBeUndefined();
+      expect(screen.getByText(/about \d+ × \d+ mi/)).toBeInTheDocument();
+      expect(screen.queryByRole('radiogroup')).toBeNull();
+    });
+
+    it('Clear returns to radius mode and marks the results as stale', async () => {
+      discover.mockImplementation(async (body) => ({ ...SAMPLE_DRIVE_RESPONSE, area: body.area }));
+      render(<SpiritedDrives />);
+      fireEvent.click(drawButton());
+      fireEvent.click(screen.getByText('map-draw-box'));
+      await screen.findAllByRole('article');
+      expect(screen.queryByText(/You changed the area/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Clear drawn area' }));
+      expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: '20 mi' })).toBeChecked();
+      expect(mapProps.area?.bounds).toBeUndefined();
+      fireEvent.click(findButton());
+      await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+      const area = lastRequest(discover).area;
+      expect(area.bounds).toBeUndefined();
+      expect(area.radiusM).toBeCloseTo(milesToMeters(20), 3);
+    });
+
+    it('choosing a center by map click clears the drawn box', async () => {
+      render(<SpiritedDrives />);
+      fireEvent.click(drawButton());
+      fireEvent.click(screen.getByText('map-draw-box'));
+      await screen.findAllByRole('article');
+      expect(useDrivesStore.getState().bounds).toBeDefined();
+      chooseCenter();
+      expect(useDrivesStore.getState().bounds).toBeUndefined();
+      expect(mapProps.area?.bounds).toBeUndefined();
+      expect(screen.getByRole('radiogroup')).toBeInTheDocument();
+    });
+
+    it('searches a coastal box from a start on land, and does not flag the results as stale', async () => {
+      discover.mockImplementation(async (body) => ({ ...SAMPLE_DRIVE_RESPONSE, area: body.area }));
+      render(<SpiritedDrives />);
+      fireEvent.click(drawButton());
+      // Monterey Bay: the box center is out at sea.
+      act(() => mapProps.onAreaDraw?.({ south: 36.5, west: -122.6, north: 36.8, east: -121.7 }));
+      await screen.findAllByRole('article');
+      const area = lastRequest(discover).area;
+      expect(isInUnitedStates(area)).toBe(true);
+      expect(area.bounds).toBeDefined();
+      expect(screen.queryByText(/You changed the area/)).toBeNull();
+    });
+
+    it('does not search a box drawn outside the United States', () => {
+      render(<SpiritedDrives />);
+      fireEvent.click(drawButton());
+      // London, Ontario: no US land anywhere in the box.
+      act(() => mapProps.onAreaDraw?.({ south: 43.0, west: -81.5, north: 43.3, east: -81.2 }));
+      expect(discover).not.toHaveBeenCalled();
+      expect(screen.getByText('Spirited-drive search works only inside the United States.')).toBeInTheDocument();
+    });
   });
 });

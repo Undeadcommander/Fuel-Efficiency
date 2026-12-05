@@ -50,6 +50,8 @@ export interface OsrmStep {
   rotary_name?: string;
   mode?: string;
   maneuver: OsrmManeuver;
+  /** Present with steps=true; the first is the maneuver point, the rest are junctions passed along the step. */
+  intersections?: Array<{ location?: [number, number]; bearings?: number[]; entry?: boolean[] }>;
 }
 
 export interface OsrmLeg {
@@ -212,6 +214,90 @@ export async function snapToNearestRoad(
     if (opts.signal?.aborted) throw err;
     return undefined;
   }
+}
+
+export interface NearestRoad {
+  lat: number;
+  lng: number;
+  name?: string;
+  distanceM: number;
+}
+
+const NEAREST_DEFAULT_COUNT = 5;
+const NEAREST_MAX_COUNT = 10;
+const NEAREST_DEFAULT_MAX_M = 1_500;
+
+/**
+ * Up to `number` (default 5, max 10) nearest drivable road points with their street names (one OSRM /nearest call),
+ * nearest first. Candidates farther than `maxDistanceM` (default 1500 m) or with bad coordinates are dropped.
+ * Resolves [] on any failure; re-throws only cancellation (like snapToNearestRoad).
+ */
+export async function nearestRoads(
+  p: LatLng,
+  opts: { number?: number; maxDistanceM?: number; signal?: AbortSignal } = {},
+): Promise<NearestRoad[]> {
+  const count = Math.min(NEAREST_MAX_COUNT, Math.max(1, Math.round(opts.number ?? NEAREST_DEFAULT_COUNT)));
+  const maxM = opts.maxDistanceM ?? NEAREST_DEFAULT_MAX_M;
+  try {
+    const body = await fetchJson<{ code?: string; waypoints?: Array<{ location?: unknown; distance?: unknown; name?: unknown }> }>(
+      `${OSRM_BASE}/nearest/v1/driving/${coordPath([p])}?number=${count}`,
+      { provider: OSRM_PROVIDER, timeoutMs: NEAREST_TIMEOUT_MS, signal: opts.signal },
+    );
+    if (body.code !== 'Ok' || !Array.isArray(body.waypoints)) return [];
+    const out: NearestRoad[] = [];
+    for (const w of body.waypoints) {
+      const loc = w?.location;
+      if (!Array.isArray(loc) || !Number.isFinite(loc[0]) || !Number.isFinite(loc[1])) continue;
+      const lng = Number(loc[0]);
+      const lat = Number(loc[1]);
+      if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) continue;
+      const reported = Number(w.distance);
+      const distanceM = w.distance != null && Number.isFinite(reported) ? reported : haversineM(p, { lat, lng });
+      if (!(distanceM <= maxM)) continue;
+      const name = typeof w.name === 'string' && w.name.trim() ? w.name.trim() : undefined;
+      out.push({ lat, lng, ...(name ? { name } : {}), distanceM });
+    }
+    return out;
+  } catch (err) {
+    if (opts.signal?.aborted) throw err;
+    return [];
+  }
+}
+
+// Name hints for pickThroughRoad. Suffixes are only a weak hint about a road's role (a "Lane" can be a main road and
+// a "Boulevard" a cul-de-sac), so they just nudge the score; distance and having a name matter as much.
+const THROUGH_ROAD_REF = /\b(?:I|US|SR|CA|CR|FM|RM|TX|NY|PA|FL|OH|VA|NC|Route|Rte|Hwy|Highway|State Route|County Road)[\s-]*\d+[A-Z]?\b/i;
+const THROUGH_ROAD_WORDS = ['Highway', 'Hwy', 'Road', 'Rd', 'Pkwy', 'Parkway', 'Blvd', 'Boulevard', 'Avenue', 'Ave'];
+const RESIDENTIAL_WORDS = ['Court', 'Ct', 'Circle', 'Cir', 'Place', 'Pl', 'Lane', 'Ln', 'Terrace', 'Ter', 'Trail', 'Trl', 'Way', 'Loop', 'Cove', 'Path'];
+const SERVICE_WORDS = ['Parking', 'Driveway', 'Alley', 'Access', 'Service'];
+const wordsRe = (words: string[]) => new RegExp(`\\b(?:${words.join('|')})\\b\\.?`, 'i');
+const THROUGH_ROAD_WORDS_RE = wordsRe(THROUGH_ROAD_WORDS);
+const RESIDENTIAL_WORDS_RE = wordsRe(RESIDENTIAL_WORDS);
+const SERVICE_WORDS_RE = wordsRe(SERVICE_WORDS);
+
+function throughRoadScore(c: NearestRoad): number {
+  const name = c.name?.trim();
+  let score = -c.distanceM / 100; // small penalty per 100 m
+  if (!name) return score - 4;
+  if (THROUGH_ROAD_REF.test(name)) score += 4;
+  if (THROUGH_ROAD_WORDS_RE.test(name)) score += 2;
+  if (RESIDENTIAL_WORDS_RE.test(name)) score -= 3;
+  if (SERVICE_WORDS_RE.test(name)) score -= 5;
+  return score;
+}
+
+/** Picks the candidate most likely to be a through road rather than a residential street, parking aisle or unnamed way. */
+export function pickThroughRoad(cands: NearestRoad[]): NearestRoad | undefined {
+  let best: NearestRoad | undefined;
+  let bestScore = -Infinity;
+  for (const c of cands) {
+    const s = throughRoadScore(c);
+    if (s > bestScore) {
+      best = c;
+      bestScore = s;
+    }
+  }
+  return best;
 }
 
 /** Matchings below this confidence are noise (OSRM reports 0..1). */
@@ -503,7 +589,14 @@ export function normalizeOsrmRoute(
     else if (mph <= 40) urban.push({ start: s.start, end: s.end });
     if (s.step.name && /\bTunnel\b/i.test(s.step.name)) tunnel.push({ start: s.start, end: s.end });
     if (s.step.name && /\b(Toll|Turnpike|Tollway)\b/i.test(s.step.name)) toll.push({ start: s.start, end: s.end });
-    stretches.push({ name: s.step.name, ref: s.step.ref, startDistanceM: s.start, endDistanceM: s.end });
+    stretches.push({
+      name: s.step.name,
+      ref: s.step.ref,
+      startDistanceM: s.start,
+      endDistanceM: s.end,
+      ...(Array.isArray(s.step.intersections) ? { crossings: Math.max(0, s.step.intersections.length - 1) } : {}),
+      ...(Number.isFinite(typical) ? { rawSpeedMs: typical } : {}),
+    });
   }
 
   const roadSections = buildRoadSections(lengthM, { motorway, urban, tunnel, toll });

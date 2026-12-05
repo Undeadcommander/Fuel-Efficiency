@@ -5,15 +5,31 @@
  *    spread over every compass direction).
  * 2. Route each loop: TomTom "thrilling" (hilly + winding, motorways avoided) when a key is configured, otherwise
  *    OpenStreetMap routing (OSRM), which only knows fastest roads, so it gets more skeletons to choose from.
+ * 2b. Repair neighborhood detours: a waypoint that routing snapped onto residential streets or a dead end is moved onto
+ *    the through road the route left, and the loop is re-routed (a few extra calls per search; see loopDetours.ts).
+ *    Loops that still detour are dropped. With a drawn box, a start on residential streets moves to the first through road.
+ * 2c. Scan the whole loop for neighborhood stretches the router chose itself (loopDetours.scanLoopForEnclaves). On
+ *    TomTom searches, probe the fastest way around the longest one and add a waypoint on it; loops with a lot of
+ *    neighborhood left are dropped, the rest rank lower for what remains.
  * 3. Add elevation, describe each loop's roads (RoadCharacter + highlights), drop broken/duplicate/unpaved loops,
  *    and return the best few by funScore. Ranking stays vehicle-independent; the client personalizes it.
  */
 import { DRIVE_RADIUS_LIMITS_M, MAX_DRIVES_PER_SEARCH } from '../../src/shared/api';
-import { destination, haversineM } from '../../src/shared/geo';
+import { destination, haversineM, inBounds, pointAtDistance } from '../../src/shared/geo';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
-import type { DriveArea, DriveDiscoveryResponse, DrivingStyle, LatLng, RouteCandidate, SpiritedDrive, VehicleProfile } from '../../src/shared/types';
+import type { DriveArea, DriveDiscoveryResponse, DrivingStyle, GeoBounds, LatLng, RouteCandidate, SpiritedDrive, VehicleProfile } from '../../src/shared/types';
 import { addElevation } from './elevation';
-import { fetchOsrmRoutes, normalizeOsrmRoute } from './osrm';
+import { fetchOsrmRoutes, nearestRoads, normalizeOsrmRoute, pickThroughRoad, type NearestRoad } from './osrm';
+import {
+  enclaveGates,
+  findLoopDetours,
+  insertionIndex,
+  localStreetM,
+  repairSkeleton,
+  scanLoopForEnclaves,
+  type DetourReport,
+  type EnclaveScan,
+} from './loopDetours';
 import { analyzeCharacter, findHighlights } from './roadCharacter';
 import {
   breakerRemainingS,
@@ -23,11 +39,21 @@ import {
   overlapFraction,
   roadShares,
   SharedInflight,
+  mapLimit,
   TtlLru,
   UpstreamError,
   type RoadStretch,
 } from './routingShared';
-import { buildRouteQuery, calculateRoute, normalizeTomTomRoute, tomtomConfigured, tomtomKey } from './tomtom';
+import {
+  buildRouteQuery,
+  calculateRoute,
+  describeRoutingError,
+  isNoRouteError,
+  isTomTomUnavailable,
+  normalizeTomTomRoute,
+  tomtomConfigured,
+  tomtomKey,
+} from './tomtom';
 
 export interface ValidDriveRequest {
   area: DriveArea;
@@ -40,6 +66,8 @@ export interface ValidDriveRequest {
 export interface RoutedLoop {
   candidate: RouteCandidate;
   stretches: RoadStretch[];
+  /** Neighborhood stretches anywhere on the loop (set by discovery after repair). */
+  enclaves?: EnclaveScan;
 }
 
 export type LoopProvider = 'tomtom' | 'osm';
@@ -54,14 +82,29 @@ export interface DiscoveryDeps {
   /** Overrides whether TomTom is used (default: a TomTom key is configured and its breaker is closed). */
   useTomTom?: boolean;
   routeLoop?: LoopRouter;
+  /**
+   * Fastest route through the given points (no twisty preference), for bypass probes around a neighborhood.
+   * Default: TomTom fastest on TomTom searches; none when `routeLoop` is injected (tests opt in explicitly).
+   */
+  routePath?: LoopRouter;
+  /**
+   * Candidate roads near a point, for moving OSRM waypoints onto through roads before routing.
+   * Default: OSRM /nearest (paced like routing); none when `routeLoop` is injected.
+   */
+  nearestRoads?: (p: LatLng, signal: AbortSignal) => Promise<NearestRoad[]>;
   addElevation?: typeof addElevation;
   now?: () => Date;
 }
 
 /** TomTom loops per search (each is one routing call from the shared daily budget). */
 export const TOMTOM_LOOPS = 6;
-/** OSRM only returns fastest routes, so try more skeletons and keep the twistiest. */
-export const OSRM_LOOPS = 8;
+/**
+ * OSRM only returns fastest routes, so it tries as many skeletons as TomTom and keeps the twistiest. Each OSRM
+ * loop also costs two paced /nearest calls (waypoints moved onto through roads), so this stays at 6.
+ */
+export const OSRM_LOOPS = 6;
+/** TomTom loops routed at once: the free tier allows ~5 calls/s and repairs share it, so bursts stay small. */
+const TOMTOM_CONCURRENCY = 3;
 /** The public OSRM demo server asks for at most one request per second. */
 const OSRM_INTERVAL_MS = 1_050;
 const ELEVATION_DEADLINE_MS = 10_000;
@@ -76,6 +119,26 @@ const MAX_UNPAVED_SHARE = 0.03;
 export const MIN_FUN_SCORE = 12;
 /** Out-and-back: the return half retraces this much of the outbound half. */
 const OUT_AND_BACK_OVERLAP = 0.6;
+/** Waypoints closer than this to the start make no loop. */
+const MIN_WAYPOINT_REACH_M = 1_500;
+/** Extra routing calls per search spent re-routing loops around neighborhood detours (TomTom; probes cost 2). */
+const MAX_REPAIR_CALLS = 10;
+/** OSRM repairs are paced at ~1 s each, so they get a smaller budget. */
+export const OSRM_REPAIR_CALLS = 4;
+/** A loop with one neighborhood stretch longer than this, or more than this share of neighborhood, is dropped. */
+const MAX_ENCLAVE_M = 600;
+const MAX_ENCLAVE_SHARE = 0.12;
+/** Ranking: each 1% of neighborhood streets costs 3% of the score, at most 60%. */
+const ENCLAVE_RANK_WEIGHT = 3;
+const MAX_ENCLAVE_RANK_PENALTY = 0.6;
+/** A bypass probe with more local street than this did not find a way around. */
+const MAX_PROBE_LOCAL_M = 150;
+/** Re-route a loop at most this many times. */
+const MAX_REPAIRS_PER_LOOP = 2;
+/** A drawn-box drive may poke this far (share of the box size) outside it ... */
+const BOX_PAD = 0.1;
+/** ... for at most this share of its length. */
+const MAX_OUTSIDE_BOX_SHARE = 0.15;
 
 let osrmPace = new MinInterval(OSRM_INTERVAL_MS, 16);
 /** OSRM results are free to cache; TomTom results are never cached (TomTom terms). */
@@ -93,8 +156,9 @@ export const clampRadiusM = (r: number) => Math.min(DRIVE_RADIUS_LIMITS_M.max, M
 /**
  * Closed loop skeletons around the center: loop k heads out on bearing base + k * 360/count, visiting A and B
  * (30 deg either side of that bearing) before returning. Reach alternates between 60% and 40% of the radius so
- * a search offers longer and shorter drives. Skeleton points outside the US are pulled in toward the center;
- * a skeleton that still leaves the US is skipped. Deterministic for a given center.
+ * a search offers longer and shorter drives; inside a drawn box it is 80% / 55% of the way to the box edge on each
+ * waypoint's bearing, so loops fill the box without leaving it. Skeleton points outside the US are pulled in toward
+ * the center; a skeleton that still leaves the US is skipped. Deterministic for a given area.
  */
 export function loopSkeletons(area: DriveArea, count: number): LatLng[][] {
   const center = { lat: area.lat, lng: area.lng };
@@ -102,10 +166,16 @@ export function loopSkeletons(area: DriveArea, count: number): LatLng[][] {
   const out: LatLng[][] = [];
   for (let k = 0; k < count; k++) {
     const heading = base + (k * 360) / count;
-    let reach = (k % 2 === 0 ? 0.6 : 0.4) * area.radiusM;
-    for (let attempt = 0; attempt < 3; attempt++, reach /= 2) {
-      const a = destination(center, heading - 30, reach);
-      const b = destination(center, heading + 30, reach);
+    const long = k % 2 === 0;
+    const reachTo = (bearing: number) =>
+      area.bounds ? (long ? 0.8 : 0.55) * distanceToBoxEdge(center, bearing, area.bounds) : (long ? 0.6 : 0.4) * area.radiusM;
+    let ra = reachTo(heading - 30);
+    let rb = reachTo(heading + 30);
+    // A start on the box edge has no room on that side: skip loops that would go nowhere.
+    if (Math.min(ra, rb) < MIN_WAYPOINT_REACH_M) continue;
+    for (let attempt = 0; attempt < 3; attempt++, ra /= 2, rb /= 2) {
+      const a = destination(center, heading - 30, ra);
+      const b = destination(center, heading + 30, rb);
       if (isInUnitedStates(a) && isInUnitedStates(b)) {
         out.push([center, a, b, center]);
         break;
@@ -113,6 +183,17 @@ export function loopSkeletons(area: DriveArea, count: number): LatLng[][] {
     }
   }
   return out;
+}
+
+/** Meters from `p` (inside the box) to the box edge along `bearing` (flat-earth; boxes are at most ~120 km across). */
+export function distanceToBoxEdge(p: LatLng, bearing: number, b: GeoBounds): number {
+  const mLat = 111_320;
+  const mLng = 111_320 * Math.cos((p.lat * Math.PI) / 180);
+  const dx = Math.sin((bearing * Math.PI) / 180);
+  const dy = Math.cos((bearing * Math.PI) / 180);
+  const toX = dx > 1e-9 ? ((b.east - p.lng) * mLng) / dx : dx < -1e-9 ? ((b.west - p.lng) * mLng) / dx : Infinity;
+  const toY = dy > 1e-9 ? ((b.north - p.lat) * mLat) / dy : dy < -1e-9 ? ((b.south - p.lat) * mLat) / dy : Infinity;
+  return Math.max(0, Math.min(toX, toY));
 }
 
 /** The style the routing provider is asked for: always twisty, a bit less so for big, heavy vehicles. */
@@ -149,6 +230,30 @@ const defaultRouteLoop: LoopRouter = async (skeleton, { id, provider, req, depar
   const n = normalizeOsrmRoute(route, { id, flavor: 'thrilling', departure });
   return { candidate: n.candidate, stretches: n.stretches };
 };
+
+const defaultRoutePath: LoopRouter = async (points, { id, req, departure, signal }) => {
+  const query = buildRouteQuery({ flavor: 'fastest', style: discoveryStyle(req), vehicle: req.vehicle, includeConsumption: false });
+  const resp = await calculateRoute(points, query, { signal });
+  const route = resp.routes?.[0];
+  if (!route) return undefined;
+  const n = normalizeTomTomRoute(route, { id, flavor: 'fastest', departure });
+  return { candidate: n.candidate, stretches: n.stretches };
+};
+
+const defaultNearestRoads = async (p: LatLng, signal: AbortSignal): Promise<NearestRoad[]> => {
+  await osrmPace.wait(signal);
+  return nearestRoads(p, { number: 5, signal });
+};
+
+/** Moves each waypoint onto the most through-road-like road near it (OSRM searches). Keeps the point when none. */
+async function snapWaypoints(skeleton: LatLng[], nearest: NonNullable<DiscoveryDeps['nearestRoads']>, signal: AbortSignal): Promise<LatLng[]> {
+  const out = [...skeleton];
+  for (let i = 1; i < skeleton.length - 1; i++) {
+    const pick = pickThroughRoad(await nearest(skeleton[i], signal));
+    if (pick) out[i] = { lat: pick.lat, lng: pick.lng };
+  }
+  return out;
+}
 
 /** "Via Skyline Blvd & CA-84" -> "Skyline Blvd & CA-84 loop". */
 function driveName(loop: RoutedLoop, shape: SpiritedDrive['shape'], heading: string): string {
@@ -205,36 +310,191 @@ function leavesUs(c: RouteCandidate): boolean {
   return false;
 }
 
+/** Shared across one search: how many extra routing calls repairs may still make. */
+interface RepairBudget {
+  calls: number;
+  /** Loops dropped because they still detour into neighborhoods after repair. */
+  dropped: number;
+}
+
+/**
+ * Routes one skeleton, then re-routes it (up to MAX_REPAIRS_PER_LOOP times, budget permitting) with detoured
+ * waypoints moved onto the through road. A repair is kept only when it detours less. Undefined when the loop
+ * cannot be routed or still detours into neighborhoods.
+ */
+async function routeWithRepair(
+  skeleton: LatLng[],
+  ctx: Parameters<LoopRouter>[1],
+  routeLoop: LoopRouter,
+  budget: RepairBudget,
+  routePath?: LoopRouter,
+): Promise<RoutedLoop | undefined> {
+  const relocateStart = Boolean(ctx.req.area.bounds);
+  let best = await routeLoop(skeleton, ctx);
+  if (!best || best.candidate.points.length < 2) return best;
+  let bestSkeleton = skeleton;
+  let report: DetourReport = findLoopDetours(best.candidate, bestSkeleton, { relocateStart, stretches: best.stretches });
+  for (let round = 0; round < MAX_REPAIRS_PER_LOOP && (report.detours.length || report.betterStart); round++) {
+    if (budget.calls <= 0 || ctx.signal.aborted) break;
+    budget.calls--;
+    const next = repairSkeleton(bestSkeleton, report);
+    let routed: RoutedLoop | undefined;
+    try {
+      routed = await routeLoop(next, ctx);
+    } catch (err) {
+      if (ctx.signal.aborted) throw err;
+      break; // keep what we have; the original loop is still a valid answer if it passes below
+    }
+    if (!routed || routed.candidate.points.length < 2) break;
+    const nextReport = findLoopDetours(routed.candidate, next, { relocateStart: false, stretches: routed.stretches });
+    // Waypoint repairs must make progress; a start move may cost nothing extra.
+    const progress = report.detours.length ? nextReport.detourM < report.detourM : nextReport.detourM <= report.detourM;
+    if (!progress) break;
+    best = routed;
+    bestSkeleton = next;
+    report = nextReport;
+  }
+  if (report.detours.length) {
+    budget.dropped++;
+    return undefined;
+  }
+  best.enclaves = scanLoopForEnclaves(best.candidate, best.stretches);
+  if (routePath && best.enclaves.enclaves.length) return bypassEnclave(best, bestSkeleton, ctx, routeLoop, routePath, budget);
+  return best;
+}
+
+/**
+ * The router took the loop through a neighborhood away from any waypoint, so there is no waypoint to move. Ask
+ * for the fastest way between the through roads either side of the longest such stretch; if that stays on through
+ * roads, add its midpoint as a waypoint and re-route. Kept only when the loop then has less neighborhood and no
+ * waypoint detours. Two calls.
+ */
+async function bypassEnclave(
+  loop: RoutedLoop,
+  skeleton: LatLng[],
+  ctx: Parameters<LoopRouter>[1],
+  routeLoop: LoopRouter,
+  routePath: LoopRouter,
+  budget: RepairBudget,
+): Promise<RoutedLoop> {
+  const scan = loop.enclaves!;
+  if (budget.calls < 2 || ctx.signal.aborted) return loop;
+  budget.calls -= 2;
+  const worst = scan.enclaves.reduce((a, b) => (b.endM - b.startM > a.endM - a.startM ? b : a));
+  const { entry, exit } = enclaveGates(loop.candidate, worst);
+  let probe: RoutedLoop | undefined;
+  try {
+    probe = await routePath([entry, exit], { ...ctx, id: `${ctx.id}-probe` });
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+  }
+  const probeLen = probe?.candidate.points.at(-1)?.distanceM ?? 0;
+  if (!probe || probeLen <= 0 || localStreetM(probe.candidate, probe.stretches) > MAX_PROBE_LOCAL_M) {
+    budget.calls++; // the re-route was never made
+    return loop;
+  }
+  const mid = pointAtDistance(probe.candidate.points, probeLen / 2);
+  const at = insertionIndex(loop.candidate, skeleton, (worst.startM + worst.endM) / 2);
+  const next = [...skeleton.slice(0, at), { lat: mid.lat, lng: mid.lng }, ...skeleton.slice(at)];
+  let routed: RoutedLoop | undefined;
+  try {
+    routed = await routeLoop(next, ctx);
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    return loop;
+  }
+  if (!routed || routed.candidate.points.length < 2) return loop;
+  if (findLoopDetours(routed.candidate, next, { stretches: routed.stretches }).detours.length) return loop;
+  routed.enclaves = scanLoopForEnclaves(routed.candidate, routed.stretches);
+  return routed.enclaves.enclaveM < scan.enclaveM ? routed : loop;
+}
+
+interface RouteAllResult {
+  loops: RoutedLoop[];
+  failed: number;
+  /** Loops dropped for waypoint detours into neighborhoods. */
+  detoured: number;
+  /** TomTom loops re-routed with OpenStreetMap because TomTom became unavailable mid-search. */
+  fellBack: number;
+  firstError?: unknown;
+}
+
 async function routeAll(
   provider: LoopProvider,
   req: ValidDriveRequest,
   departure: Date,
   signal: AbortSignal,
-  routeLoop: LoopRouter,
-): Promise<{ loops: RoutedLoop[]; failed: number; firstError?: unknown }> {
+  deps: DiscoveryDeps,
+): Promise<RouteAllResult> {
+  const injected = Boolean(deps.routeLoop);
+  const routeLoop = deps.routeLoop ?? defaultRouteLoop;
+  const routePath = deps.routePath ?? (injected ? undefined : defaultRoutePath);
+  const nearest = deps.nearestRoads ?? (injected ? undefined : defaultNearestRoads);
   const skeletons = loopSkeletons(req.area, provider === 'tomtom' ? TOMTOM_LOOPS : OSRM_LOOPS);
-  const settled = await Promise.allSettled(
-    skeletons.map((s, k) => routeLoop(s, { id: `${provider === 'tomtom' ? 'tt' : 'osm'}-loop-${k}`, provider, req, departure, signal })),
-  );
+  const budget: RepairBudget = { calls: provider === 'tomtom' ? MAX_REPAIR_CALLS : OSRM_REPAIR_CALLS, dropped: 0 };
+  const osmBudget: RepairBudget = { calls: OSRM_REPAIR_CALLS, dropped: 0 };
+  const ctxFor = (p: LoopProvider, k: number) => ({ id: `${p === 'tomtom' ? 'tt' : 'osm'}-loop-${k}`, provider: p, req, departure, signal });
+
+  const routeOsm = async (s: LatLng[], k: number, b: RepairBudget) => {
+    const snapped = nearest ? await snapWaypoints(s, nearest, signal) : s;
+    return routeWithRepair(snapped, ctxFor('osm', k), routeLoop, b);
+  };
+
+  let fellBack = 0;
+  type Outcome = { loop?: RoutedLoop; error?: unknown };
+  const one = async (s: LatLng[], k: number): Promise<Outcome> => {
+    try {
+      if (provider === 'osm') return { loop: await routeOsm(s, k, budget) };
+      return { loop: await routeWithRepair(s, ctxFor('tomtom', k), routeLoop, budget, routePath) };
+    } catch (err) {
+      if (signal.aborted) return { error: err };
+      if (provider === 'tomtom' && isNoRouteError(err)) return {}; // nothing to drive there: skipped, not failed
+      console.warn(`[drives] ${ctxFor(provider, k).id} failed: ${describeRoutingError(err)}`);
+      if (provider === 'tomtom' && isTomTomUnavailable(err)) {
+        // Rate-limited or paused partway through: finish this loop on OpenStreetMap instead of losing it.
+        try {
+          const loop = await routeOsm(s, k, osmBudget);
+          if (loop) fellBack++;
+          return { loop };
+        } catch (err2) {
+          return { error: err2 };
+        }
+      }
+      return { error: err };
+    }
+  };
+  const outcomes = await mapLimit(skeletons, provider === 'tomtom' ? TOMTOM_CONCURRENCY : skeletons.length, one);
+
   const loops: RoutedLoop[] = [];
   let failed = 0;
   let firstError: unknown;
-  for (const s of settled) {
-    if (s.status === 'fulfilled') {
-      if (s.value && s.value.candidate.points.length >= 2) loops.push(s.value);
-    } else {
+  for (const o of outcomes) {
+    if (o.error !== undefined) {
       failed++;
-      firstError ??= s.reason;
-    }
+      firstError ??= o.error;
+    } else if (o.loop && o.loop.candidate.points.length >= 2) loops.push(o.loop);
   }
-  return { loops, failed, firstError };
+  return { loops, failed, detoured: budget.dropped + osmBudget.dropped, fellBack, firstError };
+}
+
+/** Share of the route (by sampled length) more than BOX_PAD outside the drawn box. */
+function outsideBoxShare(c: RouteCandidate, b: GeoBounds): number {
+  const len = c.points.at(-1)?.distanceM ?? 0;
+  if (len <= 0) return 0;
+  let outside = 0;
+  for (let i = 1; i < c.points.length; i++) {
+    if (!inBounds(c.points[i], b, BOX_PAD)) outside += c.points[i].distanceM - c.points[i - 1].distanceM;
+  }
+  return outside / len;
 }
 
 export async function discoverDrives(req: ValidDriveRequest, signal: AbortSignal, deps: DiscoveryDeps = {}): Promise<DriveDiscoveryResponse> {
   const useTomTom = deps.useTomTom ?? Boolean(tomtomKey());
   if (useTomTom || deps.routeLoop) return discoverUncached(req, signal, deps, useTomTom);
   // OSRM-only searches are cacheable: same area, same answer for 30 min.
-  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${discoveryStyle(req).exhilaration}`;
+  const b = req.area.bounds;
+  const box = b ? `|${[b.south, b.west, b.north, b.east].map((x) => x.toFixed(3)).join(',')}` : '';
+  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${discoveryStyle(req).exhilaration}${box}`;
   const hit = osrmCache.get(key);
   if (hit) return { ...structuredClone(hit), area: req.area };
   const result = await osrmInflight.run(key, signal, (s) => discoverUncached(req, s, deps, false));
@@ -244,17 +504,23 @@ export async function discoverDrives(req: ValidDriveRequest, signal: AbortSignal
 }
 
 async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, deps: DiscoveryDeps, useTomTom: boolean): Promise<DriveDiscoveryResponse> {
-  const routeLoop = deps.routeLoop ?? defaultRouteLoop;
   const departure = deps.now?.() ?? new Date();
   const warnings = new Set<string>();
   let provider: LoopProvider = useTomTom ? 'tomtom' : 'osm';
-  let routed = await routeAll(provider, req, departure, signal, routeLoop);
+  let routed = await routeAll(provider, req, departure, signal, deps);
 
-  if (provider === 'tomtom' && !routed.loops.length) {
+  const busyWarning =
+    "TomTom's twisty-road routing was busy partway through, so some of these drives come from OpenStreetMap routing and may be less winding.";
+  if (provider === 'tomtom' && routed.fellBack && routed.loops.length) {
+    if (routed.fellBack >= routed.loops.length) {
+      provider = 'osm';
+      warnings.add("TomTom's twisty-road routing is unavailable right now, so these drives come from OpenStreetMap routing and may be less winding.");
+    } else warnings.add(busyWarning);
+  } else if (provider === 'tomtom' && !routed.loops.length) {
     if (signal.aborted) throw routed.firstError ?? new UpstreamError('request was cancelled', 'drives');
     warnings.add("TomTom's twisty-road routing is unavailable right now, so these drives come from OpenStreetMap routing and may be less winding.");
     provider = 'osm';
-    routed = await routeAll(provider, req, departure, signal, routeLoop);
+    routed = await routeAll(provider, req, departure, signal, deps);
   } else if (provider === 'osm') {
     if (tomtomConfigured() && !deps.routeLoop) {
       const mins = Math.max(1, Math.round(breakerRemainingS('tomtom') / 60));
@@ -270,17 +536,29 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
       throw err instanceof UpstreamError ? err : new UpstreamError('No routing service answered', 'drives', 502);
     }
   }
+  // A cancelled search must never be cached or answered with whatever finished before the cancel.
+  if (signal.aborted) throw routed.firstError ?? new UpstreamError('request was cancelled', 'drives');
   if (routed.failed && routed.loops.length) warnings.add('Some directions could not be routed; showing the drives that were found.');
+  const bounds = req.area.bounds;
 
   const center = { lat: req.area.lat, lng: req.area.lng };
-  const sane = routed.loops.filter((l) => {
+  // Neighborhood stretches the repairs could not remove: a long one, or a lot of them, disqualifies the loop.
+  let droppedNeighborhood = 0;
+  const clean = routed.loops.filter((l) => {
+    const e = l.enclaves;
+    const bad = Boolean(e && (e.share > MAX_ENCLAVE_SHARE || e.enclaves.some((x) => x.endM - x.startM > MAX_ENCLAVE_M)));
+    if (bad) droppedNeighborhood++;
+    return !bad;
+  });
+  const sane = clean.filter((l) => {
     const c = l.candidate;
     const len = c.points.at(-1)?.distanceM ?? 0;
     return (
       len >= MIN_LENGTH_RADII * req.area.radiusM &&
       len <= MAX_LENGTH_RADII * req.area.radiusM &&
       maxDistanceFrom(center, c.points) >= 0.15 * req.area.radiusM &&
-      !leavesUs(c)
+      !leavesUs(c) &&
+      (!bounds || outsideBoxShare(c, bounds) <= MAX_OUTSIDE_BOX_SHARE)
     );
   });
 
@@ -295,6 +573,8 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
   let droppedUnpaved = 0;
   let droppedDull = 0;
   const scored: Array<SpiritedDrive> = [];
+  /** Ranking key: funScore, lowered for the neighborhood streets a loop still has. */
+  const rank = new Map<string, number>();
   for (const l of sane) {
     const analysis = analyzeCharacter(l.candidate);
     if (req.avoidUnpaved && analysis.character.unpavedShare > MAX_UNPAVED_SHARE) {
@@ -308,6 +588,8 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
     const shape = shapeOf(l.candidate);
     const name = driveName(l, shape, compassName(farthestBearing(center, l.candidate.points)));
     l.candidate.label = name;
+    const share = l.enclaves?.share ?? 0;
+    rank.set(l.candidate.id, analysis.character.funScore * (1 - Math.min(MAX_ENCLAVE_RANK_PENALTY, ENCLAVE_RANK_WEIGHT * share)));
     scored.push({
       id: l.candidate.id,
       name,
@@ -319,7 +601,7 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
   }
   if (droppedUnpaved) warnings.add(`${droppedUnpaved === 1 ? 'One loop was' : `${droppedUnpaved} loops were`} skipped for unpaved roads.`);
 
-  scored.sort((a, b) => b.character.funScore - a.character.funScore);
+  scored.sort((a, b) => (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0));
   const kept: SpiritedDrive[] = [];
   for (const d of scored) {
     if (kept.length >= MAX_DRIVES_PER_SEARCH) break;
@@ -329,10 +611,16 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
     if (!dup) kept.push(d);
   }
   uniquifyNames(kept);
+  if (signal.aborted) throw new UpstreamError('request was cancelled', 'drives');
 
   if (!kept.length) {
     if (droppedDull) warnings.add('The loops found here stay on town streets or highways.');
-    warnings.add('No good driving loops were found around this point. Try a bigger radius or move the center toward open country.');
+    if (routed.detoured || droppedNeighborhood) warnings.add('Some loops were skipped because they cut through residential neighborhoods.');
+    warnings.add(
+      bounds
+        ? 'No good driving loops were found in this area. Try drawing a bigger area, or one over more open country.'
+        : 'No good driving loops were found around this point. Try a bigger radius or move the center toward open country.',
+    );
   }
 
   return {

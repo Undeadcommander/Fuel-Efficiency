@@ -38,8 +38,15 @@ RoutePlanner  ──setWaypoints → planRoutes()─┤
 Spirited drives (the ★ entry beside the steps):
 
 ```
-SpiritedDrives (area: center + radius) ──api.discoverDrives──▶ POST /api/drives/discover
-     server: loop candidates (TomTom thrilling, else OSRM) + elevation → RoadCharacter + highlights → best by funScore
+SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea.bounds) ──api.discoverDrives──▶ POST /api/drives/discover
+     server: loop skeletons (inside the box when drawn) → route (TomTom thrilling, else OSRM)
+             (OSRM: waypoints first moved onto the most through-road-like nearby road; TomTom: 3 loops at a time,
+              loops finish on OSRM if TomTom is rate-limited mid-search)
+             → loopDetours: waypoints snapped into neighborhoods/dead ends are moved onto the through road and re-routed;
+               loops that still detour are dropped
+             → whole-loop scan for neighborhood cut-throughs: TomTom probes a bypass and adds a waypoint on it;
+               long/heavy neighborhood use drops the loop, the rest ranks lower
+             → elevation → RoadCharacter + highlights → best by funScore
      client: personalizeDrives(drives, vehicle, style, prices) → DriveFit[] (car-specific fit, tips, cautions, fuel)
      "Plan this drive" → store.planDrive(drive): exact path as fixedPath → route step → drive plan
 ```
@@ -52,7 +59,7 @@ SpiritedDrives (area: center + radius) ──api.discoverDrives──▶ POST /a
 | **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/fueleconomy.ts`, `server/lib/vpic.ts`, `src/engine/vehicleProfile.ts`, `src/engine/coach.ts`, `src/engine/vehicleData/**`, `src/features/vehicle/**`, `src/features/coach/**` |
 | **B: Map, Routing & Traffic** | `server/routes/routing.ts`, `server/lib/tomtom.ts`, `server/lib/osrm.ts`, `server/lib/elevation.ts`, `server/lib/simulatedTraffic.ts`, `server/lib/gpx.ts`, `server/lib/trafficControls.ts`, `server/lib/signalEstimates.ts`, `src/shared/usBoundary.ts`, `src/shared/usBoundaryData.ts`, `src/features/map/**`, `src/features/route/**` |
 | **C: Drive-plan engine** | `src/engine/physics.ts`, `src/engine/routePlan.ts`, `src/engine/routeScoring.ts`, `src/engine/cues/**`, `src/features/plan/**` |
-| **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/driveDiscovery.ts`, `server/lib/roadCharacter.ts`, `src/engine/drives/**`, `src/features/drives/**` |
+| **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/driveDiscovery.ts`, `server/lib/loopDetours.ts`, `server/lib/roadCharacter.ts`, `src/engine/drives/**`, `src/features/drives/**` |
 
 \* Workstreams may `npm install` a dependency if truly needed. Mention it in the final report, because the parent
 resolves `package.json` / `package-lock.json` merges.

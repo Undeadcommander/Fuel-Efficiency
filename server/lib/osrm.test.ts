@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LatLng, ManeuverType, RoadSection, SpeedLimitSection } from '../../src/shared/types';
-import { decodePolyline6, fetchOsrmRoutes, followPathWithOsrm, mapOsrmManeuver, normalizeOsrmRoute, type OsrmRoute, type OsrmStep } from './osrm';
+import {
+  decodePolyline6,
+  fetchOsrmRoutes,
+  followPathWithOsrm,
+  mapOsrmManeuver,
+  nearestRoads,
+  normalizeOsrmRoute,
+  pickThroughRoad,
+  type OsrmRoute,
+  type OsrmStep,
+} from './osrm';
 import { resetBreakers } from './routingShared';
 
 // Real response recorded once from router.project-osrm.org for
@@ -354,5 +364,179 @@ describe('OSRM polyline6 requests', () => {
     };
     await expect(followPathWithOsrm(TRACK, ac.signal)).rejects.toThrow(/cancel/i);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('normalizeOsrmRoute road detail (crossings, rawSpeedMs)', () => {
+  const coords: Array<[number, number]> = [
+    [-122.2, 37.44],
+    [-122.19, 37.44],
+    [-122.18, 37.44],
+  ];
+  const stepDist = 800;
+  const mkRoute = (withIntersections: boolean): OsrmRoute => {
+    const x = (lng: number): [number, number] => [lng, 37.44];
+    const step = (name: string, lng: number, n: number): OsrmStep => ({
+      distance: stepDist,
+      duration: stepDist / 7,
+      name,
+      maneuver: { type: 'turn', modifier: 'left', location: x(lng) },
+      ...(withIntersections ? { intersections: Array.from({ length: n }, (_, i) => ({ location: x(lng + i * 0.001), bearings: [90, 270], entry: [true, false] })) } : {}),
+    });
+    return {
+      distance: stepDist * 2,
+      duration: (stepDist * 2) / 7,
+      geometry: { type: 'LineString', coordinates: coords },
+      legs: [
+        {
+          distance: stepDist * 2,
+          duration: (stepDist * 2) / 7,
+          steps: [step('Maple Street', -122.2, 6), step('Sand Hill Road', -122.19, 1), { distance: 0, duration: 0, maneuver: { type: 'arrive', location: coords[2] } }],
+          // Residential default (~25 km/h = 6.9 m/s) on the first step, 15 m/s on the second.
+          annotation: { distance: [stepDist, stepDist], duration: [stepDist / 6.9, stepDist / 15], speed: [6.9, 15] },
+        },
+      ],
+    };
+  };
+
+  it('carries crossings (intersections after the maneuver point) and the raw typical speed per stretch', () => {
+    const { stretches } = normalizeOsrmRoute(mkRoute(true), { id: 'x', flavor: 'fastest', departure: new Date('2026-12-03T17:30:00Z') });
+    expect(stretches[0]).toMatchObject({ name: 'Maple Street', crossings: 5 });
+    expect(stretches[1]).toMatchObject({ name: 'Sand Hill Road', crossings: 0 });
+    // Raw speed is OSRM's own value: not /0.8, not snapped, not floored to 25 mph (11.2 m/s).
+    expect(stretches[0].rawSpeedMs).toBeCloseTo(6.9, 6);
+    expect(stretches[1].rawSpeedMs).toBeCloseTo(15, 6);
+  });
+
+  it('leaves crossings undefined when OSRM sent no intersections', () => {
+    const { stretches } = normalizeOsrmRoute(mkRoute(false), { id: 'x', flavor: 'fastest', departure: new Date('2026-12-03T17:30:00Z') });
+    expect(stretches[0].crossings).toBeUndefined();
+    expect(stretches[0].rawSpeedMs).toBeCloseTo(6.9, 6);
+  });
+
+  it('requests steps so OSRM returns intersections', async () => {
+    resetBreakers();
+    const urls: URL[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        urls.push(new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url));
+        return json({ code: 'Ok', routes: [rawRoute(TRACK)] });
+      }),
+    );
+    try {
+      await fetchOsrmRoutes([TRACK[0], TRACK.at(-1)!]);
+      expect(urls[0].searchParams.get('steps')).toBe('true');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('nearestRoads', () => {
+  const P: LatLng = { lat: 37.44, lng: -122.2 };
+  let calls: URL[];
+  let handler: (init: RequestInit | undefined) => Response | Promise<Response>;
+
+  beforeEach(() => {
+    resetBreakers();
+    calls = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        calls.push(new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url));
+        if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+        return handler(init);
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('parses names, locations and distances, requesting number=5 by default and capping at 10', async () => {
+    handler = () =>
+      json({
+        code: 'Ok',
+        waypoints: [
+          { location: [-122.2001, 37.4401], distance: 12.5, name: 'Sand Hill Road' },
+          { location: [-122.201, 37.441], distance: 90, name: '' },
+        ],
+      });
+    const out = await nearestRoads(P);
+    expect(calls[0].pathname).toContain('/nearest/v1/driving/');
+    expect(calls[0].searchParams.get('number')).toBe('5');
+    expect(out).toEqual([
+      { lat: 37.4401, lng: -122.2001, name: 'Sand Hill Road', distanceM: 12.5 },
+      { lat: 37.441, lng: -122.201, distanceM: 90 },
+    ]);
+    await nearestRoads(P, { number: 50 });
+    expect(calls[1].searchParams.get('number')).toBe('10');
+  });
+
+  it('drops candidates beyond maxDistanceM (default 1500) and ones with bad coordinates', async () => {
+    handler = () =>
+      json({
+        code: 'Ok',
+        waypoints: [
+          { location: [-122.2, 37.44], distance: 100, name: 'Near Road' },
+          { location: [-122.3, 37.5], distance: 1600, name: 'Far Road' },
+          { location: ['x', 37.5], distance: 10, name: 'Bad' },
+          { location: [-122.2, 95], distance: 10, name: 'Off planet' },
+          { distance: 10, name: 'No location' },
+        ],
+      });
+    expect((await nearestRoads(P)).map((r) => r.name)).toEqual(['Near Road']);
+    expect((await nearestRoads(P, { maxDistanceM: 2000 })).map((r) => r.name)).toEqual(['Near Road', 'Far Road']);
+  });
+
+  it.each([
+    ['non-Ok code', () => json({ code: 'NoSegment', message: 'x' })],
+    ['HTTP 5xx', () => new Response('down', { status: 503 })],
+    ['HTTP 400', () => json({ code: 'InvalidQuery' }, 400)],
+  ])('returns [] on %s', async (_name, resp) => {
+    handler = resp;
+    expect(await nearestRoads(P)).toEqual([]);
+  });
+
+  it('returns [] on a network error', async () => {
+    handler = () => {
+      throw new TypeError('socket hang up');
+    };
+    expect(await nearestRoads(P)).toEqual([]);
+  });
+
+  it('rethrows when the signal was aborted', async () => {
+    handler = () => json({ code: 'Ok', waypoints: [] });
+    const ac = new AbortController();
+    ac.abort();
+    await expect(nearestRoads(P, { signal: ac.signal })).rejects.toThrow();
+  });
+});
+
+describe('pickThroughRoad', () => {
+  const c = (name: string | undefined, distanceM: number) => ({ lat: 37.44, lng: -122.2, ...(name ? { name } : {}), distanceM });
+
+  it('returns undefined for an empty list', () => {
+    expect(pickThroughRoad([])).toBeUndefined();
+  });
+
+  it("prefers 'CA 9' over 'Maple Ct' at similar distance", () => {
+    expect(pickThroughRoad([c('Maple Ct', 40), c('CA 9', 60)])?.name).toBe('CA 9');
+    expect(pickThroughRoad([c('CA 9', 60), c('Maple Ct', 40)])?.name).toBe('CA 9');
+  });
+
+  it('prefers a named road over an unnamed one', () => {
+    expect(pickThroughRoad([c(undefined, 10), c('Oak Way', 50)])?.name).toBe('Oak Way');
+  });
+
+  it('avoids parking and service names', () => {
+    expect(pickThroughRoad([c('Mall Parking Aisle', 10), c('Elm Street', 60)])?.name).toBe('Elm Street');
+  });
+
+  it('does not pick an arterial more than 1 km farther over a near named Road', () => {
+    expect(pickThroughRoad([c('US 101', 1200), c('Oak Road', 100)])?.name).toBe('Oak Road');
+  });
+
+  it('still returns the only candidate even when it is unnamed', () => {
+    expect(pickThroughRoad([c(undefined, 30)])).toEqual(c(undefined, 30));
   });
 });
