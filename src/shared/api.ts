@@ -111,3 +111,33 @@ export const DRIVE_RADIUS_LIMITS_M = { min: 8_047, max: 96_561 } as const;
 export const DRIVE_RADIUS_PRESETS_MI = [10, 20, 35, 50] as const;
 /** The server returns at most this many drives per search. */
 export const MAX_DRIVES_PER_SEARCH = 6;
+
+// ----- Maps export check (workstream B: server/routes/routing.ts) -------------
+// POST /api/export-stops   body ExportStopsRequestBody -> ExportStopsResponseBody
+//   400 BAD_REQUEST (bad body) · 400 OUTSIDE_US (route start outside the US)
+//   If the check router is down the server still answers 200 with unverified stops (verified: false); 502 UPSTREAM_FAILED
+//   only on an unexpected error.
+
+/** A route to hand to Google/Apple Maps. `points` may be thinned; the server recomputes distances from them. */
+export interface ExportStopsRequestBody {
+  points: LatLng[];
+  /** Distance along `points` (m from the start) of each junction turn; stops are kept clear of them. */
+  turnsM: number[];
+}
+
+/** Stops that make Google/Apple Maps follow the route, checked with a fastest-route router (OSRM). */
+export interface ExportStopsResponseBody {
+  origin: LatLng;
+  destination: LatLng;
+  /** In route order, at most MAX_EXPORT_STOPS (src/shared/mapLinks.ts). */
+  waypoints: LatLng[];
+  /** True when the check router, routing through these stops, stayed on the route everywhere. */
+  verified: boolean;
+  /** Meters of the route the check router still skips through these stops (0 when verified). */
+  offRouteM: number;
+  /** Router calls made (0 when the router was unavailable). */
+  checks: number;
+}
+
+/** The server rejects bodies with more points than this (thin long routes first). */
+export const MAX_EXPORT_POINTS = 20_000;

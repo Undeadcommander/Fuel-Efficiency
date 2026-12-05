@@ -146,6 +146,8 @@ export interface OsrmRouteOptions {
   /** Treat only the first and last coordinate as leg ends (others are via points). */
   viaOnly?: boolean;
   signal?: AbortSignal;
+  /** false allows U-turns at waypoints (as map apps do); true forbids them; undefined keeps OSRM's default. */
+  continueStraight?: boolean;
 }
 
 const OSRM_PROVIDER = 'OpenStreetMap routing (OSRM)';
@@ -159,6 +161,7 @@ export async function fetchOsrmRoutes(coords: LatLng[], opts: OsrmRouteOptions =
     annotations: 'distance,duration,speed',
     continue_straight: 'default',
   });
+  if (opts.continueStraight !== undefined) params.set('continue_straight', String(opts.continueStraight));
   if (opts.alternatives && coords.length === 2) params.set('alternatives', String(opts.alternatives));
   if (opts.bearings) params.set('bearings', opts.bearings.join(';'));
   if (opts.radiuses) params.set('radiuses', opts.radiuses.join(';'));

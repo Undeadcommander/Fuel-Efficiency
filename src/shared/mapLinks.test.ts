@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_TWISTY_DRIVE } from './fixtures/drives';
 import { SAMPLE_ECO_ROUTE } from './fixtures/routes';
-import { haversineM, withCumulativeDistance, destination } from './geo';
-import { appleMapsUrl, exportStops, googleMapsUrl, MAX_EXPORT_STOPS, mapsLinksFor } from './mapLinks';
+import { destination, haversineM, pointAtDistance, withCumulativeDistance } from './geo';
+import { appleMapsUrl, exportStops, googleMapsUrl, MAX_EXPORT_STOPS, mapsLinksFor, refineExportStops, type StopsRouter } from './mapLinks';
 import type { LatLng, Maneuver, RouteCandidate } from './types';
 
 /** Shortest distance from `p` to any point of the route (routes in fixtures are densely sampled). */
@@ -94,5 +94,77 @@ describe('map URLs', () => {
     expect(links.google.length).toBeLessThan(2_048);
     expect(links.apple.length).toBeLessThan(2_048);
     expect(links.stops).toBe(new URL(links.apple).searchParams.getAll('waypoint').length);
+  });
+});
+
+describe('refineExportStops', () => {
+  /** A fake map app: drives our route, but shortcuts [from, to] off-route unless a stop sits inside that stretch. */
+  const shortcutRouter = (route: ReturnType<typeof straight>, from: number, to: number, opts: { always?: boolean } = {}) => {
+    const calls: LatLng[][] = [];
+    const router: StopsRouter = async (stops) => {
+      calls.push(stops);
+      const inside = stops.slice(1, -1).some((s) => {
+        const d = route.points.reduce((best, q) => (haversineM(s, q) < haversineM(s, best) ? q : best)).distanceM;
+        return d > from + 100 && d < to - 100;
+      });
+      if (inside && !opts.always) return route.points.map(({ lat, lng }) => ({ lat, lng }));
+      const mid = pointAtDistance(route.points, (from + to) / 2);
+      return [
+        ...route.points.filter((p) => p.distanceM <= from),
+        destination(mid, 135, 800), // well off the road
+        ...route.points.filter((p) => p.distanceM >= to),
+      ].map(({ lat, lng }) => ({ lat, lng }));
+    };
+    return { router, calls };
+  };
+
+  it('adds a stop on a stretch the map app would shortcut, and reports it verified', async () => {
+    const r = straight(30_000);
+    // The plain export never lands inside 13.2-14.4 km on this route; the fake app shortcuts it.
+    const { router, calls } = shortcutRouter(r, 13_200, 14_400);
+    const out = (await refineExportStops(r, router))!;
+    expect(out.verified).toBe(true);
+    expect(out.offRouteM).toBe(0);
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(out.checks).toBe(calls.length);
+    const ds = out.waypoints.map((w) => r.points.reduce((best, q) => (haversineM(w, q) < haversineM(w, best) ? q : best)).distanceM);
+    expect(ds.some((d) => d > 13_300 && d < 14_300)).toBe(true);
+    expect(out.waypoints.length).toBeLessThanOrEqual(MAX_EXPORT_STOPS);
+    expect([...ds].sort((a, b) => a - b)).toEqual(ds);
+  });
+
+  it('reports what it could not fix and stays within the router-call budget', async () => {
+    const r = straight(30_000);
+    const { router, calls } = shortcutRouter(r, 10_000, 12_000, { always: true });
+    const out = (await refineExportStops(r, router, { maxChecks: 4 }))!;
+    expect(out.verified).toBe(false);
+    expect(out.offRouteM).toBeGreaterThan(1_500);
+    expect(calls.length).toBeLessThanOrEqual(4);
+    expect(out.waypoints.length).toBeLessThanOrEqual(MAX_EXPORT_STOPS);
+  });
+
+  it('falls back to the plain stops, unverified, when the router fails', async () => {
+    const r = straight(20_000);
+    const out = (await refineExportStops(r, async () => Promise.reject(new Error('down'))))!;
+    expect(out.verified).toBe(false);
+    expect(out.waypoints).toEqual(exportStops(r)!.waypoints);
+    expect(out.checks).toBe(1);
+  });
+
+  it('makes no router calls once aborted, and keeps a loop pinned', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    let calls = 0;
+    const out = (await refineExportStops(SAMPLE_TWISTY_DRIVE.route, async () => (calls++, []), { signal: ac.signal }))!;
+    expect(calls).toBe(0);
+    expect(out.waypoints.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('keeps every stop on the route when the router follows it, using the plain stop budget', async () => {
+    const route = SAMPLE_TWISTY_DRIVE.route;
+    const out = (await refineExportStops(route, async () => route.points.map(({ lat, lng }) => ({ lat, lng }))))!;
+    expect(out.verified).toBe(true);
+    expect(out.waypoints.length).toBe(exportStops(route)!.waypoints.length);
+    for (const w of out.waypoints) expect(offRouteM(route, w)).toBeLessThan(30);
   });
 });

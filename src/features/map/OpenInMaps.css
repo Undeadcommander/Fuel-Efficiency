@@ -15,6 +15,8 @@
 .open-in-maps-note {
   margin: 0;
   font-size: 0.8rem;
+  /* Room for the "Checking…" prefix so the text swap does not shift the layout. */
+  min-height: 4.2em;
 }
 
 .open-in-maps .btn {

@@ -61,6 +61,7 @@ export function createApp() {
   // Address lookups use TomTom search (1 call each) when a key is set; typeahead is debounced client-side.
   app.use('/api/geocode', rateLimit('address lookup', { perMinute: 180, burst: 60 }));
   app.use('/api/vehicles', rateLimit('vehicle lookup', { perMinute: 300, burst: 100 }));
+  app.use('/api/export-stops', rateLimit('maps export check', { perMinute: 20, burst: 10 }));
   // One spirited-drive search plans several loops (up to ~6 routing calls plus elevation), so it is limited harder.
   app.use('/api/drives', rateLimit('drive discovery', { perMinute: 6, burst: 4 }));
 

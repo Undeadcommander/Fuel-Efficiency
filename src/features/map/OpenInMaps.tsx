@@ -1,8 +1,11 @@
 /** Hands a route to other apps: Google Maps / Apple Maps links (approximate) and a GPX file (exact). */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { ExportStopsResponseBody } from '../../shared/api';
 import { GPX_MIME, gpxFileName, routeToGpx } from '../../shared/gpxExport';
-import { mapsLinksFor } from '../../shared/mapLinks';
+import { appleMapsUrl, googleMapsUrl, mapsLinksFor } from '../../shared/mapLinks';
 import type { RouteCandidate } from '../../shared/types';
+import { formatMiles } from '../../shared/units';
+import { checkedStopsFor } from './exportStopsApi';
 import { saveRouteFile } from './saveRouteFile';
 import './OpenInMaps.css';
 
@@ -12,12 +15,35 @@ export interface OpenInMapsProps {
   size?: 'sm';
 }
 
+/** Result of the router check for one route object; anything else for the current route means "checking". */
+type CheckState = { route: object; result: ExportStopsResponseBody | 'failed' };
+
 type GpxState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'done'; message: string } | { kind: 'error' };
 
 export function OpenInMaps({ route, name, size }: OpenInMapsProps) {
-  const links = useMemo(() => mapsLinksFor(route), [route]);
+  const baseLinks = useMemo(() => mapsLinksFor(route), [route]);
   const [gpx, setGpx] = useState<GpxState>({ kind: 'idle' });
-  if (!links) return null;
+  const [check, setCheck] = useState<CheckState | null>(null);
+  const hasLinks = baseLinks !== undefined;
+
+  useEffect(() => {
+    if (!hasLinks) return;
+    const ctrl = new AbortController();
+    checkedStopsFor(route, ctrl.signal).then(
+      (result) => setCheck({ route, result }),
+      () => {
+        if (!ctrl.signal.aborted) setCheck({ route, result: 'failed' });
+      },
+    );
+    return () => ctrl.abort();
+  }, [route, hasLinks]);
+
+  if (!baseLinks) return null;
+  const current = check && check.route === route ? check.result : undefined;
+  const checked = current && current !== 'failed' ? current : undefined;
+  const links = checked
+    ? { google: googleMapsUrl(checked), apple: appleMapsUrl(checked), stops: checked.waypoints.length }
+    : baseLinks;
   const cls = `btn${size === 'sm' ? ' sm' : ''}`;
 
   const saveGpx = async () => {
@@ -31,10 +57,14 @@ export function OpenInMaps({ route, name, size }: OpenInMapsProps) {
     }
   };
 
-  const via =
-    links.stops === 0
-      ? 'Google and Apple Maps pick their own roads'
-      : `Google and Apple Maps follow this route through ${links.stops} ${links.stops === 1 ? 'stop' : 'stops'} but may take slightly different roads between them`;
+  const stopsText = `${links.stops} ${links.stops === 1 ? 'stop' : 'stops'}`;
+  let via: string;
+  if (links.stops === 0) via = 'Google and Apple Maps pick their own roads';
+  else if (checked?.verified) via = `Google and Apple Maps should follow this route through ${stopsText} (checked against a routing engine)`;
+  else if (checked && checked.offRouteM > 0)
+    via = `Google and Apple Maps follow this route through ${stopsText} but may skip about ${formatMiles(checked.offRouteM)} of it`;
+  else via = `Google and Apple Maps follow this route through ${stopsText} but may take slightly different roads between them`;
+  if (current === undefined) via = `Checking the stops against Maps routing… ${via}`;
   return (
     <div className="open-in-maps">
       <div className="open-in-maps-links">
@@ -52,7 +82,7 @@ export function OpenInMaps({ route, name, size }: OpenInMapsProps) {
           {gpx.kind === 'done' ? gpx.message : gpx.kind === 'error' ? 'Could not create the GPX file.' : ''}
         </span>
       </div>
-      <p className="subtle open-in-maps-note">
+      <p className="subtle open-in-maps-note" aria-live="polite">
         {via} (Apple Maps needs iOS 18.4 or macOS 15.4). For the exact roads, open the GPX file in an app that follows a track, such as OsmAnd or
         Kurviger.
       </p>
