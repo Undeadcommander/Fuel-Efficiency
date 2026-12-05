@@ -85,6 +85,7 @@ export function validateDriveRequest(body: unknown): Validation {
       vehicle,
       style: parseStyle(b.style),
       avoidUnpaved: b.avoidUnpaved !== false,
+      avoidPopulated: b.avoidPopulated === true,
     },
   };
 }

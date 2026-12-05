@@ -195,6 +195,7 @@ describe('SpiritedDrives', () => {
     expect(req.vehicle?.id).toBe(MX5_2020.id);
     expect(req.style).toEqual(useAppStore.getState().style);
     expect(req.avoidUnpaved).toBe(true);
+    expect(req.avoidPopulated).toBe(false);
     expect(discover.mock.calls[0][1]).toBeInstanceOf(AbortSignal);
   });
 

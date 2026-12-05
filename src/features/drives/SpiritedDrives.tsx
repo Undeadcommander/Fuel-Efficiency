@@ -4,6 +4,7 @@
  * personalization is re-run locally (useMemo) whenever the car, style, prices or signal settings change.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { filterByPreferences, type HiddenReason } from '../../engine/drives/preferences';
 import { personalizeDrives } from '../../engine/drives/personalize';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
 import { levelById } from '../../shared/style';
@@ -19,7 +20,15 @@ import { AreaPicker, OUTSIDE_US_MESSAGE } from './AreaPicker';
 import { DriveCard } from './DriveCard';
 import { highlightCues, orderByFit } from './driveFormat';
 import { useDrivesStore, type DriveCenter } from './drivesStore';
+import { PreferencesPanel } from './PreferencesPanel';
+import { usePreferencesStore } from './preferencesStore';
 import './drives.css';
+
+const HIDDEN_LABEL: Record<HiddenReason, string> = {
+  'too-short': 'shorter than your minimum',
+  'too-long': 'longer than your maximum',
+  'out-and-back': 'out-and-back',
+};
 
 const DATA_SOURCE_NOTE = {
   tomtom: 'Roads found with TomTom "thrilling" route planning.',
@@ -34,7 +43,11 @@ export function SpiritedDrives() {
   const setStep = useAppStore((s) => s.setStep);
   const planDrive = useAppStore((s) => s.planDrive);
 
-  const { center, bounds, drawnRadiusM, drawing, radiusMi, avoidUnpaved, status, response, error, selectedDriveId } = useDrivesStore();
+  const { center, bounds, drawnRadiusM, drawing, radiusMi, avoidUnpaved, status, response, error, selectedDriveId, searchedAvoidPopulated } = useDrivesStore();
+  const prefs = usePreferencesStore((s) => s.prefs);
+  const [showAll, setShowAll] = useState(false);
+  // Hard filters apply to a result set; a new one starts filtered again.
+  useEffect(() => setShowAll(false), [response]);
   const { setCenter, setRadiusMi, setAvoidUnpaved, startDrawing, cancelDrawing, setDrawnBounds, clearBounds, select, search, cancel } =
     useDrivesStore.getState();
 
@@ -72,10 +85,23 @@ export function SpiritedDrives() {
   };
 
   const fits = useMemo(
-    () => (vehicle && response ? personalizeDrives(response.drives, vehicle, style, prices, signals) : []),
-    [vehicle, response, style, prices, signals],
+    () => (vehicle && response ? personalizeDrives(response.drives, vehicle, style, prices, signals, prefs) : []),
+    [vehicle, response, style, prices, signals, prefs],
   );
-  const ordered = useMemo(() => (response ? orderByFit(response.drives, fits) : []), [response, fits]);
+  const filtered = useMemo(
+    () => (response ? filterByPreferences(response.drives, fits, prefs) : { shown: [], hidden: [] }),
+    [response, fits, prefs],
+  );
+  const hiddenCount = showAll ? 0 : filtered.hidden.length;
+  const visibleDrives = useMemo(() => (showAll && response ? response.drives : filtered.shown), [showAll, response, filtered]);
+  const ordered = useMemo(() => orderByFit(visibleDrives, fits), [visibleDrives, fits]);
+  const hiddenSummary = useMemo(() => {
+    const counts = new Map<HiddenReason, number>();
+    for (const h of filtered.hidden) counts.set(h.reason, (counts.get(h.reason) ?? 0) + 1);
+    return [...counts].map(([r, n]) => `${n} ${HIDDEN_LABEL[r]}`).join(', ');
+  }, [filtered]);
+  const populatedChanged = Boolean(response) && searchedAvoidPopulated !== undefined && searchedAvoidPopulated !== !prefs.allowPopulated;
+  const elevationMissing = prefs.hills !== 'some' && ordered.some((o) => o.drive.character.elevationKnown === false);
 
   const selectedDrive: SpiritedDrive | undefined = useMemo(
     () => (ordered.find((o) => o.drive.id === selectedDriveId) ?? ordered[0])?.drive,
@@ -188,6 +214,7 @@ export function SpiritedDrives() {
             onLocate={() => void onLocate()}
             onFind={find}
           />
+          <PreferencesPanel />
         </div>
 
         <div className="sd-map" ref={mapRef}>
@@ -256,6 +283,14 @@ export function SpiritedDrives() {
                   You changed the area. Press "Find spirited drives" to update these results.
                 </p>
               )}
+              {populatedChanged && (
+                <div className="alert info sd-populated" role="note">
+                  <span className="sd-grow">Search again to apply your "Allow moderately populated areas" change.</span>
+                  <button type="button" className="btn sm" onClick={find} disabled={!canFind}>
+                    Search again
+                  </button>
+                </div>
+              )}
               {response.warnings.length > 0 && (
                 <div className="alert info" role="note">
                   <ul className="sd-list">
@@ -279,10 +314,34 @@ export function SpiritedDrives() {
                         : 'Try moving the center toward hillier, more rural roads.'}
                   </p>
                 </div>
+              ) : ordered.length === 0 ? (
+                <div className="card stack sd-empty">
+                  <strong>No drives match your preferences</strong>
+                  <p className="subtle">{hiddenSummary ? `Hidden: ${hiddenSummary}.` : 'Every drive was filtered out.'}</p>
+                  <div className="row gap-sm">
+                    <button type="button" className="btn sm" onClick={() => setShowAll(true)}>
+                      Show all
+                    </button>
+                    <button type="button" className="btn sm" onClick={() => usePreferencesStore.getState().resetToPreset()}>
+                      Reset to preset
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <>
+                  {hiddenCount > 0 && (
+                    <p className="subtle sd-filter-line">
+                      <span>
+                        Showing {ordered.length} of {response.drives.length} drives
+                      </span>
+                      <button type="button" className="btn sm ghost" onClick={() => setShowAll(true)}>
+                        Show all
+                      </button>
+                    </p>
+                  )}
+                  {elevationMissing && <p className="subtle">Elevation unavailable for some drives, so hills can't be compared.</p>}
                   <p className="subtle sd-source">
-                    {response.drives.length} {response.drives.length === 1 ? 'drive' : 'drives'}, best fit for your {vehicle.selection.model} first.{' '}
+                    {ordered.length} {ordered.length === 1 ? 'drive' : 'drives'}, best fit for your {vehicle.selection.model} first.{' '}
                     {DATA_SOURCE_NOTE[response.dataSource]}
                   </p>
                   <div className="stack sd-cards">
@@ -291,7 +350,7 @@ export function SpiritedDrives() {
                         key={drive.id}
                         drive={drive}
                         fit={fit}
-                        rank={fit?.rank ?? i + 1}
+                        rank={i + 1 /* position among the drives shown, not among all found */}
                         vehicle={vehicle}
                         selected={drive.id === selectedDrive?.id}
                         planning={planningId === drive.id}

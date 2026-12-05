@@ -156,6 +156,16 @@ describe('validateDriveRequest', () => {
     expect(v).toMatchObject({ ok: false, status: 400, code: 'OUTSIDE_US' });
   });
 
+  it('parses avoidPopulated as a strict boolean that defaults to false', () => {
+    const v = (extra: object) => validateDriveRequest({ area: AREA, ...extra });
+    const get = (r: ReturnType<typeof validateDriveRequest>) => r.ok && r.value.avoidPopulated;
+    expect(get(v({}))).toBe(false);
+    expect(get(v({ avoidPopulated: true }))).toBe(true);
+    expect(get(v({ avoidPopulated: false }))).toBe(false);
+    expect(get(v({ avoidPopulated: 'yes' }))).toBe(false);
+    expect(get(v({ avoidPopulated: 1 }))).toBe(false);
+  });
+
   it('clamps the radius, trims the label, defaults the style and avoids unpaved roads by default', () => {
     const tiny = validateDriveRequest({ area: { ...AREA, radiusM: 10, label: `  ${'x'.repeat(500)}  ` } });
     expect(tiny.ok && tiny.value.area.radiusM).toBe(DRIVE_RADIUS_LIMITS_M.min);

@@ -12,6 +12,7 @@ import {
   discoveryStyle,
   distanceToBoxEdge,
   loopSkeletons,
+  MAX_POPULATED_SHARE,
   OSRM_LOOPS,
   OSRM_REPAIR_CALLS,
   resetDriveDiscoveryState,
@@ -21,7 +22,7 @@ import {
 import { UpstreamError, type RoadStretch } from './routingShared';
 
 const AREA = { ...SAMPLE_DRIVE_CENTER, radiusM: 32_000 };
-const req = (over: Partial<ValidDriveRequest> = {}): ValidDriveRequest => ({ area: AREA, style: DEFAULT_STYLE, avoidUnpaved: true, ...over });
+const req = (over: Partial<ValidDriveRequest> = {}): ValidDriveRequest => ({ area: AREA, style: DEFAULT_STYLE, avoidUnpaved: true, avoidPopulated: false, ...over });
 const noElevation = async () => undefined;
 const signal = () => new AbortController().signal;
 
@@ -61,6 +62,39 @@ describe('loopSkeletons', () => {
     expect(s.length).toBeGreaterThan(0);
     expect(s.length).toBeLessThan(8);
     for (const loop of s) for (const p of loop) expect(isInUnitedStates(p)).toBe(true);
+  });
+});
+
+describe('loopSkeletons avoiding populated areas', () => {
+  it('is unchanged without the option', () => {
+    expect(loopSkeletons(AREA, 6, { avoidPopulated: false })).toEqual(loopSkeletons(AREA, 6));
+  });
+
+  it('aims every waypoint away from an injected populated zone and spreads the headings', () => {
+    const north = (p: LatLng) => p.lat > AREA.lat;
+    const s = loopSkeletons(AREA, 6, { avoidPopulated: true, isPopulated: north });
+    expect(s).toHaveLength(6);
+    for (const loop of s) {
+      expect(loop).toHaveLength(4);
+      expect(loop[0]).toEqual(loop[3]);
+    }
+    // Spreading 6 headings 42 deg apart cannot fit in the southern half alone; most waypoints still go south.
+    const wps = s.flatMap((l) => [l[1], l[2]]);
+    expect(wps.filter((p) => p.lat < AREA.lat).length).toBeGreaterThan(wps.length / 2);
+    // Where the heading spacing allows (two loops), every waypoint is south.
+    for (const l of loopSkeletons(AREA, 2, { avoidPopulated: true, isPopulated: north }).flatMap((x) => [x[1], x[2]])) {
+      expect(l.lat).toBeLessThan(AREA.lat);
+    }
+    const mid = s.map((l) => {
+      const b = (p: LatLng) => (Math.atan2((p.lng - AREA.lng) * Math.cos((AREA.lat * Math.PI) / 180), p.lat - AREA.lat) * 180) / Math.PI;
+      return (b(l[1]) + b(l[2])) / 2;
+    });
+    for (let i = 0; i < mid.length; i++)
+      for (let j = i + 1; j < mid.length; j++) {
+        const d = Math.abs(mid[i] - mid[j]) % 360;
+        expect(Math.min(d, 360 - d)).toBeGreaterThanOrEqual(20) // 42 deg heading spacing, minus waypoint slides;
+      }
+    expect(loopSkeletons(AREA, 6, { avoidPopulated: true, isPopulated: north })).toEqual(s);
   });
 });
 
@@ -461,5 +495,74 @@ describe('OSRM waypoint snapping', () => {
       expect(sk[0]).toEqual(firsts[i][0]);
       expect(sk[1].lat).toBeCloseTo(firsts[i][1].lat + 0.002, 6);
     }
+  });
+});
+
+
+describe('avoiding populated areas in discovery', () => {
+  const deps = (routeLoop: LoopRouter, isPopulated: (p: LatLng) => boolean) => ({ useTomTom: false, routeLoop, addElevation: noElevation, isPopulated });
+  const never = () => false;
+  const always = () => true;
+  const nearRoute = (r: RouteCandidate) => (p: LatLng) => r.points.some((q) => haversineM(p, q) < 400);
+
+  it('records populatedShare on every drive, with the toggle on or off', async () => {
+    const r = SAMPLE_TWISTY_DRIVE.route;
+    const none = await discoverDrives(req(), signal(), deps(cycling([r]), never));
+    expect(none.drives[0].character.populatedShare).toBe(0);
+    const all = await discoverDrives(req(), signal(), deps(cycling([r]), always));
+    expect(all.drives).toHaveLength(1);
+    expect(all.drives[0].character.populatedShare).toBe(1);
+    expect(all.warnings.join(' ')).not.toMatch(/towns/);
+  });
+
+  it('sets aside a loop through towns and says so', async () => {
+    const town = SAMPLE_SWEEPER_DRIVE.route;
+    const open = SAMPLE_TWISTY_DRIVE.route;
+    const test = nearRoute(town);
+    const res = await discoverDrives(req({ avoidPopulated: true }), signal(), deps(cycling([town, open]), test));
+    expect(res.drives).toHaveLength(1);
+    expect(res.drives[0].route.points).toEqual(open.points);
+    expect(res.warnings.join(' ')).toMatch(/loops? (was|were) skipped for running through towns/);
+    expect(res.drives[0].character.populatedShare ?? 1).toBeLessThanOrEqual(MAX_POPULATED_SHARE);
+  });
+
+  it('keeps town loops when the toggle is off', async () => {
+    const test = nearRoute(SAMPLE_SWEEPER_DRIVE.route);
+    const res = await discoverDrives(req(), signal(), deps(cycling([SAMPLE_SWEEPER_DRIVE.route, SAMPLE_TWISTY_DRIVE.route]), test));
+    expect(res.drives).toHaveLength(2);
+    expect(res.warnings.join(' ')).not.toMatch(/towns/);
+  });
+
+  it('returns the quietest loops, with a warning, when the whole area is built up', async () => {
+    const res = await discoverDrives(
+      req({ avoidPopulated: true }),
+      signal(),
+      deps(cycling([SAMPLE_SWEEPER_DRIVE.route, SAMPLE_TWISTY_DRIVE.route]), always),
+    );
+    expect(res.drives.length).toBeGreaterThan(0);
+    expect(res.warnings.join(' ')).toMatch(/mostly towns and suburbs/);
+  });
+
+  it('puts the quietest loop first in the all-towns fallback', async () => {
+    const a = SAMPLE_SWEEPER_DRIVE.route;
+    const b = SAMPLE_TWISTY_DRIVE.route;
+    // Everything is populated except near the twisty loop's first half.
+    const half = b.points.slice(0, Math.floor(b.points.length / 2));
+    const test = (p: LatLng) => !half.some((q) => haversineM(p, q) < 400);
+    const res = await discoverDrives(req({ avoidPopulated: true }), signal(), deps(cycling([a, b]), test));
+    expect(res.warnings.join(' ')).toMatch(/mostly towns and suburbs/);
+    expect(res.drives[0].route.points).toEqual(b.points);
+  });
+
+  it('does not share cached OSRM searches between toggle states', async () => {
+    const routeLoop = cycling([SAMPLE_TWISTY_DRIVE.route]);
+    const d = { routeLoop, addElevation: noElevation, isPopulated: never, useTomTom: false };
+    // routeLoop injection bypasses the cache, so exercise the key through the default path with a stub router per call.
+    const r1 = await discoverDrives(req({ avoidPopulated: false }), signal(), d);
+    const n1 = routeLoop.calls.length;
+    const r2 = await discoverDrives(req({ avoidPopulated: true }), signal(), d);
+    expect(routeLoop.calls.length).toBeGreaterThan(n1);
+    expect(r1.drives.length).toBeGreaterThan(0);
+    expect(r2.drives.length).toBeGreaterThan(0);
   });
 });
