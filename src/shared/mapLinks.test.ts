@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_TWISTY_DRIVE } from './fixtures/drives';
 import { SAMPLE_ECO_ROUTE } from './fixtures/routes';
 import { destination, haversineM, pointAtDistance, withCumulativeDistance } from './geo';
-import { appleMapsUrl, exportStops, googleMapsUrl, MAX_EXPORT_STOPS, mapsLinksFor, refineExportStops, type StopsRouter } from './mapLinks';
+import { appleMapsUrl, directionsToStartLinks, exportStops, exportTurnsM, googleMapsUrl, MAX_EXPORT_STOPS, mapsLinksFor, refineExportStops, startLinksFor, type StopsRouter } from './mapLinks';
 import type { LatLng, Maneuver, RouteCandidate } from './types';
 
 /** Shortest distance from `p` to any point of the route (routes in fixtures are densely sampled). */
@@ -166,5 +166,71 @@ describe('refineExportStops', () => {
     expect(out.verified).toBe(true);
     expect(out.waypoints.length).toBe(exportStops(route)!.waypoints.length);
     for (const w of out.waypoints) expect(offRouteM(route, w)).toBeLessThan(30);
+  });
+});
+
+const man = (type: Maneuver['type'], distanceM: number): Maneuver => ({ type, distanceM, instruction: type, likelyStop: false });
+const distOf = (r: ReturnType<typeof straight>, w: LatLng) => r.points.reduce((best, q) => (haversineM(w, q) < haversineM(w, best) ? q : best)).distanceM;
+
+describe('directionsToStartLinks / startLinksFor', () => {
+  const start = { lat: 37.123456789, lng: -122.987654321 };
+  it('builds Google, Apple and Waze links without an origin', () => {
+    const l = directionsToStartLinks(start);
+    const g = new URL(l.google);
+    expect(g.origin + g.pathname).toBe('https://www.google.com/maps/dir/');
+    expect(g.searchParams.get('destination')).toBe('37.12346,-122.98765');
+    expect(g.searchParams.get('travelmode')).toBe('driving');
+    expect(g.searchParams.has('origin')).toBe(false);
+    const a = new URL(l.apple);
+    expect(a.origin + a.pathname).toBe('https://maps.apple.com/');
+    expect(a.searchParams.get('daddr')).toBe('37.12346,-122.98765');
+    expect(a.searchParams.get('dirflg')).toBe('d');
+    expect(a.searchParams.has('saddr')).toBe(false);
+    const w = new URL(l.waze);
+    expect(w.searchParams.get('ll')).toBe('37.12346,-122.98765');
+    expect(w.searchParams.get('navigate')).toBe('yes');
+  });
+  it('uses the first route point, and is undefined for no points', () => {
+    const r = straight(1_000);
+    expect(startLinksFor(r)).toEqual(directionsToStartLinks(r.points[0]));
+    expect(startLinksFor({ points: [] })).toBeUndefined();
+  });
+});
+
+describe('exportTurnsM', () => {
+  it('leaves regular turns unchanged', () => {
+    expect(exportTurnsM({ maneuvers: [man('depart', 0), man('turn-right', 200), man('straight', 300), man('arrive', 900)] })).toEqual([200]);
+  });
+  it('widens merges, exits and roundabouts, clamped to the route', () => {
+    const out = exportTurnsM({ maneuvers: [man('merge', 100), man('exit', 5_000), man('roundabout', 9_900)], lengthM: 10_000 });
+    expect(out).toEqual(expect.arrayContaining([100, 250, 400, 4_700, 4_850, 5_000, 5_150, 5_300, 9_600, 9_750, 9_900]));
+    expect(out.every((d) => d >= 0 && d <= 10_000)).toBe(true);
+    expect(out).not.toContain(-50);
+    expect(out).not.toContain(10_050);
+    expect(new Set(out).size).toBe(out.length);
+  });
+  it('marks motorway sections every 200 m including the end', () => {
+    const out = exportTurnsM({ maneuvers: [], roadSections: [{ kind: 'motorway', startDistanceM: 1_000, endDistanceM: 1_700 }, { kind: 'rural', startDistanceM: 0, endDistanceM: 1_000 }] });
+    expect(out).toEqual([1_000, 1_200, 1_400, 1_600, 1_700]);
+  });
+  it('keeps stops off a motorway span when a non-motorway stretch is in reach, and still places them on an all-motorway route', () => {
+    const r = straight(9_000);
+    const mixed = exportStops({ ...r, roadSections: [{ kind: 'motorway', startDistanceM: 0, endDistanceM: 2_000 }, { kind: 'urban', startDistanceM: 2_000, endDistanceM: r.lengthM }] })!;
+    expect(mixed.waypoints.length).toBeGreaterThan(0);
+    const plainStops = exportStops(r)!;
+    expect(plainStops.waypoints).toHaveLength(mixed.waypoints.length);
+    // Stops whose natural target is on the motorway move off it when the urban part is within reach.
+    const moved = mixed.waypoints.map((w) => distOf(r, w));
+    expect(moved.some((d, i) => d !== distOf(r, plainStops.waypoints[i]))).toBe(true);
+    const all = exportStops({ ...r, roadSections: [{ kind: 'motorway', startDistanceM: 0, endDistanceM: r.lengthM }] })!;
+    expect(all.waypoints).toHaveLength(plainStops.waypoints.length);
+    expect(all.waypoints.map((w) => distOf(r, w))).toEqual(plainStops.waypoints.map((w) => distOf(r, w)));
+  });
+  it('caps output at 4,500 on a very long motorway route and keeps real turns', () => {
+    const turns = [man('turn-left', 777_000), man('exit', 500_000)];
+    const out = exportTurnsM({ maneuvers: turns, lengthM: 2_000_000, roadSections: [{ kind: 'motorway', startDistanceM: 0, endDistanceM: 2_000_000 }] });
+    expect(out.length).toBeLessThanOrEqual(4_500);
+    for (const d of [777_000, 500_000, 499_700, 500_300]) expect(out).toContain(d);
+    expect(out).toEqual([...out].sort((a, b) => a - b));
   });
 });

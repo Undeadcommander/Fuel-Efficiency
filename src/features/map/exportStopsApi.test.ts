@@ -2,7 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_EXPORT_POINTS } from '../../shared/api';
 import type { ExportStopsResponseBody } from '../../shared/api';
 import type { RouteCandidate } from '../../shared/types';
-import { __resetExportStopsCache, buildExportStopsBody, checkedStopsFor, fetchExportStops } from './exportStopsApi';
+import {
+  __resetExportStopsCache,
+  buildExportStopsBody,
+  checkedStopsFor,
+  fetchExportStops,
+  peekCheckedStops,
+  promoteCheckedStops,
+  routeExportKey,
+} from './exportStopsApi';
 
 type R = Pick<RouteCandidate, 'points' | 'maneuvers' | 'lengthM'>;
 
@@ -139,27 +147,119 @@ describe('checkedStopsFor', () => {
     await pb;
   });
 
-  it('serves a repeat for the same route object from the cache', async () => {
+  it('serves repeats with identical geometry from the cache, even across fresh objects', async () => {
     const f = vi.fn().mockResolvedValue(ok());
     vi.stubGlobal('fetch', f);
     const route = makeRoute(5, 100);
+    expect(peekCheckedStops(route)).toBeUndefined();
     const first = await checkedStopsFor(route);
     const second = await checkedStopsFor(route);
     expect(second).toEqual(first);
     expect(f).toHaveBeenCalledTimes(1);
-    await checkedStopsFor(makeRoute(5, 100)); // another object: not a hit
+    // Fresh object with identical geometry (e.g. "Plan this drive" or traffic auto-refresh): cache hit.
+    const twin = makeRoute(5, 100);
+    expect(routeExportKey(twin)).toBe(routeExportKey(route));
+    expect(peekCheckedStops(twin)).toEqual(first);
+    expect(await checkedStopsFor(twin)).toEqual(first);
+    expect(f).toHaveBeenCalledTimes(1);
+    // Different geometry or turns: cache miss.
+    await checkedStopsFor(makeRoute(6, 100));
     expect(f).toHaveBeenCalledTimes(2);
+    await checkedStopsFor({ ...makeRoute(5, 100), maneuvers: [{ type: 'turn-right', distanceM: 200 }] } as unknown as R);
+    expect(f).toHaveBeenCalledTimes(3);
   });
 
-  it('shares one in-flight request between callers of the same route', async () => {
+  it('shares one in-flight request between callers of the same route geometry', async () => {
     const { mock, calls } = deferredFetch();
-    const route = makeRoute(5, 100);
-    const p1 = checkedStopsFor(route);
-    const p2 = checkedStopsFor(route);
+    const p1 = checkedStopsFor(makeRoute(5, 100));
+    const p2 = checkedStopsFor(makeRoute(5, 100));
     await flush();
     expect(mock).toHaveBeenCalledTimes(1);
     calls[0].resolve(ok());
     await expect(Promise.all([p1, p2])).resolves.toHaveLength(2);
+  });
+
+  it('runs high-priority requests ahead of queued normal requests and promotes existing queued entries', async () => {
+    const { calls } = deferredFetch();
+    const seen: number[] = [];
+    const origFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { points: unknown[] };
+        seen.push(body.points.length);
+        return origFetch(url as string, init);
+      }),
+    );
+
+    const a = makeRoute(5, 100);
+    const b = makeRoute(6, 100);
+    const c = makeRoute(7, 100);
+    const d = makeRoute(8, 100);
+
+    // Start `a` first so it occupies the single in-flight slot.
+    const pa = checkedStopsFor(a);
+    await flush();
+    expect(seen).toEqual([5]);
+
+    // Queue normal `b`, normal `c`, then high `d`, and promote `c` to high.
+    const pb = checkedStopsFor(b);
+    const pc1 = checkedStopsFor(c);
+    const pd = checkedStopsFor(d, undefined, { priority: 'high' });
+    const pc2 = checkedStopsFor(c, undefined, { priority: 'high' });
+
+    // `c` was queued before `d` and promoted to high -> runs before `d`, both before `b`.
+    calls[0].resolve(ok());
+    await pa;
+    await flush();
+    expect(seen).toEqual([5, 7]);
+
+    calls[1].resolve(ok());
+    await Promise.all([pc1, pc2]);
+    await flush();
+    expect(seen).toEqual([5, 7, 8]);
+
+    calls[2].resolve(ok());
+    await pd;
+    await flush();
+    expect(seen).toEqual([5, 7, 8, 6]);
+
+    calls[3].resolve(ok());
+    await pb;
+  });
+
+  it('promoteCheckedStops moves a queued normal request ahead of earlier normal entries', async () => {
+    const { calls } = deferredFetch();
+    const seen: number[] = [];
+    const origFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { points: unknown[] };
+        seen.push(body.points.length);
+        return origFetch(url as string, init);
+      }),
+    );
+
+    const a = makeRoute(5, 100);
+    const b = makeRoute(6, 100);
+    const c = makeRoute(7, 100);
+    const pa = checkedStopsFor(a);
+    await flush();
+    const pb = checkedStopsFor(b);
+    const pc = checkedStopsFor(c);
+    promoteCheckedStops(c);
+
+    calls[0].resolve(ok());
+    await pa;
+    await flush();
+    expect(seen).toEqual([5, 7]);
+    calls[1].resolve(ok());
+    await pc;
+    await flush();
+    expect(seen).toEqual([5, 7, 6]);
+    calls[2].resolve(ok());
+    await pb;
   });
 
   it('does not cache failures', async () => {

@@ -74,6 +74,10 @@
   /* Route lines */
   --route-selected: #0f766e;
   --route-alt: #8fa39d;
+
+  /* QR code: intentionally always dark-on-light so phone cameras scan reliably in dark mode. */
+  --qr-bg: #ffffff;
+  --qr-fg: #0f1a17;
 }
 
 @media (prefers-color-scheme: dark) {

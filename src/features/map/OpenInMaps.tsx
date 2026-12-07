@@ -1,46 +1,114 @@
-/** Hands a route to other apps: Google Maps / Apple Maps links (approximate) and a GPX file (exact). */
-import { useEffect, useMemo, useState } from 'react';
+/** Hands a route to other apps: Google Maps / Apple Maps links (checked), "Directions to start", QR code, and GPX (exact). */
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ExportStopsResponseBody } from '../../shared/api';
 import { GPX_MIME, gpxFileName, routeToGpx } from '../../shared/gpxExport';
-import { appleMapsUrl, googleMapsUrl, mapsLinksFor } from '../../shared/mapLinks';
-import type { RouteCandidate } from '../../shared/types';
+import { appleMapsUrl, googleMapsUrl, mapsLinksFor, startLinksFor } from '../../shared/mapLinks';
 import { formatMiles } from '../../shared/units';
-import { checkedStopsFor } from './exportStopsApi';
+import {
+  checkedStopsFor,
+  peekCheckedStops,
+  promoteCheckedStops,
+  routeExportKey,
+  type ExportableRoute,
+} from './exportStopsApi';
+import { PhoneQrPanel } from './PhoneQrPanel';
 import { saveRouteFile } from './saveRouteFile';
 import './OpenInMaps.css';
 
 export interface OpenInMapsProps {
-  route: Pick<RouteCandidate, 'points' | 'maneuvers' | 'lengthM'>;
+  route: ExportableRoute;
   name: string;
   size?: 'sm';
+  /**
+   * Check the stops with the server as soon as this mounts (default true). Pass false on unselected cards so
+   * checks wait for selection, hover/focus, or opening "Send to phone".
+   */
+  autoCheck?: boolean;
 }
 
-/** Result of the router check for one route object; anything else for the current route means "checking". */
-type CheckState = { route: object; result: ExportStopsResponseBody | 'failed' };
+/** Result of the router check for one route geometry key. */
+type CheckState = { key: string; result: ExportStopsResponseBody | 'failed' };
 
 type GpxState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'done'; message: string } | { kind: 'error' };
 
-export function OpenInMaps({ route, name, size }: OpenInMapsProps) {
+/** Debounce hover on map links so sweeping the cursor down a list of cards does not queue checks. */
+const HOVER_CHECK_DELAY_MS = 250;
+
+export function OpenInMaps({ route, name, size, autoCheck = true }: OpenInMapsProps) {
   const baseLinks = useMemo(() => mapsLinksFor(route), [route]);
+  const startLinks = useMemo(() => startLinksFor(route), [route]);
+  const hasLinks = baseLinks !== undefined;
+  const routeKey = useMemo(() => (hasLinks ? routeExportKey(route) : ''), [route, hasLinks]);
+
   const [gpx, setGpx] = useState<GpxState>({ kind: 'idle' });
   const [check, setCheck] = useState<CheckState | null>(null);
-  const hasLinks = baseLinks !== undefined;
+  const [requestedKey, setRequestedKey] = useState<string>('');
+  const [startOpen, setStartOpen] = useState(false);
+  const startBtnRef = useRef<HTMLButtonElement>(null);
+  const startPanelId = useId();
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const priorityRef = useRef<'high' | 'normal'>(autoCheck ? 'high' : 'normal');
+  if (autoCheck) priorityRef.current = 'high';
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+  const cached = useMemo(() => (hasLinks ? peekCheckedStops(route) : undefined), [route, hasLinks, check]);
+  const shouldCheck = hasLinks && !cached && (autoCheck || requestedKey === routeKey);
+
+  // Key on `routeKey` (geometry fingerprint), not `route` object identity, so traffic auto-refreshes or
+  // parent re-renders with identical geometry do not abort and restart an in-flight check.
   useEffect(() => {
-    if (!hasLinks) return;
+    if (!shouldCheck) return;
     const ctrl = new AbortController();
-    checkedStopsFor(route, ctrl.signal).then(
-      (result) => setCheck({ route, result }),
+    checkedStopsFor(routeRef.current, ctrl.signal, { priority: priorityRef.current }).then(
+      (result) => setCheck({ key: routeKey, result }),
       () => {
-        if (!ctrl.signal.aborted) setCheck({ route, result: 'failed' });
+        if (!ctrl.signal.aborted) setCheck({ key: routeKey, result: 'failed' });
       },
     );
     return () => ctrl.abort();
-  }, [route, hasLinks]);
+  }, [routeKey, shouldCheck]);
+
+  useEffect(() => {
+    if (hasLinks && autoCheck) promoteCheckedStops(routeRef.current);
+  }, [routeKey, hasLinks, autoCheck]);
+
+  useEffect(
+    () => () => {
+      if (hoverTimerRef.current !== undefined) clearTimeout(hoverTimerRef.current);
+    },
+    [],
+  );
+
+  const cancelHoverCheck = () => {
+    if (hoverTimerRef.current !== undefined) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = undefined;
+    }
+  };
+
+  const requestCheck = (priority: 'high' | 'normal' = 'high') => {
+    cancelHoverCheck();
+    if (!hasLinks || cached) return;
+    if (priority === 'high') {
+      priorityRef.current = 'high';
+      promoteCheckedStops(routeRef.current);
+    }
+    if (requestedKey !== routeKey) setRequestedKey(routeKey);
+  };
+
+  const scheduleHoverCheck = () => {
+    if (!hasLinks || cached || shouldCheck || hoverTimerRef.current !== undefined) return;
+    hoverTimerRef.current = setTimeout(() => {
+      hoverTimerRef.current = undefined;
+      requestCheck('normal');
+    }, HOVER_CHECK_DELAY_MS);
+  };
 
   if (!baseLinks) return null;
-  const current = check && check.route === route ? check.result : undefined;
+  const current = cached ?? (check && check.key === routeKey ? check.result : undefined);
   const checked = current && current !== 'failed' ? current : undefined;
+  const isChecking = shouldCheck && current === undefined;
   const links = checked
     ? { google: googleMapsUrl(checked), apple: appleMapsUrl(checked), stops: checked.waypoints.length }
     : baseLinks;
@@ -57,6 +125,11 @@ export function OpenInMaps({ route, name, size }: OpenInMapsProps) {
     }
   };
 
+  const closeStart = () => {
+    setStartOpen(false);
+    startBtnRef.current?.focus();
+  };
+
   const stopsText = `${links.stops} ${links.stops === 1 ? 'stop' : 'stops'}`;
   let via: string;
   if (links.stops === 0) via = 'Google and Apple Maps pick their own roads';
@@ -64,24 +137,104 @@ export function OpenInMaps({ route, name, size }: OpenInMapsProps) {
   else if (checked && checked.offRouteM > 0)
     via = `Google and Apple Maps follow this route through ${stopsText} but may skip about ${formatMiles(checked.offRouteM)} of it`;
   else via = `Google and Apple Maps follow this route through ${stopsText} but may take slightly different roads between them`;
-  if (current === undefined) via = `Checking the stops against Maps routing… ${via}`;
+  if (isChecking) via = `Checking the stops against Maps routing… ${via}`;
+
   return (
-    <div className="open-in-maps">
+    <div
+      className="open-in-maps"
+      onKeyDown={(e) => {
+        if (startOpen && e.key === 'Escape') {
+          e.stopPropagation();
+          closeStart();
+        }
+      }}
+    >
       <div className="open-in-maps-links">
         <span className="eyebrow">Open in</span>
-        <a className={cls} href={links.google} target="_blank" rel="noopener noreferrer" aria-label={`Open ${name} in Google Maps (opens in a new tab)`}>
+        <a
+          className={cls}
+          href={links.google}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Open ${name} in Google Maps (opens in a new tab)`}
+          onMouseEnter={scheduleHoverCheck}
+          onMouseLeave={cancelHoverCheck}
+          onFocus={() => requestCheck('high')}
+        >
           Google Maps
         </a>
-        <a className={cls} href={links.apple} target="_blank" rel="noopener noreferrer" aria-label={`Open ${name} in Apple Maps (opens in a new tab)`}>
+        <a
+          className={cls}
+          href={links.apple}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Open ${name} in Apple Maps (opens in a new tab)`}
+          onMouseEnter={scheduleHoverCheck}
+          onMouseLeave={cancelHoverCheck}
+          onFocus={() => requestCheck('high')}
+        >
           Apple Maps
         </a>
         <button type="button" className={cls} onClick={() => void saveGpx()} disabled={gpx.kind === 'busy'} aria-label={`Save ${name} as a GPX file`}>
           GPX file
         </button>
+        <PhoneQrPanel googleUrl={links.google} appleUrl={links.apple} routeName={name} statusNote={via} size={size} onOpen={() => requestCheck('high')} />
+        {startLinks && (
+          <button
+            type="button"
+            ref={startBtnRef}
+            className={cls}
+            aria-expanded={startOpen}
+            aria-controls={startPanelId}
+            onClick={() => setStartOpen((o) => !o)}
+          >
+            Directions to start
+          </button>
+        )}
         <span className="subtle open-in-maps-status" role="status">
           {gpx.kind === 'done' ? gpx.message : gpx.kind === 'error' ? 'Could not create the GPX file.' : ''}
         </span>
       </div>
+      {startOpen && startLinks && (
+        <div
+          id={startPanelId}
+          role="group"
+          aria-label={`Directions to the start of ${name}`}
+          className="open-in-maps-start panel"
+        >
+          <span className="eyebrow">Get to start</span>
+          <a
+            className="btn sm"
+            href={startLinks.google}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Directions to start of ${name} in Google Maps (opens in a new tab)`}
+          >
+            Google Maps
+          </a>
+          <a
+            className="btn sm"
+            href={startLinks.apple}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Directions to start of ${name} in Apple Maps (opens in a new tab)`}
+          >
+            Apple Maps
+          </a>
+          <a
+            className="btn sm"
+            href={startLinks.waze}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Directions to start of ${name} in Waze (opens in a new tab)`}
+          >
+            Waze
+          </a>
+          <button type="button" className="btn sm open-in-maps-start-close" aria-label="Close directions to start" onClick={closeStart}>
+            Close
+          </button>
+        </div>
+      )}
       <p className="subtle open-in-maps-note" aria-live="polite">
         {via} (Apple Maps needs iOS 18.4 or macOS 15.4). For the exact roads, open the GPX file in an app that follows a track, such as OsmAnd or
         Kurviger.
