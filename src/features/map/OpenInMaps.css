@@ -23,6 +23,25 @@
   text-decoration: none;
 }
 
+.open-in-maps-links .phone-qr:has(.phone-qr-panel) {
+  flex-basis: 100%;
+}
+
+.open-in-maps-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+  padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.open-in-maps-start-close {
+  margin-left: auto;
+}
+
 @media print {
   .open-in-maps {
     display: none;

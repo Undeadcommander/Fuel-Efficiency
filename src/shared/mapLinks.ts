@@ -34,7 +34,7 @@ const LOOP_CLOSE_M = 300;
 const CLEAR_OF_TURN_M = 150;
 const NUDGE_STEP_M = 50;
 
-type ExportableRoute = Pick<RouteCandidate, 'points' | 'maneuvers' | 'lengthM'>;
+type ExportableRoute = Pick<RouteCandidate, 'points' | 'maneuvers' | 'lengthM'> & Partial<Pick<RouteCandidate, 'roadSections'>>;
 
 export interface ExportStops {
   origin: LatLng;
@@ -44,9 +44,66 @@ export interface ExportStops {
 
 const JUNCTION_FREE = new Set<string>(['depart', 'arrive', 'straight']);
 
-/** Route distances (m) of the junction turns that stops must stay clear of. */
-export function exportTurnsM(route: Pick<RouteCandidate, 'maneuvers'>): number[] {
-  return route.maneuvers.filter((m) => !JUNCTION_FREE.has(m.type)).map((m) => m.distanceM);
+const INTERCHANGE = new Set<string>(['merge', 'exit', 'roundabout']);
+/** Extra markers around interchanges, so stops stay ~450 m clear of them (with CLEAR_OF_TURN_M). */
+const INTERCHANGE_OFFSETS_M = [-300, -150, 150, 300];
+/** Marker spacing along motorway sections (must be < 2 * CLEAR_OF_TURN_M so no spot inside is clear). */
+const MOTORWAY_MARKER_M = 200;
+/** Safely below MAX_EXPORT_TURNS (5,000) in server/lib/exportCheck.ts. */
+const MAX_EXPORT_TURNS_OUT = 4_500;
+
+/**
+ * Route distances (m) of the junction turns that stops must stay clear of: every real turn, widened zones around
+ * merges/exits/roundabouts, and (when `roadSections` is given) markers along motorway sections.
+ */
+export function exportTurnsM(route: Pick<RouteCandidate, 'maneuvers'> & Partial<Pick<RouteCandidate, 'roadSections' | 'lengthM'>>): number[] {
+  const real = route.maneuvers
+    .filter((m) => !JUNCTION_FREE.has(m.type) && Number.isFinite(m.distanceM))
+    .map((m) => m.distanceM);
+  const limit = typeof route.lengthM === 'number' && Number.isFinite(route.lengthM) && route.lengthM > 0 ? route.lengthM : Infinity;
+
+  const interchange: number[] = [];
+  for (const m of route.maneuvers) {
+    if (!INTERCHANGE.has(m.type) || !Number.isFinite(m.distanceM)) continue;
+    for (const o of INTERCHANGE_OFFSETS_M) {
+      const d = m.distanceM + o;
+      if (d >= 0 && d <= limit) interchange.push(d);
+    }
+  }
+
+  const motorwayRuns: number[][] = [];
+  for (const s of route.roadSections ?? []) {
+    if (s.kind !== 'motorway' || !Number.isFinite(s.startDistanceM) || !Number.isFinite(s.endDistanceM) || !(s.endDistanceM > s.startDistanceM)) continue;
+    const run: number[] = [];
+    for (let d = s.startDistanceM; d < s.endDistanceM; d += MOTORWAY_MARKER_M) run.push(d);
+    run.push(s.endDistanceM);
+    motorwayRuns.push(run);
+  }
+
+  if (!interchange.length && !motorwayRuns.length) return real.length > MAX_EXPORT_TURNS_OUT ? real.slice(0, MAX_EXPORT_TURNS_OUT) : real;
+
+  const uniq = (xs: number[]) => [...new Set(xs.map(Math.round))];
+  let keep = uniq([...real, ...interchange]);
+  if (keep.length > MAX_EXPORT_TURNS_OUT) keep = keep.slice(0, MAX_EXPORT_TURNS_OUT);
+  const have = new Set(keep);
+  let motorway = uniq(motorwayRuns.flat()).filter((d) => !have.has(d));
+  const room = MAX_EXPORT_TURNS_OUT - keep.length;
+  if (motorway.length > room) {
+    // Graceful degradation on >900 km motorway routes: keep all real turns/interchanges and thin motorway markers evenly.
+    const step = motorway.length / room;
+    motorway = Array.from({ length: room }, (_, i) => motorway[Math.floor(i * step)]);
+  }
+  return [...keep, ...motorway].sort((a, b) => a - b);
+}
+
+/** Turn-by-turn "directions to the start" links (no origin: the app uses the current GPS position). */
+export interface StartLinks {
+  /** https://www.google.com/maps/dir/?api=1&destination=...&travelmode=driving (no origin -> current GPS) */
+  google: string;
+  /** https://maps.apple.com/?daddr=...&dirflg=d (works on every iOS/macOS version; no saddr -> current GPS) */
+  apple: string;
+  /** https://waze.com/ul?ll=...&navigate=yes */
+  waze: string;
 }
 
 /** The origin, destination and the stops that pin the route, in route order. */
@@ -110,6 +167,23 @@ export function appleMapsUrl(s: ExportStops): string {
   for (const w of s.waypoints) q.append('waypoint', coord(w));
   q.set('mode', 'driving');
   return `https://maps.apple.com/directions?${q.toString()}`;
+}
+
+export function directionsToStartLinks(start: LatLng): StartLinks {
+  const c = coord(start);
+  const g = new URLSearchParams({ api: '1', destination: c, travelmode: 'driving' });
+  const a = new URLSearchParams({ daddr: c, dirflg: 'd' });
+  const w = new URLSearchParams({ ll: c, navigate: 'yes' });
+  return {
+    google: `https://www.google.com/maps/dir/?${g.toString()}`,
+    apple: `https://maps.apple.com/?${a.toString()}`,
+    waze: `https://waze.com/ul?${w.toString()}`,
+  };
+}
+
+/** Undefined when the route has no points. */
+export function startLinksFor(route: Pick<RouteCandidate, 'points'>): StartLinks | undefined {
+  return route.points.length === 0 ? undefined : directionsToStartLinks(route.points[0]);
 }
 
 /** Undefined when the route has fewer than 2 points. */

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExportStopsResponseBody } from '../../shared/api';
 import { SAMPLE_TWISTY_DRIVE } from '../../shared/fixtures/drives';
 import { GPX_MIME, gpxFileName } from '../../shared/gpxExport';
-import { appleMapsUrl, googleMapsUrl, mapsLinksFor } from '../../shared/mapLinks';
+import { appleMapsUrl, googleMapsUrl, mapsLinksFor, startLinksFor } from '../../shared/mapLinks';
 import { parseGpx } from '../route/gpx';
 import { __resetExportStopsCache } from './exportStopsApi';
 import { OpenInMaps } from './OpenInMaps';
@@ -168,16 +168,97 @@ describe('OpenInMaps', () => {
       unmount();
       expect(signal?.aborted).toBe(true);
 
-      // A cached route is not fetched again on remount.
+      // A cached route is not fetched again on remount — even as a fresh object with the same geometry.
       respond(checked());
       const again = render(<OpenInMaps route={route} name={name} />);
       await waitFor(() => expect(googleLink()).toHaveAttribute('href', googleMapsUrl(checked())));
       again.unmount();
       const fetchAfter = vi.fn();
       vi.stubGlobal('fetch', fetchAfter);
-      render(<OpenInMaps route={route} name={name} />);
-      await waitFor(() => expect(googleLink()).toHaveAttribute('href', googleMapsUrl(checked())));
+      const clone = { ...route, points: route.points.map((p) => ({ ...p })), maneuvers: [...route.maneuvers] };
+      render(<OpenInMaps route={clone} name={name} />);
+      expect(googleLink()).toHaveAttribute('href', googleMapsUrl(checked()));
+      expect(screen.queryByText(/Checking the stops/)).not.toBeInTheDocument();
       expect(fetchAfter).not.toHaveBeenCalled();
+    });
+
+    it('does not abort an in-flight check when rerendered with a fresh route object of identical geometry', async () => {
+      const body = checked();
+      let release!: () => void;
+      const fetchMock = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ ok: true, status: 200, json: async () => body });
+          }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const { rerender } = render(<OpenInMaps route={route} name={name} />);
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+      const clone = { ...route, points: route.points.map((p) => ({ ...p })), maneuvers: [...route.maneuvers] };
+      rerender(<OpenInMaps route={clone} name={name} />);
+      release();
+      await waitFor(() => expect(googleLink()).toHaveAttribute('href', googleMapsUrl(body)));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('defers the check when autoCheck is false until map link focus or sustained hover', async () => {
+      const body = checked();
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => body });
+      vi.stubGlobal('fetch', fetchMock);
+      render(<OpenInMaps route={route} name={name} autoCheck={false} />);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(screen.queryByText(/Checking the stops/)).not.toBeInTheDocument();
+
+      // A quick mouse sweep over the link that leaves immediately does not fire a check.
+      fireEvent.mouseEnter(googleLink());
+      fireEvent.mouseLeave(googleLink());
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Focusing a map link triggers the check immediately.
+      fireEvent.focus(googleLink());
+      await waitFor(() => expect(googleLink()).toHaveAttribute('href', googleMapsUrl(body)));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the Send to phone QR panel and triggers a deferred check', async () => {
+      const body = checked();
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => body });
+      vi.stubGlobal('fetch', fetchMock);
+      render(<OpenInMaps route={route} name={name} autoCheck={false} />);
+      expect(fetchMock).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Send to phone' }));
+      expect(screen.getByRole('group', { name: `QR code for ${name}` })).toBeInTheDocument();
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(googleLink()).toHaveAttribute('href', googleMapsUrl(body)));
+    });
+  });
+
+  describe('directions to start', () => {
+    it('reveals Google Maps, Apple Maps and Waze links to the route start and closes on Escape', () => {
+      const start = startLinksFor(route)!;
+      render(<OpenInMaps route={route} name={name} autoCheck={false} />);
+      const trigger = screen.getByRole('button', { name: 'Directions to start' });
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByRole('group', { name: `Directions to the start of ${name}` })).not.toBeInTheDocument();
+
+      fireEvent.click(trigger);
+      expect(trigger).toHaveAttribute('aria-expanded', 'true');
+      const group = screen.getByRole('group', { name: `Directions to the start of ${name}` });
+      const g = screen.getByRole('link', { name: `Directions to start of ${name} in Google Maps (opens in a new tab)` });
+      const a = screen.getByRole('link', { name: `Directions to start of ${name} in Apple Maps (opens in a new tab)` });
+      const w = screen.getByRole('link', { name: `Directions to start of ${name} in Waze (opens in a new tab)` });
+      expect(g).toHaveAttribute('href', start.google);
+      expect(a).toHaveAttribute('href', start.apple);
+      expect(w).toHaveAttribute('href', start.waze);
+      for (const l of [g, a, w]) {
+        expect(l).toHaveAttribute('target', '_blank');
+        expect(l.getAttribute('rel')).toContain('noopener');
+      }
+
+      fireEvent.keyDown(group, { key: 'Escape' });
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(document.activeElement).toBe(trigger);
     });
   });
 });
