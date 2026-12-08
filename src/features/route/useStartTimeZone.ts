@@ -9,7 +9,7 @@ import { useAppStore } from '../../state/store';
 import type { LatLng } from '../../shared/types';
 import { fromZonedInputValue, toZonedInputValue } from './departure';
 
-export function useStartTimeZone(start: LatLng | undefined): string | undefined {
+export function useStartTimeZone(start: LatLng | undefined, enabled = true): string | undefined {
   const timeZone = useAppStore((s) => s.departTimeZone);
   const setDepartTimeZone = useAppStore((s) => s.setDepartTimeZone);
   // ~1 km precision: dragging a pin a few meters shouldn't refetch.
@@ -17,8 +17,8 @@ export function useStartTimeZone(start: LatLng | undefined): string | undefined 
   const lng = start && Number.isFinite(start.lng) ? Math.round(start.lng * 100) / 100 : undefined;
 
   useEffect(() => {
-    if (lat === undefined || lng === undefined) {
-      setDepartTimeZone(undefined);
+    if (!enabled || lat === undefined || lng === undefined) {
+      if (useAppStore.getState().departTimeZone !== undefined) setDepartTimeZone(undefined);
       return;
     }
     const controller = new AbortController();
@@ -29,7 +29,7 @@ export function useStartTimeZone(start: LatLng | undefined): string | undefined 
       },
     );
     return () => controller.abort();
-  }, [lat, lng, setDepartTimeZone]);
+  }, [lat, lng, enabled, setDepartTimeZone]);
 
   // Re-anchor an already-chosen departure to the new zone's wall clock.
   const previous = useRef(timeZone);

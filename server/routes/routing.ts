@@ -14,6 +14,7 @@
 import tzlookup from '@photostructure/tz-lookup';
 import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
+import { compactRouteResponse, expandRouteCandidate, type WireRouteCandidate } from '../../src/shared/compactRoute';
 import { downsamplePath, pathLengthM } from '../../src/features/route/gpx';
 import type { ApiError, ExportStopsResponseBody, GeocodeResult, ReverseGeocodeResult, TileLayer, TimeZoneResult } from '../../src/shared/api';
 import { makeSyntheticRoute } from '../../src/shared/fixtures/routes';
@@ -32,6 +33,7 @@ import type {
 } from '../../src/shared/types';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
 import { addElevation } from '../lib/elevation';
+import { edgeCacheGetJson, edgeCachePutJson } from '../lib/edgeCache';
 import { exportRouteFromBody, osrmStopsRouter } from '../lib/exportCheck';
 import { applySignalEstimates } from '../lib/signalEstimates';
 import {
@@ -42,6 +44,7 @@ import {
   TRAFFIC_CONTROLS_WARNING,
 } from '../lib/trafficControls';
 import { fetchOsrmRoutes, followPathWithOsrm, isOsrmNoRoute, normalizeOsrmRoute, snapToNearestRoad, type NormalizedOsrm } from '../lib/osrm';
+import { fetchValhallaRoutes, normalizeValhallaRoute, valhallaConfigured } from '../lib/valhalla';
 import {
   curviness,
   dedupeRoutes,
@@ -71,6 +74,7 @@ import {
   tomtomSearch,
   type TomTomRouteResponse,
 } from '../lib/tomtom';
+import { currentUsageUser } from '../lib/tomtomUsage';
 
 export const routingRouter = Router();
 
@@ -111,6 +115,8 @@ export interface ValidRouteRequest {
   vehicle?: VehicleProfile;
   style: DrivingStyle;
   fixedPath?: LatLng[];
+  /** Optional subset of flavors to fetch (e.g. ['thrilling'] on a style upgrade). */
+  flavors?: RouteFlavor[];
   /** Notes produced while validating (e.g. a past departure time). */
   notes: string[];
 }
@@ -199,7 +205,13 @@ export function validateRouteRequest(body: unknown, now = new Date()): Validatio
     if (problem) return { ok: false, status: 400, code: 'BAD_REQUEST', error: `Vehicle data is invalid (${problem}). Pick your car again.` };
     vehicle = b.vehicle as VehicleProfile;
   }
-  return { ok: true, value: { waypoints, departAt, vehicle, style, fixedPath, notes } };
+  let flavors: RouteFlavor[] | undefined;
+  if (Array.isArray(b.flavors) && b.flavors.length > 0) {
+    const allowed = new Set<RouteFlavor>(['eco', 'fastest', 'thrilling', 'shortest', 'fixed']);
+    const valid = [...new Set(b.flavors.filter((f): f is RouteFlavor => typeof f === 'string' && allowed.has(f as RouteFlavor)))];
+    if (valid.length > 0) flavors = valid;
+  }
+  return { ok: true, value: { waypoints, departAt, vehicle, style, fixedPath, ...(flavors ? { flavors } : {}), notes } };
 }
 
 const inRange = (x: unknown, lo: number, hi: number) => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
@@ -246,45 +258,62 @@ export const approxResponseBytes = (r: RouteResponse) =>
     (s, c) =>
       s +
       1_024 +
-      c.points.length * 132 +
+      c.points.length * 150 +
       (c.maneuvers.length + c.traffic.length + c.speedLimits.length + c.roadSections.length) * 240 +
       (c.trafficControls?.length ?? 0) * 360,
     0,
   );
 /**
- * Memory budget for one 128 MB Worker isolate: route responses 24 MB (OpenStreetMap-only answers; TomTom results
+ * Memory budget for one 128 MB Worker isolate: route responses 16 MB (OpenStreetMap-only answers; TomTom results
  * are never cached), Overpass chunks 12 MB (trafficControls.ts), elevation samples (elevation.ts).
  */
-const ROUTE_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const ROUTE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const routeCache = new TtlLru<RouteResponse>(100, 60_000, ROUTE_CACHE_MAX_BYTES, approxResponseBytes);
 const routeInflight = new SharedInflight<RouteResponse>();
+/** Same-user in-flight deduplication for TomTom requests (keyed by anonymous user id, never shared across users). */
+const tomtomUserInflight = new SharedInflight<RouteResponse>();
+/** Vehicle consumption-model hashes TomTom rejected with HTTP 400: avoids repeated serial 400 retries across calls. */
+const rejectedConsumption = new TtlLru<true>(128, 30 * 60_000);
 /** Responses with partial/missing elevation or traffic controls: cached only briefly so a retry can fill them in. */
 const partialResponse = new WeakSet<RouteResponse>();
+
+/** Test hook: clears in-memory route, export-stops, and consumption-rejection caches. */
+export function resetRoutingCaches(): void {
+  routeCache.clear();
+  exportStopsCache.clear();
+  rejectedConsumption.clear();
+}
 const sha1 = (s: string) => createHash('sha1').update(s).digest('base64url');
 
-function routeCacheKey(r: ValidRouteRequest): string {
-  const v = r.vehicle;
+const wantsCompact = (req: Request): boolean => req.query.compact === '1' || req.header('x-compact-points') === '1';
+
+function vehicleHash(v: VehicleProfile | undefined): string | undefined {
+  if (!v) return undefined;
+  return sha1(
+    JSON.stringify([
+      v.id,
+      v.fuel.kind,
+      v.fuel.unit,
+      v.fuel.energyMjPerUnit,
+      v.massKg,
+      v.drivetrainEfficiency,
+      v.regenCapable,
+      v.constantSpeedConsumption,
+    ]),
+  );
+}
+
+function routeCacheKey(r: ValidRouteRequest, skipEnrich = false): string {
   return JSON.stringify({
     w: r.waypoints.map((p) => [p.lat.toFixed(5), p.lng.toFixed(5)]),
     f: r.fixedPath ? sha1(r.fixedPath.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(';')) : undefined,
     d: r.departAt ?? 'now',
-    v: v
-      ? sha1(
-          JSON.stringify([
-            v.id,
-            v.fuel.kind,
-            v.fuel.unit,
-            v.fuel.energyMjPerUnit,
-            v.massKg,
-            v.drivetrainEfficiency,
-            v.regenCapable,
-            v.constantSpeedConsumption,
-          ]),
-        )
-      : undefined,
+    v: vehicleHash(r.vehicle),
     h: r.style.preferences.avoidHighways,
     t: r.style.preferences.avoidTolls,
     x: thrillLevel(r.style),
+    fl: r.flavors,
+    e: skipEnrich ? 0 : 1,
     k: Boolean(tomtomKey()),
   });
 }
@@ -340,12 +369,18 @@ async function tomtomCall(
   opts: { supportingPoints?: LatLng[]; signal?: AbortSignal },
   warnings: Set<string>,
 ): Promise<TomTomRouteResponse> {
-  const withModel = Boolean(base.vehicle);
+  const vHash = vehicleHash(base.vehicle);
+  const alreadyRejected = Boolean(vHash && rejectedConsumption.get(vHash));
+  const withModel = Boolean(base.vehicle) && !alreadyRejected;
+  if (alreadyRejected) {
+    warnings.add("TomTom didn't accept this car's consumption model, so its own fuel estimate is omitted.");
+  }
   try {
     return await calculateRoute(locations, buildRouteQuery({ ...base, includeConsumption: withModel }), opts);
   } catch (err) {
     if (isNoRoute(err)) throw err;
     if (withModel && err instanceof UpstreamError && err.status === 400) {
+      if (vHash) rejectedConsumption.set(vHash, true);
       warnings.add("TomTom didn't accept this car's consumption model, so its own fuel estimate is omitted.");
       return calculateRoute(locations, buildRouteQuery({ ...base, includeConsumption: false }), opts);
     }
@@ -353,7 +388,13 @@ async function tomtomCall(
   }
 }
 
-async function planWithTomTom(r: ValidRouteRequest, departure: Date, signal: AbortSignal, warnings: Set<string>): Promise<Built[]> {
+async function planWithTomTom(
+  r: ValidRouteRequest,
+  departure: Date,
+  signal: AbortSignal,
+  warnings: Set<string>,
+  onCandidate?: (c: RouteCandidate) => void,
+): Promise<Built[]> {
   const departAt = r.departAt ? tomtomDateTime(r.departAt) : undefined;
   const common = { style: r.style, vehicle: r.vehicle, departAt };
 
@@ -365,29 +406,40 @@ async function planWithTomTom(r: ValidRouteRequest, departure: Date, signal: Abo
     if (!route) throw new NoRouteError('TomTom could not follow the imported route.');
     const n = normalizeTomTomRoute(route, { id: 'tt-fixed', flavor: 'fixed', departure });
     n.candidate.label = fixedLabel(n);
+    onCandidate?.(n.candidate);
     return [n];
   }
 
   // Each job is one TomTom call (the free tier is a per-day budget of calls, not plans). The thrilling call is made
   // only for styles that can pick it (thrillLevel 'off' = Hypermiler/Eco without "prefer twisty roads"), and only
   // when the trip fits TomTom's 900 km thrilling limit: 2 calls per plan for most users, 3 for fun-leaning styles.
-  // `fastest` (with alternatives, the slowest call) is dispatched first; the pacer sends the rest right behind it.
-  const jobs: Array<{ flavor: RouteFlavor; maxAlternatives?: number }> = [{ flavor: 'fastest', maxAlternatives: 2 }, { flavor: 'eco' }];
-  if (thrillLevel(r.style) !== 'off' && straightLineM(r.waypoints) < 650_000) jobs.push({ flavor: 'thrilling' });
+  // `fastest` (with alternatives on 2-point trips) is dispatched first; the pacer sends the rest right behind it.
+  const wantFlavor = (f: RouteFlavor) => !r.flavors || r.flavors.includes(f);
+  const jobs: Array<{ flavor: RouteFlavor; maxAlternatives?: number }> = [];
+  if (wantFlavor('fastest')) jobs.push({ flavor: 'fastest', maxAlternatives: r.waypoints.length === 2 ? 2 : undefined });
+  if (wantFlavor('eco')) jobs.push({ flavor: 'eco' });
+  if (wantFlavor('thrilling') && thrillLevel(r.style) !== 'off' && straightLineM(r.waypoints) < 650_000) {
+    jobs.push({ flavor: 'thrilling' });
+  }
+  if (!jobs.length) jobs.push({ flavor: 'fastest', maxAlternatives: r.waypoints.length === 2 ? 2 : undefined });
+
+  const builtByJob: Array<Built[] | undefined> = new Array(jobs.length);
   const settled = await Promise.allSettled(
-    jobs.map((j) =>
-      tomtomCall(r.waypoints, { ...common, flavor: j.flavor, maxAlternatives: j.maxAlternatives }, { signal }, warnings),
-    ),
+    jobs.map(async (j, idx) => {
+      const resp = await tomtomCall(r.waypoints, { ...common, flavor: j.flavor, maxAlternatives: j.maxAlternatives }, { signal }, warnings);
+      const items = (resp.routes ?? []).map((route, k) =>
+        normalizeTomTomRoute(route, { id: k ? `tt-${j.flavor}-alt${k}` : `tt-${j.flavor}`, flavor: j.flavor, departure }),
+      );
+      builtByJob[idx] = items;
+      // Pipeline enrichment: notify caller as soon as each TomTom call settles rather than waiting for the slowest call.
+      if (onCandidate && !signal.aborted) {
+        for (const item of items) onCandidate(item.candidate);
+      }
+      return resp;
+    }),
   );
   const built: Built[] = [];
-  settled.forEach((s, i) => {
-    if (s.status !== 'fulfilled') return;
-    const { flavor } = jobs[i];
-    (s.value.routes ?? []).forEach((route, k) => {
-      const n = normalizeTomTomRoute(route, { id: k ? `tt-${flavor}-alt${k}` : `tt-${flavor}`, flavor, departure });
-      built.push(n);
-    });
-  });
+  for (const items of builtByJob) if (items) built.push(...items);
   if (!built.length) {
     const first = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected')?.reason;
     if (isNoRoute(first)) throw new NoRouteError(noRouteMessage(first));
@@ -446,6 +498,37 @@ async function planWithOsrm(r: ValidRouteRequest, departure: Date, signal: Abort
   }
 
   const alternatives = r.waypoints.length === 2 ? 2 : undefined;
+  if (valhallaConfigured()) {
+    try {
+      const trips = await fetchValhallaRoutes(r.waypoints, {
+        avoidHighways: r.style.preferences.avoidHighways,
+        avoidTolls: r.style.preferences.avoidTolls,
+        alternatives,
+        signal,
+      });
+      const builtValhalla: Built[] = trips.map((trip, i) => normalizeValhallaRoute(trip, { id: `valhalla-${i}`, flavor: 'fastest', departure }));
+      for (const b of builtValhalla) applySimulated(b, departure);
+      assignFallbackFlavors(
+        builtValhalla.map((b) => b.candidate),
+        r,
+      );
+      if (
+        (r.style.preferences.avoidHighways && trips.some((t) => t.summary?.has_highway)) ||
+        (r.style.preferences.avoidTolls && trips.some((t) => t.summary?.has_toll))
+      ) {
+        const used = [
+          r.style.preferences.avoidHighways && trips.some((t) => t.summary?.has_highway) && 'highways',
+          r.style.preferences.avoidTolls && trips.some((t) => t.summary?.has_toll) && 'tolls',
+        ].filter(Boolean);
+        warnings.add(`No full alternative was found without ${used.join(' or ')}; some routes may still use them.`);
+      }
+      builtValhalla.sort((a, b) => FLAVOR_PRIORITY[a.candidate.flavor] - FLAVOR_PRIORITY[b.candidate.flavor]);
+      return builtValhalla;
+    } catch (err) {
+      if (signal.aborted) throw err;
+      // Valhalla unavailable: fall back transparently to public OSRM below.
+    }
+  }
   let routes: Awaited<ReturnType<typeof fetchOsrmRoutes>>;
   try {
     routes = await fetchOsrmRoutes(r.waypoints, { alternatives, signal });
@@ -543,15 +626,28 @@ function syntheticFromPath(anchors: LatLng[], flavor: RouteFlavor, label: string
   return { candidate, stretches: [], estimatedLimitM: candidate.lengthM, synthetic: true };
 }
 
-export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Promise<RouteResponse> {
+export async function planRoutes(
+  r: ValidRouteRequest,
+  signal: AbortSignal,
+  opts: { skipEnrich?: boolean } = {},
+): Promise<RouteResponse> {
   const warnings = new Set<string>(r.notes);
   const departure = r.departAt ? new Date(r.departAt) : new Date();
   let built: Built[] | undefined;
   let trafficSource: TrafficSource = 'simulated';
+  // Pipeline: pre-warm elevation as early TomTom candidates settle so the slowest TomTom call overlaps elevation I/O.
+  const prewarmElev: Array<Promise<unknown>> = [];
+  const onTomTomCandidate = opts.skipEnrich
+    ? undefined
+    : (c: RouteCandidate) => {
+        if (c.points.length >= 2) {
+          prewarmElev.push(addElevation([c], { signal }).catch(() => undefined));
+        }
+      };
 
   if (tomtomKey()) {
     try {
-      built = await planWithTomTom(r, departure, signal, warnings);
+      built = await planWithTomTom(r, departure, signal, warnings, onTomTomCandidate);
       trafficSource = r.departAt ? 'tomtom-predicted' : 'tomtom-live';
     } catch (err) {
       if (err instanceof NoRouteError) throw err;
@@ -623,26 +719,31 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
   }
 
   const realRoutes = keptBuilt.filter((b) => !b.synthetic).map((b) => b.candidate);
-  // Traffic controls get a ~6 s soft budget, stretched to elevation's (up to 8 s) only while elevation is still running.
-  const elevationDone = addElevation(kept, { signal });
-  const [elevationWarning, controlsWarning] = await Promise.all([
-    elevationDone,
-    realRoutes.length ? addTrafficControlsSafely(realRoutes, signal, elevationDone) : Promise.resolve(undefined),
-  ]);
-  if (signal.aborted) throw new UpstreamError('route planning was cancelled', 'routes');
-  if (elevationWarning) warnings.add(elevationWarning);
-  if (controlsWarning) warnings.add(controlsWarning);
+  let elevationWarning: string | undefined;
+  let controlsWarning: string | undefined;
+  if (!opts.skipEnrich) {
+    if (prewarmElev.length) await Promise.allSettled(prewarmElev);
+    // Traffic controls get a ~6 s soft budget, stretched to elevation's (up to 8 s) only while elevation is still running.
+    const elevationDone = addElevation(kept, { signal });
+    [elevationWarning, controlsWarning] = await Promise.all([
+      elevationDone,
+      realRoutes.length ? addTrafficControlsSafely(realRoutes, signal, elevationDone, 400) : Promise.resolve(undefined),
+    ]);
+    if (signal.aborted) throw new UpstreamError('route planning was cancelled', 'routes');
+    if (elevationWarning) warnings.add(elevationWarning);
+    if (controlsWarning) warnings.add(controlsWarning);
 
-  for (const c of realRoutes) {
-    try {
-      applySignalEstimates(c, {
-        departAt: r.departAt,
-        now: departure,
-        featuresByControl: controlOsmFeatures,
-        turnOnRedSourceByControl: controlTurnOnRedSources,
-      });
-    } catch {
-      // Signal estimates are an enhancement: never let estimation fail a route request.
+    for (const c of realRoutes) {
+      try {
+        applySignalEstimates(c, {
+          departAt: r.departAt,
+          now: departure,
+          featuresByControl: controlOsmFeatures,
+          turnOnRedSourceByControl: controlTurnOnRedSources,
+        });
+      } catch {
+        // Signal estimates are an enhancement: never let estimation fail a route request.
+      }
     }
   }
 
@@ -652,9 +753,14 @@ export async function planRoutes(r: ValidRouteRequest, signal: AbortSignal): Pro
 }
 
 /** Stop signs/lights are an enhancement: whatever goes wrong, the route request still succeeds. */
-async function addTrafficControlsSafely(routes: RouteCandidate[], signal: AbortSignal, extendWhile: Promise<unknown>): Promise<string | undefined> {
+async function addTrafficControlsSafely(
+  routes: RouteCandidate[],
+  signal: AbortSignal,
+  extendWhile: Promise<unknown>,
+  mapillaryBudgetMs?: number,
+): Promise<string | undefined> {
   try {
-    return await addTrafficControls(routes, { signal, extendWhile });
+    return await addTrafficControls(routes, { signal, extendWhile, ...(mapillaryBudgetMs !== undefined ? { mapillaryBudgetMs } : {}) });
   } catch (err) {
     console.error('[routes] traffic controls failed:', err instanceof Error ? err.message : 'unknown error');
     // Controls only ever come from matching in this stage: whatever was matched before the throw is real data.
@@ -672,34 +778,116 @@ routingRouter.post('/routes', async (req: Request, res: Response) => {
   const v = validateRouteRequest(req.body);
   if (!v.ok) return sendError(res, v.status, v.code, v.error);
   const signal = clientAbort(res);
-  // TomTom's terms (§11.4) don't allow caching its results to serve other users, so while TomTom is in use every
-  // request is planned on its own: no shared cache, no shared in-flight work. OpenStreetMap-only answers may be shared.
+  const skipEnrich = req.query.enrich === 'none';
+  const compact = wantsCompact(req);
+  const send = (response: RouteResponse) => res.json(compact ? compactRouteResponse(response) : response);
+
+  // TomTom's terms (§11.4) don't allow caching its results to serve other users, so while TomTom is in use there is
+  // never a shared cache or cross-user in-flight work. Same-user simultaneous requests coalesce via anonymous client id.
   if (tomtomKey()) {
     try {
-      const response = await planRoutes(v.value, signal);
+      const user = currentUsageUser();
+      const response =
+        user && user !== 'unknown'
+          ? await tomtomUserInflight.run(`u:${user}|${routeCacheKey(v.value, skipEnrich)}`, signal, (s) =>
+              planRoutes(v.value, s, { skipEnrich }),
+            )
+          : await planRoutes(v.value, signal, { skipEnrich });
       if (signal.aborted || res.headersSent) return;
-      return res.json(response);
+      return send(response);
     } catch (err) {
       return routeFailure(res, signal, err);
     }
   }
-  const key = routeCacheKey(v.value);
+  const key = routeCacheKey(v.value, skipEnrich);
+  const edgeKey = `route:v1:${sha1(key)}`;
   // "Refresh traffic now" asks for fresh data (?fresh=1); everything else may use the short-lived cache.
   const cached = req.query.fresh === '1' ? undefined : routeCache.get(key);
-  if (cached) return res.json(cached);
+  if (cached) return send(cached);
   const ttl = v.value.departAt ? 10 * 60_000 : 60_000;
+  if (req.query.fresh !== '1') {
+    const edgeHit = await edgeCacheGetJson<RouteResponse>(edgeKey);
+    if (signal.aborted || res.headersSent) return;
+    if (edgeHit && edgeHit.trafficSource === 'simulated') {
+      routeCache.set(key, edgeHit, ttl);
+      return send(edgeHit);
+    }
+  }
   try {
     const response = await routeInflight.run(key, signal, async (shared) => {
-      const out = await planRoutes(v.value, shared);
+      const out = await planRoutes(v.value, shared, { skipEnrich });
       // Only completed, un-aborted work is cached; partial elevation/controls only briefly.
       // Degraded answers (fallback routing while TomTom is configured, partial elevation/controls) are kept only briefly.
       const degraded = partialResponse.has(out) || (out.trafficSource === 'simulated' && tomtomConfigured());
       // Never share an answer that contains TomTom data (it can arrive here if the key appeared mid-request).
-      if (!shared.aborted && out.trafficSource === 'simulated') routeCache.set(key, out, degraded ? 10_000 : ttl);
+      if (!shared.aborted && out.trafficSource === 'simulated') {
+        routeCache.set(key, out, degraded ? 10_000 : ttl);
+        if (!degraded) edgeCachePutJson(edgeKey, out, Math.round(ttl / 1000));
+      }
       return out;
     });
     if (signal.aborted || res.headersSent) return;
-    res.json(response);
+    send(response);
+  } catch (err) {
+    routeFailure(res, signal, err);
+  }
+});
+
+/**
+ * Phase 2 enrichment endpoint: adds elevation, OSM traffic controls, and per-light signal estimates to already-routed
+ * candidates (supports compactPoints on input and output). Lets the UI render routes in ~1-1.8 s while enrichment finishes.
+ */
+routingRouter.post('/routes/enrich', async (req: Request, res: Response) => {
+  const body = req.body as { candidates?: unknown; departAt?: unknown; skipElevation?: unknown } | null;
+  if (!body || typeof body !== 'object' || !Array.isArray(body.candidates) || body.candidates.length === 0 || body.candidates.length > 10) {
+    return sendError(res, 400, 'BAD_REQUEST', 'Send 1 to 10 route candidates to enrich.');
+  }
+  const candidates: RouteCandidate[] = [];
+  for (const raw of body.candidates) {
+    if (!raw || typeof raw !== 'object') return sendError(res, 400, 'BAD_REQUEST', 'Each candidate must be an object.');
+    const expanded = expandRouteCandidate(raw as WireRouteCandidate);
+    if (!Array.isArray(expanded.points) || expanded.points.length < 2) {
+      return sendError(res, 400, 'BAD_REQUEST', 'Each candidate must have at least two route points.');
+    }
+    if (!isInUnitedStates(expanded.points[0])) {
+      return sendError(res, 400, 'OUTSIDE_US', 'Route enrichment works only inside the United States.');
+    }
+    candidates.push(expanded);
+  }
+  const departAt = typeof body.departAt === 'string' && !Number.isNaN(new Date(body.departAt).getTime()) ? body.departAt : undefined;
+  const departure = departAt ? new Date(departAt) : new Date();
+  const skipElevation = body.skipElevation === true || candidates.every((c) => c.points.some((p) => p.elevationM !== undefined));
+  const signal = clientAbort(res);
+  const warnings = new Set<string>();
+  try {
+    const realCandidates = candidates.filter((c) => !c.id.startsWith('syn-'));
+    const elevationDone = skipElevation ? Promise.resolve(undefined) : addElevation(candidates, { signal });
+    const [elevationWarning, controlsWarning] = await Promise.all([
+      elevationDone,
+      realCandidates.length ? addTrafficControlsSafely(realCandidates, signal, elevationDone) : Promise.resolve(undefined),
+    ]);
+    if (signal.aborted || res.headersSent) return;
+    if (elevationWarning) warnings.add(elevationWarning);
+    if (controlsWarning) warnings.add(controlsWarning);
+    for (const c of realCandidates) {
+      try {
+        applySignalEstimates(c, {
+          departAt,
+          now: departure,
+          featuresByControl: controlOsmFeatures,
+          turnOnRedSourceByControl: controlTurnOnRedSources,
+        });
+      } catch {
+        // Signal estimates are best-effort.
+      }
+    }
+    const payload: RouteResponse = {
+      candidates,
+      fetchedAt: new Date().toISOString(),
+      trafficSource: candidates[0]?.dataSource === 'tomtom' ? (departAt ? 'tomtom-predicted' : 'tomtom-live') : 'simulated',
+      warnings: [...warnings],
+    };
+    res.set('Cache-Control', 'no-store').json(wantsCompact(req) ? compactRouteResponse(payload) : payload);
   } catch (err) {
     routeFailure(res, signal, err);
   }
@@ -717,6 +905,8 @@ function routeFailure(res: Response, signal: AbortSignal, err: unknown): void {
 // ---------------------------------------------------------------------------
 
 const EXPORT_CHECK_TIMEOUT_MS = 25_000;
+const exportStopsCache = new TtlLru<ExportStopsResponseBody>(128, 15 * 60_000);
+const exportStopsInflight = new SharedInflight<ExportStopsResponseBody | undefined>();
 
 /** Stops for Google/Apple Maps links, checked against what a fastest-route router does through them (OSRM). */
 routingRouter.post('/export-stops', async (req: Request, res: Response) => {
@@ -727,6 +917,12 @@ routingRouter.post('/export-stops', async (req: Request, res: Response) => {
   if (!isInUnitedStates(start)) {
     return sendError(res, 400, 'OUTSIDE_US', `The route starts outside the United States (${fmt(start)}). Map links are available only for US routes.`);
   }
+  const exportKey = sha1(
+    `${route.points.length}:${route.points.filter((_, i) => i % Math.max(1, Math.floor(route.points.length / 64)) === 0 || i === route.points.length - 1).map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(';')}|${route.maneuvers.length}:${route.maneuvers.slice(0, 64).map((m) => Math.round(m.distanceM)).join(',')}`,
+  );
+  const cached = exportStopsCache.get(exportKey);
+  if (cached) return res.set('Cache-Control', 'no-store').json(cached);
+
   // Abort when the client goes away or the check takes too long (timer created per request, never at module scope).
   const ac = new AbortController();
   res.on('close', () => {
@@ -734,17 +930,23 @@ routingRouter.post('/export-stops', async (req: Request, res: Response) => {
   });
   const timer = setTimeout(() => ac.abort(), EXPORT_CHECK_TIMEOUT_MS);
   try {
-    const refined = await refineExportStops(route, osrmStopsRouter, { signal: ac.signal });
+    const body = await exportStopsInflight.run(exportKey, ac.signal, async (shared) => {
+      const refined = await refineExportStops(route, osrmStopsRouter, { signal: shared });
+      if (!refined) return undefined;
+      const out: ExportStopsResponseBody = {
+        origin: refined.origin,
+        destination: refined.destination,
+        waypoints: refined.waypoints,
+        verified: refined.verified,
+        offRouteM: refined.offRouteM,
+        checks: refined.checks,
+      };
+      // Only cache verified or router-checked results so transient OSRM outages aren't sticky.
+      if (!shared.aborted && refined.checks > 0 && refined.verified) exportStopsCache.set(exportKey, out);
+      return out;
+    });
     if (res.headersSent || res.destroyed) return;
-    if (!refined) return sendError(res, 400, 'BAD_REQUEST', 'This route is too short to export as map links.');
-    const body: ExportStopsResponseBody = {
-      origin: refined.origin,
-      destination: refined.destination,
-      waypoints: refined.waypoints,
-      verified: refined.verified,
-      offRouteM: refined.offRouteM,
-      checks: refined.checks,
-    };
+    if (!body) return sendError(res, 400, 'BAD_REQUEST', 'This route is too short to export as map links.');
     res.set('Cache-Control', 'no-store').json(body);
   } catch (err) {
     if (res.headersSent || res.destroyed) return;
@@ -764,6 +966,7 @@ const NOMINATIM = 'https://nominatim.openstreetmap.org';
 const photonPace = new MinInterval(150, 20);
 const nominatimPace = new MinInterval(1100, 4);
 const searchInflight = new SharedInflight<GeocodeResult[] | undefined>();
+const reverseInflight = new SharedInflight<ReverseGeocodeResult>();
 const searchCache = new TtlLru<GeocodeResult[]>(2000, 15 * 60_000);
 const reverseCache = new TtlLru<ReverseGeocodeResult>(5000, 24 * 3600_000);
 
@@ -934,34 +1137,42 @@ routingRouter.get('/geocode/reverse', async (req: Request, res: Response) => {
   if (cached) return res.json(cached);
   const signal = clientAbort(res);
   const inUnitedStates = isInUnitedStates(p);
-  let found: { label?: string; countryCode?: string } = {};
-  const providers: Array<() => Promise<{ label?: string; countryCode?: string }>> = [];
-  if (tomtomKey()) providers.push(() => tomtomReverse(p, signal));
-  providers.push(
-    () => photonReverse(p, signal),
-    () => nominatimReverse(p, signal),
-  );
-  let fromTomTom = false;
-  for (const [i, provider] of providers.entries()) {
-    try {
-      found = await provider();
-      if (found.label) {
-        fromTomTom = i === 0 && Boolean(tomtomKey());
-        break;
+  const resolveReverse = async (sig: AbortSignal): Promise<ReverseGeocodeResult> => {
+    let found: { label?: string; countryCode?: string } = {};
+    const providers: Array<() => Promise<{ label?: string; countryCode?: string }>> = [];
+    if (tomtomKey()) providers.push(() => tomtomReverse(p, sig));
+    providers.push(
+      () => photonReverse(p, sig),
+      () => nominatimReverse(p, sig),
+    );
+    let fromTomTom = false;
+    for (const [i, provider] of providers.entries()) {
+      try {
+        found = await provider();
+        if (found.label) {
+          fromTomTom = i === 0 && Boolean(tomtomKey());
+          break;
+        }
+      } catch {
+        if (sig.aborted) throw new UpstreamError('reverse geocode cancelled', 'geocode');
       }
-    } catch {
-      if (signal.aborted) return;
     }
-  }
-  const body: ReverseGeocodeResult = {
-    ...p,
-    label: found.label ?? `Dropped pin (${fmt(p)})`,
-    ...(found.countryCode ? { countryCode: found.countryCode } : {}),
-    inUnitedStates,
+    const body: ReverseGeocodeResult = {
+      ...p,
+      label: found.label ?? `Dropped pin (${fmt(p)})`,
+      ...(found.countryCode ? { countryCode: found.countryCode } : {}),
+      inUnitedStates,
+    };
+    // TomTom results are not cached for other users (TomTom terms §11.4); OpenStreetMap ones may be.
+    if (found.label && !fromTomTom) reverseCache.set(key, body);
+    return body;
   };
-  // TomTom results are not cached for other users (TomTom terms §11.4); OpenStreetMap ones may be.
-  if (found.label && !fromTomTom) reverseCache.set(key, body);
-  if (!res.headersSent) res.json(body);
+  try {
+    const body = tomtomKey() ? await resolveReverse(signal) : await reverseInflight.run(key, signal, resolveReverse);
+    if (!signal.aborted && !res.headersSent) res.json(body);
+  } catch {
+    // Aborted by client: nothing to send.
+  }
 });
 
 /** Offline IANA time-zone lookup so "Depart at" is read in the route's local time, not the browser's. */

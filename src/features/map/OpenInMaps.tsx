@@ -160,6 +160,7 @@ export function OpenInMaps({ route, name, size, autoCheck = true }: OpenInMapsPr
           onMouseEnter={scheduleHoverCheck}
           onMouseLeave={cancelHoverCheck}
           onFocus={() => requestCheck('high')}
+          onClick={() => requestCheck('high')}
         >
           Google Maps
         </a>
@@ -172,6 +173,7 @@ export function OpenInMaps({ route, name, size, autoCheck = true }: OpenInMapsPr
           onMouseEnter={scheduleHoverCheck}
           onMouseLeave={cancelHoverCheck}
           onFocus={() => requestCheck('high')}
+          onClick={() => requestCheck('high')}
         >
           Apple Maps
         </a>

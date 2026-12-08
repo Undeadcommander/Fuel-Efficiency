@@ -13,7 +13,7 @@
  *   onWaypointMove is given), cue markers with popups, active cue pan.
  */
 import L from 'leaflet';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { Circle, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
 import { validControls } from '../../engine/cues/features';
@@ -36,7 +36,6 @@ import type {
 import { useAppStore } from '../../state/store';
 import {
   isEstimatedValues,
-  isRightTurnAtControl,
   LightEditor,
   lightSummary,
   lightValues,
@@ -320,14 +319,6 @@ export function RouteMap({
     .filter(Boolean)
     .join(' ');
 
-  if (providers.status === 'loading') {
-    return (
-      <div className={`${classes} rm--loading`} style={style} role="status" aria-label={ariaLabel}>
-        <span className="spinner" aria-hidden /> <span className="subtle">Loading map…</span>
-      </div>
-    );
-  }
-
   return (
     <div className={classes} style={style}>
       <MapContainer
@@ -349,6 +340,7 @@ export function RouteMap({
           />
         ) : (
           <TileLayer
+            key="osm"
             url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
             maxZoom={19}
@@ -394,33 +386,35 @@ export function RouteMap({
           {selected && <SelectedRoute key={selected.id} route={selected} />}
         </Pane>
 
-        <Pane name="rm-controls" style={{ zIndex: 580 }}>
-          {selected && selectedControls && selectedControls.length > 0 && (
-            <ControlMarkers
-              key={selected.id}
-              routeId={selected.id}
-              controls={selectedControls}
-              maneuvers={selected.maneuvers}
-              cues={cues}
-              signals={signals}
-              onCueClick={onCueClick}
-              onSignalOverride={setOverride}
-              onSignalWaitOverride={setWaitOverride}
-            />
-          )}
-        </Pane>
+        <ViewportProvider>
+          <Pane name="rm-controls" style={{ zIndex: 580 }}>
+            {selected && selectedControls && selectedControls.length > 0 && (
+              <ControlMarkers
+                key={selected.id}
+                routeId={selected.id}
+                controls={selectedControls}
+                maneuvers={selected.maneuvers}
+                cues={cues}
+                signals={signals}
+                onCueClick={onCueClick}
+                onSignalOverride={setOverride}
+                onSignalWaitOverride={setWaitOverride}
+              />
+            )}
+          </Pane>
 
-        {placed.map((w, i) => (
-          <WaypointPin
-            key={w.id}
-            waypoint={w}
-            index={i}
-            waypoints={placed}
-            onMove={onWaypointMove}
-            onDragActivity={() => (lastDragAt.current = Date.now())}
-          />
-        ))}
-        <CueMarkers cues={cues} activeCueId={activeCueId} onCueClick={onCueClick} />
+          {placed.map((w, i) => (
+            <WaypointPin
+              key={w.id}
+              waypoint={w}
+              index={i}
+              waypoints={placed}
+              onMove={onWaypointMove}
+              onDragActivity={() => (lastDragAt.current = Date.now())}
+            />
+          ))}
+          <CueMarkers cues={cues} activeCueId={activeCueId} onCueClick={onCueClick} />
+        </ViewportProvider>
 
         <FitView routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} />
         {onMapClick && !onAreaDraw && <ClickCatcher onMapClick={onMapClick} ignoreUntil={() => lastDragAt.current + 600} />}
@@ -602,15 +596,27 @@ function WaypointPin({
   );
 }
 
-/** The current zoom and (padded) bounds, updated after each pan/zoom. */
-function useViewport(): { zoom: number; bounds?: Bounds } {
+interface Viewport {
+  zoom: number;
+  bounds?: Bounds;
+}
+
+const ViewportContext = createContext<Viewport>({ zoom: 12 });
+
+/** Tracks zoom/bounds once per map and shares them with CueMarkers and ControlMarkers. */
+function ViewportProvider({ children }: { children: ReactNode }) {
   const map = useMap();
-  const [view, setView] = useState(() => readViewport(map));
+  const [view, setView] = useState<Viewport>(() => readViewport(map));
   useMapEvents({
     zoomend: () => setView(readViewport(map)),
     moveend: () => setView(readViewport(map)),
   });
-  return view;
+  return <ViewportContext.Provider value={view}>{children}</ViewportContext.Provider>;
+}
+
+/** The current zoom and (padded) bounds, updated after each pan/zoom. */
+function useViewport(): Viewport {
+  return useContext(ViewportContext);
 }
 
 /** Leaflet reads `title` only when a marker is created; keep it current without recreating it. */
@@ -978,6 +984,57 @@ function MapillaryAttribution({ active }: { active: boolean }) {
 
 /** Lights within this distance (m) of each other that share one key are the "same" light. */
 const SAME_LIGHT_M = 25;
+/** Distance (m) within which a maneuver and a traffic control share an intersection (mirrors LightEditor). */
+const CONTROL_MANEUVER_RADIUS_M = 90;
+
+interface IndexedManeuver {
+  distanceM: number;
+  rightTurn: boolean;
+  index: number;
+}
+
+function buildRightTurnSet(controls: readonly TrafficControl[], maneuvers?: readonly Maneuver[]): Set<TrafficControl> {
+  const out = new Set<TrafficControl>();
+  if (!maneuvers?.length) return out;
+  const relevant: IndexedManeuver[] = [];
+  for (let i = 0; i < maneuvers.length; i++) {
+    const m = maneuvers[i];
+    if (m.type === 'depart' || m.type === 'arrive' || m.type === 'waypoint' || !Number.isFinite(m.distanceM)) continue;
+    relevant.push({
+      distanceM: m.distanceM,
+      rightTurn: m.type === 'turn-right' || m.type === 'sharp-right',
+      index: i,
+    });
+  }
+  if (relevant.length === 0) return out;
+  relevant.sort((a, b) => a.distanceM - b.distanceM || a.index - b.index);
+
+  for (const c of controls) {
+    if (!isLight(c.kind) || c.turnOnRed !== 'prohibited' || !Number.isFinite(c.distanceM)) continue;
+    const target = c.distanceM;
+    const loBound = target - CONTROL_MANEUVER_RADIUS_M;
+    const hiBound = target + CONTROL_MANEUVER_RADIUS_M;
+    let lo = 0;
+    let hi = relevant.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (relevant[mid].distanceM < loBound) lo = mid + 1;
+      else hi = mid;
+    }
+    let best: IndexedManeuver | undefined;
+    let bestDist = Infinity;
+    for (let i = lo; i < relevant.length && relevant[i].distanceM <= hiBound; i++) {
+      const m = relevant[i];
+      const d = Math.abs(m.distanceM - target);
+      if (d < bestDist || (d === bestDist && m.index < (best?.index ?? Infinity))) {
+        best = m;
+        bestDist = d;
+      }
+    }
+    if (best?.rightTurn) out.add(c);
+  }
+  return out;
+}
 
 function ControlMarkers({
   routeId,
@@ -1015,6 +1072,8 @@ function ControlMarkers({
       ),
     [controls, view.zoom, view.bounds, openKey, routeId],
   );
+
+  const rightTurnControls = useMemo(() => buildRightTurnSet(controls, maneuvers), [controls, maneuvers]);
 
   // Lights per key over the whole route (one ~11 m key can cover two separate lights).
   const lightsByKey = useMemo(() => {
@@ -1055,7 +1114,7 @@ function ControlMarkers({
         const key = light ? signalKey(c) : '';
         const activeEstimate = light && signals.smartDefaults ? c.estimate : undefined;
         const values = light ? lightValues(key, c.kind, signals, activeEstimate) : undefined;
-        const noTurnOnRed = light && c.turnOnRed === 'prohibited' && isRightTurnAtControl(c, maneuvers);
+        const noTurnOnRed = rightTurnControls.has(c);
         // Other, separate lights on this route that the same key (setting) covers.
         const sharedWith = light ? (lightsByKey.get(key) ?? []).filter((o) => o !== c && Math.abs(o.distanceM - c.distanceM) > SAME_LIGHT_M).length : 0;
         // "Show in cue list" goes to the cue for THIS light: the nearest one with the same key.
@@ -1065,6 +1124,7 @@ function ControlMarkers({
           <ControlMarker
             key={markerKey}
             markerKey={markerKey}
+            popupOpen={openKey === markerKey}
             control={c}
             signalKeyValue={key}
             values={values}
@@ -1101,6 +1161,7 @@ const sameControl = (a: TrafficControl, b: TrafficControl) =>
 
 interface ControlMarkerProps {
   markerKey: string;
+  popupOpen: boolean;
   control: TrafficControl;
   signalKeyValue: string;
   values?: LightValues;
@@ -1114,10 +1175,11 @@ interface ControlMarkerProps {
   onPopup: (key: string, open: boolean) => void;
 }
 
-/** One control marker; re-renders only when this control's own settings change. */
+/** One control marker; re-renders only when this control's own settings or popup state change. */
 const ControlMarker = memo(
   function ControlMarker({
     markerKey,
+    popupOpen,
     control: c,
     signalKeyValue,
     values,
@@ -1139,6 +1201,10 @@ const ControlMarker = memo(
     const status = values ? `${lightSummary(values)}${custom ? ' (custom)' : ''}` : '';
     const title = `${label}${where}${values ? ` · ${status}` : ''}`;
     useMarkerTitle(markerRef, title);
+
+    useEffect(() => {
+      if (popupOpen) markerRef.current?.getPopup()?.update();
+    }, [popupOpen]);
 
     const handlers = useMemo<L.LeafletEventHandlerFnMap>(
       () => ({
@@ -1165,43 +1231,46 @@ const ControlMarker = memo(
         </Tooltip>
         {/* Leaflet's popup pane: inheriting the marker's rm-controls pane (z 580) put cue markers (z 600) on top of it. */}
         <Popup pane="popupPane" autoPanPadding={[24, 24]} minWidth={values ? 220 : 50}>
-          <div className="rm-popup">
-            <div className="rm-popup-kind">{label}</div>
-            {c.crossStreet && <strong>{c.crossStreet}</strong>}
-            {values ? (
-              <div className="rm-ctrl-editor">
-                <div className="rm-ctrl-status">
-                  {lightSummary(values)}
-                  {/* "· est." is already in the summary: no extra screen-reader text. */}
-                  {(custom || !estimated) && <span className="subtle"> {custom ? '(custom)' : '(default)'}</span>}
+          {popupOpen && (
+            <div className="rm-popup">
+              <div className="rm-popup-kind">{label}</div>
+              {c.crossStreet && <strong>{c.crossStreet}</strong>}
+              {values ? (
+                <div className="rm-ctrl-editor">
+                  <div className="rm-ctrl-status">
+                    {lightSummary(values)}
+                    {/* "· est." is already in the summary: no extra screen-reader text. */}
+                    {(custom || !estimated) && <span className="subtle"> {custom ? '(custom)' : '(default)'}</span>}
+                  </div>
+                  <LightEditor
+                    compact
+                    controlKey={signalKeyValue}
+                    values={values}
+                    name={`${label}${where}`}
+                    onChance={onSignalOverride}
+                    onWait={onSignalWaitOverride}
+                    sharedWith={sharedWith}
+                    estimate={smartDefaults ? c.estimate : undefined}
+                    noTurnOnRed={noTurnOnRed}
+                  />
+                  {hasCue && (
+                    <button type="button" className="btn sm" onClick={() => onShowCue(signalKeyValue, c.distanceM)}>
+                      Show in cue list
+                    </button>
+                  )}
                 </div>
-                <LightEditor
-                  compact
-                  controlKey={signalKeyValue}
-                  values={values}
-                  name={`${label}${where}`}
-                  onChance={onSignalOverride}
-                  onWait={onSignalWaitOverride}
-                  sharedWith={sharedWith}
-                  estimate={smartDefaults ? c.estimate : undefined}
-                  noTurnOnRed={noTurnOnRed}
-                />
-                {hasCue && (
-                  <button type="button" className="btn sm" onClick={() => onShowCue(signalKeyValue, c.distanceM)}>
-                    Show in cue list
-                  </button>
-                )}
-              </div>
-            ) : (
-              <p>{c.kind === 'yield' ? 'Yields to cross traffic (~25% stop chance).' : 'Always counts as a full stop.'}</p>
-            )}
-          </div>
+              ) : (
+                <p>{c.kind === 'yield' ? 'Yields to cross traffic (~25% stop chance).' : 'Always counts as a full stop.'}</p>
+              )}
+            </div>
+          )}
         </Popup>
       </Marker>
     );
   },
   (a, b) =>
     a.markerKey === b.markerKey &&
+    a.popupOpen === b.popupOpen &&
     a.signalKeyValue === b.signalKeyValue &&
     a.smartDefaults === b.smartDefaults &&
     a.noTurnOnRed === b.noTurnOnRed &&

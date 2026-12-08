@@ -13,7 +13,17 @@
     // Requests arrive through Cloudflare, which sets cf-connecting-ip itself: trust it for per-client rate limits.
     "TRUST_CF_CONNECTING_IP": "1",
     // Comma-separated origins allowed to call the API from a browser.
-    "ALLOWED_ORIGINS": "https://undeadcommander.github.io,http://localhost:5173,http://localhost:4173"
+    "ALLOWED_ORIGINS": "https://undeadcommander.github.io,http://localhost:5173,http://localhost:4173",
+    // Self-contained AWS Mapzen Terrarium DEM elevation tiles (falls back to Open-Meteo -> OpenTopoData).
+    "ELEVATION_PROVIDER": "terrarium"
+    // Optional overrides:
+    // "TOMTOM_QPS_LIMIT": "4",
+    // "VALHALLA_BASE_URL": "https://valhalla1.openstreetmap.de"
   },
+  // Optional Cloudflare R2 buckets (uncomment after `wrangler r2 bucket create ...`):
+  // "r2_buckets": [
+  //   { "binding": "CONTROLS_BUCKET", "bucket_name": "throttle-coach-controls" },
+  //   { "binding": "CACHE_BUCKET", "bucket_name": "throttle-coach-cache" }
+  // ],
   "observability": { "enabled": true }
 }

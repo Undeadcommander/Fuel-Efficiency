@@ -20,6 +20,8 @@ import type {
   DrivingStyle,
   LatLng,
   Prices,
+  RouteCandidate,
+  RouteFlavor,
   RouteResponse,
   ScoredRoute,
   SignalSettings,
@@ -106,8 +108,8 @@ export interface AppState {
   setTrafficAutoRefresh: (on: boolean) => void;
   dismissTrafficNotice: () => void;
   /** Fetch candidates, score them for the current style, build the plan. */
-  /** `fresh` bypasses the server's short-lived cache (manual "Refresh traffic now"). */
-  planRoutes: (opts?: { isRefresh?: boolean; silent?: boolean; fresh?: boolean }) => Promise<void>;
+  /** `fresh` bypasses the server's short-lived cache; `flavors` fetches only a subset (e.g. ['thrilling']). */
+  planRoutes: (opts?: { isRefresh?: boolean; silent?: boolean; fresh?: boolean; flavors?: RouteFlavor[] }) => Promise<void>;
   /** Abort an in-flight plan (user pressed Cancel). */
   cancelPlanning: () => void;
   /**
@@ -141,6 +143,59 @@ export const DEFAULT_PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7
 
 let inflight: AbortController | undefined;
 let inflightSig: RequestSignature | undefined;
+let enrichInflight: AbortController | undefined;
+
+/** Short-lived browser-local session cache (same user only, compliant with TomTom §11.4). */
+const SESSION_CACHE_TTL_MS = 60_000;
+const SESSION_CACHE_MAX = 12;
+const sessionRouteCache = new Map<string, { response: RouteResponse; expires: number; fetchedFor: RequestSignature }>();
+
+/** Test hook: clear browser-local session route cache between isolated test cases. */
+export function clearSessionRouteCache(): void {
+  sessionRouteCache.clear();
+}
+
+/** Strips non-routing metadata (`epa`, `assumptions`) before POSTing VehicleProfile to /api/routes. */
+function slimVehicleForRequest(v: VehicleProfile): VehicleProfile {
+  const { epa: _epa, ...rest } = v;
+  return { ...rest, assumptions: [] };
+}
+
+function sessionCacheKey(inputsKey: string, sig: RequestSignature, vehicleId: string): string {
+  return `${inputsKey}|${sig.avoidHighways ? 1 : 0}|${sig.avoidTolls ? 1 : 0}|${sig.thrill}|${vehicleId}`;
+}
+
+function getSessionCached(key: string): { response: RouteResponse; fetchedFor: RequestSignature } | undefined {
+  const hit = sessionRouteCache.get(key);
+  if (!hit) return undefined;
+  if (hit.expires < Date.now()) {
+    sessionRouteCache.delete(key);
+    return undefined;
+  }
+  return { response: hit.response, fetchedFor: hit.fetchedFor };
+}
+
+function setSessionCached(key: string, response: RouteResponse, fetchedFor: RequestSignature): void {
+  sessionRouteCache.delete(key);
+  sessionRouteCache.set(key, { response, expires: Date.now() + SESSION_CACHE_TTL_MS, fetchedFor });
+  while (sessionRouteCache.size > SESSION_CACHE_MAX) {
+    const oldest = sessionRouteCache.keys().next().value;
+    if (oldest === undefined) break;
+    sessionRouteCache.delete(oldest);
+  }
+}
+
+/** True when only the thrill level upgraded (avoid flags unchanged), so only 'thrilling' needs fetching. */
+function onlyThrillUpgraded(fetchedFor: RequestSignature, style: DrivingStyle, fixedPath: boolean): boolean {
+  const now = requestSignature(style);
+  return (
+    !fixedPath &&
+    now.avoidHighways === fetchedFor.avoidHighways &&
+    now.avoidTolls === fetchedFor.avoidTolls &&
+    now.thrill !== fetchedFor.thrill &&
+    now.thrill !== 'off'
+  );
+}
 
 /** Identity that survives refetches (provider route ids change every call). */
 const routeKey = (s: ScoredRoute | undefined) => (s ? `${s.route.flavor}|${s.route.label}` : '');
@@ -164,7 +219,11 @@ export const useAppStore = create<AppState>()(
         const s = get();
         const fetchedFor = inflight ? inflightSig : s.routes.fetchedFor;
         if (step !== 'plan' || !s.routes.response || !fetchedFor || isPlanStale(s)) return;
-        if (needsRefetch(fetchedFor, s.style, Boolean(s.fixedPath?.length))) void get().planRoutes({ isRefresh: true, silent: true });
+        const fixed = Boolean(s.fixedPath?.length);
+        if (needsRefetch(fetchedFor, s.style, fixed)) {
+          const flavors = onlyThrillUpgraded(fetchedFor, s.style, fixed) ? (['thrilling'] as RouteFlavor[]) : undefined;
+          void get().planRoutes({ isRefresh: true, silent: true, flavors });
+        }
       },
       setVehicle: (vehicle) => {
         set({ vehicle });
@@ -182,7 +241,8 @@ export const useAppStore = create<AppState>()(
         const fixed = Boolean(get().fixedPath?.length);
         const s = get();
         if (s.routes.response && s.step === 'plan' && !isPlanStale(s) && needsRefetch(baseline, s.style, fixed)) {
-          void get().planRoutes({ isRefresh: true, silent: true });
+          const flavors = onlyThrillUpgraded(baseline, s.style, fixed) ? (['thrilling'] as RouteFlavor[]) : undefined;
+          void get().planRoutes({ isRefresh: true, silent: true, flavors });
         }
       },
       setExhilaration: (x) => get().setStyle(withExhilaration(get().style, x)),
@@ -224,7 +284,7 @@ export const useAppStore = create<AppState>()(
       setTrafficAutoRefresh: (trafficAutoRefresh) => set({ trafficAutoRefresh }),
       dismissTrafficNotice: () => set({ trafficNotice: undefined }),
 
-      planRoutes: async ({ isRefresh = false, silent = false, fresh = false } = {}) => {
+      planRoutes: async ({ isRefresh = false, silent = false, fresh = false, flavors } = {}) => {
         const { vehicle, style, waypoints, fixedPath, departAt } = get();
         if (!vehicle) {
           set({ routes: { ...get().routes, status: 'error', error: 'Pick your car first.' } });
@@ -251,24 +311,159 @@ export const useAppStore = create<AppState>()(
           return;
         }
 
+        const before = get().routes;
+        const inputsKey = planInputsKey(get());
+        const reqSig = requestSignature(style);
+        const sKey = sessionCacheKey(inputsKey, reqSig, vehicle.id);
+        const sameAsCurrent =
+          before.inputsKey === inputsKey &&
+          before.fetchedFor?.avoidHighways === reqSig.avoidHighways &&
+          before.fetchedFor?.avoidTolls === reqSig.avoidTolls &&
+          before.fetchedFor?.thrill === reqSig.thrill;
+
+        // Browser-local session cache hit when switching back to recently-fetched inputs/style (within 60 s).
+        // Pressing "Plan my drive" on the already-shown route or requesting a manual/timer traffic refresh still fetches fresh data.
+        if (!fresh && !flavors && before.response && !sameAsCurrent && (!isRefresh || silent)) {
+          const cached = getSessionCached(sKey);
+          if (cached) {
+            inflight?.abort();
+            inflight = undefined;
+            inflightSig = undefined;
+            enrichInflight?.abort();
+            enrichInflight = undefined;
+            const now = get();
+            const v = now.vehicle ?? vehicle;
+            const scored = scoreRoutes(cached.response.candidates, v, now.style, now.prices, now.signals);
+            const selected = scored[0];
+            const plan = selected ? buildDrivePlan(selected.route, v, now.style, now.prices, now.signals) : undefined;
+            set({
+              routes: {
+                status: 'ready',
+                response: cached.response,
+                scored,
+                selectedRouteId: selected?.route.id,
+                userSelected: false,
+                lastFetchedAt: cached.response.fetchedAt,
+                inputsKey,
+                fetchedFor: cached.fetchedFor,
+              },
+              plan,
+              trafficNotice: isRefresh ? now.trafficNotice : undefined,
+              step: !isRefresh && now.step === 'route' ? 'plan' : now.step,
+            });
+            return;
+          }
+        }
+
         inflight?.abort();
+        enrichInflight?.abort();
+        enrichInflight = undefined;
         const controller = new AbortController();
         inflight = controller;
-        inflightSig = requestSignature(style);
-        const before = get().routes;
+        inflightSig = reqSig;
         const prevBest = before.scored[0];
-        const inputsKey = planInputsKey(get());
+        const canTwoPhase = typeof api.enrichRoutes === 'function' && !isRefresh;
         set({ routes: { ...before, status: 'loading', error: undefined } });
+
+        const targetVehicleId = vehicle.id;
+        const applyEnrichmentInBackground = (
+          baseResponse: RouteResponse,
+          targets: RouteCandidate[],
+          targetInputsKey: string,
+          targetSig: RequestSignature,
+          skipElevation = false,
+        ) => {
+          if (typeof api.enrichRoutes !== 'function' || !targets.length) return;
+          const enrichAc = new AbortController();
+          enrichInflight = enrichAc;
+          void api
+            .enrichRoutes({ candidates: targets, departAt, skipElevation }, enrichAc.signal)
+            .then((enriched) => {
+              if (enrichAc.signal.aborted || enrichInflight !== enrichAc) return;
+              const curState = get();
+              if (!curState.routes.response || curState.routes.inputsKey !== targetInputsKey) return;
+              const byId = new Map(enriched.candidates.map((c) => [c.id, c]));
+              const mergedCandidates = curState.routes.response.candidates.map((c) => {
+                const e = byId.get(c.id);
+                if (!e) return c;
+                return {
+                  ...c,
+                  points: e.points.some((p) => p.elevationM !== undefined) ? e.points : c.points,
+                  maneuvers: e.maneuvers,
+                  ...(e.trafficControls !== undefined ? { trafficControls: e.trafficControls } : {}),
+                  ...(e.trafficControlsUnknownSpans !== undefined
+                    ? { trafficControlsUnknownSpans: e.trafficControlsUnknownSpans }
+                    : { trafficControlsUnknownSpans: undefined }),
+                };
+              });
+              const mergedWarnings = [...new Set([...baseResponse.warnings, ...enriched.warnings])];
+              const mergedResponse: RouteResponse = {
+                ...curState.routes.response,
+                candidates: mergedCandidates,
+                warnings: mergedWarnings,
+              };
+              const v = curState.vehicle ?? vehicle;
+              const scored = scoreRoutes(mergedCandidates, v, curState.style, curState.prices, curState.signals);
+              const curSel = curState.routes.scored.find((s) => s.route.id === curState.routes.selectedRouteId);
+              const keep = curState.routes.userSelected
+                ? scored.find((s) => routeKey(s) === routeKey(curSel))
+                : undefined;
+              const selected = keep ?? scored[0];
+              const plan = selected ? buildDrivePlan(selected.route, v, curState.style, curState.prices, curState.signals) : undefined;
+              if (curState.vehicle?.id === targetVehicleId) {
+                setSessionCached(sessionCacheKey(targetInputsKey, targetSig, targetVehicleId), mergedResponse, targetSig);
+              }
+              set({
+                routes: {
+                  ...curState.routes,
+                  response: mergedResponse,
+                  scored,
+                  selectedRouteId: selected?.route.id,
+                },
+                plan,
+              });
+            })
+            .catch(() => {
+              // Phase 2 enrichment is best-effort: the Phase 1 plan remains usable on screen.
+            })
+            .finally(() => {
+              if (enrichInflight === enrichAc) enrichInflight = undefined;
+            });
+        };
 
         try {
           const waypointsForRequest =
             usable.length >= 2 ? usable.map(({ lat, lng }) => ({ lat, lng })) : [fixedPath![0], fixedPath![fixedPath!.length - 1]];
-          const response = await api.routes(
-            { waypoints: waypointsForRequest, departAt, vehicle, style, fixedPath },
+          const fetched = await api.routes(
+            {
+              waypoints: waypointsForRequest,
+              departAt,
+              vehicle: slimVehicleForRequest(vehicle),
+              style,
+              fixedPath,
+              ...(flavors ? { flavors } : {}),
+            },
             controller.signal,
-            { fresh },
+            { fresh, ...(canTwoPhase ? { enrich: 'none' as const } : {}) },
           );
           if (controller.signal.aborted) return;
+          // Ignore late responses if the user already edited the trip inputs while this request was in flight.
+          if (planInputsKey(get()) !== inputsKey) return;
+
+          // When fetching only an incremental flavor (e.g. ['thrilling']), merge it with existing eco/fastest candidates.
+          let response = fetched;
+          const existing = get().routes.response;
+          if (flavors && flavors.length > 0 && existing && get().routes.inputsKey === inputsKey) {
+            const replaced = new Set(flavors);
+            const keptExisting = existing.candidates.filter((c) => !replaced.has(c.flavor));
+            const merged = [...keptExisting, ...fetched.candidates];
+            response = {
+              ...fetched,
+              candidates: merged,
+              warnings: [...new Set([...existing.warnings, ...fetched.warnings])],
+            };
+          }
+
           // Re-read everything the user may have changed while the request was in flight
           // (style slider, prices, a route they picked) so a late response never reverts it.
           const now = get();
@@ -285,8 +480,6 @@ export const useAppStore = create<AppState>()(
           let trafficNotice: TrafficNotice | undefined = isRefresh ? now.trafficNotice : undefined;
           if (isRefresh && !silent && prevBest && best) {
             const at = new Date().toISOString();
-            // Did the best route change only because stop-sign/light data arrived (or went missing) for it?
-            // Completeness, not just presence: partial data filling in counts as a data change too.
             const completeness = (r: ScoredRoute['route'] | undefined) =>
               r?.trafficControls === undefined ? 'none' : (r.trafficControlsUnknownSpans?.length ?? 0) > 0 ? 'partial' : 'full';
             const hadControls = (s: ScoredRoute) => completeness(before.scored.find((o) => routeKey(o) === routeKey(s))?.route);
@@ -316,6 +509,14 @@ export const useAppStore = create<AppState>()(
             }
           }
 
+          const needEnrich =
+            typeof api.enrichRoutes === 'function' && (canTwoPhase || Boolean(flavors?.length))
+              ? response.candidates.filter(
+                  (c) => c.trafficControls === undefined || !c.points.some((p) => p.elevationM !== undefined),
+                )
+              : [];
+          if (!needEnrich.length && now.vehicle?.id === targetVehicleId) setSessionCached(sKey, response, reqSig);
+
           set({
             routes: {
               status: 'ready',
@@ -325,15 +526,19 @@ export const useAppStore = create<AppState>()(
               userSelected: Boolean(keep),
               lastFetchedAt: response.fetchedAt,
               inputsKey,
-              fetchedFor: requestSignature(style),
+              fetchedFor: reqSig,
             },
             plan,
             trafficNotice,
             // Only jump to the plan if the user is still waiting on the route step.
             step: !isRefresh && get().step === 'route' ? 'plan' : get().step,
           });
+
+          if (needEnrich.length) applyEnrichmentInBackground(response, needEnrich, inputsKey, reqSig);
         } catch (err) {
           if (controller.signal.aborted) return;
+          // Ignore late responses if the user already edited the trip inputs while this request was in flight.
+          if (planInputsKey(get()) !== inputsKey) return;
           const message = err instanceof Error ? err.message : 'Could not plan the route.';
           const cur = get().routes;
           set({
@@ -352,6 +557,8 @@ export const useAppStore = create<AppState>()(
       },
 
       cancelPlanning: () => {
+        enrichInflight?.abort();
+        enrichInflight = undefined;
         if (!inflight) return;
         inflight.abort();
         inflight = undefined;
@@ -384,19 +591,112 @@ export const useAppStore = create<AppState>()(
       planDrive: async (drive) => {
         const path = thinPath(drive.route.points);
         if (path.length < 2) return false;
+        const { vehicle, style, prices, signals, departAt } = get();
         const start = path[0];
         const end = path[path.length - 1];
-        get().setWaypoints([
+        if (!vehicle || !isInUnitedStates(start) || !isInUnitedStates(end)) {
+          // Fall back to standard validation/error UI on the route step.
+          get().setWaypoints([
+            { id: `drive-start-${drive.id}`, label: `${drive.name} (start)`, kind: 'start', lat: start.lat, lng: start.lng },
+            { id: `drive-end-${drive.id}`, label: `${drive.name} (finish)`, kind: 'end', lat: end.lat, lng: end.lng },
+          ]);
+          get().setFixedPath(path);
+          get().setStep('route');
+          await get().planRoutes();
+          const s = get();
+          return s.routes.status === 'ready' && Boolean(s.plan) && s.routes.inputsKey === planInputsKey(s) && !isPlanStale(s);
+        }
+
+        // Fast path: reuse the already-acquired route geometry + elevation immediately (0 ms re-routing!)
+        // instead of throwing it away and re-running TomTom supportingPoints / OSRM followPathWithOsrm.
+        inflight?.abort();
+        inflight = undefined;
+        inflightSig = undefined;
+        enrichInflight?.abort();
+        enrichInflight = undefined;
+
+        const waypoints: Waypoint[] = [
           { id: `drive-start-${drive.id}`, label: `${drive.name} (start)`, kind: 'start', lat: start.lat, lng: start.lng },
           { id: `drive-end-${drive.id}`, label: `${drive.name} (finish)`, kind: 'end', lat: end.lat, lng: end.lng },
-        ]);
-        get().setFixedPath(path);
-        // The route step shows planning progress, Cancel and any error; planRoutes() moves on to the plan step itself
-        // when it succeeds while the user is still waiting there.
-        get().setStep('route');
-        await get().planRoutes();
-        const s = get();
-        return s.routes.status === 'ready' && Boolean(s.plan) && s.routes.inputsKey === planInputsKey(s) && !isPlanStale(s);
+        ];
+        const candidate: RouteCandidate = {
+          ...drive.route,
+          id: drive.route.id || `drive-${drive.id}`,
+          flavor: 'fixed',
+          label: drive.name || drive.route.label,
+        };
+        const fetchedAt = new Date().toISOString();
+        const response: RouteResponse = {
+          candidates: [candidate],
+          fetchedAt,
+          trafficSource: candidate.dataSource === 'tomtom' ? (departAt ? 'tomtom-predicted' : 'tomtom-live') : 'simulated',
+          warnings: [],
+        };
+        const nextInputsKey = planInputsKey({ waypoints, fixedPath: path, departAt });
+        const scored = scoreRoutes([candidate], vehicle, style, prices, signals);
+        const selected = scored[0];
+        const plan = selected ? buildDrivePlan(selected.route, vehicle, style, prices, signals) : undefined;
+        if (!selected || !plan) return false;
+
+        set({
+          waypoints,
+          fixedPath: path,
+          routes: {
+            status: 'ready',
+            response,
+            scored,
+            selectedRouteId: selected.route.id,
+            userSelected: false,
+            lastFetchedAt: fetchedAt,
+            inputsKey: nextInputsKey,
+            fetchedFor: requestSignature(style),
+          },
+          plan,
+          trafficNotice: undefined,
+          step: 'plan',
+        });
+
+        // Enrich traffic controls (and elevation if missing) asynchronously in the background without blocking navigation.
+        if (typeof api.enrichRoutes === 'function') {
+          const hasElevation = candidate.points.some((p) => p.elevationM !== undefined);
+          const enrichAc = new AbortController();
+          enrichInflight = enrichAc;
+          void api
+            .enrichRoutes({ candidates: [candidate], departAt, skipElevation: hasElevation }, enrichAc.signal)
+            .then((enriched) => {
+              if (enrichAc.signal.aborted || enrichInflight !== enrichAc) return;
+              const cur = get();
+              if (!cur.routes.response || cur.routes.inputsKey !== nextInputsKey) return;
+              const e = enriched.candidates[0];
+              if (!e) return;
+              const mergedCandidate: RouteCandidate = {
+                ...candidate,
+                points: e.points.some((p) => p.elevationM !== undefined) ? e.points : candidate.points,
+                maneuvers: e.maneuvers,
+                ...(e.trafficControls !== undefined ? { trafficControls: e.trafficControls } : {}),
+                ...(e.trafficControlsUnknownSpans !== undefined ? { trafficControlsUnknownSpans: e.trafficControlsUnknownSpans } : {}),
+              };
+              const mergedResponse: RouteResponse = {
+                ...cur.routes.response,
+                candidates: [mergedCandidate],
+                warnings: [...new Set([...cur.routes.response.warnings, ...enriched.warnings])],
+              };
+              const v = cur.vehicle ?? vehicle;
+              const rescored = scoreRoutes([mergedCandidate], v, cur.style, cur.prices, cur.signals);
+              const replanned = rescored[0] ? buildDrivePlan(rescored[0].route, v, cur.style, cur.prices, cur.signals) : cur.plan;
+              set({
+                routes: { ...cur.routes, response: mergedResponse, scored: rescored, selectedRouteId: rescored[0]?.route.id },
+                plan: replanned,
+              });
+            })
+            .catch(() => {
+              // Enrichment is best-effort; the drive plan is already usable on screen.
+            })
+            .finally(() => {
+              if (enrichInflight === enrichAc) enrichInflight = undefined;
+            });
+        }
+        return true;
       },
     }),
     {

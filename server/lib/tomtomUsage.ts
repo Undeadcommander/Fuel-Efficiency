@@ -100,6 +100,11 @@ export function tomtomUsageContext() {
   return (req: Request, _res: Response, next: NextFunction) => ctx.run({ user: anonymizeClient(clientAddress(req)) }, next);
 }
 
+/** Anonymous client id for the active HTTP request (used to scope same-user in-flight deduplication safely). */
+export function currentUsageUser(): string | undefined {
+  return ctx.getStore()?.user;
+}
+
 /** Run `fn` as `user` (tests, or callers outside an HTTP request). */
 export function withUsageUser<T>(user: string, fn: () => T): T {
   return ctx.run({ user }, fn);

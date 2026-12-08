@@ -1,5 +1,5 @@
 /** WORKSTREAM C: driving cues grouped by mile; click to focus a cue on the map and chart. */
-import { memo, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { validControls } from '../../engine/cues/features';
 import { isLight, signalKey } from '../../shared/signals';
 import type { CueKind, DrivingCue, RouteCandidate, SignalEstimate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
@@ -21,6 +21,8 @@ import {
   type LightValues,
 } from './LightEditor';
 import { cueSavingText } from './planFormat';
+
+const CUE_PAGE_SIZE = 100;
 
 export interface CueTimelineProps {
   cues: DrivingCue[];
@@ -71,9 +73,20 @@ export function CueTimeline({
   }, [route]);
 
   const [hidden, setHidden] = useState<Set<CueKind>>(() => new Set());
+  const [windowState, setWindowState] = useState<{ cues: DrivingCue[]; count: number }>(() => ({
+    cues,
+    count: CUE_PAGE_SIZE,
+  }));
   const listRef = useRef<HTMLOListElement>(null);
+  const loadMoreRef = useRef<HTMLLIElement>(null);
+  const pendingFocusIdRef = useRef<string | null>(null);
 
-  const kindsPresent = useMemo(() => CUE_ORDER.filter((k) => cues.some((c) => c.kind === k)), [cues]);
+  const kindCounts = useMemo(() => {
+    const counts = new Map<CueKind, number>();
+    for (const c of cues) counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
+    return counts;
+  }, [cues]);
+  const kindsPresent = useMemo(() => CUE_ORDER.filter((k) => (kindCounts.get(k) ?? 0) > 0), [kindCounts]);
   // Keyed by kind + position, not id: ids are renumbered on a re-plan, which would remount
   // an open light editor (losing focus) every time one of its edits commits.
   const keys = useMemo(() => {
@@ -81,16 +94,64 @@ export function CueTimeline({
     return new Map(cues.map((c, i) => [c, k[i]] as const));
   }, [cues]);
   const visible = useMemo(() => cues.filter((c) => !hidden.has(c.kind)), [cues, hidden]);
+  const baseCount = windowState.cues === cues ? windowState.count : CUE_PAGE_SIZE;
+  const activeIndex = useMemo(() => (activeCueId ? visible.findIndex((c) => c.id === activeCueId) : -1), [visible, activeCueId]);
+  const effectiveCount = activeIndex >= baseCount ? activeIndex + 1 : baseCount;
+  const rendered = useMemo(
+    () => (visible.length <= effectiveCount ? visible : visible.slice(0, effectiveCount)),
+    [visible, effectiveCount],
+  );
+  const remainingCount = visible.length - rendered.length;
+
+  useEffect(() => {
+    if (activeIndex >= baseCount) {
+      setWindowState({ cues, count: activeIndex + 1 });
+    }
+  }, [cues, activeIndex, baseCount]);
+
+  useEffect(() => {
+    if (!pendingFocusIdRef.current || !listRef.current) return;
+    const el = listRef.current.querySelector<HTMLElement>(`[data-cue-id="${CSS.escape(pendingFocusIdRef.current)}"]`);
+    if (el) {
+      pendingFocusIdRef.current = null;
+      el.focus({ preventScroll: true });
+    }
+  }, [effectiveCount]);
+
+  const showMore = useCallback(() => {
+    setWindowState((prev) => {
+      const cur = prev.cues === cues ? prev.count : CUE_PAGE_SIZE;
+      return { cues, count: cur + CUE_PAGE_SIZE };
+    });
+  }, [cues]);
+
+  useEffect(() => {
+    if (remainingCount <= 0 || typeof IntersectionObserver === 'undefined') return;
+    const root = listRef.current;
+    const target = loadMoreRef.current;
+    if (!root || !target) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (root.clientHeight > 0 && entries.some((e) => e.isIntersecting)) {
+          showMore();
+        }
+      },
+      { root, rootMargin: '200px 0px' },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [remainingCount, showMore]);
+
   const groups = useMemo(() => {
     const out: Array<{ mile: number; cues: DrivingCue[] }> = [];
-    for (const c of visible) {
+    for (const c of rendered) {
       const mile = Math.floor(metersToMiles(c.atDistanceM));
       const last = out[out.length - 1];
       if (last && last.mile === mile) last.cues.push(c);
       else out.push({ mile, cues: [c] });
     }
     return out;
-  }, [visible]);
+  }, [rendered]);
 
   // Bring the active cue into view when it is picked on the map or chart.
   useEffect(() => {
@@ -120,6 +181,10 @@ export function CueTimeline({
     const next = Math.min(visible.length - 1, Math.max(0, base + (e.key === 'ArrowDown' ? 1 : -1)));
     if (next === base) return;
     const id = visible[next].id;
+    if (next >= effectiveCount) {
+      setWindowState({ cues, count: Math.max(effectiveCount, next + 1) });
+      pendingFocusIdRef.current = id;
+    }
     onSelect(id);
     listRef.current?.querySelector<HTMLElement>(`[data-cue-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   };
@@ -139,7 +204,7 @@ export function CueTimeline({
       <div className="row wrap gap-sm cue-filters" role="group" aria-label="Show cue types">
         {kindsPresent.map((k) => {
           const on = !hidden.has(k);
-          const n = cues.filter((c) => c.kind === k).length;
+          const n = kindCounts.get(k) ?? 0;
           return (
             <button
               key={k}
@@ -188,6 +253,13 @@ export function CueTimeline({
               </ol>
             </li>
           ))}
+          {remainingCount > 0 && (
+            <li ref={loadMoreRef} className="cue-more" style={{ flexShrink: 0 }}>
+              <button type="button" className="btn sm" onClick={showMore}>
+                Show more cues ({remainingCount} remaining)
+              </button>
+            </li>
+          )}
         </ol>
       )}
     </div>

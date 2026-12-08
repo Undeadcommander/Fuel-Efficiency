@@ -3,6 +3,7 @@
  * POST /api/drives/discover  body DriveDiscoveryRequest -> DriveDiscoveryResponse
  */
 import { Router, type Request, type Response } from 'express';
+import { compactDriveDiscoveryResponse } from '../../src/shared/compactRoute';
 import { DRIVE_RADIUS_LIMITS_M, type ApiError } from '../../src/shared/api';
 import { boxAreaStart, driveAreaFromBounds, isValidBounds } from '../../src/shared/geo';
 import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
@@ -111,7 +112,8 @@ drivesRouter.post('/discover', async (req: Request, res: Response) => {
   try {
     const response = await discoverDrives(v.value, signal);
     if (signal.aborted || res.headersSent) return;
-    res.set('Cache-Control', 'no-store').json(response);
+    const compact = req.query.compact === '1' || req.header('x-compact-points') === '1';
+    res.set('Cache-Control', 'no-store').json(compact ? compactDriveDiscoveryResponse(response) : response);
   } catch (err) {
     if (res.headersSent || signal.aborted) return;
     const busy = err instanceof UpstreamError && (err.status === 429 || err.status === 503);

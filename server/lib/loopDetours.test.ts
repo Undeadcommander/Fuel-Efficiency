@@ -233,6 +233,20 @@ describe('findLoopDetours: harder spurs', () => {
     const rep = findLoopDetours(r, [at(0, 0), at(3000, 500), at(6000, 500), at(0, 0)]);
     expect(rep.detours.map((d) => d.viaIndex)).toEqual([1, 2]);
   });
+
+  it('finds a long (> 1500 m) spur beyond the pre-extracted table window', () => {
+    const r = route([0, 0], [
+      { to: [4000, 0], mph: 45 },
+      { to: [4000, 2000], mph: 45 },
+      { to: [4000, 0], mph: 45 },
+      { to: [12000, 0], mph: 45 },
+    ]);
+    const rep = findLoopDetours(r, [at(0, 0), at(4000, 2010), at(0, 0)]);
+    expect(rep.detours).toHaveLength(1);
+    expect(rep.detours[0].kind).toBe('spur');
+    expect(rep.detours[0].endM - rep.detours[0].startM).toBeGreaterThan(3800);
+    expect(haversineM(rep.detours[0].anchor, at(3940, 0))).toBeLessThan(80);
+  });
 });
 
 describe('findLoopDetours: driveways', () => {

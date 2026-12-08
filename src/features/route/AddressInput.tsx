@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { searchAddresses } from './geocodeApi';
 import type { GeocodeResult } from '../../shared/api';
 import type { LatLng, Waypoint } from '../../shared/types';
+import { isInUnitedStates } from '../../shared/usBoundary';
 import { isFilled } from './waypoints';
 
 export interface AddressInputProps {
@@ -28,6 +29,7 @@ export interface AddressInputProps {
 type Status = 'idle' | 'loading' | 'ready' | 'error';
 
 export const SEARCH_DEBOUNCE_MS = 250;
+const COORDS_RE = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
 
 export function AddressInput({ label, value, near, disabled, error, placeholder, onSelect, onClear, actions, badge }: AddressInputProps) {
   const uid = useId();
@@ -63,6 +65,19 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
       setStatus('idle');
       setResults([]);
       return;
+    }
+    const coordMatch = q.match(COORDS_RE);
+    if (coordMatch) {
+      const lat = Number(coordMatch[1]);
+      const lng = Number(coordMatch[2]);
+      if (isInUnitedStates({ lat, lng })) {
+        const label = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+        setResults([{ id: `coords-${label}`, label, kind: 'Coordinates', lat, lng }]);
+        setStatus('ready');
+        setActive(0);
+        setOpen(true);
+        return;
+      }
     }
     const controller = new AbortController();
     const t = window.setTimeout(() => {

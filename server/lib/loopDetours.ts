@@ -15,7 +15,7 @@
  *   on OSRM routes, whose limits and "town" are both guesses from speed, the excursion must come back near where it
  *   left (a slow canyon road between two highways goes somewhere; a subdivision loop does not).
  */
-import { haversineM, pointAtDistance } from '../../src/shared/geo';
+import { haversineM, indexAtDistance, pointAtDistance } from '../../src/shared/geo';
 import { mphToMs } from '../../src/shared/units';
 import type { LatLng, RouteCandidate, RoutePoint } from '../../src/shared/types';
 import { roadNameLookup } from './roadCharacter';
@@ -140,21 +140,74 @@ function closestDistance(points: readonly RoutePoint[], p: LatLng, fromM: number
   return { d: fromM, gapM: Infinity };
 }
 
+/** Half-width of the pre-extracted uniform 5 m sample table around each waypoint when checking spurs. */
+const SPUR_TABLE_PAD_M = 1_500;
+const STEP_TO_APEX_RATIO = STEP_M / TIGHT_APEX_STEP_M;
+
+interface SpurSampleTable {
+  c0: number;
+  cMax: number;
+  atStep: (k: number) => LatLng;
+}
+
+/**
+ * Extracts a flat uniform 5 m sample table around `d` using a single monotonic segment cursor over `points`,
+ * avoiding repeated binary searches inside the 77-apex x step spur loop. Falls back to `pointAtDistance` for
+ * unusually long (> SPUR_TABLE_PAD_M) spurs.
+ */
+function buildSpurTable(points: RoutePoint[], d: number, lengthM: number): SpurSampleTable {
+  const c0 = Math.max(0, d - APEX_SEARCH_M);
+  const cMax = Math.min(lengthM, d + APEX_SEARCH_M);
+  const loD = Math.max(0, c0 - SPUR_TABLE_PAD_M);
+  const hiD = Math.min(lengthM, cMax + SPUR_TABLE_PAD_M);
+  const minK = Math.ceil((loD - c0) / TIGHT_APEX_STEP_M);
+  const maxK = Math.floor((hiD - c0) / TIGHT_APEX_STEP_M);
+  const count = Math.max(0, maxK - minK + 1);
+  const lats = new Float64Array(count);
+  const lngs = new Float64Array(count);
+  if (count > 0) {
+    const last = points.length - 1;
+    let seg = indexAtDistance(points, c0 + minK * TIGHT_APEX_STEP_M);
+    for (let idx = 0; idx < count; idx++) {
+      const q = c0 + (minK + idx) * TIGHT_APEX_STEP_M;
+      while (seg < last && points[seg + 1].distanceM <= q) seg++;
+      const a = points[seg];
+      const b = points[Math.min(seg + 1, last)];
+      const span = b.distanceM - a.distanceM;
+      const t = span > 0 ? Math.min(1, Math.max(0, (q - a.distanceM) / span)) : 0;
+      lats[idx] = a.lat + (b.lat - a.lat) * t;
+      lngs[idx] = a.lng + (b.lng - a.lng) * t;
+    }
+  }
+  return {
+    c0,
+    cMax,
+    atStep: (k: number) => {
+      const idx = k - minK;
+      if (idx >= 0 && idx < count) return { lat: lats[idx], lng: lngs[idx] };
+      return pointAtDistance(points, c0 + k * TIGHT_APEX_STEP_M);
+    },
+  };
+}
+
 /**
  * The longest in-and-out around `d`: the turnaround may be a little past the waypoint (end of the street, a
  * cul-de-sac bulb), so try apexes within APEX_SEARCH_M, every `apexStepM`. Returns the apex and how far the route
  * retraces either side within `toleranceM`.
  */
 function spurAround(
-  points: RoutePoint[],
+  table: SpurSampleTable,
   d: number,
   lengthM: number,
   toleranceM = RETRACE_TOLERANCE_M,
   apexStepM = STEP_M,
 ): { apexM: number; spurM: number } {
   let best = { apexM: d, spurM: 0 };
-  for (let c = Math.max(0, d - APEX_SEARCH_M); c <= Math.min(lengthM, d + APEX_SEARCH_M); c += apexStepM) {
-    const s = retraceAround(points, c, lengthM, toleranceM);
+  const stride = Math.max(1, Math.round(apexStepM / TIGHT_APEX_STEP_M));
+  for (let offset = 0; ; offset += stride) {
+    const c = table.c0 + offset * TIGHT_APEX_STEP_M;
+    if (c > table.cMax) break;
+    const s = retraceAround(table, offset, c, lengthM, toleranceM);
     if (s > best.spurM) best = { apexM: c, spurM: s };
   }
   return best;
@@ -165,9 +218,10 @@ function spurAround(
  * short one that retraces its own geometry (a driveway). Undefined when neither.
  */
 function spurAt(points: RoutePoint[], d: number, lengthM: number): { apexM: number; spurM: number } | undefined {
-  const loose = spurAround(points, d, lengthM);
+  const table = buildSpurTable(points, d, lengthM);
+  const loose = spurAround(table, d, lengthM);
   if (loose.spurM >= MIN_SPUR_M) return loose;
-  const tight = spurAround(points, d, lengthM, TIGHT_RETRACE_M, TIGHT_APEX_STEP_M);
+  const tight = spurAround(table, d, lengthM, TIGHT_RETRACE_M, TIGHT_APEX_STEP_M);
   return tight.spurM >= MIN_TIGHT_SPUR_M ? tight : undefined;
 }
 
@@ -185,13 +239,21 @@ function startSpurM(points: RoutePoint[], lengthM: number): number {
 }
 
 /** How far the route before `d` and after `d` run over the same road (m), within `toleranceM`. */
-function retraceAround(points: RoutePoint[], d: number, lengthM: number, toleranceM = RETRACE_TOLERANCE_M): number {
-  let s = STEP_M;
+function retraceAround(
+  table: SpurSampleTable,
+  apexOffset: number,
+  d: number,
+  lengthM: number,
+  toleranceM = RETRACE_TOLERANCE_M,
+): number {
+  let stepSteps = STEP_TO_APEX_RATIO;
   let last = 0;
-  while (d - s >= 0 && d + s <= lengthM) {
-    if (haversineM(pointAtDistance(points, d - s), pointAtDistance(points, d + s)) > toleranceM) break;
+  while (true) {
+    const s = stepSteps * TIGHT_APEX_STEP_M;
+    if (d - s < 0 || d + s > lengthM) break;
+    if (haversineM(table.atStep(apexOffset - stepSteps), table.atStep(apexOffset + stepSteps)) > toleranceM) break;
     last = s;
-    s += STEP_M;
+    stepSteps += STEP_TO_APEX_RATIO;
   }
   return last;
 }
@@ -385,24 +447,31 @@ export interface EnclaveScan {
   stemM: number;
 }
 
-function stretchAt(stretches: readonly RoadStretch[], d: number): RoadStretch | undefined {
-  return stretches.find((s) => d >= s.startDistanceM && d < s.endDistanceM);
-}
-
 /** Local-street test at a distance, by provider. */
 function localLookup(route: RouteCandidate, stretches: readonly RoadStretch[]): (d: number) => boolean {
   const limits = route.speedLimits;
   const urban = route.roadSections.filter((s) => s.kind === 'urban');
   const tomtom = route.dataSource === 'tomtom';
-  const inAny = (list: ReadonlyArray<{ startDistanceM: number; endDistanceM: number }>, d: number) =>
-    list.find((s) => d >= s.startDistanceM && d <= s.endDistanceM);
+  let si = 0;
+  let li = 0;
+  let ui = 0;
+  let lastD = -1;
+  // Lookups are mostly monotonic; restart the cursors when they are not.
   return (d) => {
-    const st = stretchAt(stretches, d);
+    if (d < lastD) si = li = ui = 0;
+    lastD = d;
+    while (si < stretches.length - 1 && stretches[si].endDistanceM <= d) si++;
+    const s = stretches[si];
+    const st = s && d >= s.startDistanceM && d < s.endDistanceM ? s : undefined;
     if (st?.ref?.trim()) return false; // numbered routes are through roads
     if (!tomtom && st?.rawSpeedMs !== undefined) return st.rawSpeedMs <= LOCAL_MAX_RAW_SPEED_MS;
-    const limit = (inAny(limits, d) as { limitMs?: number } | undefined)?.limitMs;
+    while (li < limits.length - 1 && limits[li].endDistanceM < d) li++;
+    const l = limits[li];
+    const limit = l && d >= l.startDistanceM && d <= l.endDistanceM ? l.limitMs : undefined;
     if (limit === undefined || limit > (tomtom ? LOCAL_MAX_LIMIT_MS : RESIDENTIAL_MAX_MS)) return false;
-    return Boolean(inAny(urban, d));
+    while (ui < urban.length - 1 && urban[ui].endDistanceM < d) ui++;
+    const u = urban[ui];
+    return Boolean(u && d >= u.startDistanceM && d <= u.endDistanceM);
   };
 }
 

@@ -7,7 +7,7 @@ import type { RouteResponse } from '../shared/types';
 const routesMock = vi.fn<(...args: unknown[]) => Promise<RouteResponse>>();
 vi.mock('../api/client', () => ({ api: { routes: (...args: unknown[]) => routesMock(...args) } }));
 
-const { useAppStore, isUsableVehicle, isPlanStale, requestThrillLevel, DEFAULT_PRICES } = await import('./store');
+const { useAppStore, clearSessionRouteCache, isUsableVehicle, isPlanStale, requestThrillLevel, DEFAULT_PRICES } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
 const { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings, signalKey, stopChance, stopWaitS } = await import('../shared/signals');
 
@@ -25,6 +25,7 @@ const fresh = () => structuredClone(SAMPLE_ROUTE_RESPONSE);
 
 beforeEach(() => {
   routesMock.mockReset();
+  clearSessionRouteCache();
   useAppStore.setState({
     step: 'route',
     vehicle: CIVIC_2020,
@@ -150,9 +151,10 @@ describe('settings that change the server request', () => {
     // ...and returning to Balanced reuses the thrilling route the plan was fetched with.
     useAppStore.getState().setExhilaration(60);
     expect(routesMock).toHaveBeenCalledTimes(2);
-    // Spirited asks TomTom for a hillier, curvier thrilling route.
+    // Spirited asks TomTom for a hillier, curvier thrilling route (incremental single-flavor fetch!).
     useAppStore.getState().setExhilaration(80);
     await vi.waitFor(() => expect(routesMock).toHaveBeenCalledTimes(3));
+    expect((routesMock.mock.calls[2][0] as { flavors?: string[] }).flavors).toEqual(['thrilling']);
   });
 
   it('re-fetch when "prefer twisty roads" is switched on at an Eco level', async () => {

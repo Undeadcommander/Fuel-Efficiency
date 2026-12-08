@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExportStopsResponseBody } from '../../shared/api';
 import { SAMPLE_TWISTY_DRIVE } from '../../shared/fixtures/drives';
@@ -202,7 +202,7 @@ describe('OpenInMaps', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it('defers the check when autoCheck is false until map link focus or sustained hover', async () => {
+    it('defers the check when autoCheck is false until map link focus, click, or sustained hover', async () => {
       const body = checked();
       const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => body });
       vi.stubGlobal('fetch', fetchMock);
@@ -219,6 +219,45 @@ describe('OpenInMaps', () => {
       fireEvent.focus(googleLink());
       await waitFor(() => expect(googleLink()).toHaveAttribute('href', googleMapsUrl(body)));
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('triggers a deferred check after 250 ms sustained hover when autoCheck is false', async () => {
+      vi.useFakeTimers();
+      try {
+        const body = checked();
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => body });
+        vi.stubGlobal('fetch', fetchMock);
+        render(<OpenInMaps route={route} name={name} autoCheck={false} />);
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        fireEvent.mouseEnter(googleLink());
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60);
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('triggers a deferred check when clicking a Google or Apple Maps link with autoCheck false', async () => {
+      const body = checked();
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => body });
+      vi.stubGlobal('fetch', fetchMock);
+      render(<OpenInMaps route={route} name={name} autoCheck={false} />);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      fireEvent.click(appleLink());
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(appleLink()).toHaveAttribute('href', appleMapsUrl(body)));
     });
 
     it('opens the Send to phone QR panel and triggers a deferred check', async () => {

@@ -21,6 +21,7 @@ import {
   type ValidDriveRequest,
 } from './driveDiscovery';
 import { UpstreamError, type RoadStretch } from './routingShared';
+import { resetTomTomPacer } from './tomtom';
 
 const AREA = { ...SAMPLE_DRIVE_CENTER, radiusM: 32_000 };
 const req = (over: Partial<ValidDriveRequest> = {}): ValidDriveRequest => ({ area: AREA, style: DEFAULT_STYLE, avoidUnpaved: true, avoidPopulated: false, ...over });
@@ -450,6 +451,17 @@ describe('whole-loop neighborhood scan in discovery', () => {
     expect(res.warnings.join(' ')).toMatch(/cut through residential neighborhoods/);
   });
 
+  it('skips bypassEnclave probes on tiny enclaves below the thresholds', async () => {
+    const routeLoop: LoopRouter = async (skeleton, ctx) => withPocket(throughSkeleton(skeleton, ctx.id, false), 0.5, 280);
+    const routePath = vi.fn(async (points: LatLng[], ctx: Parameters<LoopRouter>[1]) => ({
+      candidate: throughSkeleton(points, ctx.id, false),
+      stretches: [],
+    }));
+    const res = await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, routePath, addElevation: noElevation });
+    expect(routePath).not.toHaveBeenCalled();
+    expect(res.drives.length).toBeGreaterThan(0);
+  });
+
   it('ranks a loop with leftover neighborhood streets below an otherwise equal clean loop', async () => {
     let k = 0;
     const routeLoop: LoopRouter = async (skeleton, ctx) => {
@@ -541,6 +553,204 @@ describe('OSRM waypoint snapping', () => {
     for (const [i, sk] of skeletons.entries()) {
       expect(sk[0]).toEqual(firsts[i][0]);
       expect(sk[1].lat).toBeCloseTo(firsts[i][1].lat + 0.002, 6);
+    }
+  });
+
+  it('skips upfront OSRM /nearest calls when nearestRoads is not injected', async () => {
+    const encodePolyline6 = (points: LatLng[]): string => {
+      let out = '';
+      let pLat = 0;
+      let pLng = 0;
+      const enc = (v: number) => {
+        let x = v < 0 ? ~(v << 1) : v << 1;
+        let s = '';
+        while (x >= 0x20) {
+          s += String.fromCharCode((0x20 | (x & 0x1f)) + 63);
+          x >>= 5;
+        }
+        return s + String.fromCharCode(x + 63);
+      };
+      for (const p of points) {
+        const lat = Math.round(p.lat * 1e6);
+        const lng = Math.round(p.lng * 1e6);
+        out += enc(lat - pLat) + enc(lng - pLng);
+        pLat = lat;
+        pLng = lng;
+      }
+      return out;
+    };
+    const fetched: URL[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      fetched.push(url);
+      if (url.pathname.includes('/route/v1/driving/')) {
+        const coords = decodeURIComponent(url.pathname.split('/').pop() ?? '')
+          .split(';')
+          .map((s) => {
+            const [lng, lat] = s.split(',').map(Number);
+            return { lat, lng };
+          });
+        const r = throughSkeleton(coords, 'osrm', false);
+        const segs = r.points.slice(1).map((p, i) => p.distanceM - r.points[i].distanceM);
+        return new Response(
+          JSON.stringify({
+            code: 'Ok',
+            routes: [
+              {
+                distance: r.lengthM,
+                duration: r.lengthM / 20,
+                geometry: encodePolyline6(r.points),
+                legs: [
+                  {
+                    distance: r.lengthM,
+                    duration: r.lengthM / 20,
+                    summary: 'Skyline Blvd',
+                    steps: [
+                      { distance: r.lengthM, duration: r.lengthM / 20, name: 'Skyline Blvd', ref: '', maneuver: { type: 'depart', modifier: '', location: [r.points[0].lng, r.points[0].lat] }, geometry: '' },
+                      { distance: 0, duration: 0, name: 'Skyline Blvd', ref: '', maneuver: { type: 'arrive', modifier: '', location: [r.points[0].lng, r.points[0].lat] }, geometry: '' },
+                    ],
+                    annotation: { distance: segs, duration: segs.map((d) => d / 20), speed: segs.map(() => 20) },
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ elevation: [] }), { status: 500 });
+    });
+    try {
+      await discoverDrives(req(), signal(), { useTomTom: false, addElevation: noElevation });
+      expect(fetched.some((u) => u.pathname.includes('/route/v1/driving/'))).toBe(true);
+      expect(fetched.some((u) => u.pathname.includes('/nearest/'))).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe('TomTom slim discovery queries & soft deadline', () => {
+  it('strips unused live-traffic and extra sections from TomTom discovery and probe queries', async () => {
+    process.env.TOMTOM_API_KEY = 'test-tomtom-key';
+    resetTomTomPacer();
+    const tomtomUrls: URL[] = [];
+    let loopCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      if (url.hostname === 'api.tomtom.com') {
+        tomtomUrls.push(url);
+        const routeType = url.searchParams.get('routeType');
+        const pathCoords = decodeURIComponent(url.pathname.split('/calculateRoute/')[1]?.split('/json')[0] ?? '')
+          .split(':')
+          .map((s) => {
+            const [lat, lng] = s.split(',').map(Number);
+            return { lat, lng };
+          });
+        if (routeType === 'thrilling' && loopCalls++ > 0) {
+          return new Response(JSON.stringify({ detailedError: { code: 'NO_ROUTE_FOUND', message: 'no route' } }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const base = throughSkeleton(pathCoords, 'tt', false);
+        const pts = base.points;
+        const len = base.lengthM;
+        const aIdx = Math.floor(pts.length * 0.45);
+        const bIdx = pts.findIndex((p, idx) => idx > aIdx && p.distanceM - pts[aIdx].distanceM >= 500);
+        const endEnclave = bIdx > aIdx ? bIdx : Math.min(pts.length - 2, aIdx + 10);
+        const sections =
+          routeType === 'thrilling'
+            ? [
+                { startPointIndex: 0, endPointIndex: aIdx, sectionType: 'SPEED_LIMIT', maxSpeedLimitInKmh: 72 },
+                { startPointIndex: aIdx, endPointIndex: endEnclave, sectionType: 'SPEED_LIMIT', maxSpeedLimitInKmh: 40 },
+                { startPointIndex: endEnclave, endPointIndex: pts.length - 1, sectionType: 'SPEED_LIMIT', maxSpeedLimitInKmh: 72 },
+                { startPointIndex: aIdx, endPointIndex: endEnclave, sectionType: 'URBAN' },
+              ]
+            : [{ startPointIndex: 0, endPointIndex: pts.length - 1, sectionType: 'SPEED_LIMIT', maxSpeedLimitInKmh: 72 }];
+        const instructions =
+          routeType === 'thrilling'
+            ? [
+                { routeOffsetInMeters: 0, pointIndex: 0, street: 'Skyline Blvd', maneuver: 'DEPART' },
+                { routeOffsetInMeters: pts[aIdx].distanceM, pointIndex: aIdx, street: 'Maple Ct', maneuver: 'TURN_LEFT' },
+                {
+                  routeOffsetInMeters: pts[Math.floor((aIdx + endEnclave) / 2)].distanceM,
+                  pointIndex: Math.floor((aIdx + endEnclave) / 2),
+                  street: 'Oak Cir',
+                  maneuver: 'TURN_RIGHT',
+                },
+                { routeOffsetInMeters: pts[endEnclave].distanceM, pointIndex: endEnclave, street: 'Ridge Rd', maneuver: 'TURN_LEFT' },
+                { routeOffsetInMeters: len, pointIndex: pts.length - 1, street: 'Ridge Rd', maneuver: 'ARRIVE' },
+              ]
+            : [];
+        return new Response(
+          JSON.stringify({
+            routes: [
+              {
+                summary: { lengthInMeters: len, travelTimeInSeconds: len / 20 },
+                legs: [{ points: pts.map((p) => ({ latitude: p.lat, longitude: p.lng })) }],
+                sections,
+                guidance: { instructions },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 500 });
+    });
+    try {
+      await discoverDrives(req(), signal(), { useTomTom: true, addElevation: noElevation });
+      const loopReq = tomtomUrls.find((u) => u.searchParams.get('routeType') === 'thrilling');
+      const probeReq = tomtomUrls.find((u) => u.searchParams.get('routeType') === 'fastest');
+      expect(loopReq).toBeDefined();
+      expect(probeReq).toBeDefined();
+      for (const u of [loopReq!, probeReq!]) {
+        expect(u.searchParams.get('traffic')).toBe('false');
+        expect(u.searchParams.has('computeTravelTimeFor')).toBe(false);
+        expect(u.searchParams.has('extendedRouteRepresentation')).toBe(false);
+      }
+      expect(loopReq!.searchParams.getAll('sectionType')).toEqual(['speedLimit', 'motorway', 'urban', 'unpaved']);
+      expect(probeReq!.searchParams.getAll('sectionType')).toEqual(['speedLimit', 'urban']);
+    } finally {
+      delete process.env.TOMTOM_API_KEY;
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('skips round-2 repairs and bypassEnclave probes after the soft deadline with >= 3 clean loops', async () => {
+    let nowMs = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const probes: LatLng[][] = [];
+    const repairCallsByLoop = new Map<string, number>();
+    let completedLoops = 0;
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      const n = (repairCallsByLoop.get(ctx.id) ?? 0) + 1;
+      repairCallsByLoop.set(ctx.id, n);
+      // First 3 loops are clean; once 3 clean loops exist, advance past SOFT_DISCOVERY_DEADLINE_MS (8000 ms).
+      if (completedLoops < 3) {
+        completedLoops++;
+        if (completedLoops === 3) nowMs += 8_500;
+        return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+      }
+      // Trailing loops: one has a 500 m pocket (normally bypass-probed), others always detour (would trigger 2 repairs).
+      if (ctx.id === 'tt-loop-3') {
+        return withPocket(throughSkeleton(skeleton, ctx.id, false), 0.5, 500);
+      }
+      return { candidate: throughSkeleton(skeleton, ctx.id, true), stretches: [] };
+    };
+    const routePath: LoopRouter = async (points, ctx) => {
+      probes.push(points);
+      return { candidate: throughSkeleton(points, ctx.id, false), stretches: [] };
+    };
+    try {
+      await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, routePath, addElevation: noElevation });
+      expect(probes).toHaveLength(0);
+      // Trailing detoured loops got at most 1 repair round (2 total calls: initial + round 1), skipping round 2.
+      expect(repairCallsByLoop.get('tt-loop-4')).toBe(2);
+      expect(repairCallsByLoop.get('tt-loop-5')).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
     }
   });
 });

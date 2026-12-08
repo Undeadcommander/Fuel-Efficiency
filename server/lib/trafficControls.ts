@@ -25,7 +25,7 @@
  *
  * Caps (decided for long trips)
  *  - At most MAX_OVERPASS_CALLS (8) new calls per request, each <= CHUNK_MAX_M
- *    (30 km) and <= CHUNK_MAX_POINTS (150) polyline points: up to ~240 km of new
+ *    (15 km) and <= CHUNK_MAX_POINTS (80) polyline points: up to ~120 km of new
  *    non-motorway corridor per request (less on winding roads). This is the only
  *    budget; cached corridor is free.
  *  - Candidates are planned in rank order (the caller sorts fixed/eco/fastest
@@ -119,6 +119,14 @@ import {
 } from './routingShared';
 import { keepAlive } from './keepAlive';
 import {
+  evictControlsTiles,
+  getControlsTileReader,
+  readControlsTiles,
+  resetR2ControlsCache,
+  tilesForSpans,
+  type DecodedControlsTile,
+} from './r2Controls';
+import {
   MAX_MAPILLARY_CALLS,
   populateRightOnRed,
   resetMapillaryCache,
@@ -178,8 +186,8 @@ const MAX_PARALLEL_CUSTOM = 6;
 
 // Corridor & caps
 const MAX_OVERPASS_CALLS = 8;
-const CHUNK_MAX_M = 30_000;
-const CHUNK_MAX_POINTS = 150;
+const CHUNK_MAX_M = 15_000;
+const CHUNK_MAX_POINTS = 80;
 const MAX_CANDIDATE_QUERY_M = 600_000;
 const MIN_INTERIOR_SPAN_M = 150;
 const SIMPLIFY_TOLERANCE_M = 8;
@@ -521,6 +529,7 @@ export function resetTrafficControlsState(opts: { paceMs?: number } = {}): void 
   chunkCache.clear();
   corridorIndex.clear();
   resetMapillaryCache();
+  resetR2ControlsCache();
   sharedChunks = new SharedInflight<ParsedChunk>();
   endpoints = makeEndpoints(opts.paceMs ?? PACE_MS);
 }
@@ -1021,11 +1030,15 @@ export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly 
       ? (piecesOrPoints as readonly (readonly LatLng[])[])
       : [piecesOrPoints as readonly LatLng[]];
   // Tag filter first: Overpass then scans only highway control nodes near the route instead of every node
-  // (building outlines, sidewalks), which halved the time of a dense San Francisco corridor (6-7 s -> 2-4 s, same answer).
-  const aroundLines = pieces.map(
-    (pts) =>
-      `  node["highway"~"^(traffic_signals|stop|give_way|crossing)$"](around:${AROUND_RADIUS_M},${pts.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',')});`,
-  );
+  // (building outlines, sidewalks), and pre-filters crossings so unmarked crosswalks never enter `.n`.
+  const aroundLines = pieces.flatMap((pts) => {
+    const coords = pts.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',');
+    return [
+      `  node["highway"~"^(traffic_signals|stop|give_way)$"](around:${AROUND_RADIUS_M},${coords});`,
+      `  node["highway"="crossing"]["crossing"="traffic_signals"](around:${AROUND_RADIUS_M},${coords});`,
+      `  node["highway"="crossing"]["crossing:signals"="yes"](around:${AROUND_RADIUS_M},${coords});`,
+    ];
+  });
   const notOtherSignals = `["traffic_signals"!~"^(${[...NON_INTERSECTION_SIGNALS].join('|')})$"]`;
   return [
     `[out:json][timeout:${OVERPASS_QUERY_TIMEOUT_S}];`,
@@ -1043,8 +1056,7 @@ export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly 
     '(',
     '  way(bn.c)["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];',
     // Nearby ways only help name a cross street, so skip unnamed ones (keeps the response small).
-    `  way(around.p:${CROSS_WAY_AROUND_M})["highway"]["name"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];`,
-    `  way(around.p:${CROSS_WAY_AROUND_M})["highway"]["ref"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"];`,
+    `  way(around.p:${CROSS_WAY_AROUND_M})["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed)$"](if: is_tag("name") || is_tag("ref"));`,
     ');',
     'out geom;',
   ].join('\n');
@@ -2127,6 +2139,8 @@ interface CandidatePlan {
   chunkIds: Set<number>;
   /** Cache keys of earlier chunks that already cover part of it. */
   cachedKeys: Set<string>;
+  /** R2 tile keys covering any R2-matched spans of this candidate. */
+  r2TileKeys: Set<string>;
   /** Some of its uncovered stretches did not fit the per-request call budget. */
   budgetCut: boolean;
   /** Set once matched (early for the best candidate, so its right-on-red lookups can start sooner). */
@@ -2164,6 +2178,40 @@ const polylineLengthM = (pts: readonly LatLng[]) => {
 };
 
 /**
+ * Monotonic cursor along `points`: returns a reusable `{ lat, lng }` object for
+ * non-decreasing `d` without binary searching or per-step allocations.
+ */
+function createPointCursor(points: readonly RoutePoint[]): (d: number) => LatLng {
+  let idx = 0;
+  const n = points.length;
+  const out: LatLng = { lat: points[0]?.lat ?? 0, lng: points[0]?.lng ?? 0 };
+  return (d: number): LatLng => {
+    if (n === 0) return out;
+    if (d <= points[0].distanceM) {
+      idx = 0;
+      out.lat = points[0].lat;
+      out.lng = points[0].lng;
+      return out;
+    }
+    if (d >= points[n - 1].distanceM) {
+      idx = n - 1;
+      out.lat = points[n - 1].lat;
+      out.lng = points[n - 1].lng;
+      return out;
+    }
+    if (d < points[idx].distanceM) idx = 0;
+    while (idx + 1 < n && points[idx + 1].distanceM <= d) idx++;
+    const a = points[idx];
+    const b = points[idx + 1];
+    const span = b.distanceM - a.distanceM;
+    const t = span > 0 ? Math.min(1, Math.max(0, (d - a.distanceM) / span)) : 0;
+    out.lat = a.lat + (b.lat - a.lat) * t;
+    out.lng = a.lng + (b.lng - a.lng) * t;
+    return out;
+  };
+}
+
+/**
  * Samples the route's spans and returns the stretches not yet covered by a
  * cached or planned corridor, plus what covered the rest.
  */
@@ -2177,6 +2225,7 @@ function coverRoute(
   const cachedKeys = new Set<string>();
   const raw: Span[] = [];
   const always = () => true;
+  const pointAt = createPointCursor(route.points);
   let hintLocal: CorridorHit | undefined;
   let hintCached: CorridorHit | undefined;
 
@@ -2191,7 +2240,7 @@ function coverRoute(
     const steps = Math.max(1, Math.ceil((span.end - span.start) / COVER_SAMPLE_M));
     for (let s = 0; s <= steps; s++) {
       const d = span.start + ((span.end - span.start) * s) / steps;
-      const p = pointAtDistance(route.points, d);
+      const p = pointAt(d);
       let hit = local.find(p.lat, p.lng, COVER_TOL_M, always, hintLocal);
       if (hit) {
         hintLocal = hit;
@@ -2235,6 +2284,7 @@ function mergeSpans(list: Span[], gapM = UNCOVERED_MERGE_GAP_M): Span[] {
 function unknownStretches(route: RouteCandidate, spans: Span[], index: CorridorIndex): Span[] {
   const raw: Span[] = [];
   const always = () => true;
+  const pointAt = createPointCursor(route.points);
   let hint: CorridorHit | undefined;
   for (const span of spans) {
     let runStart: number | undefined;
@@ -2247,7 +2297,7 @@ function unknownStretches(route: RouteCandidate, spans: Span[], index: CorridorI
     const steps = Math.max(1, Math.ceil((span.end - span.start) / COVER_SAMPLE_M));
     for (let s = 0; s <= steps; s++) {
       const d = span.start + ((span.end - span.start) * s) / steps;
-      const p = pointAtDistance(route.points, d);
+      const p = pointAt(d);
       const hit = index.find(p.lat, p.lng, COVER_TOL_M, always, hint);
       if (hit) {
         hint = hit;
@@ -2371,6 +2421,8 @@ export interface TrafficControlsOptions {
   softDeadlineMs?: number;
   /** Other work the caller is waiting for anyway (elevation): the soft budget is waived while it runs. */
   extendWhile?: Promise<unknown>;
+  /** Right-on-red lookup budget once controls are matched (default MAPILLARY_BUDGET_MS, 1500 ms). */
+  mapillaryBudgetMs?: number;
 }
 
 /** A two-point piece shorter than twice this is not worth splitting further. */
@@ -2444,6 +2496,73 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
   const earlyAc = new AbortController();
 
   try {
+    // Incremental snapshot state: newly loaded R2 tiles and Overpass chunks append directly
+    // into one CorridorIndex + node/way map instead of rebuilding on each snapshot() call.
+    const snapIndex = new CorridorIndex();
+    const snapKeys: string[] = [];
+    const snapAddedKeys = new Set<string>();
+    const snapNodeMap = new Map<number, OverpassNode>();
+    const snapWayMap = new Map<string, OverpassWay>();
+    let cachedSnap: DataSnapshot | undefined;
+
+    const addElementsToSnapshot = (k: string, nodes: readonly OverpassNode[], ways: readonly OverpassWay[], corridor?: readonly Float64Array[]) => {
+      if (snapAddedKeys.has(k)) return;
+      snapAddedKeys.add(k);
+      snapKeys.push(k);
+      if (corridor?.length) snapIndex.add(k, undefined, corridor);
+      for (const n of nodes) snapNodeMap.set(n.id, n);
+      for (const w of ways) snapWayMap.set(`${w.id}/${w.nodes?.[0] ?? w.geometry?.[0]?.lat}/${w.geometry?.length}`, w);
+      cachedSnap = undefined;
+    };
+    const addCorridorToSnapshot = (k: string, corridor: readonly Float64Array[]) => {
+      if (snapAddedKeys.has(k)) return;
+      snapAddedKeys.add(k);
+      snapKeys.push(k);
+      snapIndex.add(k, undefined, corridor);
+      cachedSnap = undefined;
+    };
+
+    // ---- 0. Try static R2 US controls tiles when configured and no custom fetcher is injected ----
+    const tileReader = opts.fetcher ? undefined : getControlsTileReader();
+    let loadedTiles = new Map<string, DecodedControlsTile>();
+    const precomputedSpans: Array<Span[] | undefined> = new Array(routes.length);
+
+    if (tileReader && !opts.signal?.aborted) {
+      const uniqueTiles: Array<{ key: string; latIdx: number; lngIdx: number }> = [];
+      const seenTileKeys = new Set<string>();
+      for (let ri = 0; ri < routes.length; ri++) {
+        const route = routes[ri];
+        try {
+          const spans = queryableSpans(route);
+          precomputedSpans[ri] = spans;
+          if (!spans.length || route.points.length < 2) continue;
+          if (spans.reduce((s, x) => s + (x.end - x.start), 0) > MAX_CANDIDATE_QUERY_M) continue;
+          for (const t of tilesForSpans(route.points, spans)) {
+            if (!seenTileKeys.has(t.key)) {
+              seenTileKeys.add(t.key);
+              uniqueTiles.push(t);
+            }
+          }
+        } catch {
+          // Bad route geometry is handled per-candidate in step 1 below.
+        }
+      }
+      if (uniqueTiles.length) {
+        const r2Ac = new AbortController();
+        const onClientAbort = () => r2Ac.abort();
+        opts.signal?.addEventListener('abort', onClientAbort, { once: true });
+        const r2Timer = setTimeout(() => r2Ac.abort(), Math.max(1, hardMs - (Date.now() - stageStart)));
+        try {
+          loadedTiles = await readControlsTiles(uniqueTiles, r2Ac.signal);
+        } catch {
+          loadedTiles = new Map();
+        } finally {
+          clearTimeout(r2Timer);
+          opts.signal?.removeEventListener('abort', onClientAbort);
+        }
+      }
+    }
+
     // ---- 1. Plan one deduplicated corridor, candidates in rank order -------------------------------
     const local = new CorridorIndex();
     const chunks: ChunkSpec[] = [];
@@ -2451,7 +2570,11 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     /** Cached chunks looked up while planning (captured now, so eviction during the request can't lose them). */
     const cachedSeen = new Map<string, ParsedChunk | undefined>();
     const acceptCached = (key: string) => {
-      if (!cachedSeen.has(key)) cachedSeen.set(key, chunkCache.get(key));
+      if (!cachedSeen.has(key)) {
+        const hit = chunkCache.get(key);
+        cachedSeen.set(key, hit);
+        if (hit) addElementsToSnapshot(key, hit.nodes, hit.ways, hit.corridor);
+      }
       return cachedSeen.get(key) !== undefined;
     };
     let open: ChunkSpec | undefined;
@@ -2487,18 +2610,50 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       return { ids, complete };
     };
 
-    for (const route of routes) {
-      const plan: CandidatePlan = { route, status: 'empty', spans: [], chunkIds: new Set(), cachedKeys: new Set(), budgetCut: false };
+    for (let ri = 0; ri < routes.length; ri++) {
+      const route = routes[ri];
+      const plan: CandidatePlan = {
+        route,
+        status: 'empty',
+        spans: [],
+        chunkIds: new Set(),
+        cachedKeys: new Set(),
+        r2TileKeys: new Set(),
+        budgetCut: false,
+      };
       plans.push(plan);
       try {
-        const spans = queryableSpans(route);
+        const spans = precomputedSpans[ri] ?? queryableSpans(route);
         if (!spans.length || route.points.length < 2) continue;
         plan.spans = spans;
         if (spans.reduce((s, x) => s + (x.end - x.start), 0) > MAX_CANDIDATE_QUERY_M) {
           plan.status = 'skipped';
           continue;
         }
-        const cover = coverRoute(route, spans, local, acceptCached);
+        let spansForOverpass = spans;
+        if (loadedTiles.size > 0) {
+          spansForOverpass = [];
+          for (let si = 0; si < spans.length; si++) {
+            const s = spans[si];
+            // Request 65 tiles (> DEFAULT_MAX_TILES=64) to detect truncation: a truncated span must fall back to Overpass
+            // rather than marking its uncovered tail past tile 64 as "known with 0 controls".
+            const sTiles = tilesForSpans(route.points, [s], 65);
+            if (sTiles.length > 0 && sTiles.length <= 64 && sTiles.every((t) => loadedTiles.has(t.key))) {
+              const spanPts = extractSpanPoints(route.points, s.start, s.end);
+              if (spanPts.length >= 2) {
+                for (const t of sTiles) {
+                  plan.r2TileKeys.add(t.key);
+                  const tile = loadedTiles.get(t.key)!;
+                  addElementsToSnapshot(t.key, tile.nodes, tile.ways);
+                }
+                addCorridorToSnapshot(`r2s:${ri}:${si}`, [toFlat(spanPts)]);
+                continue;
+              }
+            }
+            spansForOverpass.push(s);
+          }
+        }
+        const cover = coverRoute(route, spansForOverpass, local, acceptCached);
         const { ids, complete } = pack(planPieces(route, cover.uncovered));
         plan.status = 'planned';
         plan.budgetCut = !complete;
@@ -2522,11 +2677,22 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     const results = new Map<string, ParsedChunk>();
     const queue = chunks.filter((c) => {
       const hit = chunkCache.get(c.key);
-      if (hit) results.set(c.key, hit);
+      if (hit) {
+        results.set(c.key, hit);
+        addElementsToSnapshot(c.key, hit.nodes, hit.ways, hit.corridor);
+      }
       return !hit;
     });
     // Only Overpass work waits on this deadline; right on red gets its own budget below.
-    deadline = queue.length ? createDeadline(hardMs, softMs, opts.extendWhile, opts.signal) : undefined;
+    const elapsedBeforeOverpassMs = Date.now() - stageStart;
+    deadline = queue.length
+      ? createDeadline(
+          Math.max(1, hardMs - elapsedBeforeOverpassMs),
+          Math.max(1, softMs - elapsedBeforeOverpassMs),
+          opts.extendWhile,
+          opts.signal,
+        )
+      : undefined;
     let extending = Boolean(opts.extendWhile);
     const extendSettled = () => {
       extending = false;
@@ -2713,21 +2879,14 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       }
     };
 
-    /** Merges everything this request has (cached + fetched so far) into one corridor index and node/way set. */
-    const snapshot = (): DataSnapshot => {
-      const data = new Map<string, ParsedChunk>();
-      for (const [k, v] of cachedSeen) if (v) data.set(k, v);
-      for (const [k, v] of results) data.set(k, v);
-      const index = new CorridorIndex();
-      const nodeMap = new Map<number, OverpassNode>();
-      const wayMap = new Map<string, OverpassWay>();
-      for (const [k, chunk] of data) {
-        index.add(k, undefined, chunk.corridor);
-        for (const n of chunk.nodes) nodeMap.set(n.id, n);
-        for (const w of chunk.ways) wayMap.set(`${w.id}/${w.nodes?.[0] ?? w.geometry?.[0]?.lat}/${w.geometry?.length}`, w);
-      }
-      return { keys: [...data.keys()], index, nodes: [...nodeMap.values()], ways: [...wayMap.values()] };
-    };
+    /** Returns the incrementally-maintained snapshot of everything loaded/cached so far. */
+    const snapshot = (): DataSnapshot =>
+      (cachedSnap ??= {
+        keys: snapKeys,
+        index: snapIndex,
+        nodes: [...snapNodeMap.values()],
+        ways: [...snapWayMap.values()],
+      });
 
     /** Matches one candidate against the data that arrived; unknown stretches are recorded, never guessed. */
     const matchPlan = (plan: CandidatePlan, snap: DataSnapshot): MatchOutcome => {
@@ -2753,6 +2912,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
         // Only this candidate's chunks: the others' healthy data (which cost API calls) stays cached.
         for (const k of plan.cachedKeys) chunkCache.delete(k);
         for (const id of plan.chunkIds) chunkCache.delete(chunks[id].key);
+        evictControlsTiles(plan.r2TileKeys);
         return 'failed';
       }
       try {
@@ -2809,6 +2969,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           const hit = chunkCache.get(spec.key);
           if (hit) {
             results.set(spec.key, hit);
+            addElementsToSnapshot(spec.key, hit.nodes, hit.ways, hit.corridor);
             onArrived(spec);
             awaitedLeft--;
             continue;
@@ -2838,6 +2999,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           }
           if (out.ok) {
             results.set(spec.key, out.v);
+            addElementsToSnapshot(spec.key, out.v.nodes, out.v.ways, out.v.corridor);
             onArrived(spec);
             // Only worth it while other chunks are still loading (otherwise the final lookup starts right away).
             if (awaitedLeft > 0) maybeStartEarly();
@@ -2896,14 +3058,15 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     // overlaps that wait instead of adding to it. Both wait timers are clamped to what is left of hardMs.
     if (!opts.signal?.aborted) {
       const remainingMs = Math.max(0, hardMs - (Date.now() - stageStart));
+      const mapillaryBudgetMs = Math.max(0, opts.mapillaryBudgetMs ?? MAPILLARY_BUDGET_MS);
       const mapillaryAc = new AbortController();
       let budget: ReturnType<typeof createDeadline> | undefined;
-      if (remainingMs < MIN_MAPILLARY_WINDOW_MS) {
+      if (remainingMs < MIN_MAPILLARY_WINDOW_MS || mapillaryBudgetMs < MIN_MAPILLARY_WINDOW_MS) {
         // No time for a round trip: an aborted signal lets populateRightOnRed apply only cached
         // Mapillary signs and the offline NYC rule without starting any network fetch.
         mapillaryAc.abort();
       } else {
-        budget = createDeadline(remainingMs, Math.min(MAPILLARY_BUDGET_MS, remainingMs), opts.extendWhile, opts.signal);
+        budget = createDeadline(remainingMs, Math.min(mapillaryBudgetMs, remainingMs), opts.extendWhile, opts.signal);
         void budget.promise.then(() => mapillaryAc.abort());
       }
       try {

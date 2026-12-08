@@ -1,16 +1,65 @@
 /**
  * Cloudflare Worker entry: runs the same Express API (server/app.ts) through
  * Workers' Node.js HTTP server support. The frontend is served by GitHub Pages.
- * Secrets: TOMTOM_API_KEY, MAPILLARY_TOKEN (wrangler secret). Vars: ALLOWED_ORIGINS.
+ * Secrets: TOMTOM_API_KEY, MAPILLARY_TOKEN, optional VALHALLA_API_KEY (wrangler secret).
+ * Vars: ALLOWED_ORIGINS, ELEVATION_PROVIDER, optional VALHALLA_BASE_URL, TOMTOM_QPS_LIMIT.
+ * Optional R2 bindings: CONTROLS_BUCKET (static US OSM traffic-control tiles), CACHE_BUCKET (edge cache).
  */
 import { httpServerHandler } from 'cloudflare:node';
 import { waitUntil } from 'cloudflare:workers';
 import { createApp } from '../server/app';
+import { setEdgeCacheStore } from '../server/lib/edgeCache';
 import { setKeepAlive } from '../server/lib/keepAlive';
+import { setControlsTileReader } from '../server/lib/r2Controls';
 
 // Background cache warming and trailing provider calls must outlive the response they started in.
 setKeepAlive((promise) => waitUntil(promise));
 
 createApp().listen(8080);
 
-export default httpServerHandler({ port: 8080 });
+const handler = httpServerHandler({ port: 8080 });
+
+let boundControlsBucket: R2BucketLike | undefined;
+let boundCacheBucket: R2BucketLike | undefined;
+
+/** Wires optional R2 bindings once per isolate (never calls setters repeatedly on hot requests). */
+function bindEdgeEnv(env: WorkerEnv | undefined): void {
+  if (!env) return;
+  if (env.CONTROLS_BUCKET && env.CONTROLS_BUCKET !== boundControlsBucket) {
+    const bucket = env.CONTROLS_BUCKET;
+    boundControlsBucket = bucket;
+    setControlsTileReader({
+      async getTile(key) {
+        const obj = await bucket.get(key);
+        return obj ? await obj.arrayBuffer() : null;
+      },
+    });
+  }
+  if (env.CACHE_BUCKET && env.CACHE_BUCKET !== boundCacheBucket) {
+    const bucket = env.CACHE_BUCKET;
+    boundCacheBucket = bucket;
+    setEdgeCacheStore({
+      async get(key) {
+        const obj = await bucket.get(key);
+        if (!obj) return null;
+        const exp = Number(obj.customMetadata?.expiresAt ?? 0);
+        if (exp > 0 && Date.now() > exp) return null;
+        return new Uint8Array(await obj.arrayBuffer());
+      },
+      async put(key, value, ttlSeconds) {
+        await bucket.put(
+          key,
+          value,
+          ttlSeconds ? { customMetadata: { expiresAt: String(Date.now() + ttlSeconds * 1000) } } : undefined,
+        );
+      },
+    });
+  }
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv, ctx: unknown): Promise<Response> {
+    bindEdgeEnv(env);
+    return handler.fetch!(request, env, ctx);
+  },
+};

@@ -15,9 +15,9 @@
  * Samples are lightly smoothed (DEM noise) and interpolated onto every route
  * point. Failures never throw: the caller gets a warning instead.
  */
-import { pointAtDistance } from '../../src/shared/geo';
-import type { LatLng, RouteCandidate } from '../../src/shared/types';
+import type { LatLng, RouteCandidate, RoutePoint } from '../../src/shared/types';
 import { fetchJson, mapLimit, MinInterval, SharedInflight, TtlLru, UpstreamError } from './routingShared';
+import { resetTerrariumState, terrariumBatchFetcher } from './terrarium';
 
 const OPEN_METEO = 'https://api.open-meteo.com/v1/elevation';
 const OPEN_TOPO = 'https://api.opentopodata.org/v1/srtm90m';
@@ -33,7 +33,7 @@ const GRID = 1000; // 1/1000 deg ~ 111 m north-south
  * Primary batches in flight at once per request. Batches are capped at BATCH (100) coordinates and a request asks for
  * at most MAX_SAMPLES + BATCH coordinates, so a typical route goes out as one wave of parallel calls.
  */
-const PRIMARY_CONCURRENCY = 5;
+const PRIMARY_CONCURRENCY = 6;
 
 // ~100 B per entry (key string + number + map overhead): 100k entries is ~10 MB, safe in a 128 MB Worker isolate.
 const cache = new TtlLru<number>(100_000, 30 * 24 * 3600 * 1000);
@@ -108,22 +108,62 @@ export function smoothElevations(values: number[]): number[] {
   return med.map((_, i) => (med[Math.max(0, i - 1)] + med[i] + med[Math.min(n - 1, i + 1)]) / 3);
 }
 
-/** Spacing that keeps the number of not-yet-cached samples within budget. */
-function chooseSpacing(routes: RouteCandidate[]): number {
+interface SamplePlan {
+  route: RouteCandidate;
+  distances: number[];
+  keys: string[];
+  grid: LatLng[];
+}
+
+/** Samples snapped grid points at ascending `distances` in a single monotonic pass over `points`. */
+function sampleRoutePoints(points: RoutePoint[], distances: number[]): LatLng[] {
+  const out = new Array<LatLng>(distances.length);
+  const last = points.length - 1;
+  if (last < 0) return out;
+  let i = 0;
+  for (let s = 0; s < distances.length; s++) {
+    const d = distances[s];
+    if (d <= points[0].distanceM) {
+      out[s] = snap({ lat: points[0].lat, lng: points[0].lng });
+      continue;
+    }
+    if (d >= points[last].distanceM) {
+      out[s] = snap({ lat: points[last].lat, lng: points[last].lng });
+      continue;
+    }
+    while (i < last - 1 && points[i + 1].distanceM <= d) i++;
+    const a = points[i];
+    const b = points[i + 1];
+    const span = b.distanceM - a.distanceM;
+    const t = span > 0 ? Math.min(1, Math.max(0, (d - a.distanceM) / span)) : 0;
+    out[s] = snap({
+      lat: a.lat + (b.lat - a.lat) * t,
+      lng: a.lng + (b.lng - a.lng) * t,
+    });
+  }
+  return out;
+}
+
+/** Picks a spacing that keeps uncached samples within budget and returns the sampled plans directly. */
+function buildSamplePlans(routes: RouteCandidate[], maxSamples = MAX_SAMPLES): SamplePlan[] {
   const totalLen = routes.reduce((s, r) => s + r.lengthM, 0);
-  let spacing = Math.max(BASE_SPACING_M, totalLen / (MAX_SAMPLES * 3));
-  for (let i = 0; i < 8; i++) {
+  let spacing = Math.max(BASE_SPACING_M, totalLen / (maxSamples * 3));
+  for (let i = 0; ; i++) {
+    const plans = routes.map((r) => {
+      const distances = sampleDistances(r.lengthM, spacing);
+      const grid = sampleRoutePoints(r.points, distances);
+      return { route: r, distances, keys: grid.map(keyOf), grid };
+    });
+    if (i >= 8) return plans;
     const missing = new Set<string>();
-    for (const r of routes) {
-      for (const d of sampleDistances(r.lengthM, spacing)) {
-        const k = keyOf(snap(pointAtDistance(r.points, d)));
+    for (const p of plans) {
+      for (const k of p.keys) {
         if (cache.get(k) === undefined) missing.add(k);
       }
     }
-    if (missing.size <= MAX_SAMPLES) return spacing;
-    spacing *= Math.max(1.25, missing.size / MAX_SAMPLES);
+    if (missing.size <= maxSamples) return plans;
+    spacing *= Math.max(1.25, missing.size / maxSamples);
   }
-  return spacing;
 }
 
 /**
@@ -132,24 +172,24 @@ function chooseSpacing(routes: RouteCandidate[]): number {
  */
 export async function addElevation(
   routes: RouteCandidate[],
-  opts: { fetchers?: ElevationFetcher[]; signal?: AbortSignal; deadlineMs?: number } = {},
+  opts: { fetchers?: ElevationFetcher[]; signal?: AbortSignal; deadlineMs?: number; maxSamples?: number } = {},
 ): Promise<string | undefined> {
-  const [primary, secondary] = opts.fetchers ?? [openMeteoFetcher, openTopoFetcher];
-  if (!routes.length) return undefined;
+  const defaultFetchers =
+    process.env.ELEVATION_PROVIDER === 'terrarium'
+      ? [terrariumBatchFetcher, openMeteoFetcher, openTopoFetcher]
+      : [openMeteoFetcher, openTopoFetcher];
+  const [primary, ...fallbacks] = opts.fetchers ?? defaultFetchers;
+  if (!routes.length || !primary) return undefined;
   // One overall budget for the whole stage: slow providers yield partial elevation, never a minute-long request.
   const deadline = AbortSignal.timeout(opts.deadlineMs ?? ELEVATION_DEADLINE_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
 
-  const spacing = chooseSpacing(routes);
-  const plans = routes.map((r) => {
-    const distances = sampleDistances(r.lengthM, spacing);
-    const grid = distances.map((d) => snap(pointAtDistance(r.points, d)));
-    return { route: r, distances, keys: grid.map(keyOf), grid };
-  });
+  const maxSamples = Math.max(1, opts.maxSamples ?? MAX_SAMPLES);
+  const plans = buildSamplePlans(routes, maxSamples);
 
   const missing = new Map<string, LatLng>();
   for (const p of plans) p.keys.forEach((k, i) => cache.get(k) === undefined && missing.set(k, p.grid[i]));
-  const entries = [...missing.entries()].slice(0, MAX_SAMPLES + BATCH);
+  const entries = [...missing.entries()].slice(0, maxSamples + BATCH);
   const batches: Array<Array<[string, LatLng]>> = [];
   for (let i = 0; i < entries.length; i += BATCH) batches.push(entries.slice(i, i + BATCH));
 
@@ -159,26 +199,42 @@ export async function addElevation(
       if (Number.isFinite(v) && v > -500 && v < 9000) cache.set(k, v);
     });
 
-  const leftovers: Array<Array<[string, LatLng]>> = [];
-  const primaryInflight = inflightFor(primary);
-  await mapLimit(batches, PRIMARY_CONCURRENCY, async (batch) => {
-    try {
-      if (signal.aborted) throw new Error('elevation deadline');
-      const points = batch.map(([, p]) => p);
-      const key = batch.map(([k]) => k).join('|');
-      store(batch, await primaryInflight.run(key, signal, (shared) => primary(points, shared)));
-    } catch {
-      leftovers.push(batch);
-    }
-  });
-  if (secondary) {
-    for (const batch of leftovers.slice(0, MAX_SECONDARY_CALLS)) {
-      if (signal.aborted) break;
+  const runFetcher = async (
+    fetcher: ElevationFetcher,
+    targetBatches: Array<Array<[string, LatLng]>>,
+    concurrency: number,
+  ): Promise<Array<Array<[string, LatLng]>>> => {
+    const failed: Array<Array<[string, LatLng]>> = [];
+    const inflight = inflightFor(fetcher);
+    await mapLimit(targetBatches, concurrency, async (batch) => {
       try {
-        store(batch, await secondary(batch.map(([, p]) => p), signal));
+        if (signal.aborted) throw new Error('elevation deadline');
+        const points = batch.map(([, p]) => p);
+        const key = batch.map(([k]) => k).join('|');
+        store(batch, await inflight.run(key, signal, (shared) => fetcher(points, shared)));
       } catch {
-        /* keep going: partial elevation is still useful */
+        failed.push(batch);
       }
+    });
+    return failed;
+  };
+
+  let leftovers = await runFetcher(primary, batches, PRIMARY_CONCURRENCY);
+  for (const fallback of fallbacks) {
+    if (!leftovers.length || signal.aborted) break;
+    if (fallback === openTopoFetcher) {
+      const nextLeftovers: Array<Array<[string, LatLng]>> = [];
+      for (const batch of leftovers.slice(0, MAX_SECONDARY_CALLS)) {
+        if (signal.aborted) break;
+        try {
+          store(batch, await fallback(batch.map(([, p]) => p), signal));
+        } catch {
+          nextLeftovers.push(batch);
+        }
+      }
+      leftovers = nextLeftovers;
+    } else {
+      leftovers = await runFetcher(fallback, leftovers, PRIMARY_CONCURRENCY);
     }
   }
 
@@ -238,4 +294,5 @@ export function resetElevationState(): void {
   cache.clear();
   primaryBlockedUntil = 0;
   inflightByFetcher = new WeakMap();
+  resetTerrariumState();
 }

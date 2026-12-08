@@ -491,7 +491,7 @@ describe('buildRouteQuery', () => {
     expect(eco.get('windingness')).toBeNull();
     expect(eco.get('traffic')).toBe('true');
     expect(eco.get('computeTravelTimeFor')).toBe('all');
-    expect(eco.get('routeRepresentation')).toBe('polyline');
+    expect(eco.get('routeRepresentation')).toBe('encodedPolyline');
     expect(eco.get('instructionsType')).toBe('text');
     expect(eco.get('language')).toBe('en-US');
     expect(eco.get('vehicleEngineType')).toBe('combustion');
@@ -764,5 +764,35 @@ describe('congestionFromProgress (typical / predicted traffic)', () => {
   it('requests per-point travel times', () => {
     const q = buildRouteQuery({ flavor: 'eco', style: DEFAULT_STYLE, includeConsumption: false });
     expect(q.getAll('extendedRouteRepresentation').sort()).toEqual(['distance', 'travelTime']);
+  });
+});
+
+describe('encodedPolyline decoding', () => {
+  it('decodes TomTom legs[].encodedPolyline at precision 5 and 6 and preserves section indices', async () => {
+    const { decodeTomTomPolyline } = await import('./tomtom');
+    const { encodePolyline } = await import('../../src/shared/usBoundary');
+    const coords: Array<[number, number]> = [
+      [37.4419, -122.143],
+      [37.485, -122.21],
+      [37.5507, -122.3138],
+    ];
+    const p5 = encodePolyline(coords, 5);
+    const decoded5 = decodeTomTomPolyline(p5, 5);
+    expect(decoded5).toHaveLength(3);
+    expect(decoded5[0].lat).toBeCloseTo(37.4419, 4);
+    expect(decoded5[2].lng).toBeCloseTo(-122.3138, 4);
+
+    const p6 = encodePolyline(coords, 6);
+    const norm = normalizeTomTomRoute(
+      {
+        summary: { lengthInMeters: 19_000, travelTimeInSeconds: 1200 },
+        legs: [{ encodedPolyline: p6, encodedPolylinePrecision: 6 }],
+        sections: [{ startPointIndex: 0, endPointIndex: 2, sectionType: 'MOTORWAY' }],
+      },
+      { id: 'tt-enc', flavor: 'eco', departure: new Date('2026-12-07T12:00:00Z') },
+    );
+    expect(norm.candidate.points).toHaveLength(3);
+    expect(norm.candidate.points[1].lat).toBeCloseTo(37.485, 5);
+    expect(norm.candidate.roadSections[0].kind).toBe('motorway');
   });
 });

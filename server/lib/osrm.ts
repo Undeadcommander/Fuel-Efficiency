@@ -309,6 +309,8 @@ const MIN_MATCH_CONFIDENCE = 0.2;
 const MATCH_RADIUS_M = 25;
 /** Map matching is an optimisation: give up quickly so a slow OSRM doesn't delay the /route fallback. */
 const MATCH_TIMEOUT_MS = 3_000;
+/** Hedge /route if /match hasn't answered after this long, so a slow /match doesn't stall GPX following. */
+const MATCH_HEDGE_MS = 800;
 
 /**
  * Snaps a GPS trace to the road network with OSRM's map-matching service.
@@ -373,8 +375,84 @@ export async function followPathWithOsrm(path: LatLng[], signal?: AbortSignal): 
     }
     if (!matchedOnce) {
       matchedOnce = true;
-      const matched = await fetchOsrmMatch(coords, { signal });
-      if (matched && consider(matched)) return matched;
+      // Hedge /route if /match stalls past MATCH_HEDGE_MS so a slow /match doesn't waste 3 s before falling back.
+      const matchAc = new AbortController();
+      const routeAc = new AbortController();
+      const onOuterAbort = () => {
+        matchAc.abort();
+        routeAc.abort();
+      };
+      if (signal?.aborted) {
+        onOuterAbort();
+      } else {
+        signal?.addEventListener('abort', onOuterAbort, { once: true });
+      }
+      let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+      let hedgedRoutePromise: Promise<OsrmRoute | undefined> | undefined;
+      const startRoute = () => {
+        if (!hedgedRoutePromise) {
+          hedgedRoutePromise = fetchOsrmRoutes(coords, {
+            bearings,
+            radiuses: coords.map(() => 60),
+            viaOnly: true,
+            signal: routeAc.signal,
+          })
+            .then(([r]) => r)
+            .catch((e) => {
+              if (signal?.aborted) throw e;
+              return undefined;
+            });
+        }
+        return hedgedRoutePromise;
+      };
+      try {
+        const matchedPromise = fetchOsrmMatch(coords, { signal: matchAc.signal });
+        let hedgedResult: OsrmRoute | undefined;
+        const winner = await new Promise<{ kind: 'match'; route: OsrmRoute | undefined } | { kind: 'route'; route: OsrmRoute | undefined }>(
+          (resolve, reject) => {
+            let settled = false;
+            const done = (v: { kind: 'match' | 'route'; route: OsrmRoute | undefined }) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(hedgeTimer);
+              resolve(v);
+            };
+            matchedPromise.then(
+              (r) => done({ kind: 'match', route: r }),
+              (e) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(hedgeTimer);
+                reject(e);
+              },
+            );
+            hedgeTimer = setTimeout(() => {
+              void startRoute().then(
+                (r) => {
+                  hedgedResult = r;
+                  if (r && consider(r)) done({ kind: 'route', route: r });
+                },
+                () => undefined,
+              );
+            }, MATCH_HEDGE_MS);
+          },
+        );
+        if (winner.kind === 'route' && winner.route) {
+          matchAc.abort();
+          return winner.route;
+        }
+        if (winner.route && consider(winner.route)) {
+          routeAc.abort();
+          return winner.route;
+        }
+        // Match didn't satisfy accuracy: reuse the hedged /route if already started, else run it now.
+        const fallback = hedgedResult ?? (await startRoute());
+        if (fallback && consider(fallback)) return fallback;
+        continue;
+      } finally {
+        clearTimeout(hedgeTimer);
+        signal?.removeEventListener('abort', onOuterAbort);
+      }
     }
     try {
       const [route] = await fetchOsrmRoutes(coords, {

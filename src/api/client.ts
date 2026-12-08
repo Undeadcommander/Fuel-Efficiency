@@ -12,11 +12,19 @@ import type {
   VehicleOption,
   VinDecodeResult,
 } from '../shared/api';
+import {
+  compactRouteCandidate,
+  expandDriveDiscoveryResponse,
+  expandRouteResponse,
+  type WireDriveDiscoveryResponse,
+  type WireRouteResponse,
+} from '../shared/compactRoute';
 import type {
   DriveDiscoveryRequest,
   DriveDiscoveryResponse,
   EpaVehicleRecord,
   LatLng,
+  RouteCandidate,
   RouteRequest,
   RouteResponse,
 } from '../shared/types';
@@ -83,9 +91,39 @@ export const api = {
   decodeVin: (vin: string, signal?: AbortSignal) =>
     request<VinDecodeResult>(`/api/vehicles/vin/${encodeURIComponent(vin)}`, { signal }),
 
-  // Routing
-  routes: (body: RouteRequest, signal?: AbortSignal, opts?: { fresh?: boolean }) =>
-    request<RouteResponse>(`/api/routes${opts?.fresh ? '?fresh=1' : ''}`, { method: 'POST', body: JSON.stringify(body), signal, timeoutMs: 60_000 }),
+  // Routing (negotiates compact polyline6 + delta-elevation wire encoding, ~93-97% smaller gzip)
+  routes: async (
+    body: RouteRequest,
+    signal?: AbortSignal,
+    opts?: { fresh?: boolean; enrich?: 'none' },
+  ): Promise<RouteResponse> => {
+    const query = qs({ fresh: opts?.fresh ? 1 : undefined, enrich: opts?.enrich, compact: 1 });
+    const raw = await request<WireRouteResponse>(`/api/routes${query ? `?${query}` : ''}`, {
+      method: 'POST',
+      headers: { 'X-Compact-Points': '1' },
+      body: JSON.stringify(body),
+      signal,
+      timeoutMs: 60_000,
+    });
+    return expandRouteResponse(raw);
+  },
+  /** Phase 2 enrichment: adds elevation, OSM traffic controls & signal estimates to already-routed candidates. */
+  enrichRoutes: async (
+    body: { candidates: RouteCandidate[]; departAt?: string; skipElevation?: boolean },
+    signal?: AbortSignal,
+  ): Promise<RouteResponse> => {
+    const raw = await request<WireRouteResponse>('/api/routes/enrich?compact=1', {
+      method: 'POST',
+      headers: { 'X-Compact-Points': '1' },
+      body: JSON.stringify({
+        ...body,
+        candidates: body.candidates.map(compactRouteCandidate),
+      }),
+      signal,
+      timeoutMs: 25_000,
+    });
+    return expandRouteResponse(raw);
+  },
   geocode: (q: string, near?: LatLng, signal?: AbortSignal) =>
     request<GeocodeResult[]>(`/api/geocode/search?${qs({ q, lat: near?.lat, lng: near?.lng })}`, { signal }),
   reverseGeocode: (p: LatLng, signal?: AbortSignal) =>
@@ -95,8 +133,16 @@ export const api = {
   tileUrl: (layer: TileLayer) => `${API_BASE}/api/tiles/${layer}/{z}/{x}/{y}.png`,
 
   // Spirited drives: several routing calls plus elevation, so it gets the longer timeout.
-  discoverDrives: (body: DriveDiscoveryRequest, signal?: AbortSignal) =>
-    request<DriveDiscoveryResponse>('/api/drives/discover', { method: 'POST', body: JSON.stringify(body), signal, timeoutMs: 60_000 }),
+  discoverDrives: async (body: DriveDiscoveryRequest, signal?: AbortSignal): Promise<DriveDiscoveryResponse> => {
+    const raw = await request<WireDriveDiscoveryResponse>('/api/drives/discover?compact=1', {
+      method: 'POST',
+      headers: { 'X-Compact-Points': '1' },
+      body: JSON.stringify(body),
+      signal,
+      timeoutMs: 60_000,
+    });
+    return expandDriveDiscoveryResponse(raw);
+  },
 };
 
 let healthRequest: Promise<HealthResponse> | undefined;

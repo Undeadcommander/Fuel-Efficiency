@@ -3,7 +3,7 @@ import { destination, withCumulativeDistance } from '../../src/shared/geo';
 import { SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE } from '../../src/shared/fixtures/drives';
 import { mphToMs } from '../../src/shared/units';
 import type { LatLng, Maneuver, RouteCandidate } from '../../src/shared/types';
-import { analyzeCharacter, computeRoadCharacter, findCorners, findHighlights, funScoreOf } from './roadCharacter';
+import { analyzeCharacter, computeRoadCharacter, findCorners, findHighlights, funScoreOf, roadNameLookup } from './roadCharacter';
 
 const START = { lat: 37.2, lng: -122 };
 
@@ -193,5 +193,23 @@ describe('findHighlights', () => {
 
   it('returns no highlights for a very short route', () => {
     expect(findHighlights(routeFrom([START, ...walk(START, 0, 20, 10).pts]))).toEqual([]);
+  });
+});
+
+describe('roadNameLookup monotonic cursor', () => {
+  it('handles forward and backward distance queries identically', () => {
+    const r = SAMPLE_TWISTY_DRIVE.route;
+    const stretches = [
+      { name: 'Alpha Rd', startDistanceM: 0, endDistanceM: 2000 },
+      { ref: 'CA 9', startDistanceM: 2000, endDistanceM: 5000 },
+      { name: 'Beta Ln', startDistanceM: 5000, endDistanceM: r.lengthM },
+    ];
+    const nameAt = roadNameLookup(r, stretches);
+    expect(nameAt(500)).toBe('Alpha Rd');
+    expect(nameAt(3000)).toBe('CA 9');
+    expect(nameAt(6000)).toBe('Beta Ln');
+    // Backward query resets cursors cleanly
+    expect(nameAt(1000)).toBe('Alpha Rd');
+    expect(nameAt(2500)).toBe('CA 9');
   });
 });

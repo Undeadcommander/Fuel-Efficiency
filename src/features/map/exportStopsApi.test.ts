@@ -81,6 +81,14 @@ describe('buildExportStopsBody', () => {
     const route = { ...makeRoute(5, 100), maneuvers: [{ type: 'turn', distanceM: 200 }, { type: 'straight', distanceM: 300 }, { type: 'arrive', distanceM: 400 }] } as unknown as R;
     expect(buildExportStopsBody(route).turnsM).toEqual([200]);
   });
+
+  it('memoizes body and key per route object across repeated calls', () => {
+    const route = makeRoute(20, 10);
+    const body1 = buildExportStopsBody(route);
+    const body2 = buildExportStopsBody(route);
+    expect(body1).toBe(body2);
+    expect(routeExportKey(route)).toBe(routeExportKey(route));
+  });
 });
 
 describe('fetchExportStops', () => {

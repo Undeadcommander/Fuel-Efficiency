@@ -115,7 +115,7 @@ export function DrivePlanView() {
             Print cue sheet
           </button>
         </div>
-        {selected && <OpenInMaps route={selected.route} name={selected.route.label} size="sm" />}
+        {selected && <OpenInMaps route={selected.route} name={selected.route.label} size="sm" autoCheck={false} />}
         <TrafficStatusBar
           source={response?.trafficSource}
           fetchedAt={response?.fetchedAt}

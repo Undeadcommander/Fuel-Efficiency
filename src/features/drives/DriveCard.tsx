@@ -146,7 +146,7 @@ export function DriveCard({ drive, fit, rank, vehicle, selected, planning, planD
           )}
         </button>
       </div>
-      <OpenInMaps route={drive.route} name={drive.name} size="sm" autoCheck={selected} />
+      <OpenInMaps route={drive.route} name={drive.name} size="sm" autoCheck={false} />
     </article>
   );
 }

@@ -417,6 +417,8 @@ export interface RouteRequest {
   style: DrivingStyle;
   /** When the user supplied their exact path (GPX import / drawn line), follow it instead of choosing roads. */
   fixedPath?: LatLng[];
+  /** Optional subset of flavors to fetch (e.g. ['thrilling'] on a style upgrade so eco/fastest aren't refetched). */
+  flavors?: RouteFlavor[]; // added by parent (route acquisition speedup)
 }
 
 export type TrafficSource = 'tomtom-live' | 'tomtom-predicted' | 'simulated';

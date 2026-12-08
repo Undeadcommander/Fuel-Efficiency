@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE } from '../../src/shared/fixtures/routes';
 import type { LatLng, RouteCandidate } from '../../src/shared/types';
 import { addElevation, resetElevationState, sampleDistances, smoothElevations, type ElevationFetcher } from './elevation';
@@ -14,6 +14,44 @@ const fakeFetcher: ElevationFetcher = async (batch) => batch.map(dem);
 
 describe('elevation', () => {
   beforeEach(() => resetElevationState());
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env.ELEVATION_PROVIDER;
+  });
+
+  it('supports a 3-fetcher fallback chain and ELEVATION_PROVIDER=terrarium wiring', async () => {
+    const fail: ElevationFetcher = async () => {
+      throw new Error('provider down');
+    };
+    const third = vi.fn(fakeFetcher);
+    const routes = [clone(SAMPLE_ECO_ROUTE)];
+    const w3 = await addElevation(routes, { fetchers: [fail, fail, third] });
+    expect(w3).toBeUndefined();
+    expect(third).toHaveBeenCalled();
+    expect(routes[0].points.every((p) => Number.isFinite(p.elevationM))).toBe(true);
+
+    // When ELEVATION_PROVIDER=terrarium, Terrarium is primary and Open-Meteo is fallback.
+    resetElevationState();
+    process.env.ELEVATION_PROVIDER = 'terrarium';
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes('elevation-tiles-prod')) return new Response('unavailable', { status: 503 });
+      if (s.includes('api.open-meteo.com')) {
+        const u = new URL(s);
+        const count = u.searchParams.get('latitude')!.split(',').length;
+        return new Response(JSON.stringify({ elevation: Array.from({ length: count }, () => 222) }), { status: 200 });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const tRoute = [clone(SAMPLE_ECO_ROUTE)];
+    const wt = await addElevation(tRoute);
+    expect(wt).toBeUndefined();
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('elevation-tiles-prod'))).toBe(true);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('api.open-meteo.com'))).toBe(true);
+    expect(tRoute[0].points.every((p) => p.elevationM === 222)).toBe(true);
+  });
 
   it('samples both ends', () => {
     const d = sampleDistances(1000, 150);
@@ -79,7 +117,7 @@ describe('elevation', () => {
     };
     const tick = () => new Promise<void>((r) => setTimeout(r, 5));
 
-    it('runs up to 5 batches at once, so a long route is a single wave', async () => {
+    it('runs up to 6 batches at once, so a long route is a single wave', async () => {
       let active = 0;
       let peak = 0;
       let calls = 0;
@@ -95,7 +133,7 @@ describe('elevation', () => {
       await addElevation([route], { fetchers: [fetcher] });
       expect(calls).toBeGreaterThan(2); // more than the old limit of 2 would have allowed at once
       expect(calls).toBeLessThanOrEqual(6);
-      expect(peak).toBe(Math.min(calls, 5));
+      expect(peak).toBe(Math.min(calls, 6));
       expect(route.points.every((p) => Number.isFinite(p.elevationM))).toBe(true);
     });
 

@@ -40,7 +40,7 @@ vi.mock('../lib/trafficControls', async (importOriginal) => {
 });
 
 const isOverpass = (host: string) => /(^|\.)overpass/.test(host);
-import { planRoutes, validateRouteRequest } from './routing';
+import { planRoutes, resetRoutingCaches, validateRouteRequest } from './routing';
 
 const realFetch = globalThis.fetch;
 let server: Server;
@@ -73,6 +73,7 @@ beforeEach(() => {
   calls.length = 0;
   resetElevationState();
   resetTrafficControlsState({ paceMs: 0 });
+  resetRoutingCaches();
   delete process.env.TOMTOM_API_KEY;
   delete process.env.MAPILLARY_TOKEN;
   upstream = defaultUpstream();
@@ -1223,5 +1224,68 @@ describe('POST /api/export-stops', () => {
     expect(r.body.origin).toEqual(b.points[0]);
     expect(r.body.destination).toEqual(b.points.at(-1));
     expect(r.body.waypoints.length).toBeLessThanOrEqual(9);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Two-phase enrichment, compact wire format, and single-flavor upgrade
+// ---------------------------------------------------------------------------
+
+describe('route acquisition speedups (2-phase enrich, compact wire, single-flavor)', () => {
+  it('supports POST /api/routes?enrich=none + compact wire + POST /api/routes/enrich', async () => {
+    const { expandRouteResponse } = await import('../../src/shared/compactRoute');
+    const phase1Res = await realFetch(`${base}/api/routes?enrich=none&compact=1`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Compact-Points': '1' },
+      body: JSON.stringify({ waypoints: [PALO_ALTO, SAN_MATEO], style: DEFAULT_STYLE, vehicle: CIVIC_2020 }),
+    });
+    expect(phase1Res.status).toBe(200);
+    const wire1 = (await phase1Res.json()) as { candidates: Array<{ points?: unknown; compactPoints?: { p6: string } }> };
+    expect(wire1.candidates.length).toBeGreaterThan(0);
+    expect(wire1.candidates[0].points).toBeUndefined();
+    expect(wire1.candidates[0].compactPoints?.p6).toBeTruthy();
+    const expanded1 = expandRouteResponse(wire1 as any);
+    expect(expanded1.candidates[0].points.length).toBeGreaterThan(2);
+    expect(expanded1.candidates[0].points[0].elevationM).toBeUndefined();
+    expect(expanded1.candidates[0].trafficControls).toBeUndefined();
+
+    // Phase 2 enriches elevation and controls on the compact candidates.
+    const phase2Res = await realFetch(`${base}/api/routes/enrich?compact=1`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Compact-Points': '1' },
+      body: JSON.stringify({ candidates: wire1.candidates }),
+    });
+    expect(phase2Res.status).toBe(200);
+    const wire2 = (await phase2Res.json()) as { candidates: Array<{ points?: unknown; compactPoints?: { p6: string; e10?: string } }> };
+    expect(wire2.candidates[0].compactPoints?.e10).toBeTruthy();
+    const expanded2 = expandRouteResponse(wire2 as any);
+    expect(expanded2.candidates[0].points[0].elevationM).toBeDefined();
+  });
+
+  it('fetches only the requested flavor subset when flavors:["thrilling"] is passed with TomTom', async () => {
+    process.env.TOMTOM_API_KEY = 'test-key';
+    const seenTypes: string[] = [];
+    upstream = (url) => {
+      if (url.hostname === 'api.tomtom.com' && url.pathname.startsWith('/routing/')) {
+        const routeType = url.searchParams.get('routeType') ?? '';
+        const locs = decodeURIComponent(url.pathname.split('/calculateRoute/')[1].split('/json')[0]);
+        seenTypes.push(routeType);
+        return json(tomtomResponse(locs, routeType, 0, false));
+      }
+      if (url.hostname.includes('open-meteo')) return json({ elevation: Array(200).fill(50) });
+      return json({ elements: [] });
+    };
+    const res = await realFetch(`${base}/api/routes?enrich=none`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waypoints: [PALO_ALTO, SAN_MATEO],
+        style: { ...DEFAULT_STYLE, exhilaration: 85, levelId: 'spirited' },
+        vehicle: CIVIC_2020,
+        flavors: ['thrilling'],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(seenTypes).toEqual(['thrilling']);
   });
 });

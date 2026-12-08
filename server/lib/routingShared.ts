@@ -563,9 +563,19 @@ export function uniquifyLabels(items: Array<{ label: string; shares: RoadShare[]
 
 function resample(points: readonly RoutePoint[], stepM: number): LatLng[] {
   const total = points.at(-1)?.distanceM ?? 0;
+  if (points.length < 2 || !(total > 0)) return points.length ? [{ lat: points[0].lat, lng: points[0].lng }] : [];
   const out: LatLng[] = [];
-  for (let d = 0; d <= total; d += stepM) out.push(pointAtDistance(points as RoutePoint[], d));
-  if (points.length) out.push(points[points.length - 1]);
+  let j = 0;
+  const lastIdx = points.length - 1;
+  for (let d = 0; d <= total; d += stepM) {
+    while (j < lastIdx - 1 && points[j + 1].distanceM < d) j++;
+    const a = points[j];
+    const b = points[Math.min(j + 1, lastIdx)];
+    const span = b.distanceM - a.distanceM;
+    const t = span > 0 ? Math.min(1, Math.max(0, (d - a.distanceM) / span)) : 0;
+    out.push({ lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t });
+  }
+  out.push({ lat: points[lastIdx].lat, lng: points[lastIdx].lng });
   return out;
 }
 
@@ -639,9 +649,18 @@ export function overlapFraction(
 export function sameRoute(a: RouteCandidate, b: RouteCandidate, scratch: OverlapScratch = newScratch()): boolean {
   const ratio = a.lengthM / Math.max(1, b.lengthM);
   if (ratio < 0.97 || ratio > 1.03) return false;
-  // Cheap reject: start/end and midpoint must be close before resampling.
-  const mid = (r: RouteCandidate) => pointAtDistance(r.points, r.lengthM / 2);
-  if (haversineM(mid(a), mid(b)) > Math.max(2_000, 0.1 * a.lengthM)) return false;
+  // Cheap reject across quartiles before allocating 20 m spatial grids: two >=95% overlapping routes
+  // stay close at almost every fractional distance along their length.
+  const threshold = Math.max(2_000, 0.1 * a.lengthM);
+  let far = 0;
+  for (const frac of [0.5, 0.2, 0.4, 0.6, 0.8]) {
+    const pa = pointAtDistance(a.points, a.lengthM * frac);
+    const pb = pointAtDistance(b.points, b.lengthM * frac);
+    const gap = haversineM(pa, pb);
+    if (frac === 0.5 && gap > threshold) return false;
+    if (gap > Math.max(300, 0.03 * a.lengthM)) far++;
+    if (far >= 2) return false;
+  }
   return overlapFraction(a.points, b.points, 40, scratch) >= 0.95 && overlapFraction(b.points, a.points, 40, scratch) >= 0.95;
 }
 

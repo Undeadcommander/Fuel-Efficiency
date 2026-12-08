@@ -101,9 +101,18 @@ export interface TomTomInstruction {
   message?: string;
 }
 
+export interface TomTomLeg {
+  summary?: TomTomSummary;
+  points?: TomTomPoint[];
+  /** Present when routeRepresentation=encodedPolyline (compact ~5 B/pt vs ~44 B/pt JSON objects). */
+  encodedPolyline?: string;
+  /** Decimal precision of encodedPolyline (default 5 if omitted; TomTom v1 returns 5 or 6). */
+  encodedPolylinePrecision?: number;
+}
+
 export interface TomTomRoute {
   summary: TomTomSummary;
-  legs: Array<{ summary?: TomTomSummary; points?: TomTomPoint[] }>;
+  legs: TomTomLeg[];
   sections?: TomTomSection[];
   guidance?: { instructions?: TomTomInstruction[] };
   /** With extendedRouteRepresentation=distance,travelTime: run-length progress (speed is constant between entries). */
@@ -196,7 +205,8 @@ export function buildRouteQuery(o: RouteQueryOptions): URLSearchParams {
   q.set('traffic', 'true');
   if (o.departAt) q.set('departAt', o.departAt);
   q.set('computeTravelTimeFor', 'all');
-  q.set('routeRepresentation', 'polyline');
+  // encodedPolyline shrinks upstream TomTom geometry ~85-90% with identical 1:1 point indices for sections & progress.
+  q.set('routeRepresentation', 'encodedPolyline');
   q.set('instructionsType', 'text');
   q.set('language', 'en-US');
   q.set('travelMode', 'car');
@@ -228,11 +238,15 @@ export const tomtomDateTime = (iso: string) => new Date(iso).toISOString().repla
 export const ROUTE_QPS_LIMIT = 4;
 export const ROUTE_QPS_WINDOW_MS = 1_000;
 export const ROUTE_MIN_GAP_MS = 25;
-let routePace = new WindowPacer(ROUTE_QPS_LIMIT, ROUTE_QPS_WINDOW_MS, 24, ROUTE_MIN_GAP_MS);
+function effectiveQpsLimit(): number {
+  const raw = Number(process.env.TOMTOM_QPS_LIMIT);
+  return Number.isFinite(raw) && raw >= 1 ? Math.min(50, Math.floor(raw)) : ROUTE_QPS_LIMIT;
+}
+let routePace = new WindowPacer(effectiveQpsLimit(), ROUTE_QPS_WINDOW_MS, 24, ROUTE_MIN_GAP_MS);
 
 /** Test hook: a fresh routing pacer (no recent calls, empty queue). */
 export function resetTomTomPacer(): void {
-  routePace = new WindowPacer(ROUTE_QPS_LIMIT, ROUTE_QPS_WINDOW_MS, 24, ROUTE_MIN_GAP_MS);
+  routePace = new WindowPacer(effectiveQpsLimit(), ROUTE_QPS_WINDOW_MS, 24, ROUTE_MIN_GAP_MS);
 }
 /** Retry delay = base + random jitter, so loops that failed together don't retry together. */
 const RATE_LIMIT_RETRY_MS = 1100;
@@ -480,6 +494,9 @@ export function congestionFromProgress(
   },
 ): TrafficSection[] {
   const pieces: Array<{ start: number; end: number; time: number; freeTime: number }> = [];
+  const baseRoads = ctx.roadSections.filter((s) => s.kind === 'motorway' || s.kind === 'urban' || s.kind === 'rural');
+  let slIdx = 0;
+  let rsIdx = 0;
   for (let k = 1; k < progress.length; k++) {
     const a = progress[k - 1];
     const b = progress[k];
@@ -493,8 +510,14 @@ export function congestionFromProgress(
     const time = b.travelTimeInSeconds - a.travelTimeInSeconds;
     if (!(end > start) || !(len > 0) || !(time > 0)) continue;
     const mid = (start + end) / 2;
-    const kind = roadKindAt(ctx.roadSections, mid);
-    const limit = ctx.speedLimits.find((s) => mid >= s.startDistanceM && mid <= s.endDistanceM)?.limitMs ?? 20;
+    while (rsIdx > 0 && baseRoads[rsIdx].startDistanceM > mid) rsIdx--;
+    while (rsIdx < baseRoads.length - 1 && baseRoads[rsIdx].endDistanceM < mid) rsIdx++;
+    const rs = baseRoads[rsIdx];
+    const kind = rs && mid >= rs.startDistanceM && mid <= rs.endDistanceM ? rs.kind : 'rural';
+    while (slIdx > 0 && ctx.speedLimits[slIdx].startDistanceM > mid) slIdx--;
+    while (slIdx < ctx.speedLimits.length - 1 && ctx.speedLimits[slIdx].endDistanceM < mid) slIdx++;
+    const sl = ctx.speedLimits[slIdx];
+    const limit = sl && mid >= sl.startDistanceM && mid <= sl.endDistanceM ? sl.limitMs : 20;
     const free = limit * (kind === 'motorway' ? 0.95 : kind === 'urban' ? 0.7 : 0.85);
     const ratio = len / time / free;
     // City streets are slowed by signals anyway; only flag them when crawling.
@@ -533,12 +556,54 @@ export interface NormalizedTomTom {
   estimatedLimitM: number;
 }
 
+/** Decodes a TomTom encodedPolyline string at the given decimal precision (typically 5 or 6). */
+export function decodeTomTomPolyline(encoded: string, precision = 5): LatLng[] {
+  const factor = 10 ** (Number.isFinite(precision) && precision >= 1 && precision <= 8 ? precision : 5);
+  const out: LatLng[] = [];
+  const n = encoded.length;
+  let i = 0;
+  let lat = 0;
+  let lng = 0;
+  const next = (): number | undefined => {
+    let result = 0;
+    let shift = 0;
+    let byte: number;
+    do {
+      if (i >= n) return undefined;
+      byte = encoded.charCodeAt(i++) - 63;
+      result += (byte & 0x1f) * 2 ** shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    return result % 2 === 1 ? -(result + 1) / 2 : result / 2;
+  };
+  while (i < n) {
+    const dLat = next();
+    const dLng = next();
+    if (dLat === undefined || dLng === undefined) break;
+    lat += dLat;
+    lng += dLng;
+    out.push({ lat: lat / factor, lng: lng / factor });
+  }
+  return out;
+}
+
+function extractLegPoints(legs: readonly TomTomLeg[]): LatLng[] {
+  const out: LatLng[] = [];
+  for (const leg of legs) {
+    if (typeof leg.encodedPolyline === 'string' && leg.encodedPolyline.length > 0) {
+      for (const p of decodeTomTomPolyline(leg.encodedPolyline, leg.encodedPolylinePrecision ?? 5)) out.push(p);
+    } else if (Array.isArray(leg.points)) {
+      for (const p of leg.points) out.push({ lat: p.latitude, lng: p.longitude });
+    }
+  }
+  return out;
+}
+
 export function normalizeTomTomRoute(
   route: TomTomRoute,
   ctx: { id: string; flavor: RouteFlavor; departure: Date; label?: string },
 ): NormalizedTomTom {
-  const raw = route.legs.flatMap((l) => l.points ?? []);
-  const points = withCumulativeDistance(raw.map((p) => ({ lat: p.latitude, lng: p.longitude })));
+  const points = withCumulativeDistance(extractLegPoints(route.legs));
   const lengthM = points.at(-1)?.distanceM ?? 0;
   const last = Math.max(0, points.length - 1);
   const dAt = (i: number | undefined) => points[Math.min(last, Math.max(0, i ?? 0))]?.distanceM ?? 0;
@@ -593,9 +658,14 @@ export function normalizeTomTomRoute(
       startDistanceM: dAt(s.startPointIndex),
       endDistanceM: dAt(s.endPointIndex),
     }));
+  let stretchIdx = 0;
   const roadNameAt = (d: number) => {
-    const s = stretches.find((x) => d >= x.startDistanceM && d < x.endDistanceM);
-    return s ? ((s.ref && normalizeRef(s.ref)) ?? (s.name ? shortRoadName(s.name) : undefined)) : undefined;
+    if (!stretches.length) return undefined;
+    if (stretchIdx >= stretches.length || stretches[stretchIdx].startDistanceM > d) stretchIdx = 0;
+    while (stretchIdx < stretches.length - 1 && stretches[stretchIdx].endDistanceM <= d) stretchIdx++;
+    const s = stretches[stretchIdx];
+    const hit = s && d >= s.startDistanceM && d < s.endDistanceM ? s : stretches.find((x) => d >= x.startDistanceM && d < x.endDistanceM);
+    return hit ? ((hit.ref && normalizeRef(hit.ref)) ?? (hit.name ? shortRoadName(hit.name) : undefined)) : undefined;
   };
 
   // Traffic.

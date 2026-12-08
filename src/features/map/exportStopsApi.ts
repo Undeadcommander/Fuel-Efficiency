@@ -22,8 +22,9 @@ const MIN_POINT_SPACING_M = 15;
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_CACHE_ENTRIES = 64;
 
-/** The request body: the route thinned to >= 15 m spacing (and to MAX_EXPORT_POINTS), plus its turn/exclusion markers. */
-export function buildExportStopsBody(route: ExportableRoute): ExportStopsRequestBody {
+const routeExportMemo = new WeakMap<ExportableRoute, { key: string; body: ExportStopsRequestBody }>();
+
+function computeExportStopsBody(route: ExportableRoute): ExportStopsRequestBody {
   const { points } = route;
   const thin = (spacing: number): LatLng[] => {
     const out: LatLng[] = [];
@@ -44,6 +45,21 @@ export function buildExportStopsBody(route: ExportableRoute): ExportStopsRequest
     kept = thin(spacing);
   }
   return { points: kept, turnsM: exportTurnsM(route) };
+}
+
+function exportEntryFor(route: ExportableRoute): { key: string; body: ExportStopsRequestBody } {
+  let entry = routeExportMemo.get(route);
+  if (!entry) {
+    const body = computeExportStopsBody(route);
+    entry = { key: bodyFingerprint(body), body };
+    routeExportMemo.set(route, entry);
+  }
+  return entry;
+}
+
+/** The request body: the route thinned to >= 15 m spacing (and to MAX_EXPORT_POINTS), plus its turn/exclusion markers. */
+export function buildExportStopsBody(route: ExportableRoute): ExportStopsRequestBody {
+  return exportEntryFor(route).body;
 }
 
 /** Fast 64-bit (two 32-bit FNV-1a lanes) fingerprint of thinned points (5 decimals, ~1 m) and turnsM (1 m). */
@@ -67,7 +83,7 @@ function bodyFingerprint(body: ExportStopsRequestBody): string {
 
 /** Stable geometry + exclusion fingerprint for a route (identical across fresh RouteCandidate objects of the same path). */
 export function routeExportKey(route: ExportableRoute): string {
-  return bodyFingerprint(buildExportStopsBody(route));
+  return exportEntryFor(route).key;
 }
 
 const abortError = () => new DOMException('The export check was aborted.', 'AbortError');
@@ -224,8 +240,7 @@ export function checkedStopsFor(
   signal?: AbortSignal,
   opts?: CheckedStopsOptions,
 ): Promise<ExportStopsResponseBody> {
-  const body = buildExportStopsBody(route);
-  const key = bodyFingerprint(body);
+  const { key, body } = exportEntryFor(route);
   const hit = cacheGet(key);
   if (hit) return Promise.resolve(hit);
   if (signal?.aborted) return Promise.reject(abortError());

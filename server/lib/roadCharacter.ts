@@ -6,7 +6,7 @@
  */
 import { bearingDeg, pointAtDistance } from '../../src/shared/geo';
 import { M_PER_FOOT, M_PER_MILE, mphToMs, msToMph } from '../../src/shared/units';
-import type { DriveHighlight, DriveHighlightKind, RoadCharacter, RoadKind, RouteCandidate } from '../../src/shared/types';
+import type { DriveHighlight, DriveHighlightKind, RoadCharacter, RoadKind, RouteCandidate, RoutePoint } from '../../src/shared/types';
 import { shortRoadName, type RoadStretch } from './routingShared';
 
 /** Geometry is resampled this often: fine enough for hairpins, coarse enough that polyline jitter doesn't count. */
@@ -44,13 +44,41 @@ interface Sample {
   elevationM?: number;
 }
 
+/** Monotonic interpolation cursor over route points (resets on backward queries). */
+function pointCursor(points: RoutePoint[]): (d: number) => RoutePoint {
+  let i = 0;
+  let lastD = -Infinity;
+  const last = points.length - 1;
+  return (d: number) => {
+    if (d < lastD) i = 0;
+    lastD = d;
+    if (d <= points[0].distanceM) i = 0;
+    else {
+      while (i < last && points[i + 1].distanceM <= d) i++;
+    }
+    const a = points[i];
+    const b = points[Math.min(i + 1, last)];
+    const span = b.distanceM - a.distanceM;
+    const t = span > 0 ? Math.min(1, Math.max(0, (d - a.distanceM) / span)) : 0;
+    const elev =
+      a.elevationM !== undefined && b.elevationM !== undefined ? a.elevationM + (b.elevationM - a.elevationM) * t : a.elevationM;
+    return {
+      lat: a.lat + (b.lat - a.lat) * t,
+      lng: a.lng + (b.lng - a.lng) * t,
+      distanceM: d,
+      ...(elev !== undefined ? { elevationM: elev } : {}),
+    };
+  };
+}
+
 function resample(route: RouteCandidate, spacing = SAMPLE_SPACING_M): Sample[] {
   const pts = route.points;
   if (pts.length < 2) return pts.map((p) => ({ d: p.distanceM, lat: p.lat, lng: p.lng, elevationM: p.elevationM }));
   const total = pts[pts.length - 1].distanceM;
+  const at = pointCursor(pts);
   const out: Sample[] = [];
   for (let d = 0; d <= total; d += spacing) {
-    const p = pointAtDistance(pts, d);
+    const p = at(d);
     out.push({ d, lat: p.lat, lng: p.lng, elevationM: p.elevationM });
   }
   if (out[out.length - 1].d < total) {
@@ -78,9 +106,9 @@ function junctionDistances(route: RouteCandidate): number[] {
 }
 
 /** The route's corners: runs of same-direction turning that add up to >= CORNER_MIN_DEG, junction turns excluded. */
-export function findCorners(route: RouteCandidate, samples = resample(route)): Corner[] {
+export function findCorners(route: RouteCandidate, samples = resample(route), precomputedTurns?: number[]): Corner[] {
   if (samples.length < 3) return [];
-  const t = turns(samples);
+  const t = precomputedTurns ?? turns(samples);
   const junctions = junctionDistances(route);
   const nearJunction = (d: number) => junctions.some((j) => Math.abs(j - d) <= JUNCTION_RADIUS_M);
   const corners: Corner[] = [];
@@ -120,8 +148,7 @@ export function findCorners(route: RouteCandidate, samples = resample(route)): C
 }
 
 /** Total heading change per km (noise excluded), degrees. */
-function curvatureDegPerKm(samples: Sample[], lengthM: number): number {
-  const t = turns(samples);
+function curvatureDegPerKm(t: number[], lengthM: number): number {
   let sum = 0;
   for (const x of t) if (Math.abs(x) >= STRAIGHT_TURN_DEG) sum += Math.abs(x);
   return lengthM > 0 ? sum / (lengthM / 1000) : 0;
@@ -141,8 +168,9 @@ function elevationStats(route: RouteCandidate): ElevationStats {
   const withElev = pts.filter((p) => typeof p.elevationM === 'number' && Number.isFinite(p.elevationM)).length;
   const lengthM = pts.at(-1)?.distanceM ?? 0;
   if (pts.length < 2 || withElev < pts.length * 0.8 || lengthM < ELEVATION_STEP_M) return { known: false, series: [], gainM: 0, rangeM: 0, maxGradePct: 0 };
+  const at = pointCursor(pts);
   const raw: number[] = [];
-  for (let d = 0; d <= lengthM; d += ELEVATION_STEP_M) raw.push(pointAtDistance(pts, d).elevationM ?? NaN);
+  for (let d = 0; d <= lengthM; d += ELEVATION_STEP_M) raw.push(at(d).elevationM ?? NaN);
   // Fill gaps from neighbours, then a 3-point moving average so DEM noise doesn't read as climbing.
   for (let i = 0; i < raw.length; i++) if (!Number.isFinite(raw[i])) raw[i] = i > 0 ? raw[i - 1] : (raw.find(Number.isFinite) ?? 0);
   const series = raw.map((_, i) => {
@@ -164,11 +192,18 @@ function elevationStats(route: RouteCandidate): ElevationStats {
 function roadKindLookup(route: RouteCandidate): (d: number) => { kind: 'motorway' | 'urban' | 'rural'; unpaved: boolean } {
   const base = route.roadSections.filter((s) => s.kind === 'motorway' || s.kind === 'urban' || s.kind === 'rural');
   const unpaved = route.roadSections.filter((s) => s.kind === 'unpaved');
-  const inside = (list: typeof base, d: number) => list.find((s) => d >= s.startDistanceM && d < s.endDistanceM);
+  let bi = 0;
+  let ui = 0;
+  let lastD = -Infinity;
   return (d) => {
-    const b = inside(base, d);
-    const kind = (b?.kind ?? 'rural') as Extract<RoadKind, 'motorway' | 'urban' | 'rural'>;
-    return { kind, unpaved: Boolean(inside(unpaved, d)) };
+    if (d < lastD) bi = ui = 0;
+    lastD = d;
+    while (bi < base.length - 1 && base[bi].endDistanceM <= d) bi++;
+    while (ui < unpaved.length - 1 && unpaved[ui].endDistanceM <= d) ui++;
+    const b = base[bi];
+    const u = unpaved[ui];
+    const kind = (b && d >= b.startDistanceM && d < b.endDistanceM ? b.kind : 'rural') as Extract<RoadKind, 'motorway' | 'urban' | 'rural'>;
+    return { kind, unpaved: Boolean(u && d >= u.startDistanceM && d < u.endDistanceM) };
   };
 }
 
@@ -210,7 +245,8 @@ export function analyzeCharacter(route: RouteCandidate): CharacterAnalysis {
   const samples = resample(route);
   const lengthM = route.points.at(-1)?.distanceM ?? route.lengthM ?? 0;
   const km = Math.max(0.001, lengthM / 1000);
-  const corners = findCorners(route, samples);
+  const sampleTurns = samples.length >= 3 ? turns(samples) : [];
+  const corners = findCorners(route, samples, sampleTurns);
   const tight = corners.filter((c) => c.radiusM < TIGHT_RADIUS_M).length;
   const sweepers = corners.filter((c) => c.radiusM >= TIGHT_RADIUS_M && c.radiusM <= SWEEPER_MAX_RADIUS_M).length;
   const elevation = elevationStats(route);
@@ -244,7 +280,7 @@ export function analyzeCharacter(route: RouteCandidate): CharacterAnalysis {
   }
 
   const partial: Omit<RoadCharacter, 'funScore'> = {
-    curvatureDegPerKm: round(curvatureDegPerKm(samples, lengthM), 1),
+    curvatureDegPerKm: round(curvatureDegPerKm(sampleTurns, lengthM), 1),
     cornersPerKm: round(corners.length / km, 2),
     tightCornerShare: corners.length ? round(tight / corners.length, 3) : 0,
     sweeperShare: corners.length ? round(sweepers / corners.length, 3) : 0,
@@ -294,16 +330,24 @@ interface Stretch {
 
 /** Road name at a distance: from the provider's road stretches, else the last named maneuver before it. */
 export function roadNameLookup(route: RouteCandidate, stretches: readonly RoadStretch[] = []): (d: number) => string | undefined {
+  const namedStretches = stretches.filter((x) => x.ref || x.name);
   const named = route.maneuvers.filter((m) => m.street).sort((a, b) => a.distanceM - b.distanceM);
+  let si = 0;
+  let mi = 0;
+  let lastD = -Infinity;
   return (d) => {
-    const s = stretches.find((x) => d >= x.startDistanceM && d < x.endDistanceM && (x.ref || x.name));
-    if (s) return s.name?.trim() ? shortRoadName(s.name) : s.ref?.split(/[;,]/)[0]?.trim();
-    let street: string | undefined;
-    for (const m of named) {
-      if (m.distanceM > d) break;
-      street = m.street;
+    if (d < lastD) {
+      si = 0;
+      mi = 0;
     }
-    return street;
+    lastD = d;
+    while (si < namedStretches.length - 1 && namedStretches[si].endDistanceM <= d) si++;
+    const x = namedStretches[si];
+    if (x && d >= x.startDistanceM && d < x.endDistanceM) {
+      return x.name?.trim() ? shortRoadName(x.name) : x.ref?.split(/[;,]/)[0]?.trim();
+    }
+    while (mi < named.length && named[mi].distanceM <= d) mi++;
+    return mi > 0 ? named[mi - 1].street : undefined;
   };
 }
 
@@ -322,7 +366,16 @@ export function findHighlights(
   const { corners, elevation } = analysis;
   const kindAt = roadKindLookup(route);
   const stops = stopDistances(route);
-  const limitAt = (d: number) => route.speedLimits.find((s) => d >= s.startDistanceM && d < s.endDistanceM)?.limitMs;
+  const limits = route.speedLimits;
+  let li = 0;
+  let lastLimitD = -Infinity;
+  const limitAt = (d: number) => {
+    if (d < lastLimitD) li = 0;
+    lastLimitD = d;
+    while (li < limits.length - 1 && limits[li].endDistanceM <= d) li++;
+    const s = limits[li];
+    return s && d >= s.startDistanceM && d < s.endDistanceM ? s.limitMs : undefined;
+  };
 
   const elevAt = (d: number) => {
     if (!elevation.known) return 0;
@@ -333,12 +386,24 @@ export function findHighlights(
   type Win = { start: number; end: number; qual: Partial<Record<DriveHighlightKind, number>> };
   const wins: Win[] = [];
   const winLen = Math.min(WINDOW_M, lengthM);
+  let cStart = 0;
+  let cEnd = 0;
+  let sStart = 0;
+  let sEnd = 0;
   for (let start = 0; start + winLen <= lengthM + 1; start += WINDOW_STEP_M) {
     const end = Math.min(lengthM, start + winLen);
     const km = (end - start) / 1000;
-    const inWin = corners.filter((c) => c.atM >= start && c.atM < end);
-    const tight = inWin.filter((c) => c.radiusM < TIGHT_RADIUS_M).length;
-    const sweep = inWin.filter((c) => c.radiusM >= TIGHT_RADIUS_M && c.radiusM <= SWEEPER_MAX_RADIUS_M).length;
+    while (cStart < corners.length && corners[cStart].atM < start) cStart++;
+    if (cEnd < cStart) cEnd = cStart;
+    while (cEnd < corners.length && corners[cEnd].atM < end) cEnd++;
+    const inWinCount = cEnd - cStart;
+    let tight = 0;
+    let sweep = 0;
+    for (let ci = cStart; ci < cEnd; ci++) {
+      const r = corners[ci].radiusM;
+      if (r < TIGHT_RADIUS_M) tight++;
+      else if (r <= SWEEPER_MAX_RADIUS_M) sweep++;
+    }
     let motor = 0;
     let urbanOrDirt = 0;
     const n = 8;
@@ -348,18 +413,21 @@ export function findHighlights(
       if (r.kind === 'urban' || r.unpaved) urbanOrDirt++;
     }
     const qual: Win['qual'] = {};
-    const cpk = inWin.length / km;
+    const cpk = inWinCount / km;
     // Bends on a motorway, or along town streets and dirt, are not what a driver comes for.
     const drivingRoad = motor <= n / 2 && urbanOrDirt <= n / 4;
     if (drivingRoad && cpk >= 2.5 && tight >= 2) qual.twisty = cpk / 2.5 + tight * 0.1;
-    if (drivingRoad && cpk >= 1 && sweep >= Math.max(2, inWin.length * 0.6)) qual.sweepers = 0.7 + sweep * 0.08;
+    if (drivingRoad && cpk >= 1 && sweep >= Math.max(2, inWinCount * 0.6)) qual.sweepers = 0.7 + sweep * 0.08;
     if (elevation.known) {
       const delta = elevAt(end) - elevAt(start);
       if (delta >= 90) qual.climb = delta / 120;
       if (delta <= -90) qual.descent = -delta / 120;
     }
     const lim = limitAt((start + end) / 2);
-    const stopsIn = stops.filter((d) => d >= start && d < end).length;
+    while (sStart < stops.length && stops[sStart] < start) sStart++;
+    if (sEnd < sStart) sEnd = sStart;
+    while (sEnd < stops.length && stops[sEnd] < end) sEnd++;
+    const stopsIn = sEnd - sStart;
     if (!motor && !urbanOrDirt && stopsIn === 0 && lim !== undefined && lim >= mphToMs(45) - 0.3 && lim <= mphToMs(55) + 0.3 && cpk >= 0.3 && cpk < 2.5) {
       qual['open-road'] = 0.5;
     }

@@ -85,7 +85,7 @@ export function RoutePlanner() {
 
   const slots = useMemo(() => ensureSlots(storeWaypoints), [storeWaypoints]);
   const startSlot = slots.find((w) => w.kind === 'start');
-  const departZone = useStartTimeZone(startSlot && isFilled(startSlot) ? startSlot : undefined);
+  const departZone = useStartTimeZone(startSlot && isFilled(startSlot) ? startSlot : undefined, departMode === 'at');
   useEffect(() => {
     if (storeWaypoints.length < 2) setWaypoints(ensureSlots(storeWaypoints));
   }, [storeWaypoints, setWaypoints]);

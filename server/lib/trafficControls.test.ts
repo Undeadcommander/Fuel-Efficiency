@@ -437,9 +437,11 @@ describe('trafficControls', () => {
     // Both non-motorway pieces ([0, 1000] and [2000, 3000]) are packed into one Overpass call, skipping the motorway span.
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [query] = fetcher.mock.calls[0];
-    expect(query.match(/\(around:/g)).toHaveLength(2);
-    // Tag filter first, so Overpass scans control nodes only (not every node near the route).
-    expect(query).toContain('node["highway"~"^(traffic_signals|stop|give_way|crossing)$"](around:25,');
+    expect(query.match(/\(around:/g)).toHaveLength(6); // 3 pre-filtered selectors × 2 non-motorway pieces
+    // Tag filter first, so Overpass scans control nodes only and skips unmarked crosswalks.
+    expect(query).toContain('node["highway"~"^(traffic_signals|stop|give_way)$"](around:25,');
+    expect(query).toContain('node["highway"="crossing"]["crossing"="traffic_signals"](around:25,');
+    expect(query).toContain('node["highway"="crossing"]["crossing:signals"="yes"](around:25,');
     expect(query).not.toContain(atRoute(1500).lat.toFixed(5));
 
     expect(route.trafficControls?.map((c) => ({ kind: c.kind, d: Math.round(c.distanceM) }))).toEqual([
@@ -793,11 +795,11 @@ describe('trafficControls', () => {
   // Item 3: deduplicated corridor, concurrency, hedging, breaker on hangs
   // -------------------------------------------------------------------------
 
-  /** Five alternatives along the same 10 km road, each with its own 600 m detour 300 m to the east. */
+  /** Five alternatives along the same 8 km road, each with its own 600 m detour 300 m to the east. */
   function similarCandidates(): RouteCandidate[] {
     return [0, 1, 2, 3, 4].map((k) => {
-      const a = 1_000 + k * 1_800;
-      return makeRoute([atRoute(0), atRoute(a), atRoute(a, 0, 300), atRoute(a + 600, 0, 300), atRoute(a + 600), atRoute(10_000)], {
+      const a = 1_000 + k * 1_400;
+      return makeRoute([atRoute(0), atRoute(a), atRoute(a, 0, 300), atRoute(a + 600, 0, 300), atRoute(a + 600), atRoute(8_000)], {
         id: `alt${k}`,
       });
     });
@@ -847,7 +849,7 @@ describe('trafficControls', () => {
     it('Q2: more chunks than endpoints fan out 1:1 (no cold-start race doubling the calls)', async () => {
       useClock();
       const counts = mockOverpass(() => ({ delayMs: 1_500, body: { elements: [] } }));
-      const route = zigzagRoute(700, 60, { id: 'fan' });
+      const route = zigzagRoute(380, 60, { id: 'fan' });
       const res = await timed(addTrafficControls([route]));
       expect(res.value).toBeUndefined();
       expect(route.trafficControls).toEqual([]);
@@ -866,7 +868,7 @@ describe('trafficControls', () => {
     it('fetches many chunks concurrently across endpoints (5 chunks x 2 s finish in ~4 s, not 10+ s)', async () => {
       useClock();
       const counts = mockOverpass(() => ({ delayMs: 2_000, body: { elements: [] } }));
-      const route = zigzagRoute(700, 60, { id: 'zig' });
+      const route = zigzagRoute(380, 60, { id: 'zig' });
       const res = await timed(addTrafficControls([route]));
       latency['healthy, 1 candidate needing 5 calls'] = res.elapsedMs;
       expect(res.value).toBeUndefined();
@@ -979,6 +981,17 @@ describe('trafficControls', () => {
       expect(route.trafficControls).toHaveLength(1);
       expect(res.elapsedMs).toBeGreaterThanOrEqual(1_790);
       expect(res.elapsedMs).toBeLessThanOrEqual(1_850); // 0.3 s Overpass + 1.5 s Mapillary budget (not the Overpass deadline)
+    });
+
+    it('respects a custom mapillaryBudgetMs override when provided', async () => {
+      useClock();
+      const fetcher: OverpassFetcher = () => new Promise((r) => setTimeout(() => r(rightTurnLight(300)), 300));
+      const hang = () => new Promise<never>(() => undefined);
+      const route = rightTurnRoute('custom-mapillary-budget');
+      const res = await timed(addTrafficControls([route], { fetcher, mapillaryFetcher: hang, mapillaryBudgetMs: 400 }), 10);
+      expect(route.trafficControls).toHaveLength(1);
+      expect(res.elapsedMs).toBeGreaterThanOrEqual(690);
+      expect(res.elapsedMs).toBeLessThanOrEqual(750); // 0.3 s Overpass + 0.4 s custom Mapillary budget
     });
 
     it('A4: Mapillary is not starved by a slow Overpass answer (own budget after the controls arrive)', async () => {
@@ -1218,8 +1231,8 @@ describe('trafficControls', () => {
     it('plans candidates in rank order; one that only partly fits the budget gets the stretches that fit, and converges on retry', async () => {
       // Two distinct zigzag routes needing 5 calls each: the budget (8) fits all of the first and 3/5 of the second.
       const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements: [] }));
-      const a = zigzagRoute(700, 60, { id: 'a' });
-      const b = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
+      const a = zigzagRoute(380, 60, { id: 'a' });
+      const b = zigzagRoute(380, 60, { id: 'b', originShiftM: 2_000 });
       expect(await addTrafficControls([a, b], { fetcher })).toBe(TRAFFIC_CONTROLS_SKIPPED_WARNING);
       expect(fetcher).toHaveBeenCalledTimes(8);
       expect(a.trafficControls).toEqual([]);
@@ -1233,8 +1246,8 @@ describe('trafficControls', () => {
       expect(unknown[0].startM).toBeLessThan(0.7 * b.lengthM);
       expect(trafficControlsCacheStats().entries).toBe(8);
 
-      const a2 = zigzagRoute(700, 60, { id: 'a' });
-      const b2 = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
+      const a2 = zigzagRoute(380, 60, { id: 'a' });
+      const b2 = zigzagRoute(380, 60, { id: 'b', originShiftM: 2_000 });
       expect(await addTrafficControls([a2, b2], { fetcher })).toBeUndefined();
       expect(a2.trafficControls).toEqual([]);
       expect(b2.trafficControls).toEqual([]);
@@ -1245,8 +1258,8 @@ describe('trafficControls', () => {
     it('Q1: the partly planned candidate is fetched with the others, in parallel (no slow background warm-up)', async () => {
       useClock();
       const fetcher = vi.fn<OverpassFetcher>(() => new Promise((r) => setTimeout(() => r({ elements: [] }), 500)));
-      const a = zigzagRoute(700, 60, { id: 'a' });
-      const b = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
+      const a = zigzagRoute(380, 60, { id: 'a' });
+      const b = zigzagRoute(380, 60, { id: 'b', originShiftM: 2_000 });
       const res = await timed(addTrafficControls([a, b], { fetcher }));
       expect(res.value).toBe(TRAFFIC_CONTROLS_SKIPPED_WARNING);
       expect(a.trafficControls).toEqual([]);
@@ -1264,46 +1277,46 @@ describe('trafficControls', () => {
         // The first chunk and its early halves (calls 9 and 10) are all too slow for the deadline.
         return new Promise((r) => setTimeout(() => r({ elements: [] }), i === 1 || i > 8 ? 7_000 : 100));
       });
-      const a = zigzagRoute(700, 60, { id: 'a' });
-      const b = zigzagRoute(700, 60, { id: 'b', originShiftM: 2_000 });
+      const a = zigzagRoute(380, 60, { id: 'a' });
+      const b = zigzagRoute(380, 60, { id: 'b', originShiftM: 2_000 });
       const res = await timed(addTrafficControls([a, b], { fetcher }));
       expect(res.value).toBe(TRAFFIC_CONTROLS_PARTIAL_WARNING);
       expect(res.elapsedMs).toBeLessThanOrEqual(6_050);
-      // `a`'s first chunk (its first 150 vertices, ~11.7 km) never arrived; the rest of `a` is known.
+      // `a`'s first chunk (its first 80 vertices, ~6.2 km) never arrived; the rest of `a` is known.
       expect(a.trafficControls).toEqual([]);
       expect(a.trafficControlsUnknownSpans).toHaveLength(1);
       expect(a.trafficControlsUnknownSpans![0].startM).toBe(0);
-      expect(a.trafficControlsUnknownSpans![0].endM).toBeGreaterThan(11_000);
-      expect(a.trafficControlsUnknownSpans![0].endM).toBeLessThan(12_500);
+      expect(a.trafficControlsUnknownSpans![0].endM).toBeGreaterThan(5_500);
+      expect(a.trafficControlsUnknownSpans![0].endM).toBeLessThan(7_000);
       expect(b.trafficControls).toEqual([]);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(fetcher).toHaveBeenCalledTimes(10); // 8 planned + the slow chunk's early halves
       expect(trafficControlsCacheStats().entries).toBe(10); // the late chunk and its halves still warmed the cache
     });
 
-    it('a 150 km rural trip gets data without a warning (old cap was ~120 km)', async () => {
+    it('a 75 km rural trip gets data without a warning (8 x 15 km chunk cap)', async () => {
       const route = makeRoute(
-        Array.from({ length: 31 }, (_, i) => atRoute(i * 5_000, 0, i % 2 ? 30 : 0)),
-        { roadSections: [{ startDistanceM: 0, endDistanceM: 151_000, kind: 'rural' }] },
+        Array.from({ length: 23 }, (_, i) => atRoute(i * 3_500, 0, i % 2 ? 30 : 0)),
+        { roadSections: [{ startDistanceM: 0, endDistanceM: 80_000, kind: 'rural' }] },
       );
-      expect(route.lengthM).toBeGreaterThan(150_000);
+      expect(route.lengthM).toBeGreaterThan(75_000);
       const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements: [] }));
       expect(await addTrafficControls([route], { fetcher })).toBeUndefined();
       expect(route.trafficControls).toEqual([]);
       expect(fetcher.mock.calls.length).toBeLessThanOrEqual(6);
     });
 
-    it('a 400 km rural trip gets its first 240 km at once and converges over retries', async () => {
-      const coords = Array.from({ length: 81 }, (_, i) => atRoute(i * 5_000, 0, i % 2 ? 30 : 0));
+    it('a 160 km rural trip gets its first stretch at once and converges over retries', async () => {
+      const coords = Array.from({ length: 33 }, (_, i) => atRoute(i * 5_000, 0, i % 2 ? 30 : 0));
       const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements: [] }));
       const first = makeRoute(coords);
       expect(await addTrafficControls([first], { fetcher })).toBe(TRAFFIC_CONTROLS_SKIPPED_WARNING);
       expect(fetcher).toHaveBeenCalledTimes(8);
       expect(trafficControlsCacheStats().entries).toBe(8);
-      // Known up to where the budget ran out (was: nothing at all for this trip).
+      // Known up to where the budget ran out (~80 km with 5 km vertices packed <= 15 km/chunk).
       expect(first.trafficControls).toEqual([]);
       expect(first.trafficControlsUnknownSpans).toHaveLength(1);
-      expect(first.trafficControlsUnknownSpans![0].startM).toBeGreaterThan(200_000);
+      expect(first.trafficControlsUnknownSpans![0].startM).toBeGreaterThan(75_000);
       const second = makeRoute(coords);
       expect(await addTrafficControls([second], { fetcher })).toBeUndefined();
       expect(second.trafficControls).toEqual([]);
@@ -1849,7 +1862,7 @@ describe('trafficControls', () => {
 
       it('respects the split budget: with three silent chunks only two are split (4 extra calls)', async () => {
         useClock();
-        const route = zigzagRoute(400, 60, { id: 'three' }); // 3 chunks
+        const route = zigzagRoute(220, 60, { id: 'three' }); // 3 chunks
         let n = 0;
         // The three originals hang; halves answer in 500 ms.
         const fetcher = vi.fn<OverpassFetcher>(() => {
@@ -2319,12 +2332,15 @@ describe('trafficControls', () => {
 
       it('queries ways around stop/give_way nodes so crossing ways at nearby junctions are returned', () => {
         const query = buildOverpassQuery([atRoute(0), atRoute(100)]);
+        // Pre-filtered crossing selectors keep unmarked crosswalks out of `.n`.
+        expect(query).toContain('node["highway"~"^(traffic_signals|stop|give_way)$"](around:25,');
+        expect(query).toContain('node["highway"="crossing"]["crossing"="traffic_signals"](around:25,');
+        expect(query).toContain('node["highway"="crossing"]["crossing:signals"="yes"](around:25,');
         expect(query).toContain('node.c["highway"~"^(stop|give_way)$"]->.p;');
-        expect(query).toContain('way(around.p:35)');
         expect(query).toContain('way(bn.c)');
-        // Only named/ref'd ways come back from the around-clause (unnamed ones can't name a cross street).
-        expect(query).toMatch(/way\(around\.p:35\)\["highway"\]\["name"\]\["highway"!~/);
-        expect(query).toMatch(/way\(around\.p:35\)\["highway"\]\["ref"\]\["highway"!~/);
+        // Only named/ref'd ways come back from a single combined around-clause (unnamed ones can't name a cross street).
+        expect(query.match(/way\(around\.p:35\)/g)).toHaveLength(1);
+        expect(query).toMatch(/way\(around\.p:35\)\["highway"\]\["highway"!~[^;]+\(if: is_tag\("name"\) \|\| is_tag\("ref"\)\);/);
       });
 
       // ---- Regressions from the Haiku server tester -------------------------------------------------------
