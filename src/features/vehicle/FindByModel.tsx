@@ -1,6 +1,7 @@
 /** Year -> Make -> Model -> Option cascade over fueleconomy.gov. */
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { buildVehicleProfile } from '../../engine/vehicleProfile';
+import { displayModelName, displayModelNames } from '../../engine/vehicleData/modelNames';
 import type { VehicleOption } from '../../shared/api';
 import type { EpaVehicleRecord, VehicleProfile } from '../../shared/types';
 import { type RequestState, useRequest } from './useRequest';
@@ -16,7 +17,7 @@ export function FindByModel({ initial, onPick }: Props) {
   const fromEpa = initial?.source === 'epa' ? initial : undefined;
   const [year, setYear] = useState<string>(fromEpa ? String(fromEpa.year) : '');
   const [make, setMake] = useState<string>(fromEpa?.make ?? '');
-  const [model, setModel] = useState<string>(fromEpa?.model ?? '');
+  const [model, setModel] = useState<string>(fromEpa?.epaModel ?? fromEpa?.model ?? '');
   const [optionId, setOptionId] = useState<string>(fromEpa?.epaId ? String(fromEpa.epaId) : '');
   const [loadId, setLoadId] = useState<string | undefined>();
 
@@ -42,7 +43,7 @@ export function FindByModel({ initial, onPick }: Props) {
   );
   const record = useRequest(
     loadId,
-    (_s, refresh) => vehicleMenus.vehicle(Number(loadId), refresh),
+    (_s, refresh) => vehicleMenus.vehicle(Number(loadId), refresh, year ? Number(year) : undefined),
     () => peekCached<EpaVehicleRecord>(menuKeys.vehicle(String(loadId))),
   );
 
@@ -53,6 +54,12 @@ export function FindByModel({ initial, onPick }: Props) {
   useEffect(() => {
     if (year && make) prefetch(() => vehicleMenus.models(Number(year), make));
   }, [year, make]);
+  // Menus, caches and lookups keep the raw EPA model; only the label is tidied.
+  const modelItems = useMemo(() => {
+    if (models.status !== 'ready') return [];
+    const labels = displayModelNames(make, models.data, year ? vehicleMenus.modelClasses(Number(year), make) : undefined);
+    return models.data.map((m) => ({ value: m, label: labels.get(m) ?? m }));
+  }, [models, make, year]);
   const onlyModel = models.status === 'ready' && models.data.length === 1 ? models.data[0] : undefined;
   const onlyOptionId = options.status === 'ready' && options.data.length === 1 ? options.data[0].id : undefined;
   useEffect(() => {
@@ -60,8 +67,8 @@ export function FindByModel({ initial, onPick }: Props) {
     if (year && make && onlyModel) prefetch(() => vehicleMenus.options(Number(year), make, onlyModel));
   }, [year, make, onlyModel]);
   useEffect(() => {
-    if (onlyOptionId) prefetch(() => vehicleMenus.vehicle(onlyOptionId));
-  }, [onlyOptionId]);
+    if (onlyOptionId) prefetch(() => vehicleMenus.vehicle(onlyOptionId, undefined, year ? Number(year) : undefined));
+  }, [onlyOptionId, year]);
 
   // One listing only: pick it for the user.
   useEffect(() => {
@@ -122,7 +129,8 @@ export function FindByModel({ initial, onPick }: Props) {
           state={models}
           disabled={!make}
           emptyText={`No ${year} ${make} models are listed. Try "Enter manually".`}
-          items={(models.status === 'ready' ? models.data : []).map((m) => ({ value: m, label: m }))}
+          items={modelItems}
+          valueLabel={model ? displayModelName(make, model) : undefined}
           onChange={(v) => {
             setModel(v);
             setOptionId('');
@@ -155,8 +163,8 @@ export function FindByModel({ initial, onPick }: Props) {
         </div>
       )}
       <p className="subtle">
-        Data from fueleconomy.gov covers US-market cars from 1984 on. Model names follow the EPA listing (for example
-        “F150 Pickup 4WD”).
+        Data from fueleconomy.gov covers US-market cars from 1984 on. Model names are tidied from the EPA listing; for
+        example EPA's “3 5-Door” is the Mazda3 Hatchback.
       </p>
     </div>
   );
@@ -168,12 +176,14 @@ interface CascadeSelectProps {
   placeholder: string;
   state: RequestState<unknown> & { retry: () => void };
   items: Array<{ value: string; label: string }>;
+  /** Label for a pre-filled value whose list has not loaded yet (defaults to the value). */
+  valueLabel?: string;
   disabled?: boolean;
   emptyText?: string;
   onChange: (value: string) => void;
 }
 
-function CascadeSelect({ label, value, placeholder, state, items, disabled, emptyText, onChange }: CascadeSelectProps) {
+function CascadeSelect({ label, value, placeholder, state, items, valueLabel, disabled, emptyText, onChange }: CascadeSelectProps) {
   const id = useId();
   const loading = state.status === 'loading';
   const empty = state.status === 'ready' && items.length === 0;
@@ -192,7 +202,7 @@ function CascadeSelect({ label, value, placeholder, state, items, disabled, empt
           onChange={(e) => onChange(e.target.value)}
         >
           <option value="">{loading ? 'Loading…' : empty ? 'None listed' : placeholder}</option>
-          {showValueOnly && <option value={value}>{value}</option>}
+          {showValueOnly && <option value={value}>{valueLabel ?? value}</option>}
           {items.map((i) => (
             <option key={i.value} value={i.value}>
               {i.label}

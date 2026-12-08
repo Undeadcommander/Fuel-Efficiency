@@ -38,6 +38,8 @@ export interface VehicleOption {
   id: number;
   /** e.g. "Auto (S8), 4 cyl, 2.5 L". */
   label: string;
+  /** Raw fueleconomy.gov model name this option belongs to (VIN matches can span several models). */
+  model?: string; // added by A (vehicle & coach)
 }
 
 export interface VinDecodeResult {

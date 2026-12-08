@@ -9,9 +9,14 @@ interface R2BucketLike {
   get(key: string): Promise<R2ObjectBodyLike | null>;
   put(key: string, value: ArrayBuffer | Uint8Array | string, options?: { customMetadata?: Record<string, string> }): Promise<unknown>;
 }
+interface KvNamespaceLike {
+  get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>;
+  put(key: string, value: ArrayBuffer | Uint8Array | string, options?: { expirationTtl?: number }): Promise<void>;
+}
 interface WorkerEnv {
   CONTROLS_BUCKET?: R2BucketLike;
   CACHE_BUCKET?: R2BucketLike;
+  VEHICLE_CACHE?: KvNamespaceLike;
   [key: string]: unknown;
 }
 interface ExportedHandler {

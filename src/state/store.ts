@@ -11,6 +11,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { api } from '../api/client';
 import { computePlan, computePlanSync, planWorkerAvailable, type PlanComputeInput, type PlanComputeResult } from '../engine/planWorker/client';
 import { buildDrivePlan } from '../engine/routePlan';
+import { buildVehicleProfile } from '../engine/vehicleProfile';
 import { scoreRoutes } from '../engine/routeScoring';
 import { DEFAULT_STYLE, thrillLevel, withExhilaration } from '../shared/style';
 import { haversineM } from '../shared/geo';
@@ -1084,10 +1085,25 @@ export function isUsableVehicle(v: unknown): v is VehicleProfile {
   );
 }
 
+/**
+ * Cars saved before EPA names were cleaned up ("2025 Mazda 3 5-Door 2WD", AWD shown as 4WD) are rebuilt from their
+ * saved EPA record, keeping how the user picked them. Anything that fails to rebuild is kept as saved.
+ */
+function upgradeSavedVehicle(v: VehicleProfile): VehicleProfile {
+  if (v.selection.source === 'manual' || !v.epa || v.selection.epaModel) return v;
+  try {
+    const rebuilt = buildVehicleProfile(v.epa);
+    const next: VehicleProfile = { ...rebuilt, selection: { ...rebuilt.selection, source: v.selection.source, vin: v.selection.vin } };
+    return isUsableVehicle(next) ? next : v;
+  } catch {
+    return v;
+  }
+}
+
 function mergePersisted(persisted: unknown, current: AppState): AppState {
   const p = (persisted && typeof persisted === 'object' ? persisted : {}) as Partial<AppState>;
   const out: AppState = { ...current };
-  if (isUsableVehicle(p.vehicle)) out.vehicle = p.vehicle;
+  if (isUsableVehicle(p.vehicle)) out.vehicle = upgradeSavedVehicle(p.vehicle);
   const st = p.style as Partial<DrivingStyle> | undefined;
   if (st && typeof st === 'object' && finite(st.exhilaration, 0, 100)) {
     const prefs = (st.preferences && typeof st.preferences === 'object' ? st.preferences : {}) as Partial<DrivingStyle['preferences']>;

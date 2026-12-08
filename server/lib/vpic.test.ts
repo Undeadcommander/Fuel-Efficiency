@@ -183,6 +183,23 @@ describe('scoreModel', () => {
     expect(scoreModel(model3, 'Model 3 Long Range AWD')).toBeGreaterThanOrEqual(20);
   });
 
+  it('ranks "3 5-Door" above "3 4-Door" for a hatchback Mazda3 (EPA now writes 5-Door/4-Door)', () => {
+    const mazda3 = makeDecoded({
+      year: 2025,
+      make: 'MAZDA',
+      model: '3',
+      driveType: 'FWD/Front Wheel Drive',
+      bodyClass: 'Hatchback/Liftback/Notchback',
+    });
+    expect(scoreModel(mazda3, '3 5-Door 2WD')).toBeGreaterThan(scoreModel(mazda3, '3 4-Door 2WD'));
+
+    const sedan = makeDecoded({ year: 2025, make: 'MAZDA', model: '3', driveType: 'FWD/Front Wheel Drive', bodyClass: 'Sedan/Saloon' });
+    expect(scoreModel(sedan, '3 4-Door 2WD')).toBeGreaterThan(scoreModel(sedan, '3 5-Door 2WD'));
+    for (const name of ['3 5 Door 2WD', '3 5Dr 2WD', '3 Hatchback 2WD']) {
+      expect(scoreModel(mazda3, name)).toBeGreaterThan(scoreModel(mazda3, '3 4Dr 2WD'));
+    }
+  });
+
   it('prefers Hybrid vs non-Hybrid Camry appropriately', () => {
     const camryHybrid = makeDecoded({
       year: 2021,
@@ -273,7 +290,7 @@ describe('decodeVin end-to-end', () => {
     vi.unstubAllGlobals();
   });
 
-  it('decodes F-150 VIN, orders 3.5L 4WD option first, prefixes multi-model labels, and adds check-digit warning', async () => {
+  it('decodes F-150 VIN, orders 3.5L 4WD option first, tags each option with its EPA model, and adds check-digit warning', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === `${VPIC_BASE}/DecodeVinValues/1FTFW1ET5DFC10312?format=json`) {
@@ -357,13 +374,14 @@ describe('decodeVin end-to-end', () => {
     expect(res.options.length).toBeGreaterThan(2);
     expect(res.options[0]).toEqual({
       id: 33002,
-      label: 'F150 Pickup 4WD · Auto (S6), 6 cyl, 3.5 L, Turbo',
+      label: 'Auto (S6), 6 cyl, 3.5 L, Turbo',
+      model: 'F150 Pickup 4WD',
     });
     expect(res.warnings).toHaveLength(1);
     expect(res.warnings![0]).toContain('check digit');
   });
 
-  it('omits model prefix when only one EPA model matches and omits warnings when check digit is valid', async () => {
+  it('keeps the raw model on options when only one EPA model matches and omits warnings when check digit is valid', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('DecodeVinValues')) {
@@ -406,7 +424,7 @@ describe('decodeVin end-to-end', () => {
     expect(res.year).toBe(2003);
     expect(res.make).toBe('Honda');
     expect(res.warnings).toBeUndefined();
-    expect(res.options[0]).toEqual({ id: 18502, label: 'Auto (L5), 6 cyl, 3.0 L' });
+    expect(res.options[0]).toEqual({ id: 18502, label: 'Auto (L5), 6 cyl, 3.0 L', model: 'Accord' });
   });
 
   it('throws UpstreamError(404, VIN_NOT_DECODED) when vPIC cannot identify year or make', async () => {

@@ -65,6 +65,11 @@ export interface VehicleSelection {
   make: string;
   model: string;
   trim?: string;
+  /**
+   * The raw fueleconomy.gov model name (e.g. "3 5-Door 2WD") when `model` holds the cleaned display name
+   * ("Mazda3 Hatchback"). Menus and re-selection key on this raw value.
+   */
+  epaModel?: string; // added by A (vehicle & coach)
 }
 
 /** Normalized record from fueleconomy.gov (https://www.fueleconomy.gov/feg/ws/). */

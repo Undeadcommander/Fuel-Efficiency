@@ -4,6 +4,7 @@
  * (see fixtures/epa-distinct-values.json).
  */
 import type { Drivetrain, EpaVehicleRecord, FuelKind, Powertrain, TransmissionKind, VehicleClass } from '../../shared/types';
+import { classKind } from './modelNames';
 
 // ---------------------------------------------------------------------------
 // Transmission
@@ -62,14 +63,31 @@ export function parseTransmission(trany: string, powertrain?: Powertrain): Parse
 // Drive
 // ---------------------------------------------------------------------------
 
-/** EPA `drive`; "2-Wheel Drive" is rear-drive on trucks/vans and front-drive otherwise. */
-export function parseDrive(drive: string, vClass = ''): Drivetrain | undefined {
+/**
+ * Body-on-frame trucks and off-roaders whose "4-Wheel Drive" really is a 4WD system (often with low range).
+ * Other SUVs EPA files as "4-Wheel Drive" (CX-5, Outlander, GLC 4MATIC...) are all-wheel drive.
+ */
+const TRUE_4WD_NAMEPLATE =
+  /\b(wrangler|gladiator|bronco(?! sport)|4runner|fj cruiser|land cruiser|sequoia|xterra|armada|qx56|qx80|tahoe|suburban|yukon|escalade|avalanche|expedition|navigator|g-?class|g\s?\d{2,3}|defender|lr[34]|grenadier|hummer|h[123]|samurai|sidekick|vitara|jimny|trooper|rodeo|montero|cherokee|liberty|commander|nitro|patriot|compass|pathfinder|raider|borrego)\b/i;
+
+/**
+ * EPA `drive`; "2-Wheel Drive" is rear-drive on trucks/vans and front-drive otherwise. EPA also writes
+ * "4-Wheel Drive" on many cars and crossovers that have all-wheel drive (a 2025 Mazda3 AWD, a CX-5), so plain
+ * "4-Wheel Drive" is AWD on cars and wagons, and on SUVs unless the nameplate is a real 4x4 (`model`).
+ */
+export function parseDrive(drive: string, vClass = '', model = ''): Drivetrain | undefined {
   const d = drive.toLowerCase();
   if (d.includes('front')) return 'fwd';
   if (d.includes('rear')) return 'rwd';
   if (d.includes('4-wheel or all')) return 'awd';
   if (d.includes('all-wheel') || d.includes('awd')) return 'awd';
-  if (d.includes('4-wheel') || d.includes('4wd') || d.includes('4x4')) return '4wd';
+  if (d.includes('part-time')) return '4wd';
+  if (d.includes('4-wheel') || d.includes('4wd') || d.includes('4x4')) {
+    const kind = classKind(vClass);
+    if (kind === 'car' || kind === 'wagon') return 'awd';
+    if (kind === 'suv' && model && !TRUE_4WD_NAMEPLATE.test(model)) return 'awd';
+    return '4wd';
+  }
   if (d.includes('2-wheel') || d.includes('2wd')) {
     return /pickup|van|special purpose|standard sport/i.test(vClass) ? 'rwd' : 'fwd';
   }

@@ -1,6 +1,8 @@
 /**
  * Stale-while-revalidate cache + prefetch for the vehicle picker's fueleconomy.gov menus and records.
  *
+ * - Settled model years are served from the static catalog (./vehicleCatalog.ts) with no API call; newer years use
+ *   the live API, with the catalog snapshot as a fallback when it fails.
  * - In-memory map: one session never refetches a menu it already has (concurrent calls share one request).
  * - localStorage (versioned key, capped): menus survive reloads. Entries older than 7 days are still served instantly
  *   (`peek`) while a background refresh replaces them. Every storage access is wrapped in try/catch.
@@ -9,6 +11,19 @@
 import { api } from '../../api/client';
 import type { VehicleOption } from '../../shared/api';
 import type { EpaVehicleRecord } from '../../shared/types';
+import type { VehicleCatalogIndex, VehicleCatalogYear } from '../../shared/vehicleCatalog';
+import {
+  catalogMakes,
+  catalogModelClasses,
+  catalogModels,
+  catalogOptions,
+  catalogRecord,
+  hasCatalogYear,
+  isSettledYear,
+  loadCatalogIndex,
+  loadCatalogYear,
+  peekCatalogIndex,
+} from './vehicleCatalog';
 
 export const MENU_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
 const STORAGE_PREFIX = 'tc.vm.v1:';
@@ -166,16 +181,110 @@ export const menuKeys = {
   vehicle: (id: number | string) => `vehicle|${id}`,
 };
 
+/** Keep a catalog-served value in memory (not localStorage: the catalog is already cached by the browser). */
+function remember(key: string, data: unknown) {
+  memory.set(key, { t: Date.now(), d: data });
+  missing.delete(key);
+}
+
+/** How long a live menu waits for the catalog index before going ahead without it. */
+const INDEX_WAIT_MS = 1500;
+
+/** The catalog index, without letting a slow index fetch hold up the live API for long. */
+async function catalogIndexSoon(): Promise<VehicleCatalogIndex | null> {
+  const known = peekCatalogIndex();
+  if (known !== undefined) return known;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), INDEX_WAIT_MS);
+  });
+  try {
+    return await Promise.race([loadCatalogIndex(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * One menu for one model year. Settled years come from the static catalog (no API call). Newer years come from the
+ * live API; if it fails, that year's catalog snapshot (when the build had one) answers instead.
+ */
+async function yearMenu<T>(
+  year: number,
+  key: string,
+  live: () => Promise<T>,
+  fromCatalog: (y: VehicleCatalogYear) => T,
+  onRefresh?: (fresh: T) => void,
+): Promise<T> {
+  const index = await catalogIndexSoon();
+  if (isSettledYear(index, year)) {
+    const file = await loadCatalogYear(year);
+    if (file) {
+      const data = fromCatalog(file);
+      remember(key, data);
+      return data;
+    }
+  }
+  try {
+    return await cachedFetch(key, live, onRefresh);
+  } catch (err) {
+    const file = hasCatalogYear(index, year) ? await loadCatalogYear(year) : null;
+    const data = file ? fromCatalog(file) : undefined;
+    if (data === undefined || isEmpty(data)) throw err;
+    remember(key, data);
+    return data;
+  }
+}
+
+/** Newest first, no duplicates. */
+const mergeYears = (...lists: Array<number[] | undefined>) =>
+  [...new Set(lists.flatMap((l) => l ?? []))].sort((a, b) => b - a);
+
 export const vehicleMenus = {
-  years: (onRefresh?: (v: number[]) => void) => cachedFetch(menuKeys.years(), () => api.years(), onRefresh),
+  /** Catalog years at once (plus any newer year the live API lists, refreshed in the background). */
+  years: async (onRefresh?: (v: number[]) => void): Promise<number[]> => {
+    const index = await catalogIndexSoon();
+    if (!index?.years.length) return cachedFetch(menuKeys.years(), () => api.years(), onRefresh);
+    const shown = mergeYears(index.years, peekCached<number[]>(menuKeys.years()));
+    // A stale cached list answers at once and is refreshed behind it, so listen to both.
+    const notify = (live: number[]) => {
+      const next = mergeYears(index.years, live);
+      if (next.length !== shown.length || next.some((y, i) => y !== shown[i])) onRefresh?.(next);
+    };
+    prefetch(async () => notify(await cachedFetch(menuKeys.years(), () => api.years(), notify)));
+    return shown;
+  },
   makes: (year: number, onRefresh?: (v: string[]) => void) =>
-    cachedFetch(menuKeys.makes(year), () => api.makes(year), onRefresh),
+    yearMenu(year, menuKeys.makes(year), () => api.makes(year), catalogMakes, onRefresh),
   models: (year: number, make: string, onRefresh?: (v: string[]) => void) =>
-    cachedFetch(menuKeys.models(year, make), () => api.models(year, make), onRefresh),
+    yearMenu(year, menuKeys.models(year, make), () => api.models(year, make), (y) => catalogModels(y, make), onRefresh),
   options: (year: number, make: string, model: string, onRefresh?: (v: VehicleOption[]) => void) =>
-    cachedFetch(menuKeys.options(year, make, model), () => api.options(year, make, model), onRefresh),
-  vehicle: (id: number, onRefresh?: (v: EpaVehicleRecord) => void) =>
-    cachedFetch(menuKeys.vehicle(id), () => api.vehicle(id), onRefresh),
+    yearMenu(
+      year,
+      menuKeys.options(year, make, model),
+      () => api.options(year, make, model),
+      (y) => catalogOptions(y, make, model),
+      onRefresh,
+    ),
+  /** `year`, when known, lets a failed live lookup fall back to that year's catalog snapshot. */
+  vehicle: async (id: number, onRefresh?: (v: EpaVehicleRecord) => void, year?: number): Promise<EpaVehicleRecord> => {
+    const fromCatalog = catalogRecord(id);
+    // Settled years are final in the catalog; a newer year's snapshot is only a fallback for the live API.
+    if (fromCatalog && isSettledYear(peekCatalogIndex(), fromCatalog.year)) {
+      remember(menuKeys.vehicle(id), fromCatalog);
+      return fromCatalog;
+    }
+    try {
+      return await cachedFetch(menuKeys.vehicle(id), () => api.vehicle(id), onRefresh);
+    } catch (err) {
+      const file = !fromCatalog && year !== undefined ? await loadCatalogYear(year) : null;
+      const record = fromCatalog ?? file?.records[String(id)];
+      if (!record) throw err;
+      return record;
+    }
+  },
+  /** Raw model -> EPA size class, when the catalog file for that year is loaded. */
+  modelClasses: (year: number, make: string) => catalogModelClasses(year, make),
 };
 
 /** Fire-and-forget warm-up: never throws, never surfaces errors. */
@@ -193,6 +302,7 @@ let menusPrefetched = false;
 export function prefetchMenus(): void {
   if (menusPrefetched) return;
   menusPrefetched = true;
+  prefetch(() => loadCatalogIndex());
   prefetch(async () => {
     const years = await vehicleMenus.years();
     const now = new Date().getFullYear();

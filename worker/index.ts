@@ -4,11 +4,13 @@
  * Secrets: TOMTOM_API_KEY, MAPILLARY_TOKEN, optional VALHALLA_API_KEY (wrangler secret).
  * Vars: ALLOWED_ORIGINS, ELEVATION_PROVIDER, optional VALHALLA_BASE_URL, TOMTOM_QPS_LIMIT.
  * Optional R2 bindings: CONTROLS_BUCKET (static US OSM traffic-control tiles), CACHE_BUCKET (edge cache).
+ * KV binding: VEHICLE_CACHE (persistent fueleconomy.gov menu/record cache).
  */
 import { httpServerHandler } from 'cloudflare:node';
 import { waitUntil } from 'cloudflare:workers';
 import { createApp } from '../server/app';
 import { setEdgeCacheStore } from '../server/lib/edgeCache';
+import { setVehicleCacheStore } from '../server/lib/fueleconomy';
 import { setKeepAlive } from '../server/lib/keepAlive';
 import { setControlsTileReader } from '../server/lib/r2Controls';
 
@@ -21,10 +23,27 @@ const handler = httpServerHandler({ port: 8080 });
 
 let boundControlsBucket: R2BucketLike | undefined;
 let boundCacheBucket: R2BucketLike | undefined;
+let boundVehicleKv: KvNamespaceLike | undefined;
 
-/** Wires optional R2 bindings once per isolate (never calls setters repeatedly on hot requests). */
+/** KV requires expirationTtl >= 60 s. */
+const KV_MIN_TTL_S = 60;
+
+/** Wires optional R2/KV bindings once per isolate (never calls setters repeatedly on hot requests). */
 function bindEdgeEnv(env: WorkerEnv | undefined): void {
   if (!env) return;
+  if (env.VEHICLE_CACHE && env.VEHICLE_CACHE !== boundVehicleKv) {
+    const kv = env.VEHICLE_CACHE;
+    boundVehicleKv = kv;
+    setVehicleCacheStore({
+      async get(key) {
+        const buf = await kv.get(key, 'arrayBuffer');
+        return buf ? new Uint8Array(buf) : null;
+      },
+      async put(key, value, ttlSeconds) {
+        await kv.put(key, value, ttlSeconds ? { expirationTtl: Math.max(KV_MIN_TTL_S, Math.round(ttlSeconds)) } : undefined);
+      },
+    });
+  }
   if (env.CONTROLS_BUCKET && env.CONTROLS_BUCKET !== boundControlsBucket) {
     const bucket = env.CONTROLS_BUCKET;
     boundControlsBucket = bucket;

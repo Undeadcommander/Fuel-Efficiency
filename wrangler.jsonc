@@ -20,7 +20,10 @@
     // "TOMTOM_QPS_LIMIT": "4",
     // "VALHALLA_BASE_URL": "https://valhalla1.openstreetmap.de"
   },
-  // Optional Cloudflare R2 buckets (uncomment after `wrangler r2 bucket create ...`):
+  // Persistent cache for fueleconomy.gov menus/records (free KV; the Cache API does nothing on *.workers.dev).
+  "kv_namespaces": [{ "binding": "VEHICLE_CACHE", "id": "0ed05bc1a8ab49e1b90c16981e28e0de" }],
+  // Optional Cloudflare R2 buckets. R2 is not enabled on this account (it must be turned on in the dashboard first);
+  // uncomment after `wrangler r2 bucket create ...`:
   // "r2_buckets": [
   //   { "binding": "CONTROLS_BUCKET", "bucket_name": "throttle-coach-controls" },
   //   { "binding": "CACHE_BUCKET", "bucket_name": "throttle-coach-cache" }

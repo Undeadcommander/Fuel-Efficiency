@@ -236,3 +236,48 @@ describe('buildManualProfile', () => {
     expect(withCityHwy.selection.source).toBe('vin');
   });
 });
+
+describe('EPA display names (2025 Mazda3)', () => {
+  const mazda = (model: string, vehicleClass: string, drive: string, id: number) =>
+    mapEpaRecord({
+      id: String(id),
+      year: '2025',
+      make: 'Mazda',
+      model,
+      baseModel: '3',
+      VClass: vehicleClass,
+      drive,
+      trany: 'Automatic (S6)',
+      cylinders: '4',
+      displ: '2.5',
+      fuelType: 'Regular',
+      city08: '27',
+      highway08: '35',
+      comb08: '30',
+      eng_dscr: 'SIDI',
+      startStop: 'N',
+      cylDeact: 'Y',
+    });
+
+  it('shows the hatchback by its real name, keeps the raw EPA name, and models it as a compact', () => {
+    const hatch = buildVehicleProfile(mazda('3 5-Door 2WD', 'Midsize Cars', 'Front-Wheel Drive', 48027));
+    expect(hatch.label.startsWith('2025 Mazda3 Hatchback · ')).toBe(true);
+    expect(hatch.selection).toMatchObject({ model: 'Mazda3 Hatchback', epaModel: '3 5-Door 2WD', make: 'Mazda' });
+    expect(hatch.vehicleClass).toBe('compact');
+    expect(hatch.assumptions.join(' ')).toContain('“3 5-Door 2WD”');
+    expect(hatch.assumptions.join(' ')).toMatch(/compact hatchback/);
+    assertProfileSanity(hatch);
+
+    const sedan = buildVehicleProfile(mazda('3 4-Door 2WD', 'Compact Cars', 'Front-Wheel Drive', 48020));
+    expect(sedan.selection.model).toBe('Mazda3 Sedan');
+    expect(sedan.vehicleClass).toBe('compact');
+    expect(Math.abs(hatch.massKg - sedan.massKg)).toBeLessThan(60);
+  });
+
+  it('treats EPA "4-Wheel Drive" on the Mazda3 as all-wheel drive', () => {
+    const awd = buildVehicleProfile(mazda('3 5-Door 4WD', 'Midsize Cars', '4-Wheel Drive', 48030));
+    expect(awd.drivetrain).toBe('awd');
+    expect(awd.selection.model).toBe('Mazda3 Hatchback AWD');
+    expect(awd.assumptions.join(' ')).toMatch(/all-wheel-drive system/);
+  });
+});

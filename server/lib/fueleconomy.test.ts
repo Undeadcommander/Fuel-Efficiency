@@ -13,6 +13,8 @@ import {
   getYears,
   mapEpaRecord,
   normalizeMenu,
+  PERSIST_FRESH_MS,
+  setVehicleCacheStore,
 } from './fueleconomy';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -248,6 +250,86 @@ describe('fueleconomy menu endpoints and caching', () => {
     // Next call for 2022 fetches again and succeeds.
     await expect(getMakes(2022)).resolves.toEqual(['Ford']);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('getOptions label disambiguation', () => {
+  const LABEL = 'Auto (S6), 4 cyl, 2.5 L';
+  const record = (id: number, extra: Record<string, string> = {}) => ({
+    id: String(id),
+    year: '2025',
+    make: 'Mazda',
+    model: '3 5-Door 4WD',
+    VClass: 'Compact Cars',
+    fuelType: 'Regular Gasoline',
+    city08: '25',
+    highway08: '33',
+    comb08: '28',
+    cylinders: '4',
+    displ: '2.5',
+    trany: 'Automatic (S6)',
+    drive: 'All-Wheel Drive',
+    ...extra,
+  });
+
+  beforeEach(() => {
+    clearFueleconomyCaches();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stub(records: Record<number, Record<string, string> | 'fail'>, menuItems: { text: string; value: string }[]) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/menu/options?')) return jsonResponse({ menuItem: menuItems });
+      const id = Number(url.split('/').pop());
+      const r = records[id];
+      if (!r || r === 'fail') return new Response('nope', { status: 404 });
+      return jsonResponse(r);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('fetches records only for colliding labels and adds the differing traits', async () => {
+    const fetchMock = stub(
+      { 1: record(1, { cylDeact: 'Y' }), 2: record(2, { tCharger: 'T' }) },
+      [
+        { text: LABEL, value: '1' },
+        { text: LABEL, value: '2' },
+        { text: 'Manual 6-spd, 4 cyl, 2.5 L', value: '3' },
+      ],
+    );
+    const options = await getOptions(2025, 'Mazda', '3 5-Door 4WD');
+    expect(options).toEqual([
+      { id: 1, label: `${LABEL} · Cylinder deactivation` },
+      { id: 2, label: `${LABEL} · Turbo` },
+      { id: 3, label: 'Manual 6-spd, 4 cyl, 2.5 L' },
+    ]);
+    const recordCalls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => !u.includes('/menu/'));
+    expect(recordCalls.sort()).toEqual([`${FUELECONOMY_BASE}/vehicle/1`, `${FUELECONOMY_BASE}/vehicle/2`]);
+  });
+
+  it('does not fetch any record when every label is unique', async () => {
+    const fetchMock = stub({}, [
+      { text: 'A', value: '1' },
+      { text: 'B', value: '2' },
+    ]);
+    await getOptions(2025, 'Mazda', 'X');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the menu working when a record fetch fails (EPA id fallback)', async () => {
+    stub({ 1: record(1, { tCharger: 'T' }), 2: 'fail' }, [
+      { text: LABEL, value: '1' },
+      { text: LABEL, value: '2' },
+    ]);
+    const options = await getOptions(2025, 'Mazda', 'X');
+    expect(options.map((o) => o.id)).toEqual([1, 2]);
+    expect(options[1].label).toBe(`${LABEL} · EPA #2`);
+    expect(options[0].label).not.toBe(options[1].label);
   });
 });
 
@@ -494,5 +576,92 @@ describe('getVehicle', () => {
     await vi.advanceTimersByTimeAsync(8000);
     await assertion;
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('persistent vehicle cache (Worker KV)', () => {
+  const memStore = () => {
+    const data = new Map<string, Uint8Array>();
+    const puts: Array<{ key: string; ttl?: number }> = [];
+    return {
+      data,
+      puts,
+      store: {
+        get: vi.fn(async (k: string) => data.get(k) ?? null),
+        put: vi.fn(async (k: string, v: Uint8Array, ttl?: number) => {
+          data.set(k, v);
+          puts.push({ key: k, ttl });
+        }),
+      },
+    };
+  };
+  const makesBody = { menuItem: [{ text: 'Mazda', value: 'Mazda' }] };
+
+  beforeEach(() => clearFueleconomyCaches());
+  afterEach(() => {
+    setVehicleCacheStore(undefined);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('stores a live menu and serves it after the in-memory cache is gone, with no upstream call', async () => {
+    const kv = memStore();
+    setVehicleCacheStore(kv.store);
+    const fetchMock = vi.fn(async () => jsonResponse(makesBody));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await getMakes(2026)).toEqual(['Mazda']);
+    await vi.waitFor(() => expect(kv.puts).toHaveLength(1));
+    expect(kv.puts[0].key).toBe('fe:v1:menu/make?year=2026');
+    expect(kv.puts[0].ttl).toBeGreaterThan(7 * 24 * 3600);
+
+    clearFueleconomyCaches(); // a new Worker isolate
+    expect(await getMakes(2026)).toEqual(['Mazda']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves a stale entry at once and refreshes it in the background', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-01T00:00:00Z'), toFake: ['Date'] });
+    const kv = memStore();
+    setVehicleCacheStore(kv.store);
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(makesBody)));
+    await getMakes(2026);
+    await vi.waitFor(() => expect(kv.puts).toHaveLength(1));
+
+    vi.setSystemTime(Date.now() + PERSIST_FRESH_MS + 60_000);
+    clearFueleconomyCaches();
+    const fetchMock = vi.fn(async () => jsonResponse({ menuItem: [{ text: 'Honda', value: 'Honda' }, { text: 'Mazda', value: 'Mazda' }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await getMakes(2026)).toEqual(['Mazda']); // stale, immediately
+    await vi.waitFor(() => expect(kv.puts).toHaveLength(2));
+    // The same warm isolate picks up the refreshed menu (it must not pin the stale one for a day)...
+    await vi.waitFor(async () => expect(await getMakes(2026)).toEqual(['Honda', 'Mazda']));
+    // ...and so does a new one, from the store.
+    clearFueleconomyCaches();
+    expect(await getMakes(2026)).toEqual(['Honda', 'Mazda']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps serving the stored copy when fueleconomy.gov is down', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-01T00:00:00Z'), toFake: ['Date'] });
+    const kv = memStore();
+    setVehicleCacheStore(kv.store);
+    const raw = samples[0].raw as Record<string, unknown>;
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(raw)));
+    const first = await getVehicle(Number(raw.id));
+    await vi.waitFor(() => expect(kv.puts).toHaveLength(1));
+
+    vi.setSystemTime(Date.now() + 5 * PERSIST_FRESH_MS);
+    clearFueleconomyCaches();
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('connection reset'); }));
+    expect(await getVehicle(Number(raw.id))).toEqual(first);
+  });
+
+  it('does not store empty menus, and works when the store throws', async () => {
+    const kv = memStore();
+    kv.store.get.mockRejectedValue(new Error('KV unavailable'));
+    setVehicleCacheStore(kv.store);
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(null)));
+    expect(await getMakes(2030)).toEqual([]);
+    expect(kv.puts).toHaveLength(0);
   });
 });

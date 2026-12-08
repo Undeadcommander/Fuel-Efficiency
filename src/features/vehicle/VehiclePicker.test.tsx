@@ -99,6 +99,23 @@ describe('VehiclePicker: find by model', () => {
     expect(recordCalls()).toBe(1);
   });
 
+  it('shows tidied model names while keeping the raw EPA value', async () => {
+    mockApi({
+      '/api/vehicles/makes': () => json(['Mazda']),
+      '/api/vehicles/models': () => json(['3 4-Door 2WD', '3 5-Door 2WD']),
+    });
+    render(<VehiclePicker />);
+    const year = await screen.findByLabelText('Year');
+    await waitFor(() => expect(year).not.toBeDisabled());
+    fireEvent.change(year, { target: { value: '2021' } });
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Mazda' })).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Make'), { target: { value: 'Mazda' } });
+    const sedan = await screen.findByRole('option', { name: 'Mazda3 Sedan' });
+    const hatch = screen.getByRole('option', { name: 'Mazda3 Hatchback' });
+    expect(sedan).toHaveValue('3 4-Door 2WD');
+    expect(hatch).toHaveValue('3 5-Door 2WD');
+  });
+
   it('shows an error with a retry when the year list fails', async () => {
     let fail = true;
     mockApi({ '/api/vehicles/years': () => (fail ? json({ error: 'fueleconomy.gov did not respond in time', code: 'UPSTREAM_FAILED' }, 502) : json([2021])) });
@@ -133,6 +150,38 @@ describe('VehiclePicker: VIN', () => {
     fireEvent.click(option);
     await waitFor(() => expect(useAppStore.getState().vehicle?.selection.source).toBe('vin'));
     expect(useAppStore.getState().vehicle?.selection.vin).toBe('1HGCM82633A004352');
+  });
+
+  it('prefixes EPA listings with tidied model names when the options span several models', async () => {
+    mockApi({
+      '/api/vehicles/vin/': () =>
+        json({
+          vin: '1HGCM82633A004352',
+          year: 2025,
+          make: 'Mazda',
+          model: 'Mazda3',
+          options: [
+            { id: 1, model: '3 4-Door 2WD', label: 'Auto (S6), 4 cyl, 2.5 L' },
+            { id: 2, model: '3 5-Door 2WD', label: 'Auto (S6), 4 cyl, 2.5 L' },
+          ],
+        }),
+    });
+    render(<VehiclePicker />);
+    fireEvent.click(screen.getByRole('tab', { name: /Decode VIN/ }));
+    fireEvent.change(screen.getByLabelText(/Vehicle identification number/), { target: { value: '1HGCM82633A004352' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Decode' }));
+    expect(await screen.findByRole('radio', { name: 'Mazda3 Sedan · Auto (S6), 4 cyl, 2.5 L' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Mazda3 Hatchback · Auto (S6), 4 cyl, 2.5 L' })).toBeInTheDocument();
+  });
+
+  it('shows a short body class in the decoded summary', async () => {
+    mockApi();
+    render(<VehiclePicker />);
+    fireEvent.click(screen.getByRole('tab', { name: /Decode VIN/ }));
+    fireEvent.change(screen.getByLabelText(/Vehicle identification number/), { target: { value: '1HGCM82633A004352' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Decode' }));
+    expect(await screen.findByText(/^Sedan · 2\.5 L/)).toBeInTheDocument();
+    expect(screen.queryByText(/Sedan\/Saloon/)).not.toBeInTheDocument();
   });
 
   it('hands a decode to manual entry, pre-filled', async () => {

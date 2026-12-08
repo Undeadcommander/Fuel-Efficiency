@@ -242,8 +242,9 @@ export function scoreModel(decoded: VpicDecoded, epaModel: string): number {
   // Body hints: "Civic 4Dr" vs "Civic 5Dr", "Wagon", "Convertible".
   const body = (decoded.bodyClass ?? '').toLowerCase();
   if (body) {
-    if (/hatchback/.test(body) && /5dr|hatchback/.test(epaModel.toLowerCase())) score += 5;
-    if (/sedan/.test(body) && /4dr|sedan/.test(epaModel.toLowerCase())) score += 5;
+    // EPA writes "5Dr", "5-Door", "5 Door" or "Hatchback"; NHTSA says "Hatchback/Liftback/Notchback".
+    if (/hatchback/.test(body) && /\b[35]\s*-?\s*(door|dr)\b|hatchback/i.test(epaModel)) score += 5;
+    if (/sedan/.test(body) && /\b4\s*-?\s*(door|dr)\b|sedan/i.test(epaModel)) score += 5;
     if (/convertible|cabrio/.test(body) && /convertible|cabrio|roadster|spyder|spider/.test(epaModel.toLowerCase())) score += 5;
     if (/wagon/.test(body) && /wagon/.test(epaModel.toLowerCase())) score += 5;
   }
@@ -321,14 +322,13 @@ export async function matchEpaOptions(decoded: VpicDecoded, maxModels = 4, maxOp
       }
     }),
   );
-  const multipleModels = new Set(perModel.flat().map((o) => o.model)).size > 1;
   const seen = new Set<number>();
   const options = perModel
     .flat()
     .sort((a, b) => b.score - a.score)
     .filter((o) => (seen.has(o.id) ? false : (seen.add(o.id), true)))
     .slice(0, maxOptions)
-    .map((o) => ({ id: o.id, label: multipleModels ? `${o.model} · ${o.label}` : o.label }));
+    .map((o) => ({ id: o.id, label: o.label, model: o.model }));
   return { epaMake, options };
 }
 

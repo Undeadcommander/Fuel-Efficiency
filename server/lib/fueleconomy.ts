@@ -8,8 +8,11 @@
  * Also exports the small upstream toolkit (timeouts, retries, TTL cache,
  * UpstreamError) that server/lib/vpic.ts shares.
  */
+import { disambiguateOptions } from '../../src/engine/vehicleData/optionLabels';
 import type { VehicleOption } from '../../src/shared/api';
 import type { EpaVehicleRecord } from '../../src/shared/types';
+import type { EdgeCacheStore } from './edgeCache';
+import { keepAlive } from './keepAlive';
 
 export const FUELECONOMY_BASE = 'https://www.fueleconomy.gov/ws/rest';
 /** Generic client id: never include personal details here. */
@@ -77,6 +80,12 @@ export class TtlCache<V> {
       if (oldest !== undefined) this.entries.delete(oldest);
     }
     return value;
+  }
+
+  /** Replaces a key's value (e.g. after a background refresh), restarting its TTL. */
+  set(key: string, value: V): void {
+    this.entries.delete(key);
+    this.entries.set(key, { expires: Date.now() + this.ttlMs, value: Promise.resolve(value) });
   }
 
   clear() {
@@ -171,6 +180,84 @@ export function normalizeMenu(body: unknown): MenuItem[] {
 const menuCache = new TtlCache<MenuItem[]>(DAY_MS);
 const recordCache = new TtlCache<EpaVehicleRecord>(DAY_MS);
 
+// ---------------------------------------------------------------------------
+// Persistent cache (Cloudflare KV on the Worker; unbound on Node)
+// ---------------------------------------------------------------------------
+
+/**
+ * Menus and records survive Worker restarts in a persistent store (the Worker binds KV; the Cache API does nothing on
+ * *.workers.dev). Entries are served for a day, then served stale while one background request refreshes them, so
+ * a slow or failing fueleconomy.gov rarely reaches users. Bump the key version when the stored shape changes.
+ */
+const PERSIST_PREFIX = 'fe:v1:';
+export const PERSIST_FRESH_MS = DAY_MS;
+/** Store expiry (KV `expirationTtl`): long enough to bridge a fueleconomy.gov outage. */
+const PERSIST_TTL_S = 30 * 24 * 60 * 60;
+
+let persistentStore: EdgeCacheStore | undefined;
+
+/** Binds the persistent store (the Worker passes its VEHICLE_CACHE KV namespace); `undefined` unbinds. */
+export function setVehicleCacheStore(store: EdgeCacheStore | undefined): void {
+  persistentStore = store;
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+interface Persisted<T> {
+  t: number;
+  d: T;
+}
+
+async function readPersisted<T>(store: EdgeCacheStore, key: string): Promise<Persisted<T> | undefined> {
+  try {
+    const bytes = await store.get(key);
+    if (!bytes) return undefined;
+    const parsed = JSON.parse(decoder.decode(bytes)) as Partial<Persisted<T>>;
+    return typeof parsed.t === 'number' && parsed.d !== undefined ? { t: parsed.t, d: parsed.d } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `load` behind the persistent store: fresh hit -> stored value; stale hit -> stored value + background refresh.
+ * `onRefreshed` receives a background-refreshed value so the in-memory cache does not keep serving the stale one.
+ */
+async function persisted<T>(
+  key: string,
+  load: () => Promise<T>,
+  keep: (v: T) => boolean,
+  onRefreshed?: (v: T) => void,
+): Promise<T> {
+  const store = persistentStore;
+  if (!store) return load();
+  const fullKey = PERSIST_PREFIX + key;
+  const save = (d: T) => {
+    if (!keep(d)) return;
+    try {
+      const entry: Persisted<T> = { t: Date.now(), d };
+      keepAlive(Promise.resolve(store.put(fullKey, encoder.encode(JSON.stringify(entry)), PERSIST_TTL_S)));
+    } catch {
+      // A store that throws synchronously must never fail a successful upstream answer.
+    }
+  };
+  const hit = await readPersisted<T>(store, fullKey);
+  if (hit && Date.now() - hit.t < PERSIST_FRESH_MS) return hit.d;
+  if (hit) {
+    keepAlive(
+      load().then((d) => {
+        save(d);
+        if (keep(d)) onRefreshed?.(d);
+      }),
+    );
+    return hit.d;
+  }
+  const fresh = await load();
+  save(fresh);
+  return fresh;
+}
+
 /** For tests. */
 export function clearFueleconomyCaches() {
   menuCache.clear();
@@ -180,14 +267,21 @@ export function clearFueleconomyCaches() {
 function menu(path: string, params: Record<string, string | number> = {}): Promise<MenuItem[]> {
   const query = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString();
   const url = `${FUELECONOMY_BASE}/vehicle/menu/${path}${query ? `?${query}` : ''}`;
+  // An empty menu is usually a transient blank 200 from fueleconomy.gov; don't pin it.
+  const keep = (items: MenuItem[]) => items.length > 0;
   return menuCache.get(
     url,
-    async () =>
-      normalizeMenu(
-        await fetchJson(url, { service: 'fueleconomy.gov', timeoutMs: MENU_TIMEOUT_MS, retries: MENU_RETRIES }),
+    () =>
+      persisted(
+        `menu/${path}${query ? `?${query}` : ''}`,
+        async () =>
+          normalizeMenu(
+            await fetchJson(url, { service: 'fueleconomy.gov', timeoutMs: MENU_TIMEOUT_MS, retries: MENU_RETRIES }),
+          ),
+        keep,
+        (items) => menuCache.set(url, items),
       ),
-    // An empty menu is usually a transient blank 200 from fueleconomy.gov; don't pin it for a day.
-    (items) => items.length > 0,
+    keep,
   );
 }
 
@@ -212,9 +306,30 @@ export async function getModels(year: number, make: string): Promise<string[]> {
 
 export async function getOptions(year: number, make: string, model: string): Promise<VehicleOption[]> {
   const items = await menu('options', { year, make, model });
-  return items
+  const options = items
     .map((i) => ({ id: Number(i.value), label: i.text }))
     .filter((o) => Number.isInteger(o.id) && o.id > 0 && o.label.length > 0);
+
+  // Several EPA versions often share one menu label: load just those records so the labels can tell them apart.
+  const counts = new Map<string, number>();
+  for (const o of options) {
+    const k = o.label.trim().toLowerCase();
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const colliding = options.filter((o) => (counts.get(o.label.trim().toLowerCase()) ?? 0) > 1);
+  if (colliding.length === 0) return options;
+
+  const records = new Map<number, EpaVehicleRecord>();
+  await Promise.all(
+    colliding.map(async (o) => {
+      try {
+        records.set(o.id, await getVehicle(o.id));
+      } catch {
+        // A failed record fetch must not fail the menu: that option falls back to "EPA #<id>".
+      }
+    }),
+  );
+  return disambiguateOptions(options, records);
 }
 
 // ---------------------------------------------------------------------------
@@ -297,11 +412,18 @@ export function mapEpaRecord(raw: RawRecord): EpaVehicleRecord {
 }
 
 export async function getVehicle(id: number): Promise<EpaVehicleRecord> {
-  return recordCache.get(String(id), async () => {
-    const body = await fetchJson(`${FUELECONOMY_BASE}/vehicle/${id}`, { service: 'fueleconomy.gov', retries: FUELECONOMY_RETRIES });
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new UpstreamError(`No vehicle with id ${id} on fueleconomy.gov`, 404, 'NOT_FOUND');
-    }
-    return mapEpaRecord(body as RawRecord);
-  });
+  return recordCache.get(String(id), () =>
+    persisted(
+      `vehicle/${id}`,
+      async () => {
+        const body = await fetchJson(`${FUELECONOMY_BASE}/vehicle/${id}`, { service: 'fueleconomy.gov', retries: FUELECONOMY_RETRIES });
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new UpstreamError(`No vehicle with id ${id} on fueleconomy.gov`, 404, 'NOT_FOUND');
+        }
+        return mapEpaRecord(body as RawRecord);
+      },
+      () => true,
+      (record) => recordCache.set(String(id), record),
+    ),
+  );
 }

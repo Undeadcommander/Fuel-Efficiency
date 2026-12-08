@@ -134,6 +134,26 @@ describe('parseDrive', () => {
   ])('parses "$drive" with vClass "$vClass" as $expected', ({ drive, vClass, expected }) => {
     expect(parseDrive(drive, vClass)).toBe(expected);
   });
+
+  it.each([
+    // EPA writes "4-Wheel Drive" on AWD cars and crossovers.
+    { drive: '4-Wheel Drive', vClass: 'Midsize Cars', model: '3 5-Door 4WD', expected: 'awd' },
+    { drive: '4-Wheel Drive', vClass: 'Minicompact Cars', model: '911 Carrera 4', expected: 'awd' },
+    { drive: '4-Wheel Drive', vClass: 'Small Station Wagons', model: 'Outback', expected: 'awd' },
+    { drive: '4-Wheel Drive', vClass: 'Small Sport Utility Vehicle 4WD', model: 'CX-5 4WD', expected: 'awd' },
+    { drive: '4-Wheel Drive', vClass: 'Standard Sport Utility Vehicle 4WD', model: 'CX-90 4WD', expected: 'awd' },
+    // Real 4x4s keep 4WD.
+    { drive: '4-Wheel Drive', vClass: 'Small Sport Utility Vehicle 4WD', model: 'Wrangler 4dr 4WD', expected: '4wd' },
+    { drive: '4-Wheel Drive', vClass: 'Small Sport Utility Vehicle 4WD', model: 'Bronco 4WD', expected: '4wd' },
+    { drive: '4-Wheel Drive', vClass: 'Small Sport Utility Vehicle 4WD', model: 'Bronco Sport 4WD', expected: 'awd' },
+    { drive: '4-Wheel Drive', vClass: 'Standard Sport Utility Vehicle 4WD', model: 'Tahoe 4WD', expected: '4wd' },
+    { drive: '4-Wheel Drive', vClass: 'Standard Pickup Trucks 4WD', model: 'Silverado 4WD', expected: '4wd' },
+    { drive: 'Part-time 4-Wheel Drive', vClass: 'Midsize Cars', model: 'Odd listing', expected: '4wd' },
+    // No model name: SUVs stay 4WD as before.
+    { drive: '4-Wheel Drive', vClass: 'Small Sport Utility Vehicle 4WD', model: '', expected: '4wd' },
+  ])('reads "$drive" on a $vClass "$model" as $expected', ({ drive, vClass, model, expected }) => {
+    expect(parseDrive(drive, vClass, model)).toBe(expected);
+  });
 });
 
 describe('parsePowertrain', () => {

@@ -9,3 +9,4 @@ playwright-report/
 .vite/
 .dev.vars
 .wrangler/
+public/vehicles/

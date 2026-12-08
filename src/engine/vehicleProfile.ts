@@ -38,6 +38,7 @@ import {
   parseVehicleClass,
 } from './vehicleData/epaParsing';
 import { FUELS, per100kmToRating } from './vehicleData/fuels';
+import { displayModelName, isHatchbackName, vehicleDisplayName } from './vehicleData/modelNames';
 
 /** What the user can type when their car isn't in the EPA database. */
 export interface ManualVehicleInput {
@@ -474,7 +475,7 @@ function finishProfile(
   const engine = describeEngine(ctx, peakKw);
   const hybridish = ctx.powertrain === 'hybrid' || ctx.powertrain === 'plugin-hybrid';
   const trans = describeTransmission(ctx.transmission, ctx.gears, hybridish);
-  const name = `${ctx.year} ${ctx.make} ${ctx.model}${base.trimLabel ? ` ${base.trimLabel}` : ''}`;
+  const name = `${vehicleDisplayName(ctx.year, ctx.make, ctx.model)}${base.trimLabel ? ` ${base.trimLabel}` : ''}`;
   const label = ctx.transmission === 'single-speed' ? `${name} · ${engine}` : `${name} · ${engine} · ${trans}`;
 
   const regenCapable = ctx.powertrain === 'hybrid' || ctx.powertrain === 'plugin-hybrid' || isElectricDrive(ctx.powertrain) || ctx.mildHybrid;
@@ -515,20 +516,25 @@ function finishProfile(
 
 function buildVehicleProfileRaw(record: EpaVehicleRecord): VehicleProfile {
   const pt = parsePowertrain(record);
-  const parsedClass = parseVehicleClass(record.vehicleClass, record.displacementL);
+  const epaClass = parseVehicleClass(record.vehicleClass, record.displacementL);
+  const displayModel = displayModelName(record.make, record.model, record.vehicleClass);
+  // EPA sizes cars by passenger + cargo volume, so a hatchback's cargo area moves it up a class (a Mazda3
+  // Hatchback is a "Midsize Car", the sedan a "Compact Car"). Physically it is still the smaller car.
+  const hatchStepDown = epaClass.bucket === 'midsize' && isHatchbackName(record.model, record.vehicleClass);
+  const parsedClass = hatchStepDown ? { vehicleClass: 'compact' as const, bucket: 'compact' as const } : epaClass;
   const trans = parseTransmission(record.transmission, pt.powertrain);
   const drivetrain =
-    parseDrive(record.drive, record.vehicleClass) ?? (parsedClass.bucket.startsWith('pickup') ? 'rwd' : 'fwd');
+    parseDrive(record.drive, record.vehicleClass, record.model) ?? (parsedClass.bucket.startsWith('pickup') ? 'rwd' : 'fwd');
   const motorKw = parseMotorKw(record.evMotor);
 
-  let vehicleClass = parsedClass.vehicleClass;
-  const sportyName = looksLikeSportsCar(record.model);
+  let vehicleClass: VehicleClass = parsedClass.vehicleClass;
+  const sportyName = looksLikeSportsCar(record.model) || looksLikeSportsCar(displayModel);
   if (sportyName && ['compact', 'midsize', 'large'].includes(vehicleClass)) vehicleClass = 'sports';
 
   const ctx: Ctx = {
     year: record.year,
     make: record.make,
-    model: record.model.replace(/\s+/g, ' '),
+    model: displayModel,
     powertrain: pt.powertrain,
     fuelKind: pt.fuel,
     mildHybrid: pt.mildHybrid,
@@ -555,14 +561,29 @@ function buildVehicleProfileRaw(record: EpaVehicleRecord): VehicleProfile {
     ctx,
     {
       id: `epa-${record.id}`,
-      selection: { source: 'epa', epaId: record.id, year: record.year, make: record.make, model: record.model },
+      selection: {
+        source: 'epa',
+        epaId: record.id,
+        year: record.year,
+        make: record.make,
+        model: displayModel,
+        epaModel: record.model,
+      },
       epa: record,
     },
     { city: record.cityMpg, highway: record.highwayMpg, combined: record.combinedMpg },
   );
   const parsedNotes: string[] = [
-    `From fueleconomy.gov: ${record.vehicleClass}, ${record.transmission || 'transmission not listed'}, ${record.drive || 'drive not listed'}, ${record.fuelType}.`,
+    `From fueleconomy.gov: listed as “${record.model.replace(/\s+/g, ' ')}”, ${record.vehicleClass}, ${record.transmission || 'transmission not listed'}, ${record.drive || 'drive not listed'}, ${record.fuelType}.`,
   ];
+  if (hatchStepDown) {
+    parsedNotes.push(
+      `Body: modeled as a compact hatchback. EPA files the ${displayModel} as “${record.vehicleClass}” because its cargo area counts toward interior volume.`,
+    );
+  }
+  if (drivetrain === 'awd' && /^4-wheel drive$/i.test(record.drive.trim())) {
+    parsedNotes.push('Drive: EPA lists “4-Wheel Drive”; on this vehicle that is an all-wheel-drive system.');
+  }
   if (trans.kind === 'cvt' && trans.simulatedSteps) {
     parsedNotes.push(`Transmission: a CVT with ${trans.simulatedSteps} simulated steps for manual mode.`);
   }

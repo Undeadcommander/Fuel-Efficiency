@@ -1,7 +1,9 @@
 /** VIN -> NHTSA decode -> matching fueleconomy.gov listings. */
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { api } from '../../api/client';
+import { displayModelNames, shortBodyClass } from '../../engine/vehicleData/modelNames';
 import { type ManualVehicleInput, buildVehicleProfile } from '../../engine/vehicleProfile';
+import type { VehicleOption } from '../../shared/api';
 import type { EpaVehicleRecord, VehicleProfile } from '../../shared/types';
 import { useRequest } from './useRequest';
 import { menuKeys, peekCached, vehicleMenus } from './vehicleApi';
@@ -24,10 +26,20 @@ export function VinDecoder({ onPick, onManual }: Props) {
   const decode = useRequest(submitted ? `vin|${submitted}` : undefined, (s) => api.decodeVin(submitted!, s));
   const record = useRequest(
     chosen ? `vehicle|${chosen}` : undefined,
-    (_s, refresh) => vehicleMenus.vehicle(chosen!, refresh),
+    (_s, refresh) => vehicleMenus.vehicle(chosen!, refresh, decode.status === 'ready' ? decode.data.year : undefined),
     () => peekCached<EpaVehicleRecord>(menuKeys.vehicle(String(chosen))),
   );
   const problem = vinProblem(vin);
+  // Options from several EPA models need the (tidied, collision-free) model name to tell them apart.
+  const modelNames = useMemo(() => {
+    if (decode.status !== 'ready') return undefined;
+    const models = [...new Set(decode.data.options.map((o) => o.model).filter((m): m is string => !!m))];
+    return models.length > 1 ? displayModelNames(decode.data.make ?? '', models) : undefined;
+  }, [decode]);
+  const optionLabel = (o: VehicleOption) => {
+    const name = o.model ? modelNames?.get(o.model) : undefined;
+    return name ? `${name} · ${o.label}` : o.label;
+  };
 
   useEffect(() => {
     if (record.status !== 'ready' || !submitted) return;
@@ -98,7 +110,7 @@ export function VinDecoder({ onPick, onManual }: Props) {
             </strong>
             <div className="subtle">
               {[
-                decode.data.bodyClass,
+                shortBodyClass(decode.data.bodyClass),
                 decode.data.displacementL ? `${decode.data.displacementL.toFixed(1)} L` : undefined,
                 decode.data.cylinders ? `${decode.data.cylinders} cyl` : undefined,
                 decode.data.horsepower ? `${Math.round(decode.data.horsepower)} hp` : undefined,
@@ -121,7 +133,7 @@ export function VinDecoder({ onPick, onManual }: Props) {
               {decode.data.options.map((o) => (
                 <label key={o.id} className={`vp-option ${chosen === o.id ? 'selected' : ''}`}>
                   <input type="radio" name="vin-option" value={o.id} checked={chosen === o.id} onChange={() => setChosen(o.id)} />
-                  <span className="grow">{o.label}</span>
+                  <span className="grow">{optionLabel(o)}</span>
                   {chosen === o.id && record.status === 'loading' && <span className="spinner" aria-hidden />}
                 </label>
               ))}
