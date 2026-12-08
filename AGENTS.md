@@ -14,6 +14,9 @@ tells the user when they are in an unsupported area.
   `npm test`, `npm run typecheck`, `npm run build`.
 - `TOMTOM_API_KEY` lives in `.env` (gitignored, see `.env.example`). Never commit keys or send them to the browser.
   Without a key the server must fall back to OpenStreetMap routing (OSRM) plus **simulated** traffic, labeled as such.
+- **Deployments:** Pushing to `main` only deploys the GitHub Pages frontend (`.github/workflows/pages.yml`). Whenever
+  deploying/pushing changes, **always update the Cloudflare Worker too** (`npm run worker:deploy`) so the live API
+  stays in sync with the frontend (CORS headers, new endpoints, wire format).
 
 ## Stack
 

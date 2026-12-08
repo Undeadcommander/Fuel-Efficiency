@@ -6,6 +6,7 @@ import { StyleSelector } from './features/coach/StyleSelector';
 import { SpiritedDrives } from './features/drives/SpiritedDrives';
 import { DrivePlanView } from './features/plan/DrivePlanView';
 import { RoutePlanner } from './features/route/RoutePlanner';
+import { prewarmLocation } from './features/route/useLocationGate';
 import { VehiclePicker } from './features/vehicle/VehiclePicker';
 import type { HealthResponse } from './shared/api';
 import { levelForExhilaration } from './shared/style';
@@ -91,6 +92,9 @@ export function App() {
   const dismissNotice = useAppStore((s) => s.dismissTrafficNotice);
   const health = useHealth();
   useTrafficAutoRefresh();
+  useEffect(() => {
+    prewarmLocation();
+  }, []);
 
   const canVisit = (id: Step) =>
     id === 'vehicle' ||

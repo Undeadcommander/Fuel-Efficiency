@@ -48,6 +48,9 @@ asking how V2 should be used.
 post-merge reviewers; superseded above per `~/.gemini/config/GEMINI.md`.)*
 
 Other notes:
+- **Cloudflare Worker deploys:** Pushing to `main` only triggers GitHub Pages (`.github/workflows/pages.yml`). Always
+  update the Cloudflare Worker (`npm run worker:deploy`) as well whenever deploying/pushing changes so the API stays
+  in sync with the frontend.
 - Codex (GPT-6.1 Terra, used in Haven's audits) was **not authenticated** on 2026-12-02.
 - Browser setup work (e.g. API keys): the parent drives the browser itself. It pauses only for sign-in pages, real
   blockers, or risky/major decisions, and **never attempts billing** without asking.

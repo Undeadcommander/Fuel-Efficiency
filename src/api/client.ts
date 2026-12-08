@@ -67,7 +67,12 @@ async function request<T>(path: string, init?: RequestInit & { signal?: AbortSig
     }
     throw new ApiRequestError(body.error ?? `Request failed (${res.status})`, res.status, body.code ?? 'HTTP_ERROR');
   }
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch (err) {
+    if (timeout.aborted && !init?.signal?.aborted) throw new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
+    throw err;
+  }
 }
 
 const qs = (params: Record<string, string | number | undefined>) =>
@@ -91,7 +96,9 @@ export const api = {
   decodeVin: (vin: string, signal?: AbortSignal) =>
     request<VinDecodeResult>(`/api/vehicles/vin/${encodeURIComponent(vin)}`, { signal }),
 
-  // Routing (negotiates compact polyline6 + delta-elevation wire encoding, ~93-97% smaller gzip)
+  // Routing (negotiates compact polyline6 + delta-elevation wire encoding via `?compact=1`, ~93-97% smaller gzip.
+  // Uses the query param instead of a custom header so cross-origin CORS preflights only need Content-Type + Accept
+  // and stay compatible with older Worker deploys and cached 24h Access-Control-Max-Age preflights.)
   routes: async (
     body: RouteRequest,
     signal?: AbortSignal,
@@ -100,7 +107,6 @@ export const api = {
     const query = qs({ fresh: opts?.fresh ? 1 : undefined, enrich: opts?.enrich, compact: 1 });
     const raw = await request<WireRouteResponse>(`/api/routes${query ? `?${query}` : ''}`, {
       method: 'POST',
-      headers: { 'X-Compact-Points': '1' },
       body: JSON.stringify(body),
       signal,
       timeoutMs: 60_000,
@@ -114,7 +120,6 @@ export const api = {
   ): Promise<RouteResponse> => {
     const raw = await request<WireRouteResponse>('/api/routes/enrich?compact=1', {
       method: 'POST',
-      headers: { 'X-Compact-Points': '1' },
       body: JSON.stringify({
         ...body,
         candidates: body.candidates.map(compactRouteCandidate),
@@ -136,7 +141,6 @@ export const api = {
   discoverDrives: async (body: DriveDiscoveryRequest, signal?: AbortSignal): Promise<DriveDiscoveryResponse> => {
     const raw = await request<WireDriveDiscoveryResponse>('/api/drives/discover?compact=1', {
       method: 'POST',
-      headers: { 'X-Compact-Points': '1' },
       body: JSON.stringify(body),
       signal,
       timeoutMs: 60_000,

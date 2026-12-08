@@ -13,7 +13,7 @@ export interface CompactRouteGeometry {
   e10?: string;
 }
 
-/** Optional wire form of RouteCandidate when compact transfer is negotiated (`X-Compact-Points: 1`). */
+/** Optional wire form of RouteCandidate when compact transfer is negotiated (`?compact=1` or `X-Compact-Points: 1`). */
 export type WireRouteCandidate = Omit<RouteCandidate, 'points'> & {
   points?: RoutePoint[];
   compactPoints?: CompactRouteGeometry;

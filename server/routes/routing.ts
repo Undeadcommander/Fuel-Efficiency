@@ -1104,11 +1104,14 @@ routingRouter.get('/geocode/search', async (req: Request, res: Response) => {
   res.json(results);
 });
 
+const REVERSE_TIMEOUT_MS = 3_000;
+const REVERSE_HEDGE_MS = 1_000;
+
 async function photonReverse(p: LatLng, signal: AbortSignal): Promise<{ label?: string; countryCode?: string }> {
   await photonPace.wait(signal);
   const body = await fetchJson<{ features?: PhotonFeature[] }>(
     `${PHOTON}/reverse?lat=${p.lat.toFixed(6)}&lon=${p.lng.toFixed(6)}&lang=en`,
-    { provider: 'Photon geocoder', timeoutMs: 6000, signal },
+    { provider: 'Photon geocoder', timeoutMs: REVERSE_TIMEOUT_MS, signal },
   );
   const f = body.features?.[0]?.properties;
   return f ? { label: photonLabel(f), countryCode: f.countrycode?.toUpperCase() } : {};
@@ -1118,7 +1121,7 @@ async function nominatimReverse(p: LatLng, signal: AbortSignal): Promise<{ label
   await nominatimPace.wait(signal);
   const body = await fetchJson<{ display_name?: string; address?: Record<string, string> }>(
     `${NOMINATIM}/reverse?format=jsonv2&lat=${p.lat.toFixed(6)}&lon=${p.lng.toFixed(6)}&zoom=18&addressdetails=1`,
-    { provider: 'Nominatim', timeoutMs: 6000, signal },
+    { provider: 'Nominatim', timeoutMs: REVERSE_TIMEOUT_MS, signal },
   );
   const a = body.address ?? {};
   const street = a.road ? `${a.house_number ? `${a.house_number} ` : ''}${a.road}` : undefined;
@@ -1128,35 +1131,99 @@ async function nominatimReverse(p: LatLng, signal: AbortSignal): Promise<{ label
   return { label, countryCode: a.country_code?.toUpperCase() };
 }
 
+/** Runs ordered reverse-geocode providers, hedging the next provider after `REVERSE_HEDGE_MS` so slow upstreams never stall. */
+async function hedgedReverse(
+  providers: Array<{ isTomTom: boolean; run: (sig: AbortSignal) => Promise<{ label?: string; countryCode?: string }> }>,
+  signal: AbortSignal,
+): Promise<{ found: { label?: string; countryCode?: string }; fromTomTom: boolean }> {
+  if (!providers.length) return { found: {}, fromTomTom: false };
+  const raceAc = new AbortController();
+  const onAbort = () => raceAc.abort();
+  signal.addEventListener('abort', onAbort, { once: true });
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const cleanup = () => {
+    for (const t of timers) clearTimeout(t);
+    signal.removeEventListener('abort', onAbort);
+    raceAc.abort();
+  };
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let started = 0;
+    let finished = 0;
+
+    const launch = (idx: number) => {
+      if (settled || idx >= providers.length || idx < started) return;
+      started = idx + 1;
+      const p = providers[idx];
+      // Schedule a hedge for the next provider if this one hasn't answered quickly.
+      if (idx + 1 < providers.length) {
+        timers.push(setTimeout(() => launch(idx + 1), REVERSE_HEDGE_MS));
+      }
+      void p
+        .run(raceAc.signal)
+        .then((res) => {
+          finished++;
+          if (settled) return;
+          if (res.label) {
+            settled = true;
+            cleanup();
+            resolve({ found: res, fromTomTom: p.isTomTom });
+            return;
+          }
+          if (started < providers.length) launch(started);
+          else if (finished >= providers.length) {
+            settled = true;
+            cleanup();
+            resolve({ found: {}, fromTomTom: false });
+          }
+        })
+        .catch(() => {
+          finished++;
+          if (settled) return;
+          if (signal.aborted) {
+            settled = true;
+            cleanup();
+            reject(new UpstreamError('reverse geocode cancelled', 'geocode'));
+            return;
+          }
+          if (started < providers.length) launch(started);
+          else if (finished >= providers.length) {
+            settled = true;
+            cleanup();
+            resolve({ found: {}, fromTomTom: false });
+          }
+        });
+    };
+
+    launch(0);
+  });
+}
+
 routingRouter.get('/geocode/reverse', async (req: Request, res: Response) => {
   const p = parseLatLng({ lat: req.query.lat, lng: req.query.lng });
   if (!p) return sendError(res, 400, 'BAD_REQUEST', 'Provide numeric lat and lng.');
   const key = `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`;
+  const edgeKey = `reverse:v1:${key}`;
   // Only OpenStreetMap-sourced labels are ever in this cache.
   const cached = reverseCache.get(key);
   if (cached) return res.json(cached);
   const signal = clientAbort(res);
+  const edgeHit = await edgeCacheGetJson<ReverseGeocodeResult>(edgeKey);
+  if (signal.aborted || res.headersSent) return;
+  if (edgeHit) {
+    reverseCache.set(key, edgeHit);
+    return res.json(edgeHit);
+  }
   const inUnitedStates = isInUnitedStates(p);
   const resolveReverse = async (sig: AbortSignal): Promise<ReverseGeocodeResult> => {
-    let found: { label?: string; countryCode?: string } = {};
-    const providers: Array<() => Promise<{ label?: string; countryCode?: string }>> = [];
-    if (tomtomKey()) providers.push(() => tomtomReverse(p, sig));
+    const providers: Array<{ isTomTom: boolean; run: (s: AbortSignal) => Promise<{ label?: string; countryCode?: string }> }> = [];
+    if (tomtomKey()) providers.push({ isTomTom: true, run: (s) => tomtomReverse(p, s) });
     providers.push(
-      () => photonReverse(p, sig),
-      () => nominatimReverse(p, sig),
+      { isTomTom: false, run: (s) => photonReverse(p, s) },
+      { isTomTom: false, run: (s) => nominatimReverse(p, s) },
     );
-    let fromTomTom = false;
-    for (const [i, provider] of providers.entries()) {
-      try {
-        found = await provider();
-        if (found.label) {
-          fromTomTom = i === 0 && Boolean(tomtomKey());
-          break;
-        }
-      } catch {
-        if (sig.aborted) throw new UpstreamError('reverse geocode cancelled', 'geocode');
-      }
-    }
+    const { found, fromTomTom } = await hedgedReverse(providers, sig);
     const body: ReverseGeocodeResult = {
       ...p,
       label: found.label ?? `Dropped pin (${fmt(p)})`,
@@ -1164,7 +1231,10 @@ routingRouter.get('/geocode/reverse', async (req: Request, res: Response) => {
       inUnitedStates,
     };
     // TomTom results are not cached for other users (TomTom terms §11.4); OpenStreetMap ones may be.
-    if (found.label && !fromTomTom) reverseCache.set(key, body);
+    if (found.label && !fromTomTom) {
+      reverseCache.set(key, body);
+      edgeCachePutJson(edgeKey, body, 24 * 3600);
+    }
     return body;
   };
   try {
