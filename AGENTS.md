@@ -7,12 +7,14 @@ tells the user when they are in an unsupported area.
 
 ## Environment (this machine)
 
-- No system Node. Prepend the portable Node 24 to PATH in every shell command:
+- Portable Node 24 (`C:\Users\david\AppData\Local\amazon-debloated-tools\node-v24.22.3-win-x64`) is on Windows User `PATH`. If an inherited shell lacks `node`/`npm`, prepend it:
   - PowerShell: `$env:Path = "C:\Users\david\AppData\Local\amazon-debloated-tools\node-v24.22.3-win-x64;" + $env:Path`
   - Git Bash: `export PATH="/c/Users/david/AppData/Local/amazon-debloated-tools/node-v24.22.3-win-x64:$PATH"`
 - `npm install` (a fresh worktree needs it), `npm run dev` (API :8787 + Vite :5173 with an `/api` proxy),
   `npm test`, `npm run typecheck`, `npm run build`.
-- `TOMTOM_API_KEY` lives in `.env` (gitignored, see `.env.example`). Never commit keys or send them to the browser.
+- For map, CSS, layout, or interaction changes, visually verify in a real browser via the `playwright` MCP (headless Edge) in addition to Vitest.
+- `TOMTOM_API_KEY` lives in `.env` (gitignored, see `.env.example`), and local Worker secrets live in `.dev.vars` (gitignored). Never commit keys or send them to the browser.
+  New git worktrees do not inherit gitignored files automatically; the T3 `Install deps & env` worktree setup script copies `.env` and `.dev.vars` from the main checkout when missing.
   Without a key the server must fall back to OpenStreetMap routing (OSRM) plus **simulated** traffic, labeled as such.
 - **Deployments:** Pushing to `main` only deploys the GitHub Pages frontend (`.github/workflows/pages.yml`). Whenever
   deploying/pushing changes, **always update the Cloudflare Worker too** (`npm run worker:deploy`) so the live API
