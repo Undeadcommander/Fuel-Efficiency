@@ -5,6 +5,18 @@
   box-sizing: border-box;
 }
 
+/* Keep the layout width steady when collapsible sections (like Fine-tune) add a vertical scrollbar. */
+html {
+  overflow-y: scroll;
+}
+
+@supports (scrollbar-gutter: stable) {
+  html {
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+}
+
 html,
 body,
 #root {
