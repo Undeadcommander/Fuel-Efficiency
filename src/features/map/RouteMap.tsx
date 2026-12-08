@@ -13,7 +13,7 @@
  *   onWaypointMove is given), cue markers with popups, active cue pan.
  */
 import L from 'leaflet';
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { createContext, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { Circle, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
 import { validControls } from '../../engine/cues/features';
@@ -338,6 +338,7 @@ function RouteMapImpl({
     signals.smartDefaults !== false && Boolean(selectedControls?.some((c) => c.estimate?.sources?.includes('mapillary')));
   const simulatedTraffic = selected?.dataSource === 'simulated' && (selected?.traffic.length ?? 0) > 0;
 
+  const reduceMotion = useMemo(() => prefersReducedMotion(), []);
   const style: CSSProperties = { height: typeof height === 'number' ? `${height}px` : height };
   const classes = ['rm', className, onMapClick && !onAreaDraw ? 'rm--pick' : '', !providers.tomtom && dark ? 'rm--dark-osm' : '']
     .filter(Boolean)
@@ -349,8 +350,14 @@ function RouteMapImpl({
         className="rm-map"
         {...(start.bounds ? { bounds: start.bounds, boundsOptions: { padding: [28, 28], maxZoom: 15 } } : { center: start.center, zoom: start.zoom })}
         scrollWheelZoom
+        zoomSnap={0.25}
+        zoomDelta={1}
+        wheelPxPerZoomLevel={120}
+        wheelDebounceTime={30}
+        zoomAnimation={!reduceMotion}
+        markerZoomAnimation={!reduceMotion}
+        fadeAnimation={!reduceMotion}
         worldCopyJump
-        fadeAnimation={false}
         minZoom={2}
         aria-label={ariaLabel}
       >
@@ -649,10 +656,13 @@ function ViewportProvider({ children }: { children: ReactNode }) {
   const [view, setView] = useState<Viewport>(() => readViewport(map));
   // Bounds are quantized (see readViewport) and an unchanged zoom + bounds keeps the same state object, so a small
   // pan (or zoomend followed by moveend) triggers no re-render and no re-filtering of cues and controls.
+  // Wrapped in startTransition so crossing zoom thresholds does not block the zoom-end frame.
   const update = useCallback(() => {
-    setView((prev) => {
-      const next = readViewport(map);
-      return prev.zoom === next.zoom && sameBounds(prev.bounds, next.bounds) ? prev : next;
+    startTransition(() => {
+      setView((prev) => {
+        const next = readViewport(map);
+        return prev.zoom === next.zoom && sameBounds(prev.bounds, next.bounds) ? prev : next;
+      });
     });
   }, [map]);
   const handlers = useMemo(() => ({ zoomend: update, moveend: update }), [update]);
@@ -698,8 +708,9 @@ function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; act
   useEffect(() => {
     if (!active) return;
     const target = L.latLng(active.lat, active.lng);
-    const zoom = Math.max(map.getZoom(), 13);
-    // Open the popup when the move ends (not on a fixed timer); a short timer covers a move that never fires.
+    const currentZoom = map.getZoom();
+    const zoom = Math.max(currentZoom, 13);
+    // Open the popup when the move ends (not on a fixed timer); a fallback timer covers a move that never fires.
     let opened = false;
     const timers: number[] = [];
     const open = () => {
@@ -714,9 +725,23 @@ function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; act
       if (!opened) timers.push(window.setTimeout(open, 60));
     };
     map.once('moveend', onEnd);
-    timers.push(window.setTimeout(open, 700));
-    if (prefersReducedMotion()) map.setView(target, zoom, { animate: false });
-    else map.flyTo(target, zoom, { duration: 0.35 });
+    if (prefersReducedMotion()) {
+      timers.push(window.setTimeout(open, 700));
+      map.setView(target, zoom, { animate: false });
+    } else {
+      const size = map.getSize();
+      const inView = size.x > 0 && size.y > 0 && map.getBounds().contains(target);
+      if (currentZoom >= 13 && inView) {
+        // Already zoomed in and visible: pan smoothly without a zoom-out/zoom-in fly arc.
+        timers.push(window.setTimeout(open, 700));
+        map.panTo(target, { animate: true, duration: 0.35 });
+      } else {
+        const zoomDiff = Math.abs(zoom - currentZoom);
+        const duration = Math.min(0.95, Math.max(0.55, 0.5 + zoomDiff * 0.08));
+        timers.push(window.setTimeout(open, Math.round(duration * 1000) + 300));
+        map.flyTo(target, zoom, { duration });
+      }
+    }
     return () => {
       map.off('moveend', onEnd);
       timers.forEach((t) => window.clearTimeout(t));
@@ -806,9 +831,18 @@ function AutoResize() {
   const map = useMap();
   useEffect(() => {
     const el = map.getContainer();
+    let lastW = el.clientWidth;
+    let lastH = el.clientHeight;
     const t = window.setTimeout(() => map.invalidateSize(), 0);
     if (typeof ResizeObserver === 'undefined') return () => window.clearTimeout(t);
-    const ro = new ResizeObserver(() => map.invalidateSize({ pan: false }));
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
+      lastW = w;
+      lastH = h;
+      map.invalidateSize({ pan: false });
+    });
     ro.observe(el);
     return () => {
       window.clearTimeout(t);
@@ -818,7 +852,38 @@ function AutoResize() {
   return null;
 }
 
-/** Fits the view when the routes change; with only waypoints, moves only if one is off screen. */
+/** Quantize geographic extent to ~0.005 deg (~500 m) so re-sorting or refreshes with the same footprint do not refit. */
+function quantizeExtentKey(b: Bounds | undefined): string {
+  if (!b) return '';
+  const q = (n: number) => Math.round(n / 0.005);
+  return `${q(b.south)},${q(b.west)},${q(b.north)},${q(b.east)}`;
+}
+
+/**
+ * Fits bounds smoothly: uses flyToBounds when the zoom delta exceeds Leaflet's zoomAnimationThreshold
+ * (otherwise fitBounds skips animation and hard-cuts), and fitBounds for normal transitions.
+ */
+function fitBoundsSmooth(
+  map: L.Map,
+  bounds: L.LatLngBounds,
+  options: { padding: [number, number]; maxZoom: number; animate: boolean },
+) {
+  if (options.animate) {
+    const size = map.getSize();
+    if (size.x > 0 && size.y > 0) {
+      const currentZoom = map.getZoom();
+      const targetZoom = Math.min(options.maxZoom, map.getBoundsZoom(bounds, false, L.point(options.padding)));
+      const threshold = map.options.zoomAnimationThreshold ?? 4;
+      if (Number.isFinite(targetZoom) && Math.abs(targetZoom - currentZoom) > threshold) {
+        map.flyToBounds(bounds, { padding: options.padding, maxZoom: options.maxZoom, duration: 0.85 });
+        return;
+      }
+    }
+  }
+  map.fitBounds(bounds, options);
+}
+
+/** Fits the view when the visible target extent changes; with only waypoints, moves only if one is off screen. */
 function FitView({
   routes,
   waypoints,
@@ -846,25 +911,39 @@ function FitView({
     },
     [map],
   );
-  const routeKey = routes.map((r) => `${r.id}:${Math.round(r.lengthM)}`).join('|');
-  const wpKey = waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('|');
-  const guideKey = guidePath?.length ? `${guidePath.length}:${guidePath[0].lat}` : '';
-  const areaKey = area ? area.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|') : '';
-  const first = useRef(true);
+  const routeBounds = useMemo(
+    () => (routes.length || guidePath?.length ? boundsOf(routes, guidePath ?? []) : undefined),
+    [routes, guidePath],
+  );
+  const mode: 'routes' | 'area' | 'waypoints' = routes.length || guidePath?.length ? 'routes' : area ? 'area' : 'waypoints';
+  const fitKey =
+    mode === 'routes'
+      ? `r:${quantizeExtentKey(routeBounds)}`
+      : mode === 'area'
+        ? `a:${area!.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|')}`
+        : `w:${waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('|')}`;
+  const prevFitKey = useRef(fitKey);
+  const prevMode = useRef(mode);
   useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return; // MapContainer already started at these bounds.
-    }
+    if (prevFitKey.current === fitKey) return; // MapContainer already started at these bounds (also StrictMode-safe).
+    const wasMode = prevMode.current;
+    prevFitKey.current = fitKey;
+    prevMode.current = mode;
     const animate = !prefersReducedMotion();
-    if (routes.length || guidePath?.length) {
-      const b = boundsOf(routes, guidePath ?? []);
-      if (b) map.fitBounds(L.latLngBounds([b.south, b.west], [b.north, b.east]), { padding: [28, 28], maxZoom: 15, animate });
+    if (mode === 'routes') {
+      if (!routeBounds) return;
+      const lb = L.latLngBounds([routeBounds.south, routeBounds.west], [routeBounds.north, routeBounds.east]);
+      const size = map.getSize();
+      if (wasMode === 'routes' && size.x > 0 && size.y > 0) {
+        const targetZoom = Math.min(15, map.getBoundsZoom(lb, false, L.point(28, 28)));
+        if (map.getBounds().contains(lb) && Math.abs(targetZoom - map.getZoom()) <= 1) return;
+      }
+      fitBoundsSmooth(map, lb, { padding: [28, 28], maxZoom: 15, animate });
       return;
     }
-    if (area) {
-      const ab = boundsOf([], area);
-      if (ab) map.fitBounds(L.latLngBounds([ab.south, ab.west], [ab.north, ab.east]), { padding: [28, 28], maxZoom: 14, animate });
+    if (mode === 'area') {
+      const ab = boundsOf([], area!);
+      if (ab) fitBoundsSmooth(map, L.latLngBounds([ab.south, ab.west], [ab.north, ab.east]), { padding: [28, 28], maxZoom: 14, animate });
       return;
     }
     const b = boundsOf([], waypoints);
@@ -872,8 +951,8 @@ function FitView({
     const lb = L.latLngBounds([b.south, b.west], [b.north, b.east]);
     if (map.getBounds().contains(lb)) return;
     if (waypoints.length === 1) map.setView(lb.getCenter(), Math.max(map.getZoom(), 12), { animate });
-    else map.fitBounds(lb, { padding: [40, 40], maxZoom: 14, animate });
-  }, [routeKey, wpKey, guideKey, areaKey]);
+    else fitBoundsSmooth(map, lb, { padding: [40, 40], maxZoom: 14, animate });
+  }, [fitKey]);
   return null;
 }
 

@@ -530,3 +530,79 @@ describe('RouteMap tile layers', () => {
     await waitFor(() => expect(tileLayers(container)).toBe(2), { timeout: 3000 });
   });
 });
+
+describe('RouteMap smooth zoom and camera', () => {
+  it('configures fractional wheel zoom and tile fade animation on the Leaflet map', async () => {
+    const { container } = render(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" height={300} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const map = mapOf();
+    expect(map.options.zoomSnap).toBe(0.25);
+    expect(map.options.zoomDelta).toBe(1);
+    expect(map.options.wheelPxPerZoomLevel).toBe(120);
+    expect(map.options.wheelDebounceTime).toBe(30);
+    expect(map.options.fadeAnimation).toBe(true);
+    expect(map.options.zoomAnimation).toBe(true);
+    expect(map.options.markerZoomAnimation).toBe(true);
+  });
+
+  it('does not refit when routes are reordered or refreshed with the same extent, and refits on a new extent', async () => {
+    const { container, rerender } = render(
+      <RouteMap routes={[SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE]} selectedRouteId="sample-eco" height={300} />,
+    );
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const map = mapOf();
+    const fit = vi.spyOn(map, 'fitBounds');
+    const fly = vi.spyOn(map, 'flyToBounds');
+
+    // Reordering the same routes (e.g. after scoring/enrichment/refresh) preserves the user's zoom.
+    rerender(<RouteMap routes={[SAMPLE_FASTEST_ROUTE, SAMPLE_ECO_ROUTE]} selectedRouteId="sample-fastest" height={300} />);
+    expect(fit).not.toHaveBeenCalled();
+    expect(fly).not.toHaveBeenCalled();
+
+    // A genuinely different geographic extent does refit.
+    const shifted: RouteCandidate = {
+      ...SAMPLE_ECO_ROUTE,
+      id: 'shifted',
+      points: SAMPLE_ECO_ROUTE.points.map((p) => ({ ...p, lat: p.lat + 1, lng: p.lng + 1 })),
+    };
+    rerender(<RouteMap routes={[shifted]} selectedRouteId="shifted" height={300} />);
+    await waitFor(() => expect(fit).toHaveBeenCalledTimes(1));
+  });
+
+  it('uses flyToBounds when a fit jumps more than zoomAnimationThreshold levels', async () => {
+    const { container, rerender } = render(<RouteMap height={300} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const map = mapOf();
+    vi.spyOn(map, 'getSize').mockReturnValue(Leaflet.point(800, 500));
+    vi.spyOn(map, 'getZoom').mockReturnValue(4);
+    vi.spyOn(map, 'getBoundsZoom').mockReturnValue(12);
+    const fit = vi.spyOn(map, 'fitBounds');
+    const fly = vi.spyOn(map, 'flyToBounds').mockReturnValue(map);
+
+    rerender(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" height={300} />);
+    await waitFor(() => expect(fly).toHaveBeenCalledTimes(1));
+    expect(fit).not.toHaveBeenCalled();
+  });
+
+  it('pans smoothly to an in-view cue at zoom >= 13 instead of flying, and uses a calm flyTo when zoomed out', async () => {
+    const { container, rerender } = render(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" cues={cues} height={300} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const map = mapOf();
+    vi.spyOn(map, 'getSize').mockReturnValue(Leaflet.point(800, 500));
+    const getZoom = vi.spyOn(map, 'getZoom').mockReturnValue(14);
+    vi.spyOn(map, 'getBounds').mockReturnValue(Leaflet.latLngBounds([37.4, -122.3], [37.5, -122.1]));
+    const panTo = vi.spyOn(map, 'panTo').mockReturnValue(map);
+    const flyTo = vi.spyOn(map, 'flyTo').mockReturnValue(map);
+
+    rerender(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" cues={cues} activeCueId="c1" height={300} />);
+    await waitFor(() => expect(panTo).toHaveBeenCalledTimes(1));
+    expect(flyTo).not.toHaveBeenCalled();
+
+    // When zoomed out, flyTo runs with a calmer duration instead of a frantic 0.35s arc.
+    getZoom.mockReturnValue(9);
+    rerender(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" cues={cues} activeCueId="c2" height={300} />);
+    await waitFor(() => expect(flyTo).toHaveBeenCalledTimes(1));
+    const opts = flyTo.mock.calls[0][2];
+    expect(opts?.duration).toBeGreaterThanOrEqual(0.55);
+  });
+});
