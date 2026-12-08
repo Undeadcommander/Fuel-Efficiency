@@ -8,17 +8,35 @@ export interface MapProviders {
   tomtom: boolean;
 }
 
+/**
+ * The resolved `tomtomConfigured` flag, once /api/health has answered successfully. A later map mount starts
+ * `ready` from this, so it never loads (then throws away) a fallback basemap while it waits. A failed check is
+ * not cached: it falls back to no TomTom and the next mount asks again.
+ */
+let resolvedTomTom: boolean | undefined;
+
+/** Test hook: forget the cached health result. */
+export function resetMapProvidersCache(): void {
+  resolvedTomTom = undefined;
+}
+
 /** Shares the app's single /api/health request (see getHealth); a failed check falls back to no TomTom and retries next mount. */
 function loadTomTomConfigured(): Promise<boolean> {
   return getHealth().then(
-    (h) => h.tomtomConfigured,
+    (h) => {
+      resolvedTomTom = h.tomtomConfigured;
+      return h.tomtomConfigured;
+    },
     () => false,
   );
 }
 
 export function useMapProviders(): MapProviders {
-  const [state, setState] = useState<MapProviders>({ status: 'loading', tomtom: false });
+  const [state, setState] = useState<MapProviders>(() =>
+    resolvedTomTom === undefined ? { status: 'loading', tomtom: false } : { status: 'ready', tomtom: resolvedTomTom },
+  );
   useEffect(() => {
+    if (state.status === 'ready') return; // health already resolved: settled synchronously on mount
     let alive = true;
     void loadTomTomConfigured().then((tomtom) => alive && setState({ status: 'ready', tomtom }));
     return () => {

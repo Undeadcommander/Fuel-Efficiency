@@ -1013,7 +1013,13 @@ function tradeoffText(c: Ctx, rows: LevelComparison[]): string {
 // Public API
 // ---------------------------------------------------------------------------
 
-export function buildCoachReport(vehicle: VehicleProfile, style: DrivingStyle, prices: Prices = COACH_DEFAULT_PRICES): CoachReport {
+export function buildCoachReport(
+  vehicle: VehicleProfile,
+  style: DrivingStyle,
+  prices: Prices = COACH_DEFAULT_PRICES,
+  /** compareLevels(vehicle, prices) when the caller already has it (it does not depend on the style). */
+  levelRows?: LevelComparison[],
+): CoachReport {
   const synced = withExhilaration(style, style.exhilaration);
   const m = modelOf(vehicle);
   const t = clamp(synced.exhilaration / 100, 0, 1);
@@ -1022,7 +1028,7 @@ export function buildCoachReport(vehicle: VehicleProfile, style: DrivingStyle, p
   const unit = FUELS[vehicle.fuel.kind].rating;
   const traits = carTraits(vehicle);
   const c: Ctx = { v: vehicle, m, style: synced, t, o, hyper, unit, redline: traits.redlineRpm, prices };
-  const rows = compareLevels(vehicle, prices);
+  const rows = levelRows ?? compareLevels(vehicle, prices);
   const level = levelById(synced.levelId);
 
   const combined = Math.round(o.expectedMpg.combined);

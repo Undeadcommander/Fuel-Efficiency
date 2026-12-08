@@ -1,0 +1,196 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { api } from '../../api/client';
+import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE } from '../../shared/fixtures/drives';
+import { MX5_2020 } from '../../shared/fixtures/vehicles';
+import { DEFAULT_STYLE } from '../../shared/style';
+import type { DriveDiscoveryRequest, DriveDiscoveryResponse } from '../../shared/types';
+import { BACKGROUND_PREFETCH_DELAY_MS, setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
+import { DISCOVERY_CACHE_TTL_MS, setDiscoveryCacheClock } from './discoveryCache';
+import { usePreferencesStore } from './preferencesStore';
+
+const ALL_RES: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: SAMPLE_DRIVE_RESPONSE.drives.slice(0, 2) };
+const QUIET_RES: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: SAMPLE_DRIVE_RESPONSE.drives.slice(2) };
+
+const bgCalls = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls.filter((c) => c[2]?.priority === 'background');
+const primaryCalls = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls.filter((c) => c[2]?.priority !== 'background');
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+/** Like the server: the answer echoes the area that was asked about. */
+const answer = (body: DriveDiscoveryRequest): DriveDiscoveryResponse => ({ ...(body.avoidPopulated ? QUIET_RES : ALL_RES), area: body.area });
+
+let discover: MockInstance<typeof api.discoverDrives>;
+let clock = 5_000_000;
+const search = () => useDrivesStore.getState().search(MX5_2020, DEFAULT_STYLE);
+const setCenter = (lat = SAMPLE_DRIVE_CENTER.lat) => useDrivesStore.getState().setCenter({ lat, lng: SAMPLE_DRIVE_CENTER.lng, label: 'Here' });
+
+beforeEach(() => {
+  clock = 5_000_000;
+  setDiscoveryCacheClock(() => clock);
+  useDrivesStore.getState().reset();
+  usePreferencesStore.getState().setPreset('balanced'); // allowPopulated: the primary search is the "all" variant
+  setBackgroundPrefetchDelayMs(0);
+  discover = vi.spyOn(api, 'discoverDrives').mockImplementation(async (body) => answer(body));
+  setCenter();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  setDiscoveryCacheClock(undefined);
+  setBackgroundPrefetchDelayMs();
+  useDrivesStore.getState().reset();
+  vi.restoreAllMocks();
+});
+
+describe('drivesStore result cache', () => {
+  it('serves a repeat search from the cache with no network call and no loading state', async () => {
+    await search();
+    await vi.waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('ready'));
+    expect(discover).toHaveBeenCalledTimes(2); // primary + background variant
+    discover.mockClear();
+
+    const states: string[] = [];
+    const unsub = useDrivesStore.subscribe((s) => states.push(s.status));
+    await search();
+    unsub();
+    expect(discover).not.toHaveBeenCalled();
+    expect(states).not.toContain('loading');
+    const s = useDrivesStore.getState();
+    expect(s.status).toBe('ready');
+    expect(s.response?.drives).toHaveLength(ALL_RES.drives.length);
+    expect(s.responsesByPopulated.quiet?.drives).toHaveLength(QUIET_RES.drives.length);
+    expect(s.prefetchStatus).toBe('ready');
+  });
+
+  it('serves a repeat after switching away and back, including the other variant, with zero calls', async () => {
+    await search();
+    await vi.waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('ready'));
+    // Look somewhere else, then return to the first place.
+    setCenter(SAMPLE_DRIVE_CENTER.lat + 0.2);
+    await search();
+    await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('ready'));
+    discover.mockClear();
+    setCenter();
+    await search();
+    expect(discover).not.toHaveBeenCalled();
+    expect(useDrivesStore.getState().response?.area.lat).toBe(SAMPLE_DRIVE_CENTER.lat);
+  });
+
+  it('misses when any key input changes (radius, unpaved filter, start at center)', async () => {
+    await search();
+    await vi.waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('ready'));
+    const calls = () => primaryCalls(discover).length;
+    expect(calls()).toBe(1);
+    useDrivesStore.getState().setRadiusMi(35);
+    await search();
+    expect(calls()).toBe(2);
+    useDrivesStore.getState().setAvoidUnpaved(false);
+    await search();
+    expect(calls()).toBe(3);
+    useDrivesStore.getState().setStartAtCenter(true);
+    await search();
+    expect(calls()).toBe(4);
+  });
+
+  it('expires after the 30-minute TTL and fetches again', async () => {
+    await search();
+    await vi.waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('ready'));
+    discover.mockClear();
+    clock += DISCOVERY_CACHE_TTL_MS + 1;
+    await search();
+    expect(primaryCalls(discover)).toHaveLength(1);
+  });
+
+  it('does not cache failures or empty answers', async () => {
+    discover.mockResolvedValue({ ...ALL_RES, drives: [], warnings: ['Nothing here.'] });
+    await search();
+    await vi.waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('ready'));
+    discover.mockClear();
+    await search();
+    expect(primaryCalls(discover)).toHaveLength(1);
+  });
+
+  it('keeps earlier results in state while a new search loads, then replaces them', async () => {
+    await search();
+    const first = useDrivesStore.getState().response;
+    setCenter(SAMPLE_DRIVE_CENTER.lat + 0.3);
+    const next = deferred<DriveDiscoveryResponse>();
+    discover.mockImplementation(() => next.promise);
+    const p = search();
+    expect(useDrivesStore.getState().status).toBe('loading');
+    expect(useDrivesStore.getState().response).toBe(first);
+    next.resolve({ ...ALL_RES, drives: ALL_RES.drives.slice(0, 1) });
+    await p;
+    expect(useDrivesStore.getState().status).toBe('ready');
+    expect(useDrivesStore.getState().response?.drives).toHaveLength(1);
+  });
+});
+
+describe('drivesStore prefetch ordering', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setBackgroundPrefetchDelayMs(BACKGROUND_PREFETCH_DELAY_MS);
+  });
+
+  it('starts the background prefetch only after the foreground result rendered and the delay elapsed', async () => {
+    await search();
+    expect(useDrivesStore.getState().status).toBe('ready');
+    expect(bgCalls(discover)).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_PREFETCH_DELAY_MS - 100);
+    expect(bgCalls(discover)).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(bgCalls(discover)).toHaveLength(1);
+    expect(bgCalls(discover)[0][0].avoidPopulated).toBe(true);
+  });
+
+  it('a new foreground search cancels the pending prefetch and aborts a running one', async () => {
+    await search();
+    await vi.advanceTimersByTimeAsync(100);
+    // New search before the delay: the first prefetch never starts.
+    setCenter(SAMPLE_DRIVE_CENTER.lat + 0.4);
+    await search();
+    await vi.advanceTimersByTimeAsync(BACKGROUND_PREFETCH_DELAY_MS - 100);
+    expect(bgCalls(discover)).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(bgCalls(discover)).toHaveLength(1);
+
+    // A running background prefetch is aborted when the next foreground search starts.
+    const signals: AbortSignal[] = [];
+    discover.mockImplementation((body, sig, opts) => {
+      if (opts?.priority === 'background') {
+        if (sig) signals.push(sig);
+        return new Promise<DriveDiscoveryResponse>(() => undefined);
+      }
+      return Promise.resolve(answer(body));
+    });
+    setCenter(SAMPLE_DRIVE_CENTER.lat + 0.8);
+    await search();
+    await vi.advanceTimersByTimeAsync(BACKGROUND_PREFETCH_DELAY_MS + 10);
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+    setCenter(SAMPLE_DRIVE_CENTER.lat + 1.2);
+    void search();
+    expect(signals[0].aborted).toBe(true);
+  });
+
+  it('never starts a background prefetch while a foreground search is in flight', async () => {
+    await search();
+    const slow = deferred<DriveDiscoveryResponse>();
+    discover.mockImplementation((body, _sig, opts) => (opts?.priority === 'background' || body.avoidPopulated ? Promise.resolve(answer(body)) : slow.promise.then((r) => ({ ...r, area: body.area }))));
+    setCenter(SAMPLE_DRIVE_CENTER.lat + 0.5);
+    const p = search();
+    await vi.advanceTimersByTimeAsync(BACKGROUND_PREFETCH_DELAY_MS * 3);
+    expect(bgCalls(discover)).toHaveLength(0);
+    slow.resolve(ALL_RES);
+    await p;
+    await vi.advanceTimersByTimeAsync(BACKGROUND_PREFETCH_DELAY_MS + 10);
+    expect(bgCalls(discover)).toHaveLength(1);
+  });
+});

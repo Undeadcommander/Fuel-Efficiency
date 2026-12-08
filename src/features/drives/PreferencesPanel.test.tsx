@@ -7,7 +7,7 @@ import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE, SAMPLE_OPEN_ROAD_DRIVE, SAM
 import { MX5_2020 } from '../../shared/fixtures/vehicles';
 import type { DriveDiscoveryResponse, DriveFit, LatLng, SpiritedDrive } from '../../shared/types';
 import { useAppStore } from '../../state/store';
-import { useDrivesStore } from './drivesStore';
+import { setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
 import { DRIVE_PREFS_STORAGE_KEY, usePreferencesStore } from './preferencesStore';
 
 vi.mock('../map/RouteMap', () => ({
@@ -65,6 +65,7 @@ beforeEach(() => {
   hideIds.ids = [];
   window.localStorage.clear();
   useDrivesStore.getState().reset();
+  setBackgroundPrefetchDelayMs(0);
   usePreferencesStore.getState().setPreset('balanced');
   useAppStore.setState({ vehicle: MX5_2020, setStep: vi.fn(), planDrive: vi.fn(async () => true) });
   vi.spyOn(api, 'discoverDrives').mockResolvedValue(SAMPLE_DRIVE_RESPONSE);

@@ -223,10 +223,7 @@ describe('fueleconomy menu endpoints and caching', () => {
           resolvePending = resolve;
         });
       }
-      if (callCount === 2) {
-        return Promise.resolve(jsonResponse({ error: 'boom' }, 500));
-      }
-      if (callCount === 3 || callCount === 4) {
+      if (callCount === 2 || callCount === 3) {
         return Promise.resolve(jsonResponse({ error: 'boom' }, 500));
       }
       return Promise.resolve(jsonResponse({ menuItem: { text: 'Ford', value: 'Ford' } }));
@@ -244,13 +241,13 @@ describe('fueleconomy menu endpoints and caching', () => {
     await expect(getMakes(2021)).resolves.toEqual(['Toyota']);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Failed call (500 three times with 2 retries) is not cached.
+    // Failed call (500 twice: one attempt + one menu retry) is not cached.
     await expect(getMakes(2022)).rejects.toMatchObject({ status: 502, code: 'UPSTREAM_FAILED' });
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
     // Next call for 2022 fetches again and succeeds.
     await expect(getMakes(2022)).resolves.toEqual(['Ford']);
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 });
 

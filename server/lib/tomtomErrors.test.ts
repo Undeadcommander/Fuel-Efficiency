@@ -153,6 +153,21 @@ describe('calculateRoute retry', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('does not retry a request that timed out (a hung upstream would only hang again)', async () => {
+    vi.useRealTimers(); // fetchJson's AbortSignal.timeout runs on the real clock
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          const s = init?.signal as AbortSignal;
+          s.addEventListener('abort', () => reject(s.reason), { once: true });
+        }),
+    );
+    const err = await calculateRoute([A, B], new URLSearchParams(), { timeoutMs: 40 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UpstreamError);
+    expect((err as UpstreamError).message).toMatch(/did not answer within/);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('does not retry a cancelled request (aborted mid-flight)', async () => {
     const ac = new AbortController();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {

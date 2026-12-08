@@ -4,6 +4,7 @@
  */
 import type { VehicleOption, VinDecodeResult } from '../../src/shared/api';
 import { DAY_MS, TtlCache, UpstreamError, fetchJson, getMakes, getModels, getOptions } from './fueleconomy';
+import { keepAlive } from './keepAlive';
 
 export const VPIC_BASE = 'https://vpic.nhtsa.dot.gov/api/vehicles';
 
@@ -287,10 +288,22 @@ export interface MatchedOptions {
 /** Find the fueleconomy.gov options that best fit a decoded VIN. */
 export async function matchEpaOptions(decoded: VpicDecoded, maxModels = 4, maxOptions = 12): Promise<MatchedOptions> {
   if (!decoded.year || !decoded.make || !decoded.model) return { options: [] };
-  const makes = await getMakes(decoded.year);
+  const year = decoded.year;
+
+  // The make, its models and the versions of the exact decoded model are normally three serial fueleconomy.gov round
+  // trips. All three can be guessed from the VIN, so start them together; a wrong guess is just an unused (and
+  // uncached, because empty) request. Failures of the guesses are ignored unless the guess turns out to be right.
+  const guessMake = titleCase(decoded.make);
+  const guessedModels = getModels(year, guessMake);
+  const guessedOptions = getOptions(year, guessMake, decoded.model);
+  // Guesses may outlive this request (shared via the menu cache): keep them alive on Workers (waitUntil).
+  keepAlive(guessedModels);
+  keepAlive(guessedOptions);
+
+  const makes = await getMakes(year);
   const epaMake = matchMake(decoded.make, makes);
   if (!epaMake) return { options: [] };
-  const models = await getModels(decoded.year, epaMake);
+  const models = await (epaMake === guessMake ? guessedModels : getModels(year, epaMake));
   const ranked = models
     .map((m) => ({ model: m, score: scoreModel(decoded, m) }))
     .filter((m) => m.score >= 20)
@@ -301,7 +314,7 @@ export async function matchEpaOptions(decoded: VpicDecoded, maxModels = 4, maxOp
   const perModel = await Promise.all(
     ranked.map(async ({ model, score }) => {
       try {
-        const opts = await getOptions(decoded.year!, epaMake, model);
+        const opts = await (epaMake === guessMake && model === decoded.model ? guessedOptions : getOptions(year, epaMake, model));
         return opts.map((o) => ({ ...o, model, score: score + scoreOption(decoded, o.label) }));
       } catch {
         return [];

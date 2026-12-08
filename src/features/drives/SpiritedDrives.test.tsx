@@ -9,7 +9,7 @@ import { milesToMeters } from '../../shared/units';
 import type { DriveDiscoveryResponse, DriveFit, DrivingCue, GeoBounds, LatLng, RouteCandidate, SpiritedDrive } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 import { isInUnitedStates } from '../../shared/usBoundary';
-import { useDrivesStore } from './drivesStore';
+import { setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
 import { usePreferencesStore } from './preferencesStore';
 
 // The Leaflet map is replaced by buttons that "click" known points; its props are captured for assertions.
@@ -99,6 +99,7 @@ beforeEach(() => {
   mapProps = {};
   window.localStorage.clear();
   useDrivesStore.getState().reset();
+  setBackgroundPrefetchDelayMs(0);
   usePreferencesStore.getState().setPreset('balanced');
   useAppStore.setState({
     vehicle: MX5_2020,
@@ -324,6 +325,29 @@ describe('SpiritedDrives', () => {
     fireEvent.click(within(screen.getAllByRole('article')[1]).getByRole('button', { name: /show .* on map/i }));
     expect(mapProps.selectedRouteId).toBe(BEST_FIRST[1].route.id);
     expect(within(screen.getAllByRole('article')[1]).getByRole('button', { name: /show .* on map/i })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps earlier results on screen (dimmed, busy) while a new search loads, and renders a repeat search instantly', async () => {
+    await search();
+    await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+    const next = deferred<DriveDiscoveryResponse>();
+    discover.mockImplementation(() => next.promise);
+    fireEvent.click(screen.getByRole('radio', { name: '35 mi' }));
+    fireEvent.click(findButton());
+    expect(await screen.findByText(/Scouting roads/)).toBeInTheDocument();
+    expect(screen.getAllByRole('article')).toHaveLength(3);
+    expect(screen.getAllByRole('article')[0].closest('.sd-updating')).toHaveAttribute('aria-busy', 'true');
+    await act(async () => next.resolve(SAMPLE_DRIVE_RESPONSE));
+    await waitFor(() => expect(screen.queryByText(/Scouting roads/)).toBeNull());
+    expect(document.querySelector('.sd-updating')).toBeNull();
+
+    // Back to the first radius: served from the browser cache, no new request and no loading state.
+    discover.mockClear();
+    fireEvent.click(screen.getByRole('radio', { name: '20 mi' }));
+    fireEvent.click(findButton());
+    expect(screen.queryByText(/Scouting roads/)).toBeNull();
+    expect(screen.getAllByRole('article')).toHaveLength(3);
+    expect(primaryCalls(discover)).toHaveLength(0);
   });
 
   it('keeps results when you come back to the step', async () => {

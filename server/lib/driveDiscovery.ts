@@ -122,14 +122,17 @@ export const OSRM_LOOPS = 6;
 const TOMTOM_CONCURRENCY = 4;
 const TOMTOM_BG_CONCURRENCY = 2;
 /** Discovery-scoped upstream timeouts so a single hung socket never stalls the whole search for 30 s. */
-const DISCOVERY_TOMTOM_TIMEOUT_MS = 8_000;
+const DISCOVERY_TOMTOM_TIMEOUT_MS = 5_000;
 const DISCOVERY_VALHALLA_TIMEOUT_MS = 6_000;
 /** Past this elapsed time, skip transient retries on late routing calls so tails stay bounded. */
 const NO_RETRY_AFTER_MS = 4_500;
 /** Skip optional enclave bypass probes once this many clean, enclave-free loops are already ready. */
 const SKIP_BYPASS_ENCLAVE_FREE = 4;
-/** Post-routing grace period for trailing elevation promises once at least 3 loops already have elevation. */
-const ELEVATION_TAIL_GRACE_MS = 4_000;
+/**
+ * Post-routing grace period for trailing elevation promises. Once it has elapsed the response goes out as soon as at
+ * least 3 loops (or all of them, if fewer) have elevation; loops still missing it rank with a neutral terrain score.
+ */
+export const ELEVATION_TAIL_GRACE_MS = 1_500;
 /** The public OSRM demo server asks for at most one request per second. */
 const OSRM_INTERVAL_MS = 1_050;
 const ELEVATION_DEADLINE_MS = 10_000;
@@ -998,7 +1001,31 @@ async function routeAll(
     shouldBypassEnclave(loop.enclaves!) &&
     isSaneLoop(loop, req.area);
 
+  // First TomTom wave (one batch of `concurrency` calls) with no usable loop at all: stop spending TomTom calls on the
+  // remaining skeletons so the caller can start the OSM pass right away.
+  let initialSettled = 0;
+  let initialUsable = 0;
+  let waveDead = false;
+  const noteInitial = (usable: boolean): void => {
+    initialSettled++;
+    if (usable) initialUsable++;
+    if (provider === 'tomtom' && !waveDead && initialUsable === 0 && initialSettled >= concurrency) waveDead = true;
+  };
+
   const routeInitial = async (s: LatLng[], k: number): Promise<void> => {
+    if (waveDead && !signal.aborted) {
+      outcomes[k] = {};
+      return;
+    }
+    try {
+      await routeInitialInner(s, k);
+    } finally {
+      const o = outcomes[k];
+      noteInitial(Boolean(o?.loop) || repairJobs.some((j) => j.index === k) || bypassJobs.some((j) => j.index === k));
+    }
+  };
+
+  const routeInitialInner = async (s: LatLng[], k: number): Promise<void> => {
     const startsAtCenter = haversineM(s[0], req.area) < 1;
     const relocateStart = Boolean(req.area.bounds) || !startsAtCenter;
     let effProvider: LoopProvider = provider;
@@ -1248,11 +1275,18 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
       await Promise.race([
         allElev,
         new Promise<void>((resolve) => {
+          const needed = Math.min(3, sane.length);
+          const ready = () => sane.filter((l) => l.candidate.points.some((p) => p.elevationM !== undefined)).length;
+          let graceOver = false;
+          const check = () => {
+            if (graceOver && ready() >= needed) resolve();
+          };
           graceTimer = setTimeout(() => {
-            const ready = sane.filter((l) => l.candidate.points.some((p) => p.elevationM !== undefined)).length;
-            if (ready >= Math.min(3, sane.length)) resolve();
-            else void allElev.then(() => resolve());
+            graceOver = true;
+            check();
           }, ELEVATION_TAIL_GRACE_MS);
+          // After the grace period, release as soon as enough loops have elevation (not only when all of them do).
+          for (const p of routed.elevationPromises) void p.then(check);
         }),
       ]);
     } finally {

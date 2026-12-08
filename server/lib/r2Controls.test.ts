@@ -180,7 +180,7 @@ describe('r2Controls', () => {
       expect(getTile).toHaveBeenCalledTimes(2);
     });
 
-    it('deduplicates concurrent reads via SharedInflight and bounds concurrency to 4', async () => {
+    it('deduplicates concurrent reads via SharedInflight and bounds concurrency to 12', async () => {
       let inFlight = 0;
       let maxInFlight = 0;
       const getTile = vi.fn<ControlsTileReader['getTile']>(async () => {
@@ -204,12 +204,12 @@ describe('r2Controls', () => {
       resetR2ControlsCache();
       getTile.mockClear();
 
-      // 10 distinct tiles run at concurrency <= 4
-      const many = Array.from({ length: 10 }, (_, i) => ({ key: controlsTileKey(300 + i, -1220) }));
+      // 30 distinct tiles run at concurrency <= 12
+      const many = Array.from({ length: 30 }, (_, i) => ({ key: controlsTileKey(300 + i, -1220) }));
       const res = await readControlsTiles(many);
-      expect(res.size).toBe(10);
-      expect(maxInFlight).toBeLessThanOrEqual(4);
-      expect(maxInFlight).toBeGreaterThanOrEqual(2);
+      expect(res.size).toBe(30);
+      expect(maxInFlight).toBeLessThanOrEqual(12);
+      expect(maxInFlight).toBeGreaterThanOrEqual(5);
     });
 
     it('evicts entries when exceeding 128 entries or 4 MB byte budget', async () => {

@@ -1,0 +1,260 @@
+/** Latency features: streamed candidates, speculative prefetch, enrichment reuse by geometry, two-phase refresh. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SAMPLE_ROUTE_RESPONSE } from '../shared/fixtures/routes';
+import { CIVIC_2020 } from '../shared/fixtures/vehicles';
+import type { RouteCandidate, RouteRequest, RouteResponse } from '../shared/types';
+
+type RoutesOpts = { fresh?: boolean; enrich?: 'none'; onCandidate?: (c: RouteCandidate) => void };
+const routesMock = vi.fn<(body: RouteRequest, signal: AbortSignal, opts?: RoutesOpts) => Promise<RouteResponse>>();
+const enrichMock = vi.fn<(body: { candidates: RouteCandidate[] }, signal?: AbortSignal) => Promise<RouteResponse>>();
+vi.mock('../api/client', () => ({
+  api: {
+    routes: (body: RouteRequest, signal: AbortSignal, opts?: RoutesOpts) => routesMock(body, signal, opts),
+    enrichRoutes: (body: { candidates: RouteCandidate[] }, signal?: AbortSignal) => enrichMock(body, signal),
+  },
+}));
+
+const { useAppStore, clearSessionRouteCache, clearEnrichmentCache, setRoutePrefetchEnabled, geometryKey, DEFAULT_PRICES } = await import('./store');
+const { DEFAULT_STYLE } = await import('../shared/style');
+const { DEFAULT_SIGNAL_SETTINGS } = await import('../shared/signals');
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Phase-1 answer: no elevation, no traffic controls. */
+function bare(): RouteResponse {
+  const r = structuredClone(SAMPLE_ROUTE_RESPONSE);
+  for (const c of r.candidates) {
+    c.points = c.points.map(({ lat, lng, distanceM }) => ({ lat, lng, distanceM }));
+    delete c.trafficControls;
+    delete c.trafficControlsUnknownSpans;
+  }
+  return r;
+}
+
+/** Phase-2 answer for the given candidates: elevation + an empty (known) control list. */
+function enrichedFor(cands: RouteCandidate[]): RouteResponse {
+  return {
+    ...structuredClone(SAMPLE_ROUTE_RESPONSE),
+    candidates: cands.map((c) => ({
+      ...structuredClone(c),
+      points: c.points.map((p, i) => ({ ...p, elevationM: 10 + i })),
+      trafficControls: [],
+    })),
+    warnings: [],
+  };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+};
+
+beforeEach(() => {
+  routesMock.mockReset();
+  enrichMock.mockReset();
+  enrichMock.mockImplementation(async (body) => enrichedFor(body.candidates));
+  clearSessionRouteCache();
+  clearEnrichmentCache();
+  setRoutePrefetchEnabled(false);
+  useAppStore.setState({
+    step: 'route',
+    vehicle: CIVIC_2020,
+    style: DEFAULT_STYLE,
+    prices: DEFAULT_PRICES,
+    signals: DEFAULT_SIGNAL_SETTINGS,
+    waypoints: [
+      { id: 'a', kind: 'start', label: 'Palo Alto', lat: 37.4419, lng: -122.143 },
+      { id: 'b', kind: 'end', label: 'San Mateo', lat: 37.5507, lng: -122.3138 },
+    ],
+    fixedPath: undefined,
+    departAt: undefined,
+    routes: { status: 'idle', scored: [], userSelected: false },
+    plan: undefined,
+    trafficNotice: undefined,
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  setRoutePrefetchEnabled(false);
+});
+
+describe('streamed candidates', () => {
+  it('shows the first streamed route as a plan before the full answer arrives', async () => {
+    const full = bare();
+    const d = deferred<RouteResponse>();
+    routesMock.mockImplementationOnce((_b, _s, opts) => {
+      expect(opts?.onCandidate).toBeTypeOf('function');
+      queueMicrotask(() => opts!.onCandidate!(structuredClone(full.candidates[0])));
+      return d.promise;
+    });
+    const pending = useAppStore.getState().planRoutes();
+    await flush();
+    let s = useAppStore.getState();
+    expect(s.routes.status).toBe('ready');
+    expect(s.routes.streaming).toBe(true);
+    expect(s.routes.response?.candidates).toHaveLength(1);
+    expect(s.plan).toBeDefined();
+    expect(s.step).toBe('plan');
+
+    d.resolve(full);
+    await pending;
+    s = useAppStore.getState();
+    expect(s.routes.streaming).toBe(false);
+    expect(s.routes.response?.candidates).toHaveLength(full.candidates.length);
+  });
+
+  it('starts enriching the first streamed route right away and reuses it for the final answer', async () => {
+    const full = bare();
+    const d = deferred<RouteResponse>();
+    routesMock.mockImplementationOnce((_b, _s, opts) => {
+      queueMicrotask(() => opts!.onCandidate!(structuredClone(full.candidates[0])));
+      return d.promise;
+    });
+    const pending = useAppStore.getState().planRoutes();
+    await flush();
+    expect(enrichMock).toHaveBeenCalledTimes(1);
+    expect(enrichMock.mock.calls[0][0].candidates.map((c) => c.id)).toEqual([full.candidates[0].id]);
+    await flush();
+    d.resolve(full);
+    await pending;
+    await flush();
+    // The streamed route's enrichment is reused; only the others are requested.
+    const requested = enrichMock.mock.calls.flatMap((c) => c[0].candidates.map((x) => x.id));
+    expect(requested.filter((id) => id === full.candidates[0].id)).toHaveLength(1);
+    const first = useAppStore.getState().routes.response!.candidates.find((c) => c.id === full.candidates[0].id)!;
+    expect(first.trafficControls).toEqual([]);
+    expect(first.points[0].elevationM).toBe(10);
+  });
+
+  it('keeps the streamed plan on screen when the rest of the answer fails', async () => {
+    const full = bare();
+    routesMock.mockImplementationOnce(async (_b, _s, opts) => {
+      opts!.onCandidate!(structuredClone(full.candidates[0]));
+      throw new Error('Route planning failed. Please try again.');
+    });
+    await useAppStore.getState().planRoutes();
+    const s = useAppStore.getState();
+    expect(s.routes.status).toBe('ready');
+    expect(s.routes.refreshError).toMatch(/failed/);
+    expect(s.plan).toBeDefined();
+  });
+
+  it('does not stream refreshes (the finished answer replaces the plan in one step)', async () => {
+    routesMock.mockResolvedValueOnce(bare());
+    await useAppStore.getState().planRoutes();
+    routesMock.mockResolvedValueOnce(bare());
+    await useAppStore.getState().planRoutes({ isRefresh: true, fresh: true });
+    expect(routesMock.mock.calls[1][2]?.onCandidate).toBeUndefined();
+    // Two-phase refresh: phase 1 only (enrich happens separately).
+    expect(routesMock.mock.calls[1][2]?.enrich).toBe('none');
+  });
+});
+
+describe('enrichment reuse by geometry', () => {
+  it('keys differ for two roads with the same ends, length, point count and midpoint', () => {
+    const a = structuredClone(SAMPLE_ROUTE_RESPONSE.candidates[0]);
+    const b = structuredClone(a);
+    const i = Math.max(1, (a.points.length >> 2));
+    b.points[i] = { ...b.points[i], lat: b.points[i].lat + 0.001 };
+    expect(geometryKey(a, undefined)).not.toBe(geometryKey(b, undefined));
+    expect(geometryKey(a, undefined)).toBe(geometryKey(structuredClone(a), undefined));
+    expect(geometryKey(a, undefined)).not.toBe(geometryKey(a, '2026-12-09T08:00:00Z'));
+  });
+
+  it('a refresh that returns the same roads gets stop signs and elevation back without a new enrich call', async () => {
+    routesMock.mockResolvedValueOnce(bare());
+    await useAppStore.getState().planRoutes();
+    await flush();
+    const callsAfterFirst = enrichMock.mock.calls.length;
+    expect(callsAfterFirst).toBeGreaterThan(0);
+
+    routesMock.mockResolvedValueOnce(bare());
+    await useAppStore.getState().planRoutes({ isRefresh: true, silent: true, fresh: true });
+    await flush();
+    expect(enrichMock.mock.calls.length).toBe(callsAfterFirst);
+    for (const c of useAppStore.getState().routes.response!.candidates) {
+      expect(c.trafficControls).toEqual([]);
+    }
+  });
+
+  it('enriches the selected route on its own first', async () => {
+    routesMock.mockResolvedValueOnce(bare());
+    await useAppStore.getState().planRoutes();
+    const selectedId = useAppStore.getState().routes.selectedRouteId;
+    expect(enrichMock.mock.calls[0][0].candidates.map((c) => c.id)).toEqual([selectedId]);
+  });
+});
+
+describe('speculative prefetch', () => {
+  it('fetches as soon as the trip is complete; pressing Plan joins the in-flight request', async () => {
+    vi.useFakeTimers();
+    setRoutePrefetchEnabled(true);
+    const d = deferred<RouteResponse>();
+    routesMock.mockReturnValueOnce(d.promise);
+    const s0 = useAppStore.getState();
+    s0.setWaypoints([...s0.waypoints]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(routesMock).toHaveBeenCalledTimes(1);
+
+    const pending = useAppStore.getState().planRoutes();
+    d.resolve(bare());
+    await pending;
+    expect(routesMock).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().routes.status).toBe('ready');
+    expect(useAppStore.getState().step).toBe('plan');
+  });
+
+  it('a finished prefetch answers Plan instantly from the cache', async () => {
+    vi.useFakeTimers();
+    setRoutePrefetchEnabled(true);
+    routesMock.mockResolvedValueOnce(bare());
+    const s0 = useAppStore.getState();
+    s0.setWaypoints([...s0.waypoints]);
+    await vi.advanceTimersByTimeAsync(400);
+    await useAppStore.getState().planRoutes();
+    expect(routesMock).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().plan).toBeDefined();
+  });
+
+  it('an edit before the prefetch finishes aborts it and prefetches the new trip', async () => {
+    vi.useFakeTimers();
+    setRoutePrefetchEnabled(true);
+    const signals: AbortSignal[] = [];
+    routesMock.mockImplementation((_b, signal) => {
+      signals.push(signal);
+      return new Promise(() => undefined);
+    });
+    const s0 = useAppStore.getState();
+    s0.setWaypoints([...s0.waypoints]);
+    await vi.advanceTimersByTimeAsync(400);
+    useAppStore.getState().setWaypoints([
+      s0.waypoints[0],
+      { id: 'c', kind: 'end', label: 'Redwood City', lat: 37.4852, lng: -122.2364 },
+    ]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(routesMock).toHaveBeenCalledTimes(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+  });
+
+  it('does not prefetch an incomplete or invalid trip', async () => {
+    vi.useFakeTimers();
+    setRoutePrefetchEnabled(true);
+    useAppStore.getState().setWaypoints([{ id: 'a', kind: 'start', label: 'Palo Alto', lat: 37.4419, lng: -122.143 }]);
+    await vi.advanceTimersByTimeAsync(400);
+    useAppStore.getState().setWaypoints([
+      { id: 'a', kind: 'start', label: 'Toronto', lat: 43.65, lng: -79.38 },
+      { id: 'b', kind: 'end', label: 'Buffalo', lat: 42.88, lng: -78.87 },
+    ]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(routesMock).not.toHaveBeenCalled();
+  });
+});

@@ -394,8 +394,9 @@ export function SpiritedDrives() {
             </div>
           )}
 
-          {!loading && activeResponse && (
-            <>
+          {/* Earlier results stay visible (dimmed) while a new search loads, instead of blanking to a spinner. */}
+          {activeResponse && (
+            <div className={loading ? 'stack sd-updating' : 'stack'} aria-busy={loading}>
               {activeResponse.warnings.length > 0 && (
                 <div className="alert info" role="note">
                   <ul className="sd-list">
@@ -468,7 +469,7 @@ export function SpiritedDrives() {
                   </div>
                 </>
               )}
-            </>
+            </div>
           )}
 
           {!loading && !baseResponse && status !== 'error' && (

@@ -118,6 +118,7 @@ import {
   USER_AGENT,
 } from './routingShared';
 import { keepAlive } from './keepAlive';
+import { edgeCacheGetJson, edgeCachePutJson, getEdgeCacheStore } from './edgeCache';
 import {
   evictControlsTiles,
   getControlsTileReader,
@@ -1288,6 +1289,75 @@ function storeChunk(key: string, chunk: ParsedChunk): void {
   const registrations = corridorIndex.add(key, chunk, chunk.corridor);
   chunk.bytes = chunkDataBytes(chunk) + registrations * INDEX_REGISTRATION_BYTES;
   chunkCache.set(key, chunk);
+}
+
+// Shared (cross-isolate) persistence of parsed Overpass chunks. OSM data only; the corridor is rebuilt from the
+// requesting chunk's own pieces, so only the sanitized nodes and ways are stored (plain JSON, no Maps/typed arrays).
+const EDGE_KEY_PREFIX = 'ovp:v1:';
+const EDGE_TTL_S = CACHE_TTL_MS / 1000;
+/** A slow edge-cache read must never delay the Overpass call it tries to save. */
+const EDGE_LOOKUP_BUDGET_MS = 600;
+/** Cap on how long R2 tile reads may hold up the stage; the stage hard cap is extended by the time actually spent (up to this). */
+const R2_READ_CAP_MS = 1_500;
+
+interface EdgeChunkPayload {
+  v: 1;
+  nodes: OverpassNode[];
+  ways: OverpassWay[];
+}
+
+function writeChunkToEdge(key: string, chunk: ParsedChunk): void {
+  const payload: EdgeChunkPayload = { v: 1, nodes: chunk.nodes, ways: chunk.ways };
+  edgeCachePutJson(EDGE_KEY_PREFIX + key, payload, EDGE_TTL_S);
+}
+
+/** Rebuilds a ParsedChunk from an edge-cache payload (re-validated: nothing unchecked reaches the cache). */
+function chunkFromEdge(payload: unknown, corridor: Float64Array[]): ParsedChunk | undefined {
+  const p = payload as Partial<EdgeChunkPayload> | null;
+  if (!p || typeof p !== 'object' || p.v !== 1 || !Array.isArray(p.nodes) || !Array.isArray(p.ways)) return undefined;
+  // The entry was written from an already sanitized chunk; only guard against a corrupt or foreign shape.
+  for (const n of p.nodes) {
+    if (!n || n.type !== 'node' || !isFiniteNumber(n.id) || !validLat(n.lat) || !validLon(n.lon)) return undefined;
+  }
+  for (const w of p.ways) {
+    if (!w || w.type !== 'way' || !isFiniteNumber(w.id) || !Array.isArray(w.geometry) || w.geometry.length < 2) return undefined;
+    if (w.nodes !== undefined && (!Array.isArray(w.nodes) || w.nodes.length !== w.geometry.length)) return undefined;
+  }
+  const chunk: ParsedChunk = { nodes: p.nodes, ways: p.ways, corridor, bytes: 0 };
+  chunk.bytes = chunkDataBytes(chunk);
+  return chunk;
+}
+
+/**
+ * Looks up `specs` in the shared edge cache in parallel and returns what arrived within `budgetMs`
+ * (late answers are ignored). Resolves immediately when no edge store is bound.
+ */
+async function lookupEdgeChunks(specs: readonly ChunkSpec[], budgetMs: number, signal?: AbortSignal): Promise<Map<string, ParsedChunk>> {
+  const found = new Map<string, ParsedChunk>();
+  if (!specs.length || !getEdgeCacheStore()) return found;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  const all = Promise.all(
+    specs.map(async (spec) => {
+      const payload = await edgeCacheGetJson<unknown>(EDGE_KEY_PREFIX + spec.key);
+      if (closed || payload === null) return;
+      const chunk = chunkFromEdge(payload, spec.corridor);
+      if (chunk) found.set(spec.key, chunk);
+    }),
+  );
+  try {
+    await Promise.race([
+      all,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, budgetMs);
+        signal?.addEventListener('abort', () => resolve(), { once: true });
+      }),
+    ]);
+  } finally {
+    closed = true;
+    clearTimeout(timer);
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -2491,6 +2561,12 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
   const hardMs = opts.deadlineMs ?? DEADLINE_MS;
   const softMs = Math.min(hardMs, opts.softDeadlineMs ?? SOFT_DEADLINE_MS);
   const stageStart = Date.now();
+  /**
+   * Absolute hard cap of the stage. DEADLINE_MS is measured from when Overpass work starts; time spent before that
+   * (R2 tile reads, edge-cache lookups) extends the cap by at most R2_READ_CAP_MS + EDGE_LOOKUP_BUDGET_MS.
+   */
+  let hardEndAt = stageStart + hardMs;
+  let overpassStartAt = stageStart;
   let deadline: ReturnType<typeof createDeadline> | undefined;
   /** Stops the early right-on-red lookup's waiting at the hard cap or when the stage ends; its calls finish in the background. */
   const earlyAc = new AbortController();
@@ -2551,7 +2627,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
         const r2Ac = new AbortController();
         const onClientAbort = () => r2Ac.abort();
         opts.signal?.addEventListener('abort', onClientAbort, { once: true });
-        const r2Timer = setTimeout(() => r2Ac.abort(), Math.max(1, hardMs - (Date.now() - stageStart)));
+        const r2Timer = setTimeout(() => r2Ac.abort(), Math.max(1, Math.min(hardMs, R2_READ_CAP_MS) - (Date.now() - stageStart)));
         try {
           loadedTiles = await readControlsTiles(uniqueTiles, r2Ac.signal);
         } catch {
@@ -2675,7 +2751,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
 
     // ---- 2. Fetch new chunks (rank order, concurrent, bounded) -------------------------------------
     const results = new Map<string, ParsedChunk>();
-    const queue = chunks.filter((c) => {
+    const memoryMisses = chunks.filter((c) => {
       const hit = chunkCache.get(c.key);
       if (hit) {
         results.set(c.key, hit);
@@ -2683,15 +2759,26 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       }
       return !hit;
     });
-    // Only Overpass work waits on this deadline; right on red gets its own budget below.
-    const elapsedBeforeOverpassMs = Date.now() - stageStart;
+    // Chunks another isolate already fetched (shared edge cache, all lookups in parallel, short budget): no Overpass call.
+    const planGen = generation;
+    const edgeHits = opts.signal?.aborted ? new Map<string, ParsedChunk>() : await lookupEdgeChunks(memoryMisses, EDGE_LOOKUP_BUDGET_MS, opts.signal);
+    const queue = memoryMisses.filter((c) => {
+      const hit = edgeHits.get(c.key);
+      if (!hit) return true;
+      if (planGen === generation) storeChunk(c.key, hit);
+      results.set(c.key, hit);
+      addElementsToSnapshot(c.key, hit.nodes, hit.ways, hit.corridor);
+      return false;
+    });
+    // Only Overpass work waits on this deadline; right on red gets its own budget below. The budgets count from
+    // here (R2 / edge-cache time is not charged to Overpass), and the stage cap grows by that time, bounded.
+    overpassStartAt = Date.now();
+    const preOverpassMs = overpassStartAt - stageStart;
+    // An explicit caller deadline is a hard cap; the default one may stretch by at most 1 s of pre-Overpass time.
+    hardEndAt = stageStart + hardMs + (opts.deadlineMs !== undefined ? 0 : Math.min(preOverpassMs, 1_000));
+    const overpassHardMs = Math.max(1, Math.min(hardMs, hardEndAt - overpassStartAt));
     deadline = queue.length
-      ? createDeadline(
-          Math.max(1, hardMs - elapsedBeforeOverpassMs),
-          Math.max(1, softMs - elapsedBeforeOverpassMs),
-          opts.extendWhile,
-          opts.signal,
-        )
+      ? createDeadline(overpassHardMs, Math.max(1, Math.min(softMs, overpassHardMs)), opts.extendWhile, opts.signal)
       : undefined;
     let extending = Boolean(opts.extendWhile);
     const extendSettled = () => {
@@ -2721,7 +2808,10 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           if (opts.fetcher) onSent?.();
           const resp = await raceAbort(fetcher(spec.query, ac.signal, { concurrent: inFlight + pendingAfter(), onSent }), ac.signal);
           const parsed = parseOverpassResponse(resp, spec.corridor);
-          if (gen === generation) storeChunk(spec.key, parsed);
+          if (gen === generation) {
+            storeChunk(spec.key, parsed);
+            writeChunkToEdge(spec.key, parsed);
+          }
           return parsed;
         } finally {
           clearTimeout(timer);
@@ -2804,7 +2894,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       }
     }
 
-    const windowLeftMs = () => (extending ? hardMs : softMs) - (Date.now() - stageStart);
+    const windowLeftMs = () => (extending ? hardMs : softMs) - (Date.now() - overpassStartAt);
 
     const release = (key: string) => {
       released.add(key);
@@ -2940,7 +3030,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
       try {
         best.outcome = matchPlan(best, snapshot());
         if (best.outcome !== 'ok' && best.outcome !== 'partial') return;
-        const earlyTimer = setTimeout(() => earlyAc.abort(), Math.max(0, hardMs - (Date.now() - stageStart)));
+        const earlyTimer = setTimeout(() => earlyAc.abort(), Math.max(0, hardEndAt - Date.now()));
         keepAlive(
           populateRightOnRed([best.route], {
             signal: earlyAc.signal,
@@ -3057,7 +3147,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     // MAPILLARY_BUDGET_MS from now, stretched while elevation (extendWhile) is still running, so it
     // overlaps that wait instead of adding to it. Both wait timers are clamped to what is left of hardMs.
     if (!opts.signal?.aborted) {
-      const remainingMs = Math.max(0, hardMs - (Date.now() - stageStart));
+      const remainingMs = Math.max(0, hardEndAt - Date.now());
       const mapillaryBudgetMs = Math.max(0, opts.mapillaryBudgetMs ?? MAPILLARY_BUDGET_MS);
       const mapillaryAc = new AbortController();
       let budget: ReturnType<typeof createDeadline> | undefined;

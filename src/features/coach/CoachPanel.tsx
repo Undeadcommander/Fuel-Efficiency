@@ -40,8 +40,9 @@ export function CoachPanel() {
   const [metric, setMetric] = useState<ChartMetric>('mpg');
   const metricId = useId();
 
-  const report = useMemo(() => (vehicle ? buildCoachReport(vehicle, style, prices) : undefined), [vehicle, style, prices]);
+  // The level comparison doesn't depend on the style: compute it once per car/prices and reuse it in the report.
   const rows = useMemo(() => (vehicle ? compareLevels(vehicle, prices) : undefined), [vehicle, prices]);
+  const report = useMemo(() => (vehicle && rows ? buildCoachReport(vehicle, style, prices, rows) : undefined), [vehicle, style, prices, rows]);
   const groups = useMemo(() => {
     if (!report) return [];
     const map = new Map<CoachCategory, CoachTip[]>();

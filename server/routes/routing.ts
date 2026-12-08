@@ -14,7 +14,7 @@
 import tzlookup from '@photostructure/tz-lookup';
 import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
-import { compactRouteResponse, expandRouteCandidate, type WireRouteCandidate } from '../../src/shared/compactRoute';
+import { compactRouteCandidate, compactRouteResponse, expandRouteCandidate, type WireRouteCandidate } from '../../src/shared/compactRoute';
 import { downsamplePath, pathLengthM } from '../../src/features/route/gpx';
 import type { ApiError, ExportStopsResponseBody, GeocodeResult, ReverseGeocodeResult, TileLayer, TimeZoneResult } from '../../src/shared/api';
 import { makeSyntheticRoute } from '../../src/shared/fixtures/routes';
@@ -629,7 +629,11 @@ function syntheticFromPath(anchors: LatLng[], flavor: RouteFlavor, label: string
 export async function planRoutes(
   r: ValidRouteRequest,
   signal: AbortSignal,
-  opts: { skipEnrich?: boolean } = {},
+  opts: {
+    skipEnrich?: boolean;
+    /** Streams each TomTom candidate the moment its call settles (before dedupe/labels/enrichment); provisional. */
+    onCandidate?: (c: RouteCandidate) => void;
+  } = {},
 ): Promise<RouteResponse> {
   const warnings = new Set<string>(r.notes);
   const departure = r.departAt ? new Date(r.departAt) : new Date();
@@ -637,13 +641,22 @@ export async function planRoutes(
   let trafficSource: TrafficSource = 'simulated';
   // Pipeline: pre-warm elevation as early TomTom candidates settle so the slowest TomTom call overlaps elevation I/O.
   const prewarmElev: Array<Promise<unknown>> = [];
-  const onTomTomCandidate = opts.skipEnrich
-    ? undefined
-    : (c: RouteCandidate) => {
-        if (c.points.length >= 2) {
-          prewarmElev.push(addElevation([c], { signal }).catch(() => undefined));
-        }
-      };
+  const onTomTomCandidate =
+    opts.skipEnrich && !opts.onCandidate
+      ? undefined
+      : (c: RouteCandidate) => {
+          if (!opts.skipEnrich && c.points.length >= 2) {
+            prewarmElev.push(addElevation([c], { signal }).catch(() => undefined));
+          }
+          // A route that leaves the US may be dropped later; never show it early.
+          if (opts.onCandidate && c.points.length >= 2 && !leavesUnitedStates(c)) {
+            try {
+              opts.onCandidate(c);
+            } catch {
+              // Streaming is an enhancement; never fail planning because a write failed.
+            }
+          }
+        };
 
   if (tomtomKey()) {
     try {
@@ -774,13 +787,73 @@ async function addTrafficControlsSafely(
   }
 }
 
+/** NDJSON writer for `POST /api/routes?stream=1`; headers go out with the first candidate. */
+class CandidateStream {
+  started = false;
+  private closed = false;
+  constructor(
+    private readonly res: Response,
+    private readonly compact: boolean,
+  ) {
+    // A client that went away (another caller may still share the planning work) gets no more writes.
+    res.once('close', () => (this.closed = true));
+  }
+
+  private write(line: unknown): void {
+    if (this.closed || this.res.writableEnded || this.res.destroyed) return;
+    if (!this.started) {
+      this.started = true;
+      this.res.status(200);
+      this.res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      this.res.setHeader('Cache-Control', 'no-store');
+      this.res.setHeader('X-Accel-Buffering', 'no');
+    }
+    this.res.write(`${JSON.stringify(line)}\n`);
+    // compression() buffers inside zlib until flushed; push each line out now.
+    (this.res as Response & { flush?: () => void }).flush?.();
+  }
+
+  candidate(c: RouteCandidate): void {
+    this.write({ type: 'candidate', candidate: this.compact ? compactRouteCandidate(c) : c });
+  }
+
+  done(response: RouteResponse): void {
+    this.write({ type: 'done', response: this.compact ? compactRouteResponse(response) : response });
+    this.end();
+  }
+
+  fail(signal: AbortSignal, err: unknown): void {
+    if (signal.aborted) return this.end();
+    const body =
+      err instanceof NoRouteError
+        ? { status: 422, code: 'NO_ROUTE', error: err.message }
+        : { status: 502, code: 'UPSTREAM_FAILED', error: 'Route planning failed. Please try again.' };
+    if (!(err instanceof NoRouteError)) console.error('[routes] failed:', err instanceof Error ? err.message : 'unknown error');
+    this.write({ type: 'error', ...body });
+    this.end();
+  }
+
+  private end(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (!this.res.writableEnded) this.res.end();
+  }
+}
+
 routingRouter.post('/routes', async (req: Request, res: Response) => {
   const v = validateRouteRequest(req.body);
   if (!v.ok) return sendError(res, v.status, v.code, v.error);
   const signal = clientAbort(res);
   const skipEnrich = req.query.enrich === 'none';
   const compact = wantsCompact(req);
-  const send = (response: RouteResponse) => res.json(compact ? compactRouteResponse(response) : response);
+  // `?stream=1`: NDJSON lines {type:'candidate'} as each TomTom call settles, then {type:'done', response}. The stream
+  // only starts with the first candidate, so errors before it (and the OSM path) still answer with plain JSON + status.
+  const stream = req.query.stream === '1' ? new CandidateStream(res, compact) : undefined;
+  const send = (response: RouteResponse) => {
+    if (stream?.started) return stream.done(response);
+    res.json(compact ? compactRouteResponse(response) : response);
+  };
+  const onCandidate = stream ? (c: RouteCandidate) => stream.candidate(c) : undefined;
 
   // TomTom's terms (§11.4) don't allow caching its results to serve other users, so while TomTom is in use there is
   // never a shared cache or cross-user in-flight work. Same-user simultaneous requests coalesce via anonymous client id.
@@ -789,13 +862,14 @@ routingRouter.post('/routes', async (req: Request, res: Response) => {
       const user = currentUsageUser();
       const response =
         user && user !== 'unknown'
-          ? await tomtomUserInflight.run(`u:${user}|${routeCacheKey(v.value, skipEnrich)}`, signal, (s) =>
-              planRoutes(v.value, s, { skipEnrich }),
+          ? await tomtomUserInflight.run(`u:${user}|${stream ? 's|' : ''}${routeCacheKey(v.value, skipEnrich)}`, signal, (s) =>
+              planRoutes(v.value, s, { skipEnrich, onCandidate }),
             )
-          : await planRoutes(v.value, signal, { skipEnrich });
-      if (signal.aborted || res.headersSent) return;
+          : await planRoutes(v.value, signal, { skipEnrich, onCandidate });
+      if (signal.aborted || (res.headersSent && !stream?.started)) return;
       return send(response);
     } catch (err) {
+      if (stream?.started) return stream.fail(signal, err);
       return routeFailure(res, signal, err);
     }
   }

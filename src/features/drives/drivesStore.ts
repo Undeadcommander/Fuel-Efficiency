@@ -3,6 +3,14 @@ import { create } from 'zustand';
 import { api, ApiRequestError } from '../../api/client';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
 import { boxAreaStart, driveAreaFromBounds } from '../../shared/geo';
+import {
+  adaptCachedResponse,
+  clearDiscoveryCache,
+  discoveryCacheKey,
+  getCachedDiscovery,
+  isCacheableDiscovery,
+  putCachedDiscovery,
+} from './discoveryCache';
 import { usePreferencesStore } from './preferencesStore';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { milesToMeters } from '../../shared/units';
@@ -74,15 +82,46 @@ interface DrivesState {
 
 let inflight: AbortController | undefined;
 let bgInflight: AbortController | undefined;
+let bgTimer: ReturnType<typeof setTimeout> | undefined;
 let searchGen = 0;
 
+/** The other variant is prefetched this long after the foreground result rendered, so it never competes with it. */
+export const BACKGROUND_PREFETCH_DELAY_MS = 1_500;
+let prefetchDelayMs = BACKGROUND_PREFETCH_DELAY_MS;
+/** Test hook: shorten (or restore, with no argument) the delay before the background prefetch starts. */
+export function setBackgroundPrefetchDelayMs(ms?: number): void {
+  prefetchDelayMs = ms ?? BACKGROUND_PREFETCH_DELAY_MS;
+}
+
+/** Cancels a scheduled-but-not-started prefetch and aborts a running one. */
 function abortBg(): void {
+  if (bgTimer !== undefined) clearTimeout(bgTimer);
+  bgTimer = undefined;
   bgInflight?.abort();
   bgInflight = undefined;
 }
 
 const idlePrefetchIfLoading = (s: DrivesState) =>
   s.prefetchStatus === 'loading' ? { prefetchStatus: 'idle' as const, prefetchTarget: undefined } : {};
+
+/** Cache lookups try each request (settled area first, then the area as the user asked for it). */
+const cacheGet = (reqs: readonly DriveDiscoveryRequest[]): DriveDiscoveryResponse | undefined => {
+  for (const r of reqs) {
+    const hit = getCachedDiscovery(r);
+    if (hit) return adaptCachedResponse(hit, r);
+  }
+  return undefined;
+};
+const cachePut = (reqs: readonly DriveDiscoveryRequest[], response: DriveDiscoveryResponse): void => {
+  if (!isCacheableDiscovery(response)) return;
+  const seen = new Set<string>();
+  for (const r of reqs) {
+    const k = discoveryCacheKey(r);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    putCachedDiscovery(r, response);
+  }
+};
 
 async function runPrefetch(
   targetVariant: PopulatedVariant,
@@ -91,8 +130,20 @@ async function runPrefetch(
   priority: 'foreground' | 'background',
   set: (partial: Partial<DrivesState> | ((s: DrivesState) => Partial<DrivesState>)) => void,
   get: () => DrivesState,
+  cacheReqs: readonly DriveDiscoveryRequest[] = [req],
 ): Promise<void> {
   abortBg();
+  const cached = cacheGet(cacheReqs);
+  if (cached) {
+    set({
+      responsesByPopulated: { ...get().responsesByPopulated, [targetVariant]: cached },
+      prefetchStatus: 'ready',
+      prefetchTarget: undefined,
+      prefetchError: undefined,
+      prefetchCancelled: false,
+    });
+    return;
+  }
   const bgController = new AbortController();
   bgInflight = bgController;
   set({ prefetchStatus: 'loading', prefetchTarget: targetVariant, prefetchError: undefined, prefetchCancelled: false });
@@ -103,6 +154,7 @@ async function runPrefetch(
         : await api.discoverDrives(req, bgController.signal);
     if (bgInflight !== bgController || gen !== searchGen) return;
     bgInflight = undefined;
+    cachePut(cacheReqs, bgResponse);
     set({
       responsesByPopulated: { ...get().responsesByPopulated, [targetVariant]: bgResponse },
       prefetchStatus: 'ready',
@@ -205,16 +257,6 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
     const gen = ++searchGen;
     const controller = new AbortController();
     inflight = controller;
-    set({
-      status: 'loading',
-      drawing: false,
-      error: undefined,
-      errorCode: undefined,
-      prefetchStatus: 'idle',
-      prefetchTarget: undefined,
-      prefetchError: undefined,
-      prefetchCancelled: false,
-    });
     const primaryReq: DriveDiscoveryRequest = {
       area:
         bounds && drawnRadiusM !== undefined
@@ -226,10 +268,24 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       avoidPopulated: primaryAvoidPopulated,
       startAtCenter: reqStartAtCenter,
     };
+    // A repeat of an earlier search renders at once: no loading state, no network call. (Earlier results stay on
+    // screen while a new search loads, so a miss never blanks the list either; the view dims them.)
+    const cachedPrimary = cacheGet([primaryReq]);
+    set({
+      status: cachedPrimary ? 'ready' : 'loading',
+      drawing: false,
+      error: undefined,
+      errorCode: undefined,
+      prefetchStatus: 'idle',
+      prefetchTarget: undefined,
+      prefetchError: undefined,
+      prefetchCancelled: false,
+    });
     try {
-      const response = await api.discoverDrives(primaryReq, controller.signal);
+      const response = cachedPrimary ?? (await api.discoverDrives(primaryReq, controller.signal));
       if (inflight !== controller || gen !== searchGen) return;
       inflight = undefined;
+      if (!cachedPrimary) cachePut([{ ...primaryReq, area: response.area ?? primaryReq.area }, primaryReq], response);
       // A drawn box is the server's to settle: it may move the start onto land (box over the coast) or resize the box.
       // Adopt what was searched so the results are not immediately flagged as stale.
       const searched = response.area;
@@ -254,21 +310,30 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       const otherVariant = variantForAllowPopulated(!otherAvoidPopulated);
       const settledArea = response.area ?? primaryReq.area;
       const activeVariantNow = variantForAllowPopulated(usePreferencesStore.getState().prefs.allowPopulated);
-      void runPrefetch(
-        otherVariant,
-        {
-          area: settledArea,
-          vehicle,
-          style,
-          avoidUnpaved,
-          avoidPopulated: otherAvoidPopulated,
-          startAtCenter: reqStartAtCenter,
-        },
-        gen,
-        activeVariantNow === otherVariant ? 'foreground' : 'background',
-        set,
-        get,
-      );
+      const otherReq = (area: DriveDiscoveryRequest['area']): DriveDiscoveryRequest => ({
+        area,
+        vehicle,
+        style,
+        avoidUnpaved,
+        avoidPopulated: otherAvoidPopulated,
+        startAtCenter: reqStartAtCenter,
+      });
+      const otherReqs = [otherReq(settledArea), otherReq(primaryReq.area)];
+      if (activeVariantNow === otherVariant) {
+        // The user is already looking at the other variant: fetch it now, at foreground priority.
+        void runPrefetch(otherVariant, otherReqs[0], gen, 'foreground', set, get, otherReqs);
+      } else if (cacheGet(otherReqs)) {
+        void runPrefetch(otherVariant, otherReqs[0], gen, 'background', set, get, otherReqs); // cache hit: no network
+      } else {
+        // Foreground first: the background prefetch starts only after the foreground result has rendered and had a
+        // moment to itself, and never while another foreground search is in flight.
+        bgTimer = setTimeout(() => {
+          bgTimer = undefined;
+          const s = get();
+          if (gen !== searchGen || inflight || bgInflight || s.responsesByPopulated[otherVariant]) return;
+          void runPrefetch(otherVariant, otherReqs[0], gen, 'background', set, get, otherReqs);
+        }, prefetchDelayMs);
+      }
     } catch (err) {
       if (inflight !== controller || gen !== searchGen) return; // cancelled or superseded
       inflight = undefined;
@@ -289,21 +354,8 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
     const avoidPopulated = targetVariant === 'quiet';
     const avoidUnpaved = state.searchedAvoidUnpaved ?? state.avoidUnpaved;
     const startAtCenter = state.searchedStartAtCenter ?? (state.bounds ? false : state.startAtCenter);
-    await runPrefetch(
-      targetVariant,
-      {
-        area: state.response.area,
-        vehicle,
-        style,
-        avoidUnpaved,
-        avoidPopulated,
-        startAtCenter,
-      },
-      searchGen,
-      'foreground',
-      set,
-      get,
-    );
+    const req: DriveDiscoveryRequest = { area: state.response.area, vehicle, style, avoidUnpaved, avoidPopulated, startAtCenter };
+    await runPrefetch(targetVariant, req, searchGen, 'foreground', set, get);
   },
 
   abortPrefetch: () => {
@@ -312,7 +364,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
   },
 
   cancel: () => {
-    if (!inflight && !bgInflight) return;
+    if (!inflight && !bgInflight && bgTimer === undefined) return;
     inflight?.abort();
     inflight = undefined;
     abortBg();
@@ -331,6 +383,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
     inflight?.abort();
     inflight = undefined;
     abortBg();
+    clearDiscoveryCache();
     set({ ...initial });
   },
 }));

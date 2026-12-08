@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SIGNAL_SETTINGS, signalKey } from '../../shared/signals';
 import { SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE, SAMPLE_THRILLING_ROUTE } from '../../shared/fixtures/routes';
 import type { DrivingCue, ManeuverType, RouteCandidate, SignalEstimate, TrafficControl, Waypoint } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 
+const providers = vi.hoisted(() => ({ value: { status: 'ready', tomtom: false } as { status: 'loading' | 'ready'; tomtom: boolean } }));
 vi.mock('./mapEnv', async (orig) => ({
   ...(await orig<typeof import('./mapEnv')>()),
-  useMapProviders: () => ({ status: 'ready', tomtom: false }),
+  useMapProviders: () => providers.value,
 }));
 
 const { RouteMap } = await import('./RouteMap');
@@ -27,6 +28,7 @@ function mapOf(): import('leaflet').Map {
 const initialStore = useAppStore.getState();
 
 beforeEach(() => {
+  providers.value = { status: 'ready', tomtom: false };
   useAppStore.setState(initialStore, true);
   useAppStore.setState({ signals: { ...DEFAULT_SIGNAL_SETTINGS, overrides: {} } });
 });
@@ -70,7 +72,8 @@ describe('RouteMap (contract used by the plan view)', () => {
     expect(screen.getByText('Selected route')).toBeInTheDocument();
     expect(screen.getByText(/Alternative/)).toBeInTheDocument();
     expect(screen.getByText(/Queuing/)).toBeInTheDocument();
-    expect(screen.getByText('Coast')).toBeInTheDocument();
+    // (The active cue's popup opens as soon as the map move ends, so scope the label to the legend.)
+    expect(within(container.querySelector('.rm-legend') as HTMLElement).getByText('Coast')).toBeInTheDocument();
 
     // Cue markers are titled, colored by kind, and report clicks. They are not tab stops
     // (a long route has hundreds); the cue list is the keyboard path.
@@ -499,5 +502,31 @@ describe('RouteMap: per-light signal estimates', () => {
       expect(mapillaryLink(container)).not.toBeNull();
       expect(() => unmount()).not.toThrow();
     });
+  });
+});
+
+describe('RouteMap tile layers', () => {
+  const tileLayers = (c: HTMLElement) => c.querySelectorAll('.leaflet-tile-pane .leaflet-layer').length;
+
+  it('draws no basemap while /api/health is still loading (no tiles requested from a provider that may be replaced)', async () => {
+    providers.value = { status: 'loading', tomtom: false };
+    const { container, rerender } = render(<RouteMap height={200} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    expect(tileLayers(container)).toBe(0);
+    expect(container.querySelector('.leaflet-control-attribution')?.textContent ?? '').not.toMatch(/OpenStreetMap/);
+
+    providers.value = { status: 'ready', tomtom: false };
+    rerender(<RouteMap height={201} />); // (RouteMap is memoized: a changed prop is needed to re-render)
+    await waitFor(() => expect(tileLayers(container)).toBe(1));
+    expect(container.querySelector('.leaflet-control-attribution')?.textContent).toMatch(/OpenStreetMap/);
+  });
+
+  it('mounts the traffic-flow overlay only after the basemap had its chance to load', async () => {
+    providers.value = { status: 'ready', tomtom: true };
+    const { container } = render(<RouteMap showTraffic height={200} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    expect(tileLayers(container)).toBe(1); // basemap first
+    // jsdom never loads tiles, so the ~800 ms fallback starts the overlay.
+    await waitFor(() => expect(tileLayers(container)).toBe(2), { timeout: 3000 });
   });
 });

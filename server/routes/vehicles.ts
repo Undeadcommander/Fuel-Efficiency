@@ -34,14 +34,17 @@ function queryYear(req: Request): number {
   return year;
 }
 
+/** fueleconomy.gov menus and records are public and change rarely: shared caches may keep them for a day and revalidate for a week. */
+const MENU_CACHE = 'public, max-age=86400, stale-while-revalidate=604800';
+
 type Handler = (req: Request, res: Response) => Promise<unknown>;
 /** Sends the handler's result as JSON with a cache header; errors go to the error middleware. */
 const json =
-  (handler: Handler, maxAgeS = 3600) =>
+  (handler: Handler, cacheControl = 'public, max-age=3600') =>
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = await handler(req, res);
-      res.set('Cache-Control', `public, max-age=${maxAgeS}`).json(body);
+      res.set('Cache-Control', cacheControl).json(body);
     } catch (err) {
       next(err);
     }
@@ -49,22 +52,22 @@ const json =
 
 vehiclesRouter.get(
   '/years',
-  json(() => getYears()),
+  json(() => getYears(), MENU_CACHE),
 );
 
 vehiclesRouter.get(
   '/makes',
-  json((req) => getMakes(queryYear(req))),
+  json((req) => getMakes(queryYear(req)), MENU_CACHE),
 );
 
 vehiclesRouter.get(
   '/models',
-  json((req) => getModels(queryYear(req), queryText(req, 'make'))),
+  json((req) => getModels(queryYear(req), queryText(req, 'make')), MENU_CACHE),
 );
 
 vehiclesRouter.get(
   '/options',
-  json((req) => getOptions(queryYear(req), queryText(req, 'make'), queryText(req, 'model'))),
+  json((req) => getOptions(queryYear(req), queryText(req, 'make'), queryText(req, 'model')), MENU_CACHE),
 );
 
 vehiclesRouter.get(
@@ -84,7 +87,7 @@ vehiclesRouter.get(
     const id = Number(raw);
     if (!/^\d{1,9}$/.test(raw) || id <= 0) throw new BadRequest('Vehicle id must be a positive whole number');
     return getVehicle(id);
-  }),
+  }, MENU_CACHE),
 );
 
 // Router-level error handler: every failure leaves as ApiError JSON.

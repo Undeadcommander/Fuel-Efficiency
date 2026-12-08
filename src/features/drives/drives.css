@@ -57,6 +57,17 @@
 .sd-error {
   align-items: center;
 }
+/* Previous results kept on screen while a new search loads. */
+.sd-updating {
+  opacity: 0.55;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-updating {
+    transition: none;
+  }
+}
 
 /* Draw-an-area toggle and the drawn-area summary */
 .sd-draw {

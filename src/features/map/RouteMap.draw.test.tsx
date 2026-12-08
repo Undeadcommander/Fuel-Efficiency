@@ -141,8 +141,9 @@ describe('RouteMap draw mode', () => {
     pointer(el, 'pointerdown', 100, 100);
     expect(container.querySelector('path.rm-area-draft')).toBeNull(); // nothing until it moves
     pointer(el, 'pointermove', 220, 190);
+    // The preview updates once per animation frame, not on every pointermove.
+    await waitFor(() => expect(container.querySelector('path.rm-area-draft')).not.toBeNull());
     const draft = container.querySelector('path.rm-area-draft');
-    expect(draft).not.toBeNull();
     expect(draft?.classList.contains('leaflet-interactive')).toBe(false);
 
     pointer(el, 'pointercancel', 220, 190);
@@ -150,9 +151,28 @@ describe('RouteMap draw mode', () => {
 
     pointer(el, 'pointerdown', 100, 100);
     pointer(el, 'pointermove', 220, 190);
-    expect(container.querySelector('path.rm-area-draft')).not.toBeNull();
+    await waitFor(() => expect(container.querySelector('path.rm-area-draft')).not.toBeNull());
     pointer(el, 'pointerup', 220, 190);
     expect(container.querySelector('path.rm-area-draft')).toBeNull();
+  });
+
+  it('coalesces pointermoves into one frame update, and a release cancels the pending frame', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame');
+    const caf = vi.spyOn(window, 'cancelAnimationFrame');
+    try {
+      const { el, container } = await mountMap(<RouteMap onAreaDraw={vi.fn()} height={300} />);
+      pointer(el, 'pointerdown', 100, 100);
+      raf.mockClear();
+      for (let i = 1; i <= 6; i++) pointer(el, 'pointermove', 100 + i * 20, 100 + i * 10);
+      expect(raf).toHaveBeenCalledTimes(1); // six moves, one scheduled frame
+      pointer(el, 'pointerup', 220, 160); // release before the frame runs
+      expect(caf).toHaveBeenCalled();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(container.querySelector('path.rm-area-draft')).toBeNull(); // the stale frame never drew a preview
+    } finally {
+      raf.mockRestore();
+      caf.mockRestore();
+    }
   });
 
   it('ignores presses that start on a map control', async () => {
@@ -187,7 +207,7 @@ describe('RouteMap draw mode', () => {
     const { el, container } = await mountMap(<RouteMap onAreaDraw={onAreaDraw} onAreaDrawCancel={onAreaDrawCancel} height={300} />);
     pointer(el, 'pointerdown', 100, 100);
     pointer(el, 'pointermove', 220, 190);
-    expect(container.querySelector('path.rm-area-draft')).not.toBeNull();
+    await waitFor(() => expect(container.querySelector('path.rm-area-draft')).not.toBeNull());
 
     act(() => {
       fireEvent.keyDown(document, { key: 'Escape' });

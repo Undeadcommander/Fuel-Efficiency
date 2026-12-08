@@ -3,7 +3,8 @@
  * cue markers, speed/elevation profile, cue timeline, traffic status and a
  * printable cue sheet. Reads everything from the app store.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { isLight } from '../../shared/signals';
 import { levelById } from '../../shared/style';
 import { useAppStore } from '../../state/store';
@@ -20,26 +21,42 @@ import { TrafficStatusBar } from './TrafficStatusBar';
 import './plan.css';
 
 export function DrivePlanView() {
-  const scored = useAppStore((s) => s.routes.scored);
-  const status = useAppStore((s) => s.routes.status);
-  const error = useAppStore((s) => s.routes.error);
-  const refreshError = useAppStore((s) => s.routes.refreshError);
-  const hasPlanData = useAppStore((s) => Boolean(s.plan && s.routes.scored.length));
-  const response = useAppStore((s) => s.routes.response);
-  const selectedRouteId = useAppStore((s) => s.routes.selectedRouteId);
-  const plan = useAppStore((s) => s.plan);
-  const vehicle = useAppStore((s) => s.vehicle);
-  const style = useAppStore((s) => s.style);
-  const waypoints = useAppStore((s) => s.waypoints);
-  const departAt = useAppStore((s) => s.departAt);
-  const departTimeZone = useAppStore((s) => s.departTimeZone);
-  const autoRefresh = useAppStore((s) => s.trafficAutoRefresh);
-  const signals = useAppStore((s) => s.signals);
-  const setSignalOverride = useAppStore((s) => s.setSignalOverride);
-  const setSignalWaitOverride = useAppStore((s) => s.setSignalWaitOverride);
-  const selectRoute = useAppStore((s) => s.selectRoute);
-  const planRoutes = useAppStore((s) => s.planRoutes);
-  const setStep = useAppStore((s) => s.setStep);
+  // One shallow-compared subscription per group: re-render only when a field actually changes.
+  const { scored, status, error, refreshError, response, selectedRouteId, hasPlanData, streaming } = useAppStore(
+    useShallow((s) => ({
+      streaming: Boolean(s.routes.streaming),
+      scored: s.routes.scored,
+      status: s.routes.status,
+      error: s.routes.error,
+      refreshError: s.routes.refreshError,
+      response: s.routes.response,
+      selectedRouteId: s.routes.selectedRouteId,
+      hasPlanData: Boolean(s.plan && s.routes.scored.length),
+    })),
+  );
+  const { plan, vehicle, style, waypoints, departAt, departTimeZone, autoRefresh, signals } = useAppStore(
+    useShallow((s) => ({
+      plan: s.plan,
+      vehicle: s.vehicle,
+      style: s.style,
+      waypoints: s.waypoints,
+      departAt: s.departAt,
+      departTimeZone: s.departTimeZone,
+      autoRefresh: s.trafficAutoRefresh,
+      signals: s.signals,
+    })),
+  );
+  const { setSignalOverride, setSignalWaitOverride, selectRoute, planRoutes, setStep } = useAppStore(
+    useShallow((s) => ({
+      setSignalOverride: s.setSignalOverride,
+      setSignalWaitOverride: s.setSignalWaitOverride,
+      selectRoute: s.selectRoute,
+      planRoutes: s.planRoutes,
+      setStep: s.setStep,
+    })),
+  );
+  // A new array every render would re-render the memoized map; derive it only when the scored routes change.
+  const mapRoutes = useMemo(() => scored.map((s) => s.route), [scored]);
 
   const [activeCueId, setActiveCueId] = useState<string | undefined>();
   const [refreshCooldown, setRefreshCooldown] = useState(false);
@@ -127,6 +144,11 @@ export function DrivePlanView() {
           warnings={response?.warnings ?? []}
           onRefresh={refresh}
         />
+        {streaming && (
+          <p className="muted" role="status" aria-live="polite">
+            <span className="badge info">Live</span> Comparing more route options; your plan updates if a better one arrives.
+          </p>
+        )}
         {(refreshError || (status === 'error' && error)) && (
           <div className="alert danger" role="alert">
             Traffic refresh failed: {refreshError ?? error}. Showing your last plan; it will try again automatically.
@@ -158,7 +180,7 @@ export function DrivePlanView() {
 
       <section className="card flush plan-map-card" aria-label="Map of the routes and cues">
         <RouteMap
-          routes={scored.map((s) => s.route)}
+          routes={mapRoutes}
           selectedRouteId={plan.routeId}
           onSelectRoute={selectRoute}
           cues={plan.cues}

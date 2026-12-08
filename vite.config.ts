@@ -1,19 +1,61 @@
+import { loadEnv, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 const API_PORT = Number(process.env.API_PORT ?? 8787);
 
-export default defineConfig({
-  // GitHub Pages serves the site under /Fuel-Efficiency/ (set by build:pages).
-  base: process.env.PAGES_BASE ?? '/',
-  plugins: [react()],
-  server: {
-    port: Number(process.env.WEB_PORT ?? 5173),
-    proxy: { '/api': `http://localhost:${API_PORT}` },
-  },
-  test: {
-    environment: 'node',
-    include: ['src/**/*.test.{ts,tsx}', 'server/**/*.test.ts', 'tests/unit/**/*.test.{ts,tsx}'],
-    setupFiles: ['./vitest.setup.ts'],
-  },
+/**
+ * Injects `<link rel="preconnect">` + `dns-prefetch` for the API origin into index.html when VITE_API_BASE is set at
+ * build time (GitHub Pages build -> Cloudflare Worker). Same-origin builds (unset) get nothing.
+ */
+function apiPreconnect(apiBase: string): Plugin {
+  return {
+    name: 'throttle-api-preconnect',
+    transformIndexHtml() {
+      let href: string;
+      try {
+        href = new URL(apiBase.trim()).origin; // preconnect is per origin; drop any path
+      } catch {
+        return;
+      }
+      if (!/^https?:/i.test(href)) return;
+      return [
+        { tag: 'link', attrs: { rel: 'preconnect', href, crossorigin: '' }, injectTo: 'head-prepend' },
+        { tag: 'link', attrs: { rel: 'dns-prefetch', href }, injectTo: 'head-prepend' },
+      ];
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  const apiBase = process.env.VITE_API_BASE ?? env.VITE_API_BASE ?? '';
+  return {
+    // GitHub Pages serves the site under /Fuel-Efficiency/ (set by build:pages).
+    base: process.env.PAGES_BASE ?? '/',
+    plugins: [react(), apiPreconnect(apiBase)],
+    build: {
+      rolldownOptions: {
+        output: {
+          // Long-cached vendor chunks that rarely change, separate from app code. The react group must out-rank the
+          // map group, or react lands in vendor-map and the lazy map chunk becomes an eager dependency of the entry.
+          codeSplitting: {
+            groups: [
+              { name: 'vendor-map', test: /node_modules[\\/](leaflet|react-leaflet|@react-leaflet)[\\/].*\.m?js$/, priority: 5 },
+              { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler|zustand)[\\/]/, priority: 10 },
+            ],
+          },
+        },
+      },
+    },
+    server: {
+      port: Number(process.env.WEB_PORT ?? 5173),
+      proxy: { '/api': `http://localhost:${API_PORT}` },
+    },
+    test: {
+      environment: 'node',
+      include: ['src/**/*.test.{ts,tsx}', 'server/**/*.test.ts', 'tests/unit/**/*.test.{ts,tsx}'],
+      setupFiles: ['./vitest.setup.ts'],
+    },
+  };
 });

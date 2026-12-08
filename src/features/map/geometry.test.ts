@@ -4,6 +4,8 @@ import { haversineM } from '../../shared/geo';
 import type { DrivingCue, TrafficControl } from '../../shared/types';
 import {
   boundsOf,
+  quantizeBounds,
+  sameBounds,
   controlMarkerKey,
   isFiniteLatLng,
   selectControlsForDisplay,
@@ -170,6 +172,48 @@ describe('map geometry', () => {
       expect(out.length).toBeLessThanOrEqual(120);
       expect(out.every((c) => c.lat >= 37.1 && c.lat <= 37.2)).toBe(true);
       expect(selectCuesForDisplay(cues.slice(0, 20), 8)).toHaveLength(20);
+    });
+  });
+
+  describe('quantizeBounds', () => {
+    const view = { south: 37.4, north: 37.6, west: -122.3, east: -122.1 };
+
+    it('always contains the input bounds', () => {
+      const q = quantizeBounds(view);
+      expect(q.south).toBeLessThanOrEqual(view.south);
+      expect(q.north).toBeGreaterThanOrEqual(view.north);
+      expect(q.west).toBeLessThanOrEqual(view.west);
+      expect(q.east).toBeGreaterThanOrEqual(view.east);
+    });
+
+    it('gives the same bounds for a small pan, so the marker subset is reused', () => {
+      const nudged = { south: 37.4005, north: 37.6005, west: -122.2995, east: -122.0995 };
+      expect(sameBounds(quantizeBounds(view), quantizeBounds(nudged))).toBe(true);
+    });
+
+    it('moves once the view has panned a lot', () => {
+      const far = { south: 38.4, north: 38.6, west: -121.3, east: -121.1 };
+      expect(sameBounds(quantizeBounds(view), quantizeBounds(far))).toBe(false);
+    });
+
+    it('passes degenerate bounds through untouched', () => {
+      const flat = { south: 1, north: 1, west: 2, east: 3 };
+      expect(quantizeBounds(flat)).toBe(flat);
+    });
+
+    it('selects an identical cue subset across a small pan', () => {
+      const cues: DrivingCue[] = Array.from({ length: 500 }, (_, i) => ({
+        id: `c${i}`,
+        kind: 'cruise',
+        atDistanceM: i * 100,
+        lat: 37.4 + i * 0.0004,
+        lng: -122.3 + i * 0.0004,
+        title: 't',
+        detail: 'd',
+      }));
+      const a = selectCuesForDisplay(cues, 14, quantizeBounds(view));
+      const b = selectCuesForDisplay(cues, 14, quantizeBounds({ south: 37.4005, north: 37.6005, west: -122.2995, east: -122.0995 }));
+      expect(b.map((c) => c.id)).toEqual(a.map((c) => c.id));
     });
   });
 });

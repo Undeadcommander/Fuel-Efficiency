@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE } from '../../src/shared/fixtures/routes';
 import type { LatLng, RouteCandidate } from '../../src/shared/types';
-import { addElevation, resetElevationState, sampleDistances, smoothElevations, type ElevationFetcher } from './elevation';
+import { addElevation, openTopoFetcher, resetElevationState, sampleDistances, smoothElevations, type ElevationFetcher } from './elevation';
 
 const clone = (r: RouteCandidate): RouteCandidate => ({
   ...r,
@@ -103,6 +103,46 @@ describe('elevation', () => {
     expect(w2).toMatch(/unavailable/);
     expect(none[0].points.every((p) => p.elevationM === undefined)).toBe(true);
   });
+
+  it('runs the OpenTopo fallback batches concurrently (the pacer only spaces their starts)', async () => {
+    const failing: ElevationFetcher = async () => {
+      throw new Error('primary down');
+    };
+    const lat = 37.4;
+    const mPerDegLng = 111_320 * Math.cos((lat * Math.PI) / 180);
+    const route: RouteCandidate = {
+      ...clone(SAMPLE_ECO_ROUTE),
+      lengthM: 60_000,
+      points: Array.from({ length: 121 }, (_, i) => ({ lat, lng: -122.5 + (i * 500) / mPerDegLng, distanceM: i * 500 })),
+    };
+    let started = 0;
+    let active = 0;
+    let peak = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => (releaseFirst = r));
+    const safety = setTimeout(() => releaseFirst(), 4_000); // a sequential implementation fails by assertion, not by hanging
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const n = ++started;
+        active++;
+        peak = Math.max(peak, active);
+        // The first call stays open until a second one has started: only concurrent batches can get there.
+        if (n === 1) await firstGate;
+        else releaseFirst();
+        active--;
+        const count = decodeURIComponent(String(url)).split('locations=')[1].split('|').length;
+        return new Response(JSON.stringify({ results: Array.from({ length: count }, () => ({ elevation: 123 })) }), { status: 200 });
+      }),
+    );
+    try {
+      await addElevation([route], { fetchers: [failing, openTopoFetcher], deadlineMs: 10_000 });
+    } finally {
+      clearTimeout(safety);
+    }
+    expect(started).toBeGreaterThanOrEqual(2);
+    expect(peak).toBeGreaterThanOrEqual(2);
+  }, 15_000);
 
   describe('batching and de-duplication', () => {
     /** A straight east-west route of `km` km with a point every 500 m. */

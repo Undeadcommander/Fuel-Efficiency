@@ -221,6 +221,101 @@ function lightNamer(route: RouteCandidate): (c: TrafficControl, atM: number) => 
   };
 }
 
+/** `list` sorted ascending by idx. Returns the same array when it already is (identical to a stable copy+sort). */
+function sortedByIdx<T extends { idx: number }>(list: T[]): T[] {
+  for (let i = 1; i < list.length; i++) if (list[i].idx < list[i - 1].idx) return [...list].sort((a, b) => a.idx - b.idx);
+  return list;
+}
+
+/** Lookups over the non-arrival stops that replace per-light / per-hill linear scans of the stop list. */
+interface StopIndex {
+  /** Nearest non-arrival stop to `at` by distance; ties go to the earlier stop in idx order (`byIdx` = stops sorted by idx). */
+  nearestNonArrival(byIdx: PlannedStop[], at: number): PlannedStop | undefined;
+  /** Any non-arrival stop with startIdx < idx < endIdx. */
+  hasNonArrivalBetween(startIdx: number, endIdx: number): boolean;
+  /** First non-arrival stop (in list order) with distanceM < at and at - distanceM <= radiusM. */
+  firstNonArrivalBefore(at: number, radiusM: number): PlannedStop | undefined;
+}
+
+const stopIndexCache = new WeakMap<PlannedStop[], StopIndex>();
+
+function stopIndexFor(stops: PlannedStop[]): StopIndex {
+  let ix = stopIndexCache.get(stops);
+  if (!ix) {
+    ix = buildStopIndex(stops);
+    stopIndexCache.set(stops, ix);
+  }
+  return ix;
+}
+
+function buildStopIndex(stops: PlannedStop[]): StopIndex {
+  // Position in `stops` is the tie-break rank (the original linear scans returned the first match in list order).
+  const entries = stops.map((st, rank) => ({ st, rank })).filter((e) => !e.st.arrival);
+  const finite = entries.every((e) => Number.isFinite(e.st.distanceM) && Number.isFinite(e.st.idx));
+  if (!finite) {
+    // Degenerate input (NaN): keep the exact original scans.
+    return {
+      nearestNonArrival(byIdx, at) {
+        let stop: PlannedStop | undefined;
+        for (const st of byIdx) if (!st.arrival && (!stop || Math.abs(st.distanceM - at) < Math.abs(stop.distanceM - at))) stop = st;
+        return stop;
+      },
+      hasNonArrivalBetween: (a, b) => stops.some((st) => !st.arrival && st.idx > a && st.idx < b),
+      firstNonArrivalBefore: (at, r) => stops.find((st) => !st.arrival && st.distanceM < at && at - st.distanceM <= r),
+    };
+  }
+  // By distance (ties by rank in `stops`), and by idx.
+  const byDist = [...entries].sort((a, b) => a.st.distanceM - b.st.distanceM || a.rank - b.rank);
+  const idxs = entries.map((e) => e.st.idx).sort((a, b) => a - b);
+  const lowerDist = (x: number): number => {
+    let lo = 0;
+    let hi = byDist.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (byDist[mid].st.distanceM < x) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  return {
+    nearestNonArrival(byIdx, at) {
+      if (byDist.length === 0) return undefined;
+      const lo = lowerDist(at);
+      let best = Infinity;
+      if (lo > 0) best = Math.min(best, Math.abs(byDist[lo - 1].st.distanceM - at));
+      if (lo < byDist.length) best = Math.min(best, Math.abs(byDist[lo].st.distanceM - at));
+      // Everything tied at the best distance (each side of `at`); the earliest in idx order wins.
+      let pick: PlannedStop | undefined;
+      const consider = (st: PlannedStop) => {
+        if (!pick || byIdx.indexOf(st) < byIdx.indexOf(pick)) pick = st;
+      };
+      for (let i = lo - 1; i >= 0 && Math.abs(byDist[i].st.distanceM - at) === best; i--) consider(byDist[i].st);
+      for (let i = lo; i < byDist.length && Math.abs(byDist[i].st.distanceM - at) === best; i++) consider(byDist[i].st);
+      return pick;
+    },
+    hasNonArrivalBetween(startIdx, endIdx) {
+      // First idx strictly greater than startIdx.
+      let lo = 0;
+      let hi = idxs.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (idxs[mid] <= startIdx) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo < idxs.length && idxs[lo] < endIdx;
+    },
+    firstNonArrivalBefore(at, radiusM) {
+      let pick: { st: PlannedStop; rank: number } | undefined;
+      // Candidates have at - radiusM <= distanceM < at (tiny slack for floating-point rounding of the subtraction).
+      for (let i = lowerDist(at - radiusM - 1e-6); i < byDist.length && byDist[i].st.distanceM < at; i++) {
+        const e = byDist[i];
+        if (at - e.st.distanceM <= radiusM && (!pick || e.rank < pick.rank)) pick = e;
+      }
+      return pick?.st;
+    },
+  };
+}
+
 function pointAtGrid(grid: RouteGrid, atM: number): { lat: number; lng: number } {
   if (grid.n <= 1) return { lat: grid.lat[0] ?? 0, lng: grid.lng[0] ?? 0 };
   const pos = Math.max(0, Math.min(grid.n - 1, atM / grid.step));
@@ -282,8 +377,9 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
     return cue;
   };
 
-  const stopsByIdx = [...inp.stops].sort((a, b) => a.idx - b.idx);
-  const slowsByIdx = [...inp.slows].sort((a, b) => a.idx - b.idx);
+  const stopsByIdx = sortedByIdx(inp.stops);
+  const slowsByIdx = sortedByIdx(inp.slows);
+  const stopIndex = stopIndexFor(inp.stops);
   /** First entry (lowest idx) within [idx - before, idx + after] of an idx-sorted list (binary search). */
   const near = <T extends { idx: number }>(list: T[], idx: number, before: number, after: number): T | undefined => {
     let lo = 0;
@@ -804,8 +900,8 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
       let cueAtM = Math.max(0, at - 60);
       if (site) {
         // The deterministic stop that absorbed it (nearest non-arrival stop).
-        let stop: PlannedStop | undefined;
-        for (const st of stopsByIdx) if (!st.arrival && (!stop || Math.abs(st.distanceM - at) < Math.abs(stop.distanceM - at))) stop = st;
+        // (nearest by distance; ties go to the earlier stop in idx order)
+        const stop = stopIndex.nearestNonArrival(stopsByIdx, at);
         if (stop) {
           gapM = at - stop.distanceM;
           stopWhat =
@@ -853,7 +949,7 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
       const vBase = v[h.startIdx];
       const vCrest = v[h.endIdx];
       const lim = minLimit(h.startIdx, h.endIdx);
-      const stopInside = inp.stops.some((st) => !st.arrival && st.idx > h.startIdx && st.idx < h.endIdx);
+      const stopInside = stopIndex.hasNonArrivalBetween(h.startIdx, h.endIdx);
       const parts: string[] = [];
       let target = vCrest;
       if (ctx.cfg.hillStrategy > 0) {
@@ -960,7 +1056,14 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
     for (const tw of pieces) {
       let maxLim = 0;
       for (let k = tw.startIdx; k <= tw.endIdx; k++) maxLim = Math.max(maxLim, limit[k]);
-      const man = [...route.maneuvers].reverse().find((m) => m.distanceM <= tw.startM + 50 && streetOf(m));
+      let man: Maneuver | undefined;
+      for (let mi = route.maneuvers.length - 1; mi >= 0; mi--) {
+        const m = route.maneuvers[mi];
+        if (m.distanceM <= tw.startM + 50 && streetOf(m)) {
+          man = m;
+          break;
+        }
+      }
       const st = streetOf(man);
       const len = tw.endM - tw.startM;
       let how: string;
@@ -1147,7 +1250,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     // A light 50-90 m after a deterministic stop is its own intersection (costed on its own), but you're still
     // pulling away from the stop: a decision point would land inside the pull-away, so word it as a follow-up.
     const prevStop = isLight(c.kind)
-      ? inp.stops.find((st) => !st.arrival && st.distanceM < at && at - st.distanceM <= CONTROL_MERGE_RADIUS_M)
+      ? stopIndexFor(inp.stops).firstNonArrivalBefore(at, CONTROL_MERGE_RADIUS_M)
       : undefined;
     if (prevStop) {
       const followAtM = Math.min(Math.max(prevStop.distanceM + 5, at - 60), Math.max(0, at - 1));

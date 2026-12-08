@@ -5,7 +5,7 @@
  * and cue ticks along the bottom. Crosshair + tooltip on hover/keyboard;
  * a table view for screen readers and anyone who prefers numbers.
  */
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import type { CueKind, DrivingCue, SpeedMode, SpeedProfilePoint } from '../../shared/types';
 import { metersToFeet, metersToMiles, msToMph } from '../../shared/units';
 import { CUE_META, MODE_META, MODE_ORDER, cueColor, modeColor } from './cueMeta';
@@ -64,17 +64,12 @@ function useWidth<T extends HTMLElement>(fallback = 720) {
 export function ProfileChart({ profile, cues, activeCueId, onCueClick }: ProfileChartProps) {
   const { ref, width } = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | undefined>();
-  const tipRef = useRef<HTMLDivElement>(null);
-  const [tipW, setTipW] = useState(170);
   const [tableOpen, setTableOpen] = useState(false);
   const titleId = useId();
-  useLayoutEffect(() => {
-    if (hover !== undefined && tipRef.current) setTipW(tipRef.current.offsetWidth || 170);
-  }, [hover]);
   const compact = width < 520;
   const speedH = compact ? 132 : SPEED_H;
 
-  const geo = useMemo(() => {
+  const geo = useMemo((): Geo | undefined => {
     if (profile.length < 2) return undefined;
     const total = profile[profile.length - 1].distanceM || 1;
     const plotW = Math.max(100, width - M.left - M.right);
@@ -160,13 +155,12 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick }: Profile
     return { total, plotW, x, ys, ye, yMax, yTicks, xTicks, speedPath, limitPath, elevLine, elevArea, bands: merged, stripY, elevTop, axisY, height, hasElev, eMinFt, eMaxFt };
   }, [profile, width, speedH, compact]);
 
-  if (!geo) return <div className="plan-empty-chart subtle">No speed profile for this route.</div>;
-
+  const ticks = useMemo(() => cues.filter((c) => c.kind !== 'info'), [cues]);
+  const activeCue = useMemo(() => cues.find((c) => c.id === activeCueId), [cues, activeCueId]);
   const hp = hover !== undefined ? profile[hover] : undefined;
-  const activeCue = cues.find((c) => c.id === activeCueId);
-  const ticks = cues.filter((c) => c.kind !== 'info');
 
   const pick = (clientX: number, target: SVGSVGElement) => {
+    if (!geo) return;
     const rect = target.getBoundingClientRect();
     const scale = rect.width > 0 ? width / rect.width : 1;
     const px = (clientX - rect.left) * scale;
@@ -174,6 +168,30 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick }: Profile
     if (d < -geo.total * 0.02 || d > geo.total * 1.02) return setHover(undefined);
     setHover(nearestIndex(profile, Math.min(geo.total, Math.max(0, d))));
   };
+  // Coalesce pointermove to one hover update per frame (the latest position wins).
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  const frame = useRef<number | undefined>(undefined);
+  const latest = useRef<{ x: number; target: SVGSVGElement } | undefined>(undefined);
+  const cancelFrame = useCallback(() => {
+    if (frame.current !== undefined && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame.current);
+    frame.current = undefined;
+    latest.current = undefined;
+  }, []);
+  useEffect(() => cancelFrame, [cancelFrame]);
+  const onPointerMove = (e: PointerEvent<SVGSVGElement>) => {
+    if (typeof requestAnimationFrame === 'undefined') return pick(e.clientX, e.currentTarget);
+    latest.current = { x: e.clientX, target: e.currentTarget };
+    if (frame.current !== undefined) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = undefined;
+      const l = latest.current;
+      latest.current = undefined;
+      if (l) pickRef.current(l.x, l.target);
+    });
+  };
+
+  if (!geo) return <div className="plan-empty-chart subtle">No speed profile for this route.</div>;
 
   const onKey = (e: KeyboardEvent<SVGSVGElement>) => {
     const stepPts = Math.max(1, Math.round(profile.length / 100));
@@ -191,11 +209,6 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick }: Profile
     }
   };
 
-  const tipLeft = hp ? geo.x(hp.distanceM) : 0;
-  // Keep the tooltip inside the chart: right of the crosshair, else left of it, clamped.
-  let tipX = tipLeft + 12;
-  if (tipX + tipW > width) tipX = tipLeft - 12 - tipW;
-  tipX = Math.max(0, Math.min(tipX, width - tipW));
   const nearCue = hp
     ? ticks.find((c) => Math.abs(c.atDistanceM - hp.distanceM) <= Math.max(60, geo.total / 200))
     : undefined;
@@ -230,132 +243,28 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick }: Profile
           role="img"
           aria-labelledby={titleId}
           tabIndex={0}
-          onPointerMove={(e: PointerEvent<SVGSVGElement>) => pick(e.clientX, e.currentTarget)}
-          onPointerLeave={() => setHover(undefined)}
+          onPointerMove={onPointerMove}
+          onPointerLeave={() => {
+            cancelFrame();
+            setHover(undefined);
+          }}
           onKeyDown={onKey}
-          onBlur={() => setHover(undefined)}
+          onBlur={() => {
+            cancelFrame();
+            setHover(undefined);
+          }}
           className="profile-svg"
         >
           <title id={titleId}>
             Planned speed and elevation over {metersToMiles(geo.total).toFixed(1)} miles. Use the arrow keys to read values; the table
             below has the same data.
           </title>
-          {/* Speed grid & axis */}
-          {geo.yTicks.map((t) => (
-            <g key={t}>
-              <line x1={M.left} x2={M.left + geo.plotW} y1={geo.ys(t)} y2={geo.ys(t)} className="grid" />
-              <text x={M.left - 6} y={geo.ys(t) + 4} className="tick" textAnchor="end">
-                {t}
-              </text>
-            </g>
-          ))}
-          <text x={M.left - 6} y={M.top - 10} className="axis-label" textAnchor="end">
-            mph
-          </text>
-          <path d={geo.limitPath} className="limit-line" />
-          <path d={geo.speedPath} className="speed-line" />
+          <ChartStatic geo={geo} ticks={ticks} activeCue={activeCue} activeCueId={activeCueId} onCueClick={onCueClick} />
 
-          {/* Mode bands with 2 px surface gaps */}
-          {geo.bands.map((b, i) => {
-            const w = b.x1 - b.x0;
-            const gap = w > 5 ? 1 : 0;
-            return (
-              <rect
-                key={i}
-                x={b.x0 + gap}
-                y={geo.stripY}
-                width={Math.max(1, w - 2 * gap)}
-                height={STRIP_H}
-                rx={2}
-                style={{ fill: modeColor(b.mode) }}
-              />
-            );
-          })}
-
-          {/* Elevation */}
-          {geo.hasElev && (
-            <g>
-              <line x1={M.left} x2={M.left + geo.plotW} y1={geo.elevTop + ELEV_H} y2={geo.elevTop + ELEV_H} className="grid" />
-              <path d={geo.elevArea} className="elev-area" />
-              <path d={geo.elevLine} className="elev-line" />
-              <text x={M.left - 6} y={geo.elevTop + 8} className="tick" textAnchor="end">
-                {Math.round(geo.eMaxFt / 10) * 10}
-              </text>
-              <text x={M.left - 6} y={geo.elevTop + ELEV_H} className="tick" textAnchor="end">
-                {Math.round(geo.eMinFt / 10) * 10}
-              </text>
-              <text x={6} y={geo.elevTop + ELEV_H / 2 + 4} className="axis-label">
-                ft
-              </text>
-            </g>
-          )}
-
-          {/* Distance axis */}
-          {geo.xTicks.map((mi) => {
-            const px = geo.x(mi * 1609.344);
-            return (
-              <text key={mi} x={px} y={geo.axisY + 14} className="tick" textAnchor={mi === 0 ? 'start' : 'middle'}>
-                {mi === 0 ? '0 mi' : Number.isInteger(mi) ? mi : mi.toFixed(2).replace(/0$/, '')}
-              </text>
-            );
-          })}
-
-          {/* Cue ticks */}
-          <CueTicks ticks={ticks} total={geo.total} plotW={geo.plotW} y={geo.axisY + AXIS_H} activeCueId={activeCueId} onCueClick={onCueClick} />
-
-          {/* Active cue marker */}
-          {activeCue && (
-            <line
-              x1={geo.x(activeCue.atDistanceM)}
-              x2={geo.x(activeCue.atDistanceM)}
-              y1={M.top}
-              y2={geo.axisY + AXIS_H}
-              className="active-cue-line"
-              style={{ stroke: cueColor(activeCue.kind) }}
-            />
-          )}
-
-          {/* Crosshair */}
-          {hp && (
-            <g pointerEvents="none">
-              <line x1={tipLeft} x2={tipLeft} y1={M.top} y2={geo.axisY} className="crosshair" />
-              <circle cx={tipLeft} cy={geo.ys(msToMph(hp.speedMs))} r={4} className="crosshair-dot" />
-              {geo.hasElev && hp.elevationM !== undefined && <circle cx={tipLeft} cy={geo.ye(hp.elevationM)} r={4} className="crosshair-dot elev" />}
-            </g>
-          )}
+          {hp && <Crosshair geo={geo} hp={hp} />}
         </svg>
 
-        {hp && (
-          <div className="profile-tooltip" ref={tipRef} style={{ left: tipX }} role="status">
-            <div className="tip-row">
-              <span className="line-key speed" />
-              <strong>{Math.round(msToMph(hp.speedMs))} mph</strong> <span className="subtle">planned</span>
-            </div>
-            {hp.limitMs !== undefined && (
-              <div className="tip-row">
-                <span className="line-key limit" />
-                <strong>{Math.round(msToMph(hp.limitMs))} mph</strong> <span className="subtle">limit</span>
-              </div>
-            )}
-            <div className="tip-row">
-              <span className="line-key" style={{ background: modeColor(hp.mode) }} />
-              <strong>{MODE_META[hp.mode].label}</strong>
-            </div>
-            {hp.elevationM !== undefined && (
-              <div className="tip-row">
-                <span className="line-key elev" />
-                <strong>{Math.round(metersToFeet(hp.elevationM)).toLocaleString('en-US')} ft</strong> <span className="subtle">elevation</span>
-              </div>
-            )}
-            <div className="tip-row subtle">mile {metersToMiles(hp.distanceM).toFixed(2)}</div>
-            {nearCue && (
-              <div className="tip-row tip-cue">
-                <span className="line-key" style={{ background: cueColor(nearCue.kind) }} />
-                <span>{nearCue.title}</span>
-              </div>
-            )}
-          </div>
-        )}
+        {hp && <HoverTooltip hp={hp} nearCue={nearCue} left={geo.x(hp.distanceM)} width={width} />}
       </div>
 
       <details className="profile-table" onToggle={(e) => setTableOpen(e.currentTarget.open)}>
@@ -369,6 +278,180 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick }: Profile
     </div>
   );
 }
+
+interface Geo {
+  total: number;
+  plotW: number;
+  x: (d: number) => number;
+  ys: (mph: number) => number;
+  ye: (m: number) => number;
+  yMax: number;
+  yTicks: number[];
+  xTicks: number[];
+  speedPath: string;
+  limitPath: string;
+  elevLine: string;
+  elevArea: string;
+  bands: Array<{ mode: SpeedMode; x0: number; x1: number; d0: number; d1: number }>;
+  stripY: number;
+  elevTop: number;
+  axisY: number;
+  height: number;
+  hasElev: boolean;
+  eMinFt: number;
+  eMaxFt: number;
+}
+
+/**
+ * Everything in the SVG that does not change on hover (grid, paths, bands, elevation, axis, cue ticks, active cue).
+ * Memoized so pointer moves only re-render the crosshair and tooltip.
+ */
+const ChartStatic = memo(function ChartStatic({
+  geo,
+  ticks,
+  activeCue,
+  activeCueId,
+  onCueClick,
+}: {
+  geo: Geo;
+  ticks: DrivingCue[];
+  activeCue?: DrivingCue;
+  activeCueId?: string;
+  onCueClick?: (cueId: string) => void;
+}) {
+  return (
+    <>
+      {/* Speed grid & axis */}
+      {geo.yTicks.map((t) => (
+        <g key={t}>
+          <line x1={M.left} x2={M.left + geo.plotW} y1={geo.ys(t)} y2={geo.ys(t)} className="grid" />
+          <text x={M.left - 6} y={geo.ys(t) + 4} className="tick" textAnchor="end">
+            {t}
+          </text>
+        </g>
+      ))}
+      <text x={M.left - 6} y={M.top - 10} className="axis-label" textAnchor="end">
+        mph
+      </text>
+      <path d={geo.limitPath} className="limit-line" />
+      <path d={geo.speedPath} className="speed-line" />
+
+      {/* Mode bands with 2 px surface gaps */}
+      {geo.bands.map((b, i) => {
+        const w = b.x1 - b.x0;
+        const gap = w > 5 ? 1 : 0;
+        return (
+          <rect
+            key={i}
+            x={b.x0 + gap}
+            y={geo.stripY}
+            width={Math.max(1, w - 2 * gap)}
+            height={STRIP_H}
+            rx={2}
+            style={{ fill: modeColor(b.mode) }}
+          />
+        );
+      })}
+
+      {/* Elevation */}
+      {geo.hasElev && (
+        <g>
+          <line x1={M.left} x2={M.left + geo.plotW} y1={geo.elevTop + ELEV_H} y2={geo.elevTop + ELEV_H} className="grid" />
+          <path d={geo.elevArea} className="elev-area" />
+          <path d={geo.elevLine} className="elev-line" />
+          <text x={M.left - 6} y={geo.elevTop + 8} className="tick" textAnchor="end">
+            {Math.round(geo.eMaxFt / 10) * 10}
+          </text>
+          <text x={M.left - 6} y={geo.elevTop + ELEV_H} className="tick" textAnchor="end">
+            {Math.round(geo.eMinFt / 10) * 10}
+          </text>
+          <text x={6} y={geo.elevTop + ELEV_H / 2 + 4} className="axis-label">
+            ft
+          </text>
+        </g>
+      )}
+
+      {/* Distance axis */}
+      {geo.xTicks.map((mi) => {
+        const px = geo.x(mi * 1609.344);
+        return (
+          <text key={mi} x={px} y={geo.axisY + 14} className="tick" textAnchor={mi === 0 ? 'start' : 'middle'}>
+            {mi === 0 ? '0 mi' : Number.isInteger(mi) ? mi : mi.toFixed(2).replace(/0$/, '')}
+          </text>
+        );
+      })}
+
+      {/* Cue ticks */}
+      <CueTicks ticks={ticks} total={geo.total} plotW={geo.plotW} y={geo.axisY + AXIS_H} activeCueId={activeCueId} onCueClick={onCueClick} />
+
+      {/* Active cue marker */}
+      {activeCue && (
+        <line
+          x1={geo.x(activeCue.atDistanceM)}
+          x2={geo.x(activeCue.atDistanceM)}
+          y1={M.top}
+          y2={geo.axisY + AXIS_H}
+          className="active-cue-line"
+          style={{ stroke: cueColor(activeCue.kind) }}
+        />
+      )}
+    </>
+  );
+});
+
+const Crosshair = memo(function Crosshair({ geo, hp }: { geo: Geo; hp: SpeedProfilePoint }) {
+  const left = geo.x(hp.distanceM);
+  return (
+    <g pointerEvents="none">
+      <line x1={left} x2={left} y1={M.top} y2={geo.axisY} className="crosshair" />
+      <circle cx={left} cy={geo.ys(msToMph(hp.speedMs))} r={4} className="crosshair-dot" />
+      {geo.hasElev && hp.elevationM !== undefined && <circle cx={left} cy={geo.ye(hp.elevationM)} r={4} className="crosshair-dot elev" />}
+    </g>
+  );
+});
+
+const HoverTooltip = memo(function HoverTooltip({ hp, nearCue, left, width }: { hp: SpeedProfilePoint; nearCue?: DrivingCue; left: number; width: number }) {
+  const tipRef = useRef<HTMLDivElement>(null);
+  const [tipW, setTipW] = useState(170);
+  useLayoutEffect(() => {
+    if (tipRef.current) setTipW(tipRef.current.offsetWidth || 170);
+  }, [hp]);
+  // Keep the tooltip inside the chart: right of the crosshair, else left of it, clamped.
+  let tipX = left + 12;
+  if (tipX + tipW > width) tipX = left - 12 - tipW;
+  tipX = Math.max(0, Math.min(tipX, width - tipW));
+  return (
+    <div className="profile-tooltip" ref={tipRef} style={{ left: tipX }} role="status">
+      <div className="tip-row">
+        <span className="line-key speed" />
+        <strong>{Math.round(msToMph(hp.speedMs))} mph</strong> <span className="subtle">planned</span>
+      </div>
+      {hp.limitMs !== undefined && (
+        <div className="tip-row">
+          <span className="line-key limit" />
+          <strong>{Math.round(msToMph(hp.limitMs))} mph</strong> <span className="subtle">limit</span>
+        </div>
+      )}
+      <div className="tip-row">
+        <span className="line-key" style={{ background: modeColor(hp.mode) }} />
+        <strong>{MODE_META[hp.mode].label}</strong>
+      </div>
+      {hp.elevationM !== undefined && (
+        <div className="tip-row">
+          <span className="line-key elev" />
+          <strong>{Math.round(metersToFeet(hp.elevationM)).toLocaleString('en-US')} ft</strong> <span className="subtle">elevation</span>
+        </div>
+      )}
+      <div className="tip-row subtle">mile {metersToMiles(hp.distanceM).toFixed(2)}</div>
+      {nearCue && (
+        <div className="tip-row tip-cue">
+          <span className="line-key" style={{ background: cueColor(nearCue.kind) }} />
+          <span>{nearCue.title}</span>
+        </div>
+      )}
+    </div>
+  );
+});
 
 const tickPath = (px: number, y: number, big: boolean) =>
   `M${px.toFixed(1)},${y}L${(px + (big ? 6 : 4)).toFixed(1)},${y + (big ? 11 : 8)}L${(px - (big ? 6 : 4)).toFixed(1)},${y + (big ? 11 : 8)}Z`;

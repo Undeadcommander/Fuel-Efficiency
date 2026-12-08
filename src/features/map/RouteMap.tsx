@@ -47,6 +47,8 @@ import {
   boundsOf,
   controlMarkerKey,
   isFiniteLatLng,
+  quantizeBounds,
+  sameBounds,
   selectControlsForDisplay,
   selectCuesForDisplay,
   sliceRoute,
@@ -104,6 +106,13 @@ export interface RouteMapProps {
   /** In draw mode, Escape clears any preview and calls this. */
   onAreaDrawCancel?: () => void;
 }
+
+const EMPTY_ROUTES: RouteCandidate[] = [];
+const EMPTY_CUES: DrivingCue[] = [];
+const EMPTY_WAYPOINTS: Waypoint[] = [];
+
+/** Without a first tile load, the traffic overlay still starts after this long (basemap tiles get connections first). */
+const TRAFFIC_LAYER_FALLBACK_MS = 800;
 
 const US_CENTER: LatLng = { lat: 39.5, lng: -98.35 };
 
@@ -231,14 +240,14 @@ function areaCorners({ center, radiusM }: { center: LatLng; radiusM: number }): 
   ];
 }
 
-export function RouteMap({
-  routes = [],
+function RouteMapImpl({
+  routes = EMPTY_ROUTES,
   selectedRouteId,
   onSelectRoute,
-  cues = [],
+  cues = EMPTY_CUES,
   activeCueId,
   onCueClick,
-  waypoints = [],
+  waypoints = EMPTY_WAYPOINTS,
   onMapClick,
   showTraffic = false,
   height = 420,
@@ -270,6 +279,21 @@ export function RouteMap({
   useEffect(() => setTrafficOn(showTraffic), [showTraffic]);
   /** Leaflet can emit a map click right after a marker drag ends; ignore those. */
   const lastDragAt = useRef(0);
+  const onDragActivity = useCallback(() => {
+    lastDragAt.current = Date.now();
+  }, []);
+  const ignoreClicksUntil = useCallback(() => lastDragAt.current + 600, []);
+
+  // The traffic-flow overlay waits for the basemap's first load (or a short fallback) so the basemap tiles get
+  // the connections first; its default on/off state is unchanged.
+  const [basemapLoaded, setBasemapLoaded] = useState(false);
+  const basemapHandlers = useMemo(() => ({ load: () => setBasemapLoaded(true) }), []);
+  const basemapMounted = providers.status === 'ready';
+  useEffect(() => {
+    if (basemapLoaded || !basemapMounted) return;
+    const t = window.setTimeout(() => setBasemapLoaded(true), TRAFFIC_LAYER_FALLBACK_MS);
+    return () => window.clearTimeout(t);
+  }, [basemapLoaded, basemapMounted]);
 
   const placed = useMemo(() => waypoints.filter(isFiniteLatLng), [waypoints]);
   const selected = routes.find((r) => r.id === selectedRouteId) ?? routes[0];
@@ -326,33 +350,41 @@ export function RouteMap({
         {...(start.bounds ? { bounds: start.bounds, boundsOptions: { padding: [28, 28], maxZoom: 15 } } : { center: start.center, zoom: start.zoom })}
         scrollWheelZoom
         worldCopyJump
+        fadeAnimation={false}
         minZoom={2}
         aria-label={ariaLabel}
       >
         <AutoResize />
         <MapillaryAttribution active={usesMapillary} />
-        {providers.tomtom ? (
-          <TileLayer
-            key={dark ? 'tt-night' : 'tt-day'}
-            url={api.tileUrl(dark ? 'basemap-night' : 'basemap')}
-            attribution='&copy; <a href="https://www.tomtom.com/" target="_blank" rel="noopener noreferrer">TomTom</a>'
-            maxZoom={19}
-          />
-        ) : (
-          <TileLayer
-            key="osm"
-            url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
-            maxZoom={19}
-          />
-        )}
-        {providers.tomtom && trafficOn && (
+        {/* No basemap until /api/health has answered: the map background shows, and no tiles are requested
+            from a provider that is about to be replaced. */}
+        {providers.status === 'ready' &&
+          (providers.tomtom ? (
+            <TileLayer
+              key={dark ? 'tt-night' : 'tt-day'}
+              url={api.tileUrl(dark ? 'basemap-night' : 'basemap')}
+              attribution='&copy; <a href="https://www.tomtom.com/" target="_blank" rel="noopener noreferrer">TomTom</a>'
+              maxZoom={19}
+              keepBuffer={4}
+              eventHandlers={basemapHandlers}
+            />
+          ) : (
+            <TileLayer
+              key="osm"
+              url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
+              maxZoom={19}
+              keepBuffer={4}
+            />
+          ))}
+        {providers.tomtom && trafficOn && basemapLoaded && (
           <TileLayer
             key={`flow-${dark}`}
             url={`${api.tileUrl('traffic-flow')}?theme=${dark ? 'dark' : 'light'}`}
             opacity={0.85}
             zIndex={5}
             maxZoom={19}
+            keepBuffer={4}
             attribution="Traffic &copy; TomTom"
           />
         )}
@@ -410,14 +442,14 @@ export function RouteMap({
               index={i}
               waypoints={placed}
               onMove={onWaypointMove}
-              onDragActivity={() => (lastDragAt.current = Date.now())}
+              onDragActivity={onDragActivity}
             />
           ))}
           <CueMarkers cues={cues} activeCueId={activeCueId} onCueClick={onCueClick} />
         </ViewportProvider>
 
         <FitView routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} />
-        {onMapClick && !onAreaDraw && <ClickCatcher onMapClick={onMapClick} ignoreUntil={() => lastDragAt.current + 600} />}
+        {onMapClick && !onAreaDraw && <ClickCatcher onMapClick={onMapClick} ignoreUntil={ignoreClicksUntil} />}
       </MapContainer>
 
       {providers.tomtom && (
@@ -485,6 +517,12 @@ export function RouteMap({
   );
 }
 
+/**
+ * Memoized: a parent render with unchanged props (the plan screen re-renders on unrelated store changes) must not
+ * re-render the map subtree and re-bind Leaflet listeners.
+ */
+export const RouteMap = memo(RouteMapImpl);
+
 // ---------------------------------------------------------------------------
 // Pieces
 // ---------------------------------------------------------------------------
@@ -512,10 +550,12 @@ function AltRoute({ route, onSelect }: { route: RouteCandidate; onSelect?: (id: 
 }
 
 function SelectedRoute({ route }: { route: RouteCandidate }) {
-  const positions = useMemo(() => thinForDisplay(route.points).map(toLL), [route.points]);
+  // Slices come from the thinned points too, so no overlay exceeds the display cap on a long route.
+  const thin = useMemo(() => thinForDisplay(route.points), [route.points]);
+  const positions = useMemo(() => thin.map(toLL), [thin]);
   const traffic = useMemo(
-    () => route.traffic.map((t) => ({ t, line: sliceRoute(route.points, t.startDistanceM, t.endDistanceM).map(toLL) })),
-    [route],
+    () => route.traffic.map((t) => ({ t, line: sliceRoute(thin, t.startDistanceM, t.endDistanceM).map(toLL) })),
+    [thin, route.traffic],
   );
   return (
     <>
@@ -607,14 +647,20 @@ const ViewportContext = createContext<Viewport>({ zoom: 12 });
 function ViewportProvider({ children }: { children: ReactNode }) {
   const map = useMap();
   const [view, setView] = useState<Viewport>(() => readViewport(map));
-  useMapEvents({
-    zoomend: () => setView(readViewport(map)),
-    moveend: () => setView(readViewport(map)),
-  });
+  // Bounds are quantized (see readViewport) and an unchanged zoom + bounds keeps the same state object, so a small
+  // pan (or zoomend followed by moveend) triggers no re-render and no re-filtering of cues and controls.
+  const update = useCallback(() => {
+    setView((prev) => {
+      const next = readViewport(map);
+      return prev.zoom === next.zoom && sameBounds(prev.bounds, next.bounds) ? prev : next;
+    });
+  }, [map]);
+  const handlers = useMemo(() => ({ zoomend: update, moveend: update }), [update]);
+  useMapEvents(handlers);
   return <ViewportContext.Provider value={view}>{children}</ViewportContext.Provider>;
 }
 
-/** The current zoom and (padded) bounds, updated after each pan/zoom. */
+/** The current zoom and (padded, grid-snapped) bounds, updated after each pan/zoom that changes them. */
 function useViewport(): Viewport {
   return useContext(ViewportContext);
 }
@@ -653,10 +699,28 @@ function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; act
     if (!active) return;
     const target = L.latLng(active.lat, active.lng);
     const zoom = Math.max(map.getZoom(), 13);
+    // Open the popup when the move ends (not on a fixed timer); a short timer covers a move that never fires.
+    let opened = false;
+    const timers: number[] = [];
+    const open = () => {
+      if (opened) return;
+      const m = refs.current.get(active.id);
+      if (!m) return;
+      opened = true;
+      m.openPopup();
+    };
+    const onEnd = () => {
+      open();
+      if (!opened) timers.push(window.setTimeout(open, 60));
+    };
+    map.once('moveend', onEnd);
+    timers.push(window.setTimeout(open, 700));
     if (prefersReducedMotion()) map.setView(target, zoom, { animate: false });
-    else map.flyTo(target, zoom, { duration: 0.6 });
-    const t = window.setTimeout(() => refs.current.get(active.id)?.openPopup(), prefersReducedMotion() ? 0 : 650);
-    return () => window.clearTimeout(t);
+    else map.flyTo(target, zoom, { duration: 0.35 });
+    return () => {
+      map.off('moveend', onEnd);
+      timers.forEach((t) => window.clearTimeout(t));
+    };
     // Re-run only when the active cue changes.
   }, [active?.id]);
 
@@ -834,7 +898,16 @@ function AreaDrawer({ onDraw, onCancel }: { onDraw: (b: GeoBounds) => void; onCa
     el.classList.add('rm-drawing');
 
     let drag: { pointerId: number; latlng: L.LatLng; px: L.Point } | null = null;
+    // pointermove can fire several times per frame: keep the latest event and update React state once per frame.
+    let pending: PointerEvent | null = null;
+    let raf = 0;
+    const cancelFrame = () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      raf = 0;
+      pending = null;
+    };
     const release = () => {
+      cancelFrame();
       if (drag) {
         try {
           el.releasePointerCapture?.(drag.pointerId);
@@ -867,7 +940,14 @@ function AreaDrawer({ onDraw, onCancel }: { onDraw: (b: GeoBounds) => void; onCa
     };
     const move = (e: PointerEvent) => {
       if (!drag || e.pointerId !== drag.pointerId) return;
-      setDraft(corners(e));
+      pending = e;
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        const last = pending;
+        pending = null;
+        if (last && drag) setDraft(corners(last));
+      });
     };
     const up = (e: PointerEvent) => {
       if (!drag || e.pointerId !== drag.pointerId) return;
@@ -901,6 +981,7 @@ function AreaDrawer({ onDraw, onCancel }: { onDraw: (b: GeoBounds) => void; onCa
       el.removeEventListener('lostpointercapture', lost);
       document.removeEventListener('keydown', key);
       el.classList.remove('rm-drawing');
+      cancelFrame();
       drag = null;
       // The map may already be torn down on unmount.
       try {
@@ -926,16 +1007,25 @@ function AreaDrawer({ onDraw, onCancel }: { onDraw: (b: GeoBounds) => void; onCa
 }
 
 function ClickCatcher({ onMapClick, ignoreUntil }: { onMapClick: (p: LatLng) => void; ignoreUntil: () => number }) {
-  useMapEvents({
-    click(e) {
-      // Drops on or near a marker can surface as map clicks; they are not "add a point" clicks.
-      if (Date.now() < ignoreUntil()) return;
-      const target = e.originalEvent?.target as Element | null;
-      if (target?.closest?.('.leaflet-marker-icon, .leaflet-popup, .leaflet-control')) return;
-      const p = e.latlng.wrap();
-      onMapClick({ lat: p.lat, lng: p.lng });
-    },
-  });
+  // Latest callbacks live in refs so the Leaflet listener is bound once, not on every render.
+  const clickRef = useRef(onMapClick);
+  clickRef.current = onMapClick;
+  const ignoreRef = useRef(ignoreUntil);
+  ignoreRef.current = ignoreUntil;
+  const handlers = useMemo(
+    () => ({
+      click(e: L.LeafletMouseEvent) {
+        // Drops on or near a marker can surface as map clicks; they are not "add a point" clicks.
+        if (Date.now() < ignoreRef.current()) return;
+        const target = e.originalEvent?.target as Element | null;
+        if (target?.closest?.('.leaflet-marker-icon, .leaflet-popup, .leaflet-control')) return;
+        const p = e.latlng.wrap();
+        clickRef.current({ lat: p.lat, lng: p.lng });
+      },
+    }),
+    [],
+  );
+  useMapEvents(handlers);
   return null;
 }
 
@@ -950,7 +1040,7 @@ function readViewport(map: L.Map): { zoom: number; bounds?: Bounds } {
     if (!Number.isFinite(south) || !Number.isFinite(north) || north <= south || east <= west) return { zoom };
     const padLat = (north - south) * 0.2;
     const padLng = (east - west) * 0.2;
-    return { zoom, bounds: { south: south - padLat, north: north + padLat, west: west - padLng, east: east + padLng } };
+    return { zoom, bounds: quantizeBounds({ south: south - padLat, north: north + padLat, west: west - padLng, east: east + padLng }) };
   } catch {
     return { zoom: 12 };
   }

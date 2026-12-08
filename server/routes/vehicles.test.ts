@@ -148,7 +148,7 @@ describe('/api/vehicles HTTP routes', () => {
   it('serves GET /api/vehicles/years with max-age Cache-Control', async () => {
     const { status, headers, body } = await apiGet('/api/vehicles/years');
     expect(status).toBe(200);
-    expect(headers.get('cache-control')).toMatch(/max-age=\d+/);
+    expect(headers.get('cache-control')).toBe('public, max-age=86400, stale-while-revalidate=604800');
     expect(body).toEqual([2022, 2021, 2020]);
   });
 
@@ -257,6 +257,6 @@ describe('/api/vehicles HTTP routes', () => {
     expect(res.status).toBe(502);
     expect(res.headers.get('cache-control')).toBe('no-store');
     expectExactApiError(res.body, 'UPSTREAM_FAILED');
-    expect(calls).toBe(3); // first try + 2 retries
+    expect(calls).toBe(2); // first try + 1 menu retry
   });
 });

@@ -10,6 +10,7 @@
  *  (g) "Plan my drive" with loading/error, traffic source and warnings.
  */
 import { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import type { LatLng, TrafficSource, Waypoint } from '../../shared/types';
 import { isPlanStale, useAppStore } from '../../state/store';
@@ -77,7 +78,8 @@ export function RoutePlanner() {
   const setStylePreferences = useAppStore((s) => s.setStylePreferences);
   const planRoutes = useAppStore((s) => s.planRoutes);
   const cancelPlanning = useAppStore((s) => s.cancelPlanning);
-  const routes = useAppStore((s) => s.routes);
+  // Only the route-request fields this screen shows: scoring updates must not re-render the planner (and its map).
+  const routes = useAppStore(useShallow((s) => ({ status: s.routes.status, error: s.routes.error, response: s.routes.response })));
   const stale = useAppStore(isPlanStale);
   const vehicle = useAppStore((s) => s.vehicle);
   const setStep = useAppStore((s) => s.setStep);
@@ -123,6 +125,10 @@ export function RoutePlanner() {
           ? 'The start and destination are the same place. Pick a different destination.'
           : departIssue;
 
+  // Stable between renders (until `locked` flips) so the memoized map keeps its Leaflet listeners.
+  const onMapClick = useMemo(() => (locked ? undefined : (p: LatLng) => void placePoint(p)), [locked]);
+  const onWaypointMove = useMemo(() => (locked ? undefined : (id: string, p: LatLng) => setSlotPoint(id, p)), [locked]);
+
   const onImport = ({ points, meta }: ImportedPath) => {
     setFixedPath(points);
     setGpx(meta);
@@ -167,8 +173,8 @@ export function RoutePlanner() {
         <div className="rp-map">
           <RouteMap
             waypoints={slots}
-            onMapClick={locked ? undefined : (p) => placePoint(p)}
-            onWaypointMove={locked ? undefined : (id, p) => setSlotPoint(id, p)}
+            onMapClick={onMapClick}
+            onWaypointMove={onWaypointMove}
             guidePath={locked ? fixedPath : undefined}
             initialCenter={location.position && isInUnitedStates(location.position) ? location.position : undefined}
             height="var(--rp-map-h)"

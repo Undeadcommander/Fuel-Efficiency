@@ -1,13 +1,12 @@
 /** App shell: header, stepper, step content, setup sidebar. PARENT-OWNED. */
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { getHealth } from './api/client';
 import { CoachPanel } from './features/coach/CoachPanel';
 import { StyleSelector } from './features/coach/StyleSelector';
-import { SpiritedDrives } from './features/drives/SpiritedDrives';
-import { DrivePlanView } from './features/plan/DrivePlanView';
-import { RoutePlanner } from './features/route/RoutePlanner';
 import { prewarmLocation } from './features/route/useLocationGate';
 import { VehiclePicker } from './features/vehicle/VehiclePicker';
+import { prefetchMenus } from './features/vehicle/vehicleApi';
+import { DrivePlanView, RoutePlanner, SpiritedDrives, prefetchScreens } from './lazyScreens';
 import type { HealthResponse } from './shared/api';
 import { levelForExhilaration } from './shared/style';
 import { isPlanStale, TRAFFIC_REFRESH_MS, useAppStore, type Step } from './state/store';
@@ -94,6 +93,8 @@ export function App() {
   useTrafficAutoRefresh();
   useEffect(() => {
     prewarmLocation();
+    prefetchMenus();
+    prefetchScreens();
   }, []);
 
   const canVisit = (id: Step) =>
@@ -182,9 +183,13 @@ export function App() {
               <CoachPanel />
             </>
           )}
-          {step === 'route' && <RoutePlanner />}
-          {step === 'plan' && <DrivePlanView />}
-          {step === 'drives' && <SpiritedDrives />}
+          {(step === 'route' || step === 'plan' || step === 'drives') && (
+            <Suspense fallback={<ScreenSkeleton />}>
+              {step === 'route' && <RoutePlanner />}
+              {step === 'plan' && <DrivePlanView />}
+              {step === 'drives' && <SpiritedDrives />}
+            </Suspense>
+          )}
 
           {next && step !== 'route' && (
             <div className="row step-footer">
@@ -203,6 +208,18 @@ export function App() {
         to the conditions in front of you. Vehicle data: fueleconomy.gov. Routing &amp; traffic: TomTom when configured.
       </footer>
     </div>
+  );
+}
+
+/** Shown only if a lazy screen's chunk has not been prefetched yet (rare: chunks load at idle after first paint). */
+function ScreenSkeleton() {
+  return (
+    <section className="card" role="status" aria-busy="true">
+      <h2 className="sr-only">Loading</h2>
+      <div className="row gap-sm muted">
+        <span className="spinner" aria-hidden /> Loading…
+      </div>
+    </section>
   );
 }
 
@@ -306,6 +323,57 @@ function StyleDragMeter({ disabled }: { disabled: boolean }) {
   );
 }
 
+const PRICE_COMMIT_DELAY_MS = 250;
+
+/**
+ * Number input that keeps the typed text locally. Every committed price triggers a full re-score, so the store is
+ * updated 250 ms after the last keystroke, and at once on blur or Enter.
+ */
+function PriceInput({ value, onCommit }: { value: number; onCommit: (v: number) => void }) {
+  const [text, setText] = useState(String(value));
+  const timer = useRef<number | undefined>(undefined);
+  const lastCommitted = useRef(value);
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+
+  // Follow outside changes (e.g. switching fuel type) but never fight what the user is typing.
+  useEffect(() => {
+    if (value !== lastCommitted.current) {
+      lastCommitted.current = value;
+      setText(String(value));
+    }
+  }, [value]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const commit = (raw: string) => {
+    window.clearTimeout(timer.current);
+    const v = Number(raw);
+    if (raw.trim() === '' || !Number.isFinite(v) || v < 0 || v === lastCommitted.current) return;
+    lastCommitted.current = v;
+    commitRef.current(v);
+  };
+
+  return (
+    <input
+      className="input"
+      type="number"
+      step="0.01"
+      min="0"
+      value={text}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setText(raw);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => commit(raw), PRICE_COMMIT_DELAY_MS);
+      }}
+      onBlur={(e) => commit(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit(e.currentTarget.value);
+      }}
+    />
+  );
+}
+
 function SetupSidebar() {
   const vehicle = useAppStore((s) => s.vehicle);
   const prices = useAppStore((s) => s.prices);
@@ -358,33 +426,16 @@ function SetupSidebar() {
         {!electric && (
           <label className="field">
             <span className="label">{diesel ? 'Diesel' : 'Gasoline'} ($/gal)</span>
-            <input
-              className="input"
-              type="number"
-              step="0.01"
-              min="0"
+            <PriceInput
               value={diesel ? prices.dieselUsdPerGal : prices.gasUsdPerGal}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (Number.isFinite(v) && v >= 0) setPrices(diesel ? { dieselUsdPerGal: v } : { gasUsdPerGal: v });
-              }}
+              onCommit={(v) => setPrices(diesel ? { dieselUsdPerGal: v } : { gasUsdPerGal: v })}
             />
           </label>
         )}
         {(electric || vehicle?.powertrain === 'plugin-hybrid') && (
           <label className="field">
             <span className="label">Electricity ($/kWh)</span>
-            <input
-              className="input"
-              type="number"
-              step="0.01"
-              min="0"
-              value={prices.electricityUsdPerKwh}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (Number.isFinite(v) && v >= 0) setPrices({ electricityUsdPerKwh: v });
-              }}
-            />
+            <PriceInput value={prices.electricityUsdPerKwh} onCommit={(v) => setPrices({ electricityUsdPerKwh: v })} />
           </label>
         )}
       </div>

@@ -575,6 +575,38 @@ describe('POST /api/routes with TomTom', () => {
     process.env.TOMTOM_API_KEY = 'test-secret-key';
   });
 
+  it('?stream=1 streams each candidate as NDJSON before the final answer', async () => {
+    const res = await realFetch(`${base}/api/routes?stream=1&enrich=none&compact=1`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request({ style: withExhilaration(DEFAULT_STYLE, 80) })),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/ndjson/);
+    const lines = (await res.text())
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { type: string; candidate?: { id: string }; response?: { candidates: Array<{ id: string }> } });
+    const streamed = lines.filter((l) => l.type === 'candidate');
+    expect(streamed.length).toBeGreaterThan(0);
+    expect(lines.at(-1)!.type).toBe('done');
+    expect(lines.slice(0, -1).every((l) => l.type === 'candidate')).toBe(true);
+    const finalIds = new Set(lines.at(-1)!.response!.candidates.map((c) => c.id));
+    // Every final route was streamed first (streaming can include routes that de-duplication later drops).
+    for (const id of finalIds) expect(streamed.map((l) => l.candidate!.id)).toContain(id);
+    expect(JSON.stringify(lines)).not.toContain('test-secret-key');
+  });
+
+  it('?stream=1 still answers plain JSON with a status when planning fails before any candidate', async () => {
+    const res = await realFetch(`${base}/api/routes?stream=1&enrich=none`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waypoints: [] }),
+    });
+    expect(res.status).toBe(400);
+    expect(res.headers.get('content-type')).toMatch(/json/);
+  });
+
   it('never answers one user from another user’s TomTom result (no shared cache, TomTom terms §11.4)', async () => {
     const req = request();
     expect((await postRoutes(req)).status).toBe(200);

@@ -57,7 +57,11 @@ export function createApp() {
   // 30 plans/min sustained (60-90 TomTom calls/min) and a burst of 20 plans (40-60 calls) only stop runaway clients and
   // leave room for quick re-plans and several people behind one shared IP; the daily call budget is watched via
   // /api/usage and the `[tomtom] call` log line, never shared between users (no TomTom result is cached).
-  app.use('/api/routes', rateLimit('route planning', { perMinute: 30, burst: 20 }));
+  // Phase-2 enrichment (elevation, OSM stop signs/lights) makes no TomTom calls, and the client splits it per route
+  // (selected route first) and warms it on prefetch, so it gets its own, roomier bucket instead of eating plan budget.
+  const routeLimiter = rateLimit('route planning', { perMinute: 30, burst: 20 });
+  const enrichLimiter = rateLimit('route enrichment', { perMinute: 120, burst: 60 });
+  app.use('/api/routes', (req, res, next) => (req.path === '/enrich' || req.path === '/enrich/' ? enrichLimiter : routeLimiter)(req, res, next));
   // Address lookups use TomTom search (1 call each) when a key is set; typeahead is debounced client-side.
   app.use('/api/geocode', rateLimit('address lookup', { perMinute: 180, burst: 60 }));
   app.use('/api/vehicles', rateLimit('vehicle lookup', { perMinute: 300, burst: 100 }));

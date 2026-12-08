@@ -2,8 +2,9 @@
 import { useEffect, useId, useState } from 'react';
 import { api } from '../../api/client';
 import { type ManualVehicleInput, buildVehicleProfile } from '../../engine/vehicleProfile';
-import type { VehicleProfile } from '../../shared/types';
+import type { EpaVehicleRecord, VehicleProfile } from '../../shared/types';
 import { useRequest } from './useRequest';
+import { menuKeys, peekCached, vehicleMenus } from './vehicleApi';
 import { manualFromVin, normalizeVinInput, vinProblem } from './vehicleUi';
 
 interface Props {
@@ -21,7 +22,11 @@ export function VinDecoder({ onPick, onManual }: Props) {
   const [chosen, setChosen] = useState<number | undefined>();
 
   const decode = useRequest(submitted ? `vin|${submitted}` : undefined, (s) => api.decodeVin(submitted!, s));
-  const record = useRequest(chosen ? `vehicle|${chosen}` : undefined, (s) => api.vehicle(chosen!, s));
+  const record = useRequest(
+    chosen ? `vehicle|${chosen}` : undefined,
+    (_s, refresh) => vehicleMenus.vehicle(chosen!, refresh),
+    () => peekCached<EpaVehicleRecord>(menuKeys.vehicle(String(chosen))),
+  );
   const problem = vinProblem(vin);
 
   useEffect(() => {

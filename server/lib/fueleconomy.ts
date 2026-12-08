@@ -15,12 +15,16 @@ export const FUELECONOMY_BASE = 'https://www.fueleconomy.gov/ws/rest';
 /** Generic client id: never include personal details here. */
 export const USER_AGENT = 'ThrottleCoach/1.0 (fuel-economy coaching app)';
 export const UPSTREAM_TIMEOUT_MS = 8000;
+/** Menu lookups are small and the API usually answers in ~200 ms. */
+export const MENU_TIMEOUT_MS = 4000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * fueleconomy.gov regularly stalls a request for ~20 s (TLS hiccups) and then
- * answers the next one in 200 ms, so its calls get two retries.
+ * answers the next one in 200 ms, so its record calls get two retries.
  */
 export const FUELECONOMY_RETRIES = 2;
+/** Menus are tiny: a stalled attempt is cut off after MENU_TIMEOUT_MS and retried once (worst case ~8 s, was ~24 s). */
+export const MENU_RETRIES = 1;
 
 // ---------------------------------------------------------------------------
 // Upstream toolkit
@@ -178,7 +182,10 @@ function menu(path: string, params: Record<string, string | number> = {}): Promi
   const url = `${FUELECONOMY_BASE}/vehicle/menu/${path}${query ? `?${query}` : ''}`;
   return menuCache.get(
     url,
-    async () => normalizeMenu(await fetchJson(url, { service: 'fueleconomy.gov', retries: FUELECONOMY_RETRIES })),
+    async () =>
+      normalizeMenu(
+        await fetchJson(url, { service: 'fueleconomy.gov', timeoutMs: MENU_TIMEOUT_MS, retries: MENU_RETRIES }),
+      ),
     // An empty menu is usually a transient blank 200 from fueleconomy.gov; don't pin it for a day.
     (items) => items.length > 0,
   );

@@ -249,12 +249,25 @@
   place-items: center;
   width: 100%;
   height: 100%;
-  filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--text) 25%, transparent));
+}
+/* A cheap halo (a box-shadow on a circle) instead of a per-marker filter: drop-shadow forces an offscreen
+   raster pass for each of the up-to-80 control markers on every pan frame. */
+.rm-ctrl::before {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px 1px color-mix(in srgb, var(--text) 30%, transparent);
+}
+.rm-ctrl > svg {
+  position: relative;
+}
+.rm-ctrl--legend::before {
+  content: none;
 }
 .rm-ctrl--legend {
   width: 16px;
   height: 16px;
-  filter: none;
   vertical-align: -3px;
 }
 .rm-ctrl.is-custom svg {

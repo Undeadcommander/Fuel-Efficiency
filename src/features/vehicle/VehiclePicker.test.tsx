@@ -6,6 +6,7 @@ import samples from '../../engine/vehicleData/fixtures/epa-raw-samples.json';
 import { DEFAULT_STYLE } from '../../shared/style';
 import { useAppStore } from '../../state/store';
 import { VehiclePicker } from './VehiclePicker';
+import { resetVehicleCache } from './vehicleApi';
 
 const camryRaw = (samples as Array<{ category: string; raw: Record<string, unknown> }>).find((s) => s.category === 'gas-midsize-8at')!.raw;
 const camry = mapEpaRecord(camryRaw);
@@ -46,6 +47,7 @@ function mockApi(overrides: Record<string, () => Promise<Response>> = {}) {
 }
 
 beforeEach(() => {
+  resetVehicleCache();
   useAppStore.setState({ vehicle: undefined, style: DEFAULT_STYLE });
 });
 afterEach(() => {

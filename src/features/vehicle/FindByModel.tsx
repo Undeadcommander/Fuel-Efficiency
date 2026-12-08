@@ -1,10 +1,10 @@
 /** Year -> Make -> Model -> Option cascade over fueleconomy.gov. */
 import { useEffect, useId, useState } from 'react';
-import { api } from '../../api/client';
 import { buildVehicleProfile } from '../../engine/vehicleProfile';
 import type { VehicleOption } from '../../shared/api';
-import type { VehicleProfile } from '../../shared/types';
+import type { EpaVehicleRecord, VehicleProfile } from '../../shared/types';
 import { type RequestState, useRequest } from './useRequest';
+import { menuKeys, peekCached, prefetch, vehicleMenus } from './vehicleApi';
 
 interface Props {
   /** Pre-fill from the current car when it came from the EPA list. */
@@ -20,13 +20,48 @@ export function FindByModel({ initial, onPick }: Props) {
   const [optionId, setOptionId] = useState<string>(fromEpa?.epaId ? String(fromEpa.epaId) : '');
   const [loadId, setLoadId] = useState<string | undefined>();
 
-  const years = useRequest('years', (s) => api.years(s));
-  const makes = useRequest(year ? `makes|${year}` : undefined, (s) => api.makes(Number(year), s));
-  const models = useRequest(year && make ? `models|${year}|${make}` : undefined, (s) => api.models(Number(year), make, s));
-  const options = useRequest(year && make && model ? `options|${year}|${make}|${model}` : undefined, (s) =>
-    api.options(Number(year), make, model, s),
+  const years = useRequest(
+    'years',
+    (_s, refresh) => vehicleMenus.years(refresh),
+    () => peekCached<number[]>(menuKeys.years()),
   );
-  const record = useRequest(loadId, (s) => api.vehicle(Number(loadId), s));
+  const makes = useRequest(
+    year ? `makes|${year}` : undefined,
+    (_s, refresh) => vehicleMenus.makes(Number(year), refresh),
+    () => peekCached<string[]>(menuKeys.makes(year)),
+  );
+  const models = useRequest(
+    year && make ? `models|${year}|${make}` : undefined,
+    (_s, refresh) => vehicleMenus.models(Number(year), make, refresh),
+    () => peekCached<string[]>(menuKeys.models(year, make)),
+  );
+  const options = useRequest(
+    year && make && model ? `options|${year}|${make}|${model}` : undefined,
+    (_s, refresh) => vehicleMenus.options(Number(year), make, model, refresh),
+    () => peekCached<VehicleOption[]>(menuKeys.options(year, make, model)),
+  );
+  const record = useRequest(
+    loadId,
+    (_s, refresh) => vehicleMenus.vehicle(Number(loadId), refresh),
+    () => peekCached<EpaVehicleRecord>(menuKeys.vehicle(String(loadId))),
+  );
+
+  // Warm the next menu in the cascade so the next dropdown opens instantly.
+  useEffect(() => {
+    if (year) prefetch(() => vehicleMenus.makes(Number(year)));
+  }, [year]);
+  useEffect(() => {
+    if (year && make) prefetch(() => vehicleMenus.models(Number(year), make));
+  }, [year, make]);
+  const onlyModel = models.status === 'ready' && models.data.length === 1 ? models.data[0] : undefined;
+  const onlyOptionId = options.status === 'ready' && options.data.length === 1 ? options.data[0].id : undefined;
+  useEffect(() => {
+    // A make with one model: its versions are the next thing the user needs.
+    if (year && make && onlyModel) prefetch(() => vehicleMenus.options(Number(year), make, onlyModel));
+  }, [year, make, onlyModel]);
+  useEffect(() => {
+    if (onlyOptionId) prefetch(() => vehicleMenus.vehicle(onlyOptionId));
+  }, [onlyOptionId]);
 
   // One listing only: pick it for the user.
   useEffect(() => {

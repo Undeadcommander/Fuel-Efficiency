@@ -15,8 +15,10 @@ import type {
 import {
   compactRouteCandidate,
   expandDriveDiscoveryResponse,
+  expandRouteCandidate,
   expandRouteResponse,
   type WireDriveDiscoveryResponse,
+  type WireRouteCandidate,
   type WireRouteResponse,
 } from '../shared/compactRoute';
 import type {
@@ -75,6 +77,96 @@ async function request<T>(path: string, init?: RequestInit & { signal?: AbortSig
   }
 }
 
+/**
+ * POST that accepts either a plain JSON answer or an NDJSON stream (`{type:'candidate'}` lines, then `{type:'done'}`).
+ * Streamed lines go to `onLine` as they arrive; the `done` payload is returned. Older servers answer plain JSON.
+ */
+async function requestStreamed<T>(
+  path: string,
+  init: RequestInit & { signal?: AbortSignal; timeoutMs?: number },
+  onLine: (line: { type: string; [k: string]: unknown }) => void,
+): Promise<T> {
+  const timeout = AbortSignal.timeout(init.timeoutMs ?? 30_000);
+  const signal = init.signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([init.signal, timeout]) : (init.signal ?? timeout);
+  const timedOut = () => timeout.aborted && !init.signal?.aborted;
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path, {
+      ...init,
+      signal,
+      headers: { Accept: 'application/x-ndjson, application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
+    });
+  } catch (err) {
+    if (timedOut()) throw new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
+    throw err;
+  }
+  if (!res.ok) {
+    let body: Partial<ApiError> = {};
+    try {
+      body = (await res.json()) as ApiError;
+    } catch {
+      /* non-JSON error */
+    }
+    throw new ApiRequestError(body.error ?? `Request failed (${res.status})`, res.status, body.code ?? 'HTTP_ERROR');
+  }
+  const type = res.headers?.get?.('content-type') ?? '';
+  const reader = /ndjson/i.test(type) ? res.body?.getReader?.() : undefined;
+  try {
+    if (!reader) {
+      // Plain JSON (no candidate was streamed, an older server, or a runtime without readable bodies).
+      if (/ndjson/i.test(type)) return parseNdjson<T>(await res.text(), onLine);
+      return (await res.json()) as T;
+    }
+    const decoder = new TextDecoder();
+    let buf = '';
+    let done: T | undefined;
+    const handle = (raw: string) => {
+      const text = raw.trim();
+      if (!text) return;
+      const line = JSON.parse(text) as { type: string; [k: string]: unknown };
+      if (line.type === 'done') done = line.response as T;
+      else if (line.type === 'error') {
+        throw new ApiRequestError(String(line.error ?? 'Route planning failed.'), Number(line.status) || 502, String(line.code ?? 'UPSTREAM_FAILED'));
+      } else onLine(line);
+    };
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buf += decoder.decode(chunk.value, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        handle(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+      }
+    }
+    try {
+      handle(buf + decoder.decode());
+    } catch (err) {
+      // A line cut off mid-JSON means the connection dropped; anything else (an error line) is real.
+      if (!(err instanceof SyntaxError) || done !== undefined) throw err;
+    }
+    if (done === undefined) throw new ApiRequestError('The connection dropped before the routes finished loading. Please try again.', 0, 'STREAM_INCOMPLETE');
+    return done;
+  } catch (err) {
+    if (timedOut()) throw new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
+    throw err;
+  }
+}
+
+function parseNdjson<T>(text: string, onLine: (line: { type: string; [k: string]: unknown }) => void): T {
+  let done: T | undefined;
+  for (const raw of text.split('\n')) {
+    if (!raw.trim()) continue;
+    const line = JSON.parse(raw) as { type: string; [k: string]: unknown };
+    if (line.type === 'done') done = line.response as T;
+    else if (line.type === 'error') {
+      throw new ApiRequestError(String(line.error ?? 'Route planning failed.'), Number(line.status) || 502, String(line.code ?? 'UPSTREAM_FAILED'));
+    } else onLine(line);
+  }
+  if (done === undefined) throw new ApiRequestError('The connection dropped before the routes finished loading. Please try again.', 0, 'STREAM_INCOMPLETE');
+  return done;
+}
+
 const qs = (params: Record<string, string | number | undefined>) =>
   new URLSearchParams(
     Object.entries(params)
@@ -99,18 +191,22 @@ export const api = {
   // Routing (negotiates compact polyline6 + delta-elevation wire encoding via `?compact=1`, ~93-97% smaller gzip.
   // Uses the query param instead of a custom header so cross-origin CORS preflights only need Content-Type + Accept
   // and stay compatible with older Worker deploys and cached 24h Access-Control-Max-Age preflights.)
+  // `onCandidate` asks for a streamed answer (`?stream=1`): each route is handed over as soon as the server has it
+  // (provisional: label/order may still change), then the final response resolves the promise.
   routes: async (
     body: RouteRequest,
     signal?: AbortSignal,
-    opts?: { fresh?: boolean; enrich?: 'none' },
+    opts?: { fresh?: boolean; enrich?: 'none'; onCandidate?: (c: RouteCandidate) => void },
   ): Promise<RouteResponse> => {
-    const query = qs({ fresh: opts?.fresh ? 1 : undefined, enrich: opts?.enrich, compact: 1 });
-    const raw = await request<WireRouteResponse>(`/api/routes${query ? `?${query}` : ''}`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-      signal,
-      timeoutMs: 60_000,
-    });
+    const onCandidate = opts?.onCandidate;
+    const query = qs({ fresh: opts?.fresh ? 1 : undefined, enrich: opts?.enrich, compact: 1, stream: onCandidate ? 1 : undefined });
+    const path = `/api/routes${query ? `?${query}` : ''}`;
+    const init = { method: 'POST', body: JSON.stringify(body), signal, timeoutMs: 60_000 };
+    const raw = onCandidate
+      ? await requestStreamed<WireRouteResponse>(path, init, (line) => {
+          if (line.type === 'candidate' && line.candidate) onCandidate(expandRouteCandidate(line.candidate as WireRouteCandidate));
+        })
+      : await request<WireRouteResponse>(path, init);
     return expandRouteResponse(raw);
   },
   /** Phase 2 enrichment: adds elevation, OSM traffic controls & signal estimates to already-routed candidates. */

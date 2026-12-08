@@ -44,6 +44,30 @@ export function boundsOf(routes: readonly RouteCandidate[], extra: readonly LatL
   return Number.isFinite(south) ? { south, west, north, east } : undefined;
 }
 
+/**
+ * Snaps view bounds outward to a grid proportional to the view size (a power-of-two number of degrees, about a
+ * quarter of the view), so small pans give the SAME bounds. That lets the cue/control subset (and everything
+ * memoized on it) survive a pan instead of changing on every `moveend`. The result always contains the input.
+ */
+export function quantizeBounds(b: Bounds): Bounds {
+  const step = (span: number) => {
+    const s = span / 4;
+    return Number.isFinite(s) && s > 0 ? 2 ** Math.round(Math.log2(s)) : 0;
+  };
+  const latStep = step(b.north - b.south);
+  const lngStep = step(b.east - b.west);
+  if (!latStep || !lngStep) return b;
+  return {
+    south: Math.floor(b.south / latStep) * latStep,
+    north: Math.ceil(b.north / latStep) * latStep,
+    west: Math.floor(b.west / lngStep) * lngStep,
+    east: Math.ceil(b.east / lngStep) * lngStep,
+  };
+}
+
+export const sameBounds = (a?: Bounds, b?: Bounds): boolean =>
+  a === b || (Boolean(a && b) && a!.south === b!.south && a!.north === b!.north && a!.west === b!.west && a!.east === b!.east);
+
 /** Thins a polyline for drawing: keeps at most `max` points, always first/last. */
 export function thinForDisplay<T extends LatLng>(points: readonly T[], max = 4000): T[] {
   if (points.length <= max) return points as T[];

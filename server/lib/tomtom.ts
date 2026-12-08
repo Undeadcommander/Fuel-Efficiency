@@ -40,7 +40,7 @@ import {
 import { recordTomTomCall } from './tomtomUsage';
 
 const HOST = 'https://api.tomtom.com';
-const ROUTE_TIMEOUT_MS = 15_000;
+const ROUTE_TIMEOUT_MS = 9_000;
 const SEARCH_TIMEOUT_MS = 6_000;
 
 /** True when a key is configured, even if calls are paused by the circuit breaker. */
@@ -266,16 +266,20 @@ export class TomTomUnavailableError extends Error {
 /** True for "this request was cancelled by us" (as opposed to a provider time-out or network failure). */
 const isCancelled = (err: UpstreamError) => /cancelled/i.test(err.message);
 
+/** True for "TomTom did not answer within N s" (fetchJson's time-out message). A hung upstream is not retried. */
+const isTimedOut = (err: UpstreamError) => /did not answer within/i.test(err.message);
+
 /**
  * Milliseconds to wait before the single retry of a failed routing call, or undefined when it must not be
- * retried. 429 -> 1100 + 0..700; 502/503/504 and time-outs/network errors -> 400 + 0..400. Never 400/403/404.
+ * retried. 429 -> 1100 + 0..700; 502/503/504 and network errors -> 400 + 0..400. Never 400/403/404, and never
+ * a time-out (a request that hung for the whole timeout would only hang again and double the wait).
  * Math.random is only called here (inside a function), never at module scope.
  */
 function retryDelayMs(err: unknown): number | undefined {
   if (!(err instanceof UpstreamError)) return undefined;
   if (err.status === 429) return RATE_LIMIT_RETRY_MS + Math.random() * RATE_LIMIT_JITTER_MS;
   const transient =
-    err.status === 502 || err.status === 503 || err.status === 504 || (err.status === undefined && !isCancelled(err));
+    err.status === 502 || err.status === 503 || err.status === 504 || (err.status === undefined && !isCancelled(err) && !isTimedOut(err));
   return transient ? TRANSIENT_RETRY_MS + Math.random() * TRANSIENT_JITTER_MS : undefined;
 }
 

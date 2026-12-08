@@ -36,6 +36,11 @@ RoutePlanner  ──setWaypoints → planRoutes()─┤
      buildDrivePlan(bestRoute, vehicle, style, prices) → DrivePlan (speed profile + cues)
                                             ▼
      DrivePlanView (+ RouteMap with cue markers). Traffic auto-refresh re-runs planRoutes().
+
+Latency (see docs/performance-audit.md): once the trip is complete the store prefetches routes (planRoutes joins the
+in-flight job); `?stream=1` streams each candidate as NDJSON so the first route renders as a plan before the rest
+(`routes.streaming`); phase 2 (`/api/routes/enrich`) is cached client-side by route geometry and requested selected-route
+first; style/price/light edits re-score in a Web Worker (`src/engine/planWorker/`, sync fallback in tests).
 ```
 
 Spirited drives (the ★ entry beside the steps):

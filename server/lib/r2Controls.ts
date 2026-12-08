@@ -17,7 +17,7 @@ import type { OverpassNode, OverpassWay } from './trafficControls';
 
 export const TILE_SIZE_DEG = 0.1;
 
-const TILE_READ_CONCURRENCY = 4;
+const TILE_READ_CONCURRENCY = 12;
 const TILE_CACHE_MAX_ENTRIES = 128;
 const TILE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 const TILE_CACHE_TTL_MS = 7 * 24 * 3600 * 1000;

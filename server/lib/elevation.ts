@@ -224,15 +224,18 @@ export async function addElevation(
   for (const fallback of fallbacks) {
     if (!leftovers.length || signal.aborted) break;
     if (fallback === openTopoFetcher) {
+      // All batches start together; OpenTopo's own pacer (openTopoPace) still spaces the actual requests.
       const nextLeftovers: Array<Array<[string, LatLng]>> = [];
-      for (const batch of leftovers.slice(0, MAX_SECONDARY_CALLS)) {
-        if (signal.aborted) break;
-        try {
-          store(batch, await fallback(batch.map(([, p]) => p), signal));
-        } catch {
-          nextLeftovers.push(batch);
-        }
-      }
+      await Promise.all(
+        leftovers.slice(0, MAX_SECONDARY_CALLS).map(async (batch) => {
+          if (signal.aborted) return;
+          try {
+            store(batch, await fallback(batch.map(([, p]) => p), signal));
+          } catch {
+            nextLeftovers.push(batch);
+          }
+        }),
+      );
       leftovers = nextLeftovers;
     } else {
       leftovers = await runFetcher(fallback, leftovers, PRIMARY_CONCURRENCY);

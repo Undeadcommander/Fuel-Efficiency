@@ -26,6 +26,9 @@ import {
 
 export const OSRM_BASE = process.env.OSRM_BASE_URL || 'https://router.project-osrm.org';
 const TIMEOUT_MS = 12_000;
+/** followPathWithOsrm: all of its attempts together; later attempts get shorter time-outs, and none starts below the floor. */
+const FOLLOW_TOTAL_BUDGET_MS = 10_000;
+const MIN_ATTEMPT_MS = 1_500;
 
 // ---------------------------------------------------------------------------
 // Response types (subset we use)
@@ -148,6 +151,8 @@ export interface OsrmRouteOptions {
   signal?: AbortSignal;
   /** false allows U-turns at waypoints (as map apps do); true forbids them; undefined keeps OSRM's default. */
   continueStraight?: boolean;
+  /** Per-request time-out override (default TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 const OSRM_PROVIDER = 'OpenStreetMap routing (OSRM)';
@@ -168,7 +173,7 @@ export async function fetchOsrmRoutes(coords: LatLng[], opts: OsrmRouteOptions =
   if (opts.viaOnly && coords.length > 2) params.set('waypoints', `0;${coords.length - 1}`);
   const body = await fetchJson<OsrmResponse>(`${OSRM_BASE}/route/v1/driving/${coordPath(coords)}?${params}`, {
     provider: OSRM_PROVIDER,
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: opts.timeoutMs ?? TIMEOUT_MS,
     signal: opts.signal,
   });
   if (body.code !== 'Ok' || !body.routes?.length) {
@@ -352,6 +357,11 @@ export async function fetchOsrmMatch(coords: LatLng[], opts: { signal?: AbortSig
  * the path (+-12%).
  */
 export async function followPathWithOsrm(path: LatLng[], signal?: AbortSignal): Promise<OsrmRoute | undefined> {
+  const startedAt = Date.now();
+  /** Time left of the total budget, so a slow OSRM can't stack several 12 s attempts. */
+  const budgetLeftMs = () => FOLLOW_TOTAL_BUDGET_MS - (Date.now() - startedAt);
+  /** Per-attempt time-out: the usual one, shrunk to what is left of the total budget. */
+  const attemptTimeoutMs = () => Math.max(MIN_ATTEMPT_MS, Math.min(TIMEOUT_MS, budgetLeftMs()));
   const pts = withCumulativeDistance(path);
   const total = pts.at(-1)!.distanceM;
   const first = Math.min(25, Math.max(2, Math.ceil(total / 3000) + 1));
@@ -363,6 +373,7 @@ export async function followPathWithOsrm(path: LatLng[], signal?: AbortSignal): 
   };
   let matchedOnce = false;
   for (const n of [...new Set([first, Math.ceil(first / 2), Math.ceil(first / 4), 2])].filter((x) => x >= 2)) {
+    if (matchedOnce && budgetLeftMs() < MIN_ATTEMPT_MS) break; // out of budget: keep the best result so far
     const coords: LatLng[] = [];
     const bearings: string[] = [];
     for (let i = 0; i < n; i++) {
@@ -396,6 +407,7 @@ export async function followPathWithOsrm(path: LatLng[], signal?: AbortSignal): 
             radiuses: coords.map(() => 60),
             viaOnly: true,
             signal: routeAc.signal,
+            timeoutMs: attemptTimeoutMs(),
           })
             .then(([r]) => r)
             .catch((e) => {
@@ -460,6 +472,7 @@ export async function followPathWithOsrm(path: LatLng[], signal?: AbortSignal): 
         radiuses: coords.map(() => 60),
         viaOnly: true,
         signal,
+        timeoutMs: attemptTimeoutMs(),
       });
       if (consider(route)) return route;
     } catch (e) {

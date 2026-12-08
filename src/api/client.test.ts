@@ -145,3 +145,53 @@ describe('api client CORS-safe compact negotiation', () => {
     });
   });
 });
+
+describe('streamed routes (?stream=1 NDJSON)', () => {
+  const ndjson = (lines: unknown[], split = 7) => {
+    const text = lines.map((l) => JSON.stringify(l)).join('\n') + '\n';
+    const bytes = new TextEncoder().encode(text);
+    // Deliver in small chunks so lines straddle chunk boundaries.
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (let i = 0; i < bytes.length; i += split) c.enqueue(bytes.slice(i, i + split));
+        c.close();
+      },
+    });
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' } });
+  };
+  const wire = compactRouteResponse(SAMPLE_ROUTE_RESPONSE);
+
+  it('hands each streamed candidate over before resolving with the final answer', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(ndjson([{ type: 'candidate', candidate: wire.candidates[0] }, { type: 'done', response: wire }]));
+    const seen: string[] = [];
+    const res = await api.routes(SAMPLE_ROUTE_REQ, undefined, { enrich: 'none', onCandidate: (c) => seen.push(c.id) });
+    expect(String(fetchMock.mock.calls[0][0])).toContain('stream=1');
+    expect(seen).toEqual([SAMPLE_ROUTE_RESPONSE.candidates[0].id]);
+    expect(res.candidates).toHaveLength(SAMPLE_ROUTE_RESPONSE.candidates.length);
+    expect(res.candidates[0].points).toHaveLength(SAMPLE_ROUTE_RESPONSE.candidates[0].points.length);
+  });
+
+  it('falls back to a plain JSON answer (older server or nothing streamed)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse(wire));
+    const onCandidate = vi.fn();
+    const res = await api.routes(SAMPLE_ROUTE_REQ, undefined, { onCandidate });
+    expect(onCandidate).not.toHaveBeenCalled();
+    expect(res.candidates).toHaveLength(SAMPLE_ROUTE_RESPONSE.candidates.length);
+  });
+
+  it('turns an error line into ApiRequestError and a cut-off stream into STREAM_INCOMPLETE', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(ndjson([{ type: 'candidate', candidate: wire.candidates[0] }, { type: 'error', status: 422, code: 'NO_ROUTE', error: 'No route.' }]))
+      .mockResolvedValueOnce(ndjson([{ type: 'candidate', candidate: wire.candidates[0] }]));
+    await expect(api.routes(SAMPLE_ROUTE_REQ, undefined, { onCandidate: () => undefined })).rejects.toMatchObject({ code: 'NO_ROUTE', status: 422 });
+    await expect(api.routes(SAMPLE_ROUTE_REQ, undefined, { onCandidate: () => undefined })).rejects.toMatchObject({ code: 'STREAM_INCOMPLETE' });
+  });
+
+  it('does not ask for a stream without onCandidate', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse(wire));
+    await api.routes(SAMPLE_ROUTE_REQ);
+    expect(String(fetchMock.mock.calls[0][0])).not.toContain('stream=1');
+  });
+});

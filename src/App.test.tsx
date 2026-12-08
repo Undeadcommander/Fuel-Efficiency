@@ -19,7 +19,7 @@ vi.mock('./api/client', () => ({
 }));
 
 const { useTrafficAutoRefresh } = await import('./App');
-const { TRAFFIC_REFRESH_MS, useAppStore } = await import('./state/store');
+const { TRAFFIC_REFRESH_MS, useAppStore, clearSessionRouteCache, clearEnrichmentCache } = await import('./state/store');
 const { DEFAULT_STYLE } = await import('./shared/style');
 
 const MIN = 60_000;
@@ -44,6 +44,9 @@ beforeEach(async () => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
   visibility = 'visible';
   routesMock.mockReset();
+  // Each test starts from a cold browser cache (a cached answer would carry another test's fake-clock fetch time).
+  clearSessionRouteCache();
+  clearEnrichmentCache();
   respondNow();
   useAppStore.setState({
     step: 'route',
