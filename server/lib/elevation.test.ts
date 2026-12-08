@@ -199,5 +199,32 @@ describe('elevation', () => {
       expect(wa).toMatch(/unavailable/);
       expect(wb).toMatch(/unavailable/);
     });
+
+    it('starts cold-cache sampling at totalLen / maxSamples and keeps denser spacing when cache is warm', async () => {
+      // Cold cache: 100 km route with maxSamples=100 starts at 1000 m spacing and completes within budget.
+      const coldFetcher = vi.fn(fakeFetcher);
+      const coldRoute = longRoute(100);
+      const wCold = await addElevation([coldRoute], { fetchers: [coldFetcher], maxSamples: 100 });
+      expect(wCold).toBeUndefined();
+      const coldCoords = coldFetcher.mock.calls.reduce((n, c) => n + c[0].length, 0);
+      expect(coldCoords).toBeLessThanOrEqual(100);
+      expect(coldRoute.points.every((p) => Number.isFinite(p.elevationM))).toBe(true);
+
+      // Warm cache: pre-populate a 45 km corridor at 150 m spacing, then add a 5 km route with maxSamples=112.
+      // Because cache.size > 0, buildSamplePlans starts at totalLen / (maxSamples * 3) = 150 m rather than 446 m,
+      // giving the new 5 km route dense (~150 m) samples instead of ~12 sparse ones.
+      resetElevationState();
+      const warmFetcher = vi.fn(fakeFetcher);
+      const base45 = longRoute(45);
+      await addElevation([base45], { fetchers: [warmFetcher], maxSamples: 305 });
+      warmFetcher.mockClear();
+
+      const extra5 = longRoute(5, 38.0, -122.0);
+      const wWarm = await addElevation([clone(base45), extra5], { fetchers: [warmFetcher], maxSamples: 112 });
+      expect(wWarm).toBeUndefined();
+      const warmCoords = warmFetcher.mock.calls.reduce((n, c) => n + c[0].length, 0);
+      expect(warmCoords).toBeGreaterThanOrEqual(30);
+      expect(warmCoords).toBeLessThanOrEqual(40);
+    });
   });
 });

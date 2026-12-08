@@ -106,6 +106,8 @@ const HIGHWAY_OPTIONS: readonly SegOption<HighwayPref>[] = [
 
 export function PreferencesPanel() {
   const uid = useId();
+  const fineTuneId = `${uid}-finetune`;
+  const [fineTuneOpen, setFineTuneOpen] = useState(false);
   const presetId = usePreferencesStore((s) => s.presetId);
   const prefs = usePreferencesStore((s) => s.prefs);
   const basePresetId = usePreferencesStore((s) => s.basePresetId);
@@ -139,9 +141,21 @@ export function PreferencesPanel() {
         ))}
       </div>
 
-      <details className="sd-finetune">
-        <summary>Fine-tune</summary>
-        <div className="stack sd-finetune-body">
+      <div className="sd-finetune">
+        <button
+          type="button"
+          className="btn sm sd-finetune-btn"
+          aria-expanded={fineTuneOpen}
+          aria-controls={fineTuneId}
+          onClick={() => setFineTuneOpen((o) => !o)}
+        >
+          Fine-tune
+          <svg className="sd-finetune-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+            <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        {fineTuneOpen && (
+          <div id={fineTuneId} className="stack sd-finetune-body">
           <fieldset className="sd-fieldset stack gap-xs">
             <legend className="eyebrow">Drive time</legend>
             <label className="sd-range" htmlFor={`${uid}-min`}>
@@ -224,7 +238,7 @@ export function PreferencesPanel() {
               <span>Allow moderately populated areas</span>
             </label>
             <p id={`${uid}-pop`} className="subtle sd-helper">
-              Off: aims for quieter roads away from towns and suburbs. <span className="badge">Applies on next search</span>
+              Off: aims for quieter roads away from towns and suburbs.
             </p>
           </div>
 
@@ -237,8 +251,9 @@ export function PreferencesPanel() {
               )}
             </Tip>
           </div>
-        </div>
-      </details>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

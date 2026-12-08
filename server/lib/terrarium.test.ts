@@ -244,4 +244,96 @@ describe('terrarium', () => {
     expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(20);
     expect(fetchMock.mock.calls.every((c) => /\/10\/\d+\/\d+\.png$/.test(String(c[0])))).toBe(true);
   });
+
+  it('stays at z=11 when total z=11 tiles > 24 but uncached z=11 tiles <= 24', async () => {
+    const flatTile = buildSyntheticPng(256, 256, () => 512);
+    const fetchMock = vi.fn(async (_url: string | URL) => new Response(new Uint8Array(flatTile), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Warm the cache with the first 10 points (<= 24 unique z=11 tiles).
+    const batch = Array.from({ length: 26 }, (_, i) => ({ lat: 37.4, lng: -124.0 + i * 0.2 }));
+    await terrariumBatchFetcher(batch.slice(0, 10));
+    expect(fetchMock.mock.calls.every((c) => /\/11\/\d+\/\d+\.png$/.test(String(c[0])))).toBe(true);
+
+    fetchMock.mockClear();
+    const values = await terrariumBatchFetcher(batch);
+    expect(values).toHaveLength(26);
+    expect(values.every((v) => Math.abs(v - 512) < 0.2)).toBe(true);
+    // Remaining uncached z=11 tiles <= 24, so all new fetches stay at z=11.
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(24);
+    expect(fetchMock.mock.calls.every((c) => /\/11\/\d+\/\d+\.png$/.test(String(c[0])))).toBe(true);
+  });
+
+  it('caps global tile fetch concurrency at 4 across parallel callers and aborts cleanly while queued', async () => {
+    const flatTile = buildSyntheticPng(256, 256, () => 300);
+    let active = 0;
+    let peak = 0;
+    const fetchMock = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 15);
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+        });
+        return new Response(new Uint8Array(flatTile), { status: 200 });
+      } finally {
+        active--;
+      }
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Two concurrent batches of 10 unique z=11 tiles each (each batch has TILE_CONCURRENCY=6).
+    const batchA = Array.from({ length: 10 }, (_, i) => ({ lat: 37.4, lng: -124.0 + i * 0.2 }));
+    const batchB = Array.from({ length: 10 }, (_, i) => ({ lat: 37.4, lng: -120.0 + i * 0.2 }));
+    const [valsA, valsB] = await Promise.all([terrariumBatchFetcher(batchA), terrariumBatchFetcher(batchB)]);
+    expect(valsA).toHaveLength(10);
+    expect(valsB).toHaveLength(10);
+    expect(peak).toBe(4);
+
+    // Queue abort test: fill all 4 global slots with slow fetches, then abort a queued batch before slots free.
+    resetTerrariumState();
+    let blockFetches = true;
+    const gates: Array<() => void> = [];
+    const gatedFetch = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (blockFetches) {
+        await new Promise<void>((resolve, reject) => {
+          gates.push(resolve);
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+      }
+      return new Response(new Uint8Array(flatTile), { status: 200 });
+    });
+    vi.stubGlobal('fetch', gatedFetch);
+
+    const blockerPromise = terrariumBatchFetcher(batchA.slice(0, 4));
+    await vi.waitFor(() => expect(gates).toHaveLength(4));
+
+    const ctlQueued = new AbortController();
+    const queuedPromise = terrariumBatchFetcher(batchB.slice(0, 4), ctlQueued.signal);
+    await Promise.resolve();
+    ctlQueued.abort();
+    await expect(queuedPromise).rejects.toThrow(/cancelled/i);
+    // Queued batch never reached fetch because it aborted while waiting in the semaphore.
+    expect(gatedFetch).toHaveBeenCalledTimes(4);
+
+    blockFetches = false;
+    for (const release of gates) release();
+    const blockerVals = await blockerPromise;
+    expect(blockerVals.every((v) => Math.abs(v - 300) < 0.2)).toBe(true);
+
+    // Semaphore remains healthy for subsequent requests after abort + completion.
+    const followUp = await terrariumBatchFetcher(batchB.slice(0, 2));
+    expect(followUp.every((v) => Math.abs(v - 300) < 0.2)).toBe(true);
+    expect(gatedFetch).toHaveBeenCalledTimes(6);
+  });
 });

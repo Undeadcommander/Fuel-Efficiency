@@ -163,6 +163,16 @@ export class TtlLru<V> {
     private readonly onEvict?: (key: string, value: V) => void,
   ) {}
 
+  has(key: string): boolean {
+    const hit = this.map.get(key);
+    if (!hit) return false;
+    if (hit.expires < Date.now()) {
+      this.delete(key);
+      return false;
+    }
+    return true;
+  }
+
   get(key: string): V | undefined {
     const hit = this.map.get(key);
     if (!hit) return undefined;
@@ -245,10 +255,12 @@ export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (it
  * request that created it, so one shared timer armed by an ended request
  * would strand every waiter behind it.
  */
+export type PacerPriority = 'foreground' | 'background';
+
 export class WindowPacer {
   /** Start times of recent grants, oldest first (at most `limit` kept). */
   private readonly grants: number[] = [];
-  private readonly waiters: Array<{ grant: () => void }> = [];
+  private readonly waiters: Array<{ priority: PacerPriority; grant: () => void }> = [];
 
   constructor(
     private readonly limit: number,
@@ -272,16 +284,21 @@ export class WindowPacer {
     return this.waiters.length;
   }
 
-  wait(signal?: AbortSignal): Promise<void> {
+  wait(signal?: AbortSignal, priority: PacerPriority = 'foreground'): Promise<void> {
     if (signal?.aborted) return Promise.reject(new UpstreamError('request was cancelled', 'pacer'));
     const now = Date.now();
     const free = this.nextFreeAt(now);
-    if (!this.waiters.length && free <= now) {
+    const hasHigherOrEqualQueued =
+      priority === 'background' ? this.waiters.length > 0 : this.waiters.some((w) => w.priority === 'foreground');
+    if (!hasHigherOrEqualQueued && free <= now) {
       this.grants.push(now);
       return Promise.resolve();
     }
-    // Slots ahead of this caller: everyone queued, plus the slot still cooling down.
-    if (this.waiters.length + (free > now ? 1 : 0) >= this.maxQueue) {
+    // Slots ahead of this caller: foreground callers only count foreground waiters so background prefetch can never
+    // crowd out a user-initiated request with 503.
+    const queuedAhead =
+      priority === 'foreground' ? this.waiters.filter((w) => w.priority === 'foreground').length : this.waiters.length;
+    if (queuedAhead + (free > now ? 1 : 0) >= this.maxQueue) {
       return Promise.reject(new UpstreamError('provider is busy; try again shortly', 'pacer', 503));
     }
     return new Promise<void>((resolve, reject) => {
@@ -291,6 +308,7 @@ export class WindowPacer {
         timer = undefined;
       };
       const waiter = {
+        priority,
         grant: () => {
           stopTimer();
           signal?.removeEventListener('abort', onAbort);
@@ -315,12 +333,19 @@ export class WindowPacer {
         reject(new UpstreamError('request was cancelled', 'pacer'));
       };
       signal?.addEventListener('abort', onAbort, { once: true });
-      this.waiters.push(waiter);
+      if (priority === 'foreground') {
+        // Insert behind existing foreground waiters, ahead of background waiters.
+        const firstBg = this.waiters.findIndex((w) => w.priority === 'background');
+        if (firstBg >= 0) this.waiters.splice(firstBg, 0, waiter);
+        else this.waiters.push(waiter);
+      } else {
+        this.waiters.push(waiter);
+      }
       arm();
     });
   }
 
-  /** Grants every waiter whose slot has come, oldest first. Any waiter's timer may call it. */
+  /** Grants every waiter whose slot has come, foreground FIFO before background FIFO. Any waiter's timer may call it. */
   private drain(): void {
     const now = Date.now();
     while (this.waiters.length && this.nextFreeAt(now) <= now) {

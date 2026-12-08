@@ -95,6 +95,23 @@ describe('WindowPacer (sliding window burst)', () => {
     await all;
     expect(at).toEqual([0, 0, 'rejected', 1_000]);
   });
+
+  it('serves foreground callers ahead of queued background callers and never rejects foreground because of background backlog', async () => {
+    const pace = new WindowPacer(1, 1_000, 3);
+    const order: string[] = [];
+    // Consume the initial slot.
+    await pace.wait(undefined, 'foreground');
+    // Fill background queue up to maxQueue (1 cooling + 2 background waiters = 3).
+    const bg1 = pace.wait(undefined, 'background').then(() => order.push('bg1'));
+    const bg2 = pace.wait(undefined, 'background').then(() => order.push('bg2'));
+    // A 3rd background waiter is rejected with 503 because backlog is full.
+    await expect(pace.wait(undefined, 'background')).rejects.toMatchObject({ provider: 'pacer', status: 503 });
+    // A foreground caller still enters (not blocked by background backlog) and runs before bg1/bg2!
+    const fg = pace.wait(undefined, 'foreground').then(() => order.push('fg'));
+    await vi.advanceTimersByTimeAsync(3_500);
+    await Promise.all([bg1, bg2, fg]);
+    expect(order).toEqual(['fg', 'bg1', 'bg2']);
+  });
 });
 
 describe('WindowPacer per-waiter timers', () => {

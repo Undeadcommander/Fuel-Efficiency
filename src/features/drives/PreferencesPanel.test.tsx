@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../api/client';
 import { DRIVE_PRESETS } from '../../engine/drives/preferences';
-import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE } from '../../shared/fixtures/drives';
+import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE, SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_TWISTY_DRIVE } from '../../shared/fixtures/drives';
 import { MX5_2020 } from '../../shared/fixtures/vehicles';
-import type { DriveFit, LatLng, SpiritedDrive } from '../../shared/types';
+import type { DriveDiscoveryResponse, DriveFit, LatLng, SpiritedDrive } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 import { useDrivesStore } from './drivesStore';
 import { DRIVE_PREFS_STORAGE_KEY, usePreferencesStore } from './preferencesStore';
@@ -53,7 +53,7 @@ const { SpiritedDrives } = await import('./SpiritedDrives');
 
 const IDS = SAMPLE_DRIVE_RESPONSE.drives.map((d) => d.id);
 const find = () => screen.getByRole('button', { name: /find spirited drives/i });
-const fineTune = () => fireEvent.click(screen.getByText('Fine-tune'));
+const fineTune = () => fireEvent.click(screen.getByRole('button', { name: 'Fine-tune' }));
 async function search() {
   render(<SpiritedDrives />);
   fireEvent.click(screen.getByText('map-click'));
@@ -75,6 +75,21 @@ afterEach(() => {
 });
 
 describe('PreferencesPanel', () => {
+  it('toggles the fine-tune panel with an accessible button', () => {
+    render(<SpiritedDrives />);
+    const btn = screen.getByRole('button', { name: 'Fine-tune' });
+    expect(btn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('radio', { name: 'Flowing sweepers' })).toBeNull();
+
+    fireEvent.click(btn);
+    expect(btn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('radio', { name: 'Flowing sweepers' })).toBeInTheDocument();
+
+    fireEvent.click(btn);
+    expect(btn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('radio', { name: 'Flowing sweepers' })).toBeNull();
+  });
+
   it('selects presets, flips to Customized on a change, and resets', () => {
     render(<SpiritedDrives />);
     const twisties = screen.getByRole('button', { name: /twisties/i });
@@ -170,19 +185,25 @@ describe('PreferencesPanel', () => {
 });
 
 describe('preferences in the search flow', () => {
-  it('sends avoidPopulated, and asks to search again after the toggle changes', async () => {
-    const discover = vi.mocked(api.discoverDrives);
+  it('prefetches the complementary avoidPopulated variant and switches instantly without re-searching', async () => {
+    const allRes: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: [SAMPLE_OPEN_ROAD_DRIVE] };
+    const quietRes: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: [SAMPLE_TWISTY_DRIVE] };
+    const discover = vi.mocked(api.discoverDrives).mockImplementation(async (body) => (body.avoidPopulated ? quietRes : allRes));
+
     await search();
     expect(discover.mock.calls[0][0].avoidPopulated).toBe(false);
-    expect(screen.queryByText(/Search again to apply/)).toBeNull();
+    expect(screen.getByText(SAMPLE_OPEN_ROAD_DRIVE.name)).toBeInTheDocument();
+
+    await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+    expect(discover.mock.calls[1][0].avoidPopulated).toBe(true);
+    expect(discover.mock.calls[1][2]).toEqual({ priority: 'background' });
 
     fineTune();
+    expect(screen.queryByText(/Applies on next search/)).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: /moderately populated/i }));
-    expect(screen.getByText(/Search again to apply your "Allow moderately populated areas" change/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Search again' }));
-    await screen.findAllByRole('article');
-    expect(discover.mock.calls[1][0].avoidPopulated).toBe(true);
     expect(screen.queryByText(/Search again to apply/)).toBeNull();
+    expect(screen.getByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
+    expect(discover).toHaveBeenCalledTimes(2);
   });
 
   it('shows X of Y with Show all, and an empty state when everything is hidden', async () => {

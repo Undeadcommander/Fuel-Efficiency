@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SAMPLE_OPEN_ROAD_DRIVE,
   SAMPLE_SWEEPER_DRIVE,
@@ -12,9 +12,12 @@ import {
   MX5_2020,
   PRIUS_2021,
 } from '../../shared/fixtures/vehicles';
+import { DEFAULT_SIGNAL_SETTINGS } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { DriveFit, Prices, SpiritedDrive, VehicleProfile } from '../../shared/types';
+import type { DriveFit, Prices, SignalSettings, SpiritedDrive, VehicleProfile } from '../../shared/types';
+import * as routeScoring from '../routeScoring';
 import { personalizeDrives } from './personalize';
+import { DRIVE_PRESETS } from './preferences';
 
 const PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 const DRIVES: SpiritedDrive[] = [SAMPLE_TWISTY_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_OPEN_ROAD_DRIVE];
@@ -301,6 +304,102 @@ describe('personalizeDrives: cost', () => {
     personalizeDrives(five, MX5_2020, style(75), PRICES);
     const ms = performance.now() - t0;
     expect(ms).toBeLessThan(300);
+  });
+});
+
+describe('personalizeDrives: energy memoization', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reuses cached estimateEnergy across preference changes and does not share mutable fuel objects', () => {
+    const spy = vi.spyOn(routeScoring, 'scoreRoutes');
+    const localDrives: SpiritedDrive[] = [
+      { ...SAMPLE_TWISTY_DRIVE, route: { ...SAMPLE_TWISTY_DRIVE.route } },
+      { ...SAMPLE_SWEEPER_DRIVE, route: { ...SAMPLE_SWEEPER_DRIVE.route } },
+    ];
+
+    const first = personalizeDrives(localDrives, MX5_2020, style(75), PRICES, DEFAULT_SIGNAL_SETTINGS, DRIVE_PRESETS[0].prefs);
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    // Mutate returned FuelEstimate to ensure cache stores/returns independent copies.
+    const origCost = fitFor(first, localDrives[0]).fuel.costUsd;
+    fitFor(first, localDrives[0]).fuel.costUsd = 9999;
+
+    // Switching presets / sliders must hit the WeakMap cache without calling scoreRoutes again.
+    const second = personalizeDrives(localDrives, MX5_2020, style(75), PRICES, DEFAULT_SIGNAL_SETTINGS, DRIVE_PRESETS[1].prefs);
+    const third = personalizeDrives(
+      localDrives,
+      MX5_2020,
+      style(75),
+      PRICES,
+      DEFAULT_SIGNAL_SETTINGS,
+      { ...DRIVE_PRESETS[2].prefs, maxStopsPer10Mi: 1, highways: 'none' },
+    );
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(fitFor(second, localDrives[0]).fuel.costUsd).toBe(origCost);
+    expect(fitFor(third, localDrives[0]).fuel).toEqual(fitFor(second, localDrives[0]).fuel);
+    expect(fitFor(third, localDrives[0]).timeS).toBe(fitFor(second, localDrives[0]).timeS);
+  });
+
+  it('invalidates cache when vehicle, style, prices, or signals change, and ignores signal override key order', () => {
+    const spy = vi.spyOn(routeScoring, 'scoreRoutes');
+    const singleDrive: SpiritedDrive[] = [{ ...SAMPLE_TWISTY_DRIVE, route: { ...SAMPLE_TWISTY_DRIVE.route } }];
+
+    const s1: SignalSettings = {
+      ...DEFAULT_SIGNAL_SETTINGS,
+      overrides: { '37.1000,-122.1000': 0.2, '37.2000,-122.2000': 0.8 },
+    };
+    const s1Reordered: SignalSettings = {
+      ...DEFAULT_SIGNAL_SETTINGS,
+      overrides: { '37.2000,-122.2000': 0.8, '37.1000,-122.1000': 0.2 },
+    };
+
+    personalizeDrives(singleDrive, MX5_2020, style(75), PRICES, s1);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // Same signal overrides in different key order -> cache hit.
+    personalizeDrives(singleDrive, { ...MX5_2020 }, style(75), { ...PRICES }, s1Reordered);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // Vehicle physics field change (even with same vehicle id) -> cache miss.
+    personalizeDrives(singleDrive, { ...MX5_2020, massKg: MX5_2020.massKg + 200 }, style(75), PRICES, s1);
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    // Style change -> cache miss.
+    personalizeDrives(singleDrive, MX5_2020, style(25), PRICES, s1);
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    // Prices change -> cache miss.
+    personalizeDrives(singleDrive, MX5_2020, style(75), { ...PRICES, gasUsdPerGal: 4.5 }, s1);
+    expect(spy).toHaveBeenCalledTimes(4);
+
+    // Signals change -> cache miss.
+    personalizeDrives(singleDrive, MX5_2020, style(75), PRICES, { ...s1, redChance: 0.7 });
+    expect(spy).toHaveBeenCalledTimes(5);
+  });
+
+  it('caps per-route cache entries at 16 and evicts the least recently used entry', () => {
+    const spy = vi.spyOn(routeScoring, 'scoreRoutes');
+    const singleDrive: SpiritedDrive[] = [{ ...SAMPLE_TWISTY_DRIVE, route: { ...SAMPLE_TWISTY_DRIVE.route } }];
+
+    // Fill 16 distinct price entries (gasUsdPerGal = 1..16).
+    for (let p = 1; p <= 16; p++) {
+      personalizeDrives(singleDrive, MX5_2020, style(75), { ...PRICES, gasUsdPerGal: p });
+    }
+    expect(spy).toHaveBeenCalledTimes(16);
+
+    // Adding a 17th evicts entry #1 (gasUsdPerGal = 1).
+    personalizeDrives(singleDrive, MX5_2020, style(75), { ...PRICES, gasUsdPerGal: 17 });
+    expect(spy).toHaveBeenCalledTimes(17);
+
+    // Entry #2 is still cached.
+    personalizeDrives(singleDrive, MX5_2020, style(75), { ...PRICES, gasUsdPerGal: 2 });
+    expect(spy).toHaveBeenCalledTimes(17);
+
+    // Entry #1 was evicted, so requesting it recomputes.
+    personalizeDrives(singleDrive, MX5_2020, style(75), { ...PRICES, gasUsdPerGal: 1 });
+    expect(spy).toHaveBeenCalledTimes(18);
   });
 });
 

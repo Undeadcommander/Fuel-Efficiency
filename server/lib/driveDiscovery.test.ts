@@ -700,18 +700,132 @@ describe('TomTom trouble mid-search', () => {
     expect(res.warnings.join(' ')).not.toMatch(/could not be routed/);
   });
 
-  it('routes at most three TomTom loops at once', async () => {
-    let active = 0;
-    let peak = 0;
+  it('routes at most four TomTom loops at once on foreground and two on background prefetch', async () => {
+    const measurePeak = async (priority?: 'foreground' | 'background') => {
+      let active = 0;
+      let peak = 0;
+      const routeLoop: LoopRouter = async (skeleton, ctx) => {
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 8));
+        active--;
+        return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+      };
+      await discoverDrives(req(priority ? { priority } : {}), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
+      return peak;
+    };
+    expect(await measurePeak('foreground')).toBeLessThanOrEqual(4);
+    expect(await measurePeak('background')).toBeLessThanOrEqual(2);
+  });
+
+  it('routes all initial skeletons in Phase 1 before starting Phase 2 repairs', async () => {
+    const order: string[] = [];
+    const seen = new Set<string>();
     const routeLoop: LoopRouter = async (skeleton, ctx) => {
-      active++;
-      peak = Math.max(peak, active);
-      await new Promise((r) => setTimeout(r, 5));
-      active--;
-      return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+      const isInitial = !seen.has(ctx.id);
+      seen.add(ctx.id);
+      order.push(`${isInitial ? 'init' : 'repair'}:${ctx.id}`);
+      await new Promise((r) => setTimeout(r, 2));
+      return { candidate: throughSkeleton(skeleton, ctx.id, isInitial), stretches: [] };
     };
     await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
-    expect(peak).toBeLessThanOrEqual(3);
+    const lastInit = order.reduce((acc, s, i) => (s.startsWith('init:') ? i : acc), -1);
+    const firstRepair = order.findIndex((s) => s.startsWith('repair:'));
+    expect(lastInit).toBeGreaterThanOrEqual(0);
+    expect(firstRepair).toBeGreaterThan(lastInit);
+  });
+
+  it('skips bypassEnclave probes on loops that fail isSaneLoop', async () => {
+    const tinyBox: GeoBounds = { south: AREA.lat - 0.02, north: AREA.lat + 0.02, west: AREA.lng - 0.02, east: AREA.lng + 0.02 };
+    const area = { lat: AREA.lat, lng: AREA.lng, radiusM: 8_047, bounds: tinyBox };
+    const routeLoop: LoopRouter = async (_skeleton, ctx) => withPocket({ ...SAMPLE_TWISTY_DRIVE.route, id: ctx.id }, 0.5, 500);
+    const routePath = vi.fn(async (points: LatLng[], ctx: Parameters<LoopRouter>[1]) => ({
+      candidate: throughSkeleton(points, ctx.id, false),
+      stretches: [],
+    }));
+    await discoverDrives(req({ area }), signal(), { useTomTom: true, routeLoop, routePath, addElevation: noElevation });
+    expect(routePath).not.toHaveBeenCalled();
+  });
+
+  it('reuses per-skeleton OSRM loops across complementary searches without duplicate HTTP calls', async () => {
+    const encodePolyline6 = (points: LatLng[]): string => {
+      let out = '';
+      let pLat = 0;
+      let pLng = 0;
+      const enc = (v: number) => {
+        let x = v < 0 ? ~(v << 1) : v << 1;
+        let s = '';
+        while (x >= 0x20) {
+          s += String.fromCharCode((0x20 | (x & 0x1f)) + 63);
+          x >>= 5;
+        }
+        return s + String.fromCharCode(x + 63);
+      };
+      for (const p of points) {
+        const lat = Math.round(p.lat * 1e6);
+        const lng = Math.round(p.lng * 1e6);
+        out += enc(lat - pLat) + enc(lng - pLng);
+        pLat = lat;
+        pLng = lng;
+      }
+      return out;
+    };
+    const osrmCalls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname.includes('/route/v1/driving/')) {
+        osrmCalls.push(url.pathname);
+        const coords = decodeURIComponent(url.pathname.split('/').pop() ?? '')
+          .split(';')
+          .map((s) => {
+            const [lng, lat] = s.split(',').map(Number);
+            return { lat, lng };
+          });
+        const r = throughSkeleton(coords, 'osrm', false);
+        const segs = r.points.slice(1).map((p, i) => p.distanceM - r.points[i].distanceM);
+        return new Response(
+          JSON.stringify({
+            code: 'Ok',
+            routes: [
+              {
+                distance: r.lengthM,
+                duration: r.lengthM / 20,
+                geometry: encodePolyline6(r.points),
+                legs: [
+                  {
+                    distance: r.lengthM,
+                    duration: r.lengthM / 20,
+                    summary: 'Skyline Blvd',
+                    steps: [
+                      { distance: r.lengthM, duration: r.lengthM / 20, name: 'Skyline Blvd', ref: '', maneuver: { type: 'depart', modifier: '', location: [r.points[0].lng, r.points[0].lat] }, geometry: '' },
+                      { distance: 0, duration: 0, name: 'Skyline Blvd', ref: '', maneuver: { type: 'arrive', modifier: '', location: [r.points[0].lng, r.points[0].lat] }, geometry: '' },
+                    ],
+                    annotation: { distance: segs, duration: segs.map((d) => d / 20), speed: segs.map(() => 20) },
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ elevation: [] }), { status: 500 });
+    });
+    try {
+      // Search 1 populates osrmLoopCache; Search 2 uses slightly shifted vehicle/style exhilaration so osrmCache misses
+      // while identical skeletons hit osrmLoopCache with zero extra OSRM HTTP requests.
+      await discoverDrives(req({ avoidPopulated: false }), signal(), { useTomTom: false, addElevation: noElevation });
+      const afterFirst = osrmCalls.length;
+      expect(afterFirst).toBeGreaterThan(0);
+      await discoverDrives(
+        req({ avoidPopulated: false, vehicle: { ...MX5_2020, massKg: 3_000, vehicleClass: 'suv-large' } }),
+        signal(),
+        { useTomTom: false, addElevation: noElevation },
+      );
+      expect(osrmCalls.length).toBe(afterFirst);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 
@@ -886,6 +1000,8 @@ describe('TomTom slim discovery queries & soft deadline', () => {
       expect(probeReq).toBeDefined();
       for (const u of [loopReq!, probeReq!]) {
         expect(u.searchParams.get('traffic')).toBe('false');
+        expect(u.searchParams.get('instructionsType')).toBe('coded');
+        expect(u.searchParams.has('language')).toBe(false);
         expect(u.searchParams.has('computeTravelTimeFor')).toBe(false);
         expect(u.searchParams.has('extendedRouteRepresentation')).toBe(false);
       }

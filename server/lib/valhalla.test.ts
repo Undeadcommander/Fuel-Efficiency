@@ -41,12 +41,21 @@ describe('valhalla', () => {
     resetBreakers();
   });
 
-  it('reports configuration state from VALHALLA_BASE_URL', () => {
+  it('reports configuration state from VALHALLA_BASE_URL and respects the circuit breaker', async () => {
     expect(valhallaConfigured()).toBe(false);
     process.env.VALHALLA_BASE_URL = '   ';
     expect(valhallaConfigured()).toBe(false);
     process.env.VALHALLA_BASE_URL = 'https://valhalla.example.test/';
     expect(valhallaConfigured()).toBe(true);
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('forbidden', { status: 403 })));
+    await expect(
+      fetchValhallaRoutes([
+        { lat: 37.4419, lng: -122.143 },
+        { lat: 37.45, lng: -122.15 },
+      ]),
+    ).rejects.toThrow();
+    expect(valhallaConfigured()).toBe(false);
   });
 
   it('posts costing options, alternates, and optional API key to /route', async () => {

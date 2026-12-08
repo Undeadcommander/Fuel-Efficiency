@@ -47,6 +47,7 @@ import {
   roadShares,
   SharedInflight,
   mapLimit,
+  type PacerPriority,
   TtlLru,
   UpstreamError,
   type RoadStretch,
@@ -71,6 +72,8 @@ export interface ValidDriveRequest {
   avoidPopulated: boolean;
   /** Require every loop to start and end at `area` (default false: loops may also start elsewhere inside the area). */
   startAtCenter?: boolean;
+  /** Scheduling priority for upstream routing calls (foreground cuts ahead of background prefetch). */
+  priority?: PacerPriority;
 }
 
 /** One routed loop before scoring. */
@@ -86,7 +89,7 @@ export type LoopProvider = 'tomtom' | 'osm';
 /** Routes one loop skeleton (closed: first point = last point). Resolves undefined when no route exists. */
 export type LoopRouter = (
   skeleton: LatLng[],
-  ctx: { id: string; provider: LoopProvider; req: ValidDriveRequest; departure: Date; signal: AbortSignal },
+  ctx: { id: string; provider: LoopProvider; req: ValidDriveRequest; departure: Date; signal: AbortSignal; noRetry?: boolean },
 ) => Promise<RoutedLoop | undefined>;
 
 export interface DiscoveryDeps {
@@ -115,8 +118,18 @@ export const TOMTOM_LOOPS = 6;
  * OSRM only returns fastest routes, so it tries as many skeletons as TomTom and keeps the twistiest.
  */
 export const OSRM_LOOPS = 6;
-/** TomTom loops routed at once: the free tier allows ~5 calls/s and repairs share it, so bursts stay small. */
-const TOMTOM_CONCURRENCY = 3;
+/** TomTom loops routed at once: matches ROUTE_QPS_LIMIT (4) on foreground, gentle (2) on background prefetch. */
+const TOMTOM_CONCURRENCY = 4;
+const TOMTOM_BG_CONCURRENCY = 2;
+/** Discovery-scoped upstream timeouts so a single hung socket never stalls the whole search for 30 s. */
+const DISCOVERY_TOMTOM_TIMEOUT_MS = 8_000;
+const DISCOVERY_VALHALLA_TIMEOUT_MS = 6_000;
+/** Past this elapsed time, skip transient retries on late routing calls so tails stay bounded. */
+const NO_RETRY_AFTER_MS = 4_500;
+/** Skip optional enclave bypass probes once this many clean, enclave-free loops are already ready. */
+const SKIP_BYPASS_ENCLAVE_FREE = 4;
+/** Post-routing grace period for trailing elevation promises once at least 3 loops already have elevation. */
+const ELEVATION_TAIL_GRACE_MS = 4_000;
 /** The public OSRM demo server asks for at most one request per second. */
 const OSRM_INTERVAL_MS = 1_050;
 const ELEVATION_DEADLINE_MS = 10_000;
@@ -167,12 +180,15 @@ const SQRT3 = Math.sqrt(3);
 let osrmPace = new MinInterval(OSRM_INTERVAL_MS, 16);
 /** OSRM results are free to cache; TomTom results are never cached (TomTom terms). */
 const osrmCache = new TtlLru<DriveDiscoveryResponse>(64, 30 * 60_000);
+/** Per-skeleton OSRM/Valhalla loop cache so complementary preference searches reuse coincident loops. */
+const osrmLoopCache = new TtlLru<RoutedLoop>(64, 30 * 60_000);
 const osrmInflight = new SharedInflight<DriveDiscoveryResponse>();
 
 /** Test hook: forget cached searches and reset OSRM pacing. */
 export function resetDriveDiscoveryState(opts: { osrmIntervalMs?: number } = {}): void {
   osrmPace = new MinInterval(opts.osrmIntervalMs ?? OSRM_INTERVAL_MS, 16);
   osrmCache.clear();
+  osrmLoopCache.clear();
 }
 
 export const clampRadiusM = (r: number) => Math.min(DRIVE_RADIUS_LIMITS_M.max, Math.max(DRIVE_RADIUS_LIMITS_M.min, r));
@@ -565,6 +581,8 @@ export function discoveryStyle(req: Pick<ValidDriveRequest, 'style' | 'vehicle'>
 
 function slimTomTomDiscoveryQuery(query: URLSearchParams, sectionTypes: readonly string[]): URLSearchParams {
   query.set('traffic', 'false');
+  query.set('instructionsType', 'coded');
+  query.delete('language');
   query.delete('computeTravelTimeFor');
   query.delete('extendedRouteRepresentation');
   query.delete('sectionType');
@@ -572,18 +590,36 @@ function slimTomTomDiscoveryQuery(query: URLSearchParams, sectionTypes: readonly
   return query;
 }
 
-const defaultRouteLoop: LoopRouter = async (skeleton, { id, provider, req, departure, signal }) => {
+function osrmSkeletonKey(skeleton: readonly LatLng[], req: ValidDriveRequest): string {
+  const pts = skeleton.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(';');
+  return `${req.avoidUnpaved}|${req.style.preferences.avoidTolls}|${pts}`;
+}
+
+const defaultRouteLoop: LoopRouter = async (skeleton, { id, provider, req, departure, signal, noRetry }) => {
+  const priority: PacerPriority = req.priority ?? 'foreground';
   if (provider === 'tomtom') {
     const query = slimTomTomDiscoveryQuery(
       buildRouteQuery({ flavor: 'thrilling', style: discoveryStyle(req), vehicle: req.vehicle, includeConsumption: false }),
       ['speedLimit', 'motorway', 'urban', 'unpaved'],
     );
     if (req.avoidUnpaved) query.append('avoid', 'unpavedRoads');
-    const resp = await calculateRoute(skeleton, query, { signal });
+    const resp = await calculateRoute(skeleton, query, {
+      signal,
+      timeoutMs: DISCOVERY_TOMTOM_TIMEOUT_MS,
+      maxRetries: noRetry || priority === 'background' ? 0 : 1,
+      priority,
+    });
     const route = resp.routes?.[0];
     if (!route) return undefined;
     const n = normalizeTomTomRoute(route, { id, flavor: 'thrilling', departure });
     return { candidate: n.candidate, stretches: n.stretches };
+  }
+  const loopKey = osrmSkeletonKey(skeleton, req);
+  const cachedLoop = osrmLoopCache.get(loopKey);
+  if (cachedLoop) {
+    const cloned = structuredClone(cachedLoop);
+    cloned.candidate.id = id;
+    return cloned;
   }
   if (valhallaConfigured()) {
     try {
@@ -591,31 +627,42 @@ const defaultRouteLoop: LoopRouter = async (skeleton, { id, provider, req, depar
         avoidHighways: true,
         avoidTolls: req.style.preferences.avoidTolls,
         avoidUnpaved: req.avoidUnpaved,
+        timeoutMs: DISCOVERY_VALHALLA_TIMEOUT_MS,
         signal,
       });
       const trip = trips[0];
       if (!trip) return undefined;
       const n = normalizeValhallaRoute(trip, { id, flavor: 'thrilling', departure });
-      return { candidate: n.candidate, stretches: n.stretches };
+      const res: RoutedLoop = { candidate: n.candidate, stretches: n.stretches };
+      osrmLoopCache.set(loopKey, structuredClone(res));
+      return res;
     } catch (err) {
       if (signal.aborted) throw err;
       // Fall back to public OSRM below when Valhalla is unreachable.
     }
   }
-  await osrmPace.wait(signal);
+  await osrmPace.wait(signal, priority);
   const routes = await fetchOsrmRoutes(skeleton, { signal });
   const route = routes[0];
   if (!route) return undefined;
   const n = normalizeOsrmRoute(route, { id, flavor: 'thrilling', departure });
-  return { candidate: n.candidate, stretches: n.stretches };
+  const res: RoutedLoop = { candidate: n.candidate, stretches: n.stretches };
+  osrmLoopCache.set(loopKey, structuredClone(res));
+  return res;
 };
 
 const defaultRoutePath: LoopRouter = async (points, { id, req, departure, signal }) => {
+  const priority: PacerPriority = req.priority ?? 'foreground';
   const query = slimTomTomDiscoveryQuery(
     buildRouteQuery({ flavor: 'fastest', style: discoveryStyle(req), vehicle: req.vehicle, includeConsumption: false }),
     ['speedLimit', 'urban'],
   );
-  const resp = await calculateRoute(points, query, { signal });
+  const resp = await calculateRoute(points, query, {
+    signal,
+    timeoutMs: DISCOVERY_TOMTOM_TIMEOUT_MS,
+    maxRetries: 0,
+    priority,
+  });
   const route = resp.routes?.[0];
   if (!route) return undefined;
   const n = normalizeTomTomRoute(route, { id, flavor: 'fastest', departure });
@@ -624,12 +671,15 @@ const defaultRoutePath: LoopRouter = async (points, { id, req, departure, signal
 
 /** Moves each waypoint onto the most through-road-like road near it (OSRM searches). Keeps the point when none. */
 async function snapWaypoints(skeleton: LatLng[], nearest: NonNullable<DiscoveryDeps['nearestRoads']>, signal: AbortSignal): Promise<LatLng[]> {
-  const out = [...skeleton];
-  for (let i = 1; i < skeleton.length - 1; i++) {
-    const pick = pickThroughRoad(await nearest(skeleton[i], signal));
-    if (pick) out[i] = { lat: pick.lat, lng: pick.lng };
-  }
-  return out;
+  if (skeleton.length <= 2) return [...skeleton];
+  const interior = skeleton.slice(1, -1);
+  const picks = await Promise.all(
+    interior.map(async (pt) => {
+      const pick = pickThroughRoad(await nearest(pt, signal));
+      return pick ? { lat: pick.lat, lng: pick.lng } : pt;
+    }),
+  );
+  return [skeleton[0], ...picks, skeleton[skeleton.length - 1]];
 }
 
 /** First named road near the start of the loop (used to label remote loop starts). */
@@ -704,6 +754,8 @@ function leavesUs(c: RouteCandidate): boolean {
 interface SearchProgress {
   startedAt: number;
   cleanCount: number;
+  /** Clean loops with zero qualifying enclaves; once >= SKIP_BYPASS_ENCLAVE_FREE, skip optional bypass probes. */
+  enclaveFreeCount: number;
 }
 
 /** Shared across one search: how many extra routing calls repairs may still make. */
@@ -728,34 +780,35 @@ function shouldBypassEnclave(scan: EnclaveScan): boolean {
 }
 
 /**
- * Routes one skeleton, then re-routes it (up to MAX_REPAIRS_PER_LOOP times, budget permitting) with detoured
+ * Re-routes an already initially-routed loop (up to MAX_REPAIRS_PER_LOOP times, budget permitting) with detoured
  * waypoints moved onto the through road. A repair is kept only when it detours less. Undefined when the loop
- * cannot be routed or still detours into neighborhoods.
+ * still detours into neighborhoods.
  */
-async function routeWithRepair(
-  skeleton: LatLng[],
+async function finishLoopRepairs(
+  initialLoop: RoutedLoop,
+  initialSkeleton: LatLng[],
+  initialReport: DetourReport,
+  startsAtCenter: boolean,
   ctx: Parameters<LoopRouter>[1],
   routeLoop: LoopRouter,
   budget: RepairBudget,
-  routePath?: LoopRouter,
-): Promise<RoutedLoop | undefined> {
-  const startsAtCenter = haversineM(skeleton[0], ctx.req.area) < 1;
-  // Remote loop starts and drawn-box starts are generated points, so relocate them off residential streets if needed.
-  const relocateStart = Boolean(ctx.req.area.bounds) || !startsAtCenter;
-  if (startsAtCenter && budget.start) skeleton = [budget.start, ...skeleton.slice(1, -1), budget.start];
-  let best = await routeLoop(skeleton, ctx);
-  if (!best || best.candidate.points.length < 2) return best;
-  let bestSkeleton = skeleton;
-  let report: DetourReport = findLoopDetours(best.candidate, bestSkeleton, { relocateStart, stretches: best.stretches });
+): Promise<{ loop: RoutedLoop; skeleton: LatLng[] } | undefined> {
+  let best = initialLoop;
+  let bestSkeleton = initialSkeleton;
+  let report = initialReport;
   const fixingStart = Boolean(report.startOnSpur);
   for (let round = 0; round < MAX_REPAIRS_PER_LOOP && (report.detours.length || report.betterStart); round++) {
     if (round >= 1 && softDeadlineHit(budget.progress)) break;
     if (budget.calls <= 0 || ctx.signal.aborted) break;
     budget.calls--;
-    const next = repairSkeleton(bestSkeleton, report);
+    const effectiveReport =
+      startsAtCenter && budget.start && report.startOnSpur && haversineM(bestSkeleton[0], budget.start) >= 1
+        ? { ...report, betterStart: budget.start }
+        : report;
+    const next = repairSkeleton(bestSkeleton, effectiveReport);
     let routed: RoutedLoop | undefined;
     try {
-      routed = await routeLoop(next, ctx);
+      routed = await routeLoop(next, { ...ctx, noRetry: true });
     } catch (err) {
       if (ctx.signal.aborted) throw err;
       break; // keep what we have; the original loop is still a valid answer if it passes below
@@ -770,17 +823,16 @@ async function routeWithRepair(
     report = nextReport;
   }
   // Share the moved start only among center-anchored loops, once a loop has routed from it without the driveway.
-  if (startsAtCenter && fixingStart && !report.startOnSpur && bestSkeleton[0] !== skeleton[0]) budget.start ??= bestSkeleton[0];
+  if (startsAtCenter && fixingStart && !report.startOnSpur && bestSkeleton[0] !== initialSkeleton[0]) {
+    budget.start ??= bestSkeleton[0];
+  }
   if (report.detours.length) {
     budget.dropped++;
     return undefined;
   }
   budget.progress.cleanCount++;
   best.enclaves = scanLoopForEnclaves(best.candidate, best.stretches);
-  if (routePath && best.enclaves.enclaves.length && !softDeadlineHit(budget.progress) && shouldBypassEnclave(best.enclaves)) {
-    return bypassEnclave(best, bestSkeleton, ctx, routeLoop, routePath, budget);
-  }
-  return best;
+  return { loop: best, skeleton: bestSkeleton };
 }
 
 /**
@@ -804,7 +856,7 @@ async function bypassEnclave(
   const { entry, exit } = enclaveGates(loop.candidate, worst);
   let probe: RoutedLoop | undefined;
   try {
-    probe = await routePath([entry, exit], { ...ctx, id: `${ctx.id}-probe` });
+    probe = await routePath([entry, exit], { ...ctx, id: `${ctx.id}-probe`, noRetry: true });
   } catch (err) {
     if (ctx.signal.aborted) throw err;
   }
@@ -818,7 +870,7 @@ async function bypassEnclave(
   const next = [...skeleton.slice(0, at), { lat: mid.lat, lng: mid.lng }, ...skeleton.slice(at)];
   let routed: RoutedLoop | undefined;
   try {
-    routed = await routeLoop(next, ctx);
+    routed = await routeLoop(next, { ...ctx, noRetry: true });
   } catch (err) {
     if (ctx.signal.aborted) throw err;
     return loop;
@@ -863,6 +915,13 @@ function isSaneLoop(l: RoutedLoop, area: DriveArea): boolean {
   );
 }
 
+/**
+ * Two-phase breadth-first loop routing:
+ *  - Phase 1 routes all initial skeletons first (saturating QPS with no head-of-line blocking behind repairs/bypasses),
+ *    immediately kicking elevation for loops that are already clean and sane.
+ *  - Phase 2a runs waypoint/start repairs on loops that detoured, then Phase 2b runs enclave bypass probes only on
+ *    sane TomTom loops that still need them (skipping once enough clean, enclave-free loops exist or past soft deadline).
+ */
 async function routeAll(
   provider: LoopProvider,
   req: ValidDriveRequest,
@@ -879,10 +938,23 @@ async function routeAll(
     isPopulated: deps.isPopulated,
     startAtCenter: req.startAtCenter,
   });
-  const progress: SearchProgress = { startedAt: Date.now(), cleanCount: 0 };
+  const concurrency =
+    provider === 'tomtom'
+      ? req.priority === 'background'
+        ? TOMTOM_BG_CONCURRENCY
+        : TOMTOM_CONCURRENCY
+      : skeletons.length;
+  const progress: SearchProgress = { startedAt: Date.now(), cleanCount: 0, enclaveFreeCount: 0 };
   const budget: RepairBudget = { calls: provider === 'tomtom' ? MAX_REPAIR_CALLS : OSRM_REPAIR_CALLS, dropped: 0, progress };
   const osmBudget: RepairBudget = { calls: OSRM_REPAIR_CALLS, dropped: 0, progress };
-  const ctxFor = (p: LoopProvider, k: number) => ({ id: `${p === 'tomtom' ? 'tt' : 'osm'}-loop-${k}`, provider: p, req, departure, signal });
+  const ctxFor = (p: LoopProvider, k: number, noRetry = false) => ({
+    id: `${p === 'tomtom' ? 'tt' : 'osm'}-loop-${k}`,
+    provider: p,
+    req,
+    departure,
+    signal,
+    ...(noRetry ? { noRetry: true } : {}),
+  });
   const pipelineElevation = !deps.addElevation;
   const elevationPromises: Array<Promise<string | undefined>> = [];
   const perLoopMaxSamples = Math.max(80, Math.ceil(500 / Math.max(1, skeletons.length)));
@@ -894,49 +966,186 @@ async function routeAll(
     );
   };
 
-  const routeOsm = async (s: LatLng[], k: number, b: RepairBudget) => {
-    const snapped = nearest ? await snapWaypoints(s, nearest, signal) : s;
-    return routeWithRepair(snapped, ctxFor('osm', k), routeLoop, b);
+  type Outcome = { loop?: RoutedLoop; error?: unknown; fellBack?: boolean };
+  interface RepairJob {
+    index: number;
+    loop: RoutedLoop;
+    skeleton: LatLng[];
+    report: DetourReport;
+    startsAtCenter: boolean;
+    effectiveProvider: LoopProvider;
+    fellBack: boolean;
+    ctx: Parameters<LoopRouter>[1];
+    budget: RepairBudget;
+  }
+  interface BypassJob {
+    index: number;
+    loop: RoutedLoop;
+    skeleton: LatLng[];
+    fellBack: boolean;
+    ctx: Parameters<LoopRouter>[1];
+    budget: RepairBudget;
+  }
+
+  const outcomes: Outcome[] = new Array(skeletons.length);
+  const repairJobs: RepairJob[] = [];
+  const bypassJobs: BypassJob[] = [];
+
+  const needsEnclaveBypass = (loop: RoutedLoop, effProvider: LoopProvider): boolean =>
+    effProvider === 'tomtom' &&
+    Boolean(routePath) &&
+    Boolean(loop.enclaves?.enclaves.length) &&
+    shouldBypassEnclave(loop.enclaves!) &&
+    isSaneLoop(loop, req.area);
+
+  const routeInitial = async (s: LatLng[], k: number): Promise<void> => {
+    const startsAtCenter = haversineM(s[0], req.area) < 1;
+    const relocateStart = Boolean(req.area.bounds) || !startsAtCenter;
+    let effProvider: LoopProvider = provider;
+    let usedBudget = budget;
+    let usedSkeleton = s;
+    let loopFellBack = false;
+
+    const runInitialFor = async (p: LoopProvider, sk: LatLng[], b: RepairBudget): Promise<{ loop?: RoutedLoop; skeleton: LatLng[]; ctx: Parameters<LoopRouter>[1] }> => {
+      let prepared = p === 'osm' && nearest ? await snapWaypoints(sk, nearest, signal) : sk;
+      if (startsAtCenter && b.start) prepared = [b.start, ...prepared.slice(1, -1), b.start];
+      const noRetry = Date.now() - progress.startedAt >= NO_RETRY_AFTER_MS;
+      const ctx = ctxFor(p, k, noRetry);
+      const loop = await routeLoop(prepared, ctx);
+      return { loop, skeleton: prepared, ctx };
+    };
+
+    let initial: { loop?: RoutedLoop; skeleton: LatLng[]; ctx: Parameters<LoopRouter>[1] };
+    try {
+      initial = await runInitialFor(effProvider, usedSkeleton, usedBudget);
+    } catch (err) {
+      if (signal.aborted) {
+        outcomes[k] = { error: err };
+        return;
+      }
+      if (effProvider === 'tomtom' && isNoRouteError(err)) {
+        outcomes[k] = {};
+        return;
+      }
+      console.warn(`[drives] ${ctxFor(effProvider, k).id} failed: ${describeRoutingError(err)}`);
+      if (effProvider === 'tomtom' && isTomTomUnavailable(err)) {
+        effProvider = 'osm';
+        usedBudget = osmBudget;
+        try {
+          initial = await runInitialFor('osm', usedSkeleton, osmBudget);
+          if (initial.loop) loopFellBack = true;
+        } catch (err2) {
+          outcomes[k] = { error: err2 };
+          return;
+        }
+      } else {
+        outcomes[k] = { error: err };
+        return;
+      }
+    }
+
+    const { loop, skeleton: prepared, ctx } = initial;
+    if (!loop || loop.candidate.points.length < 2) {
+      outcomes[k] = { loop };
+      return;
+    }
+    const report = findLoopDetours(loop.candidate, prepared, { relocateStart, stretches: loop.stretches });
+    if (!report.detours.length && !report.betterStart) {
+      progress.cleanCount++;
+      loop.enclaves = scanLoopForEnclaves(loop.candidate, loop.stretches);
+      if (needsEnclaveBypass(loop, effProvider)) {
+        bypassJobs.push({ index: k, loop, skeleton: prepared, fellBack: loopFellBack, ctx, budget: usedBudget });
+      } else {
+        if (!loop.enclaves.enclaves.length || !shouldBypassEnclave(loop.enclaves)) progress.enclaveFreeCount++;
+        maybeKickElevation(loop);
+        outcomes[k] = { loop, fellBack: loopFellBack };
+      }
+      return;
+    }
+    if (startsAtCenter && report.startOnSpur && report.betterStart) {
+      usedBudget.start ??= report.betterStart;
+    }
+    repairJobs.push({
+      index: k,
+      loop,
+      skeleton: prepared,
+      report,
+      startsAtCenter,
+      effectiveProvider: effProvider,
+      fellBack: loopFellBack,
+      ctx,
+      budget: usedBudget,
+    });
   };
 
-  let fellBack = 0;
-  type Outcome = { loop?: RoutedLoop; error?: unknown };
-  const one = async (s: LatLng[], k: number): Promise<Outcome> => {
-    try {
-      const loop =
-        provider === 'osm'
-          ? await routeOsm(s, k, budget)
-          : await routeWithRepair(s, ctxFor('tomtom', k), routeLoop, budget, routePath);
-      maybeKickElevation(loop);
-      return { loop };
-    } catch (err) {
-      if (signal.aborted) return { error: err };
-      if (provider === 'tomtom' && isNoRouteError(err)) return {}; // nothing to drive there: skipped, not failed
-      console.warn(`[drives] ${ctxFor(provider, k).id} failed: ${describeRoutingError(err)}`);
-      if (provider === 'tomtom' && isTomTomUnavailable(err)) {
-        // Rate-limited or paused partway through: finish this loop on OpenStreetMap instead of losing it.
-        try {
-          const loop = await routeOsm(s, k, osmBudget);
-          if (loop) fellBack++;
-          maybeKickElevation(loop);
-          return { loop };
-        } catch (err2) {
-          return { error: err2 };
+  // Phase 1: route every initial skeleton before spending calls on repairs or enclave bypasses.
+  await mapLimit(skeletons, concurrency, routeInitial);
+
+  // Phase 2a: repair loops that had waypoint detours or driveway starts.
+  if (repairJobs.length && !signal.aborted) {
+    await mapLimit(repairJobs, concurrency, async (job) => {
+      try {
+        const repaired = await finishLoopRepairs(job.loop, job.skeleton, job.report, job.startsAtCenter, job.ctx, routeLoop, job.budget);
+        if (!repaired) {
+          outcomes[job.index] = {};
+          return;
         }
+        if (needsEnclaveBypass(repaired.loop, job.effectiveProvider)) {
+          bypassJobs.push({
+            index: job.index,
+            loop: repaired.loop,
+            skeleton: repaired.skeleton,
+            fellBack: job.fellBack,
+            ctx: job.ctx,
+            budget: job.budget,
+          });
+        } else {
+          if (!repaired.loop.enclaves?.enclaves.length || !shouldBypassEnclave(repaired.loop.enclaves)) {
+            progress.enclaveFreeCount++;
+          }
+          maybeKickElevation(repaired.loop);
+          outcomes[job.index] = { loop: repaired.loop, fellBack: job.fellBack };
+        }
+      } catch (err) {
+        outcomes[job.index] = { error: err };
       }
-      return { error: err };
-    }
-  };
-  const outcomes = await mapLimit(skeletons, provider === 'tomtom' ? TOMTOM_CONCURRENCY : skeletons.length, one);
+    });
+  }
+
+  // Phase 2b: probe bypasses for sane TomTom loops with qualifying neighborhood enclaves.
+  if (bypassJobs.length && routePath) {
+    await mapLimit(bypassJobs, concurrency, async (job) => {
+      try {
+        const skip =
+          signal.aborted ||
+          softDeadlineHit(progress) ||
+          progress.enclaveFreeCount >= SKIP_BYPASS_ENCLAVE_FREE ||
+          !isSaneLoop(job.loop, req.area);
+        const finalLoop = skip ? job.loop : await bypassEnclave(job.loop, job.skeleton, job.ctx, routeLoop, routePath, job.budget);
+        if (!finalLoop.enclaves?.enclaves.length || !shouldBypassEnclave(finalLoop.enclaves)) {
+          progress.enclaveFreeCount++;
+        }
+        maybeKickElevation(finalLoop);
+        outcomes[job.index] = { loop: finalLoop, fellBack: job.fellBack };
+      } catch (err) {
+        outcomes[job.index] = { error: err };
+      }
+    });
+  }
 
   const loops: RoutedLoop[] = [];
   let failed = 0;
+  let fellBack = 0;
   let firstError: unknown;
   for (const o of outcomes) {
+    if (!o) continue;
     if (o.error !== undefined) {
       failed++;
       firstError ??= o.error;
-    } else if (o.loop && o.loop.candidate.points.length >= 2) loops.push(o.loop);
+    } else if (o.loop && o.loop.candidate.points.length >= 2) {
+      loops.push(o.loop);
+      if (o.fellBack) fellBack++;
+    }
   }
   return { loops, failed, detoured: budget.dropped + osmBudget.dropped, fellBack, firstError, elevationPromises };
 }
@@ -1033,7 +1242,22 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
       if (warn) warnings.add(warn);
     }
   } else if (routed.elevationPromises.length) {
-    await Promise.all(routed.elevationPromises);
+    const allElev = Promise.all(routed.elevationPromises);
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        allElev,
+        new Promise<void>((resolve) => {
+          graceTimer = setTimeout(() => {
+            const ready = sane.filter((l) => l.candidate.points.some((p) => p.elevationM !== undefined)).length;
+            if (ready >= Math.min(3, sane.length)) resolve();
+            else void allElev.then(() => resolve());
+          }, ELEVATION_TAIL_GRACE_MS);
+        }),
+      ]);
+    } finally {
+      if (graceTimer !== undefined) clearTimeout(graceTimer);
+    }
     const withElev = sane.filter((l) => l.candidate.points.some((p) => p.elevationM !== undefined)).length;
     if (sane.length && withElev === 0) {
       warnings.add('Elevation data is unavailable right now, so hill grades are treated as flat.');

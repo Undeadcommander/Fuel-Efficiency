@@ -17,6 +17,7 @@ import type {
 import { kmhToMs, M_PER_MILE, mphToMs, msToMph } from '../../src/shared/units';
 import { decodePolyline6 } from './osrm';
 import {
+  breakerOpen,
   buildRoadSections,
   completeSpeedLimits,
   fetchJson,
@@ -88,6 +89,7 @@ export interface ValhallaRouteOptions {
   avoidUnpaved?: boolean;
   alternatives?: number | boolean;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 export interface NormalizedValhalla {
@@ -96,9 +98,9 @@ export interface NormalizedValhalla {
   estimatedLimitM: number;
 }
 
-/** True when `VALHALLA_BASE_URL` is configured in the environment. */
+/** True when `VALHALLA_BASE_URL` is configured and its circuit breaker is closed. */
 export function valhallaConfigured(): boolean {
-  return Boolean(process.env.VALHALLA_BASE_URL?.trim());
+  return Boolean(process.env.VALHALLA_BASE_URL?.trim()) && !breakerOpen('valhalla');
 }
 
 /** Fetches one or more driving routes from a Valhalla `/route` server. */
@@ -125,7 +127,7 @@ export async function fetchValhallaRoutes(coords: LatLng[], opts: ValhallaRouteO
 
   const res = await fetchJson<ValhallaRouteResponse>(url, {
     provider: 'Valhalla routing',
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: opts.timeoutMs ?? TIMEOUT_MS,
     signal: opts.signal,
     init: {
       method: 'POST',

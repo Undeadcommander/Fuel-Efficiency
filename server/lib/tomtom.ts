@@ -28,6 +28,7 @@ import {
   fetchJson,
   labelFromShares,
   WindowPacer,
+  type PacerPriority,
   normalizeRef,
   roadKindAt,
   roadShares,
@@ -281,17 +282,19 @@ function retryDelayMs(err: unknown): number | undefined {
 export async function calculateRoute(
   locations: LatLng[],
   query: URLSearchParams,
-  opts: { supportingPoints?: LatLng[]; signal?: AbortSignal } = {},
+  opts: { supportingPoints?: LatLng[]; signal?: AbortSignal; timeoutMs?: number; maxRetries?: number; priority?: PacerPriority } = {},
 ): Promise<TomTomRouteResponse> {
-  await routePace.wait(opts.signal);
+  const priority = opts.priority ?? 'foreground';
+  const maxRetries = opts.maxRetries ?? 1;
+  await routePace.wait(opts.signal, priority);
   try {
     return await calculateRouteOnce(locations, query, opts);
   } catch (err) {
-    if (opts.signal?.aborted) throw err;
+    if (opts.signal?.aborted || maxRetries <= 0) throw err;
     const delay = retryDelayMs(err);
     if (delay === undefined) throw err;
     await sleep(delay, opts.signal);
-    await routePace.wait(opts.signal);
+    await routePace.wait(opts.signal, priority);
     return calculateRouteOnce(locations, query, opts);
   }
 }
@@ -354,7 +357,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 async function calculateRouteOnce(
   locations: LatLng[],
   query: URLSearchParams,
-  opts: { supportingPoints?: LatLng[]; signal?: AbortSignal },
+  opts: { supportingPoints?: LatLng[]; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<TomTomRouteResponse> {
   const key = tomtomKey();
   if (!key) throw new TomTomUnavailableError('TomTom is not configured');
@@ -375,7 +378,12 @@ async function calculateRouteOnce(
         }),
       }
     : undefined;
-  return fetchJson<TomTomRouteResponse>(url, { provider: 'TomTom routing', timeoutMs: ROUTE_TIMEOUT_MS, init, signal: opts.signal });
+  return fetchJson<TomTomRouteResponse>(url, {
+    provider: 'TomTom routing',
+    timeoutMs: opts.timeoutMs ?? ROUTE_TIMEOUT_MS,
+    init,
+    signal: opts.signal,
+  });
 }
 
 // ---------------------------------------------------------------------------

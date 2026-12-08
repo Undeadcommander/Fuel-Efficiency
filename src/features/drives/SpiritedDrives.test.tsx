@@ -10,6 +10,7 @@ import type { DriveDiscoveryResponse, DriveFit, DrivingCue, GeoBounds, LatLng, R
 import { useAppStore } from '../../state/store';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { useDrivesStore } from './drivesStore';
+import { usePreferencesStore } from './preferencesStore';
 
 // The Leaflet map is replaced by buttons that "click" known points; its props are captured for assertions.
 interface MapProps {
@@ -75,13 +76,30 @@ const BEST_FIRST = [SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_
 
 const findButton = () => screen.getByRole('button', { name: /find spirited drives/i });
 const chooseCenter = () => fireEvent.click(screen.getByText('map-click-los-gatos'));
-const lastRequest = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls[spy.mock.calls.length - 1][0];
+const primaryCalls = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls.filter((c) => c[2]?.priority !== 'background');
+const bgCalls = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls.filter((c) => c[2]?.priority === 'background');
+const lastPrimaryRequest = (spy: MockInstance<typeof api.discoverDrives>) => {
+  const calls = primaryCalls(spy);
+  return calls[calls.length - 1][0];
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 let discover: MockInstance<typeof api.discoverDrives>;
 
 beforeEach(() => {
   mapProps = {};
+  window.localStorage.clear();
   useDrivesStore.getState().reset();
+  usePreferencesStore.getState().setPreset('balanced');
   useAppStore.setState({
     vehicle: MX5_2020,
     location: { status: 'unknown' },
@@ -187,8 +205,10 @@ describe('SpiritedDrives', () => {
 
   it('sends the area, vehicle, style and avoidUnpaved in the request', async () => {
     await search();
-    expect(discover).toHaveBeenCalledTimes(1);
-    const req = lastRequest(discover);
+    await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+    expect(primaryCalls(discover)).toHaveLength(1);
+    expect(bgCalls(discover)).toHaveLength(1);
+    const req = primaryCalls(discover)[0][0];
     expect(req.area.lat).toBe(LOS_GATOS.lat);
     expect(req.area.lng).toBe(LOS_GATOS.lng);
     expect(req.area.radiusM).toBeCloseTo(milesToMeters(20), 3);
@@ -197,6 +217,7 @@ describe('SpiritedDrives', () => {
     expect(req.avoidUnpaved).toBe(true);
     expect(req.avoidPopulated).toBe(false);
     expect(discover.mock.calls[0][1]).toBeInstanceOf(AbortSignal);
+    expect(bgCalls(discover)[0][0].avoidPopulated).toBe(true);
   });
 
   it('uses the chosen radius preset and the unpaved toggle', async () => {
@@ -208,7 +229,7 @@ describe('SpiritedDrives', () => {
     expect(mapProps.area?.radiusM).toBeCloseTo(milesToMeters(35), 3);
     fireEvent.click(findButton());
     await screen.findAllByRole('article');
-    const req = lastRequest(discover);
+    const req = lastPrimaryRequest(discover);
     expect(req.area.radiusM).toBeCloseTo(milesToMeters(35), 3);
     expect(req.avoidUnpaved).toBe(false);
   });
@@ -241,7 +262,7 @@ describe('SpiritedDrives', () => {
     expect(alert).toHaveTextContent('Too many searches. Wait a minute.');
     fireEvent.click(within(alert).getByRole('button', { name: /retry/i }));
     await screen.findAllByRole('article');
-    expect(discover).toHaveBeenCalledTimes(2);
+    expect(primaryCalls(discover)).toHaveLength(2);
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -334,8 +355,9 @@ describe('SpiritedDrives', () => {
       fireEvent.click(drawButton());
       fireEvent.click(screen.getByText('map-draw-box'));
       await screen.findAllByRole('article');
-      expect(discover).toHaveBeenCalledTimes(1);
-      const area = lastRequest(discover).area;
+      await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+      expect(primaryCalls(discover)).toHaveLength(1);
+      const area = lastPrimaryRequest(discover).area;
       expect(area.bounds).toBeDefined();
       expect(area.bounds!.south).toBeCloseTo(DRAWN.south, 2);
       expect(area.bounds!.north).toBeCloseTo(DRAWN.north, 2);
@@ -364,8 +386,8 @@ describe('SpiritedDrives', () => {
       expect(screen.getByRole('radio', { name: '20 mi' })).toBeChecked();
       expect(mapProps.area?.bounds).toBeUndefined();
       fireEvent.click(findButton());
-      await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
-      const area = lastRequest(discover).area;
+      await waitFor(() => expect(primaryCalls(discover)).toHaveLength(2));
+      const area = lastPrimaryRequest(discover).area;
       expect(area.bounds).toBeUndefined();
       expect(area.radiusM).toBeCloseTo(milesToMeters(20), 3);
     });
@@ -389,7 +411,7 @@ describe('SpiritedDrives', () => {
       // Monterey Bay: the box center is out at sea.
       act(() => mapProps.onAreaDraw?.({ south: 36.5, west: -122.6, north: 36.8, east: -121.7 }));
       await screen.findAllByRole('article');
-      const area = lastRequest(discover).area;
+      const area = lastPrimaryRequest(discover).area;
       expect(isInUnitedStates(area)).toBe(true);
       expect(area.bounds).toBeDefined();
       expect(screen.queryByText(/You changed the area/)).toBeNull();
@@ -416,7 +438,7 @@ describe('SpiritedDrives', () => {
       chooseCenter();
       fireEvent.click(findButton());
       await screen.findAllByRole('article');
-      expect(lastRequest(discover).startAtCenter).toBe(false);
+      expect(lastPrimaryRequest(discover).startAtCenter).toBe(false);
       expect(screen.queryByText(/You changed the area/)).toBeNull();
 
       // Checking the toggle marks existing results stale and sends startAtCenter: true on re-search.
@@ -425,8 +447,8 @@ describe('SpiritedDrives', () => {
       expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
 
       fireEvent.click(findButton());
-      await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
-      expect(lastRequest(discover).startAtCenter).toBe(true);
+      await waitFor(() => expect(primaryCalls(discover)).toHaveLength(2));
+      expect(lastPrimaryRequest(discover).startAtCenter).toBe(true);
       expect(screen.queryByText(/You changed the area/)).toBeNull();
 
       // Unchecking again also marks results stale until re-searched.
@@ -445,7 +467,7 @@ describe('SpiritedDrives', () => {
       fireEvent.click(screen.getByText('map-draw-box'));
       await screen.findAllByRole('article');
       expect(screen.queryByRole('checkbox', { name: /start loops at this location/i })).toBeNull();
-      expect(lastRequest(discover).startAtCenter).toBe(false);
+      expect(lastPrimaryRequest(discover).startAtCenter).toBe(false);
       expect(screen.queryByText(/You changed the area/)).toBeNull();
 
       // Clearing the drawn box restores the checkbox (still checked) and marks results stale.
@@ -509,6 +531,205 @@ describe('SpiritedDrives', () => {
         lat: LOS_GATOS.lat,
         lng: LOS_GATOS.lng,
       });
+    });
+  });
+
+  describe('complementary preference prefetch', () => {
+    const ALL_RES: DriveDiscoveryResponse = {
+      ...SAMPLE_DRIVE_RESPONSE,
+      drives: [SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE],
+    };
+    const QUIET_RES: DriveDiscoveryResponse = {
+      ...SAMPLE_DRIVE_RESPONSE,
+      drives: [SAMPLE_TWISTY_DRIVE],
+    };
+
+    it('resolves primary and renders cards + interactive map before background prefetch starts', async () => {
+      const primary = deferred<DriveDiscoveryResponse>();
+      const bg = deferred<DriveDiscoveryResponse>();
+      discover.mockImplementation((_body, _sig, opts) => (opts?.priority === 'background' ? bg.promise : primary.promise));
+
+      render(<SpiritedDrives />);
+      chooseCenter();
+      fireEvent.click(findButton());
+
+      // While primary is pending, background call #2 must NOT have been made yet.
+      expect(discover).toHaveBeenCalledTimes(1);
+      expect(bgCalls(discover)).toHaveLength(0);
+
+      await act(async () => primary.resolve(ALL_RES));
+      expect(await screen.findAllByRole('article')).toHaveLength(2);
+      expect(screen.getByText(SAMPLE_OPEN_ROAD_DRIVE.name)).toBeInTheDocument();
+
+      // Now background prefetch starts with priority: 'background'.
+      await waitFor(() => expect(bgCalls(discover)).toHaveLength(1));
+      expect(bgCalls(discover)[0][0].avoidPopulated).toBe(true);
+      expect(mapProps.routes).toHaveLength(2);
+    });
+
+    it('keeps map route selection, Show on map, and cards interactive while background prefetch is pending', async () => {
+      const bg = deferred<DriveDiscoveryResponse>();
+      discover.mockImplementation((_body, _sig, opts) => (opts?.priority === 'background' ? bg.promise : Promise.resolve(ALL_RES)));
+
+      render(<SpiritedDrives />);
+      chooseCenter();
+      fireEvent.click(findButton());
+      await screen.findAllByRole('article');
+      await waitFor(() => expect(bgCalls(discover)).toHaveLength(1));
+
+      // Background is still pending: UI is not blocked and map/card selection works.
+      expect(screen.queryByText(/Scouting roads/)).toBeNull();
+      expect(findButton()).toBeEnabled();
+      expect(mapProps.onMapClick).toBeDefined();
+
+      // personalizeDrives (mock) reverses ALL_RES -> [SWEEPER, OPEN_ROAD].
+      act(() => mapProps.onSelectRoute?.(SAMPLE_OPEN_ROAD_DRIVE.route.id));
+      expect(mapProps.selectedRouteId).toBe(SAMPLE_OPEN_ROAD_DRIVE.route.id);
+      expect(screen.getAllByRole('article')[1]).toHaveAttribute('aria-current', 'true');
+
+      fireEvent.click(within(screen.getAllByRole('article')[0]).getByRole('button', { name: /show .* on map/i }));
+      expect(mapProps.selectedRouteId).toBe(SAMPLE_SWEEPER_DRIVE.route.id);
+    });
+
+    it('swaps drives instantly with zero extra API calls and no Search again banner once background resolves', async () => {
+      discover.mockImplementation(async (body) => (body.avoidPopulated ? QUIET_RES : ALL_RES));
+
+      render(<SpiritedDrives />);
+      chooseCenter();
+      fireEvent.click(findButton());
+      await screen.findAllByRole('article');
+      await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+
+      // Switch preset Balanced (allowPopulated: true) -> Twisties (allowPopulated: false).
+      fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
+      expect(screen.queryByText(/Search again/i)).toBeNull();
+      expect(screen.getAllByRole('article')).toHaveLength(1);
+      expect(screen.getByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
+      expect(discover).toHaveBeenCalledTimes(2);
+
+      // Switch back to Balanced -> swaps instantly back with zero extra API calls.
+      fireEvent.click(screen.getByRole('button', { name: 'Balanced' }));
+      expect(screen.getAllByRole('article')).toHaveLength(2);
+      expect(screen.getByText(SAMPLE_OPEN_ROAD_DRIVE.name)).toBeInTheDocument();
+      expect(discover).toHaveBeenCalledTimes(2);
+
+      // Toggling Allow moderately populated areas in Fine-tune also swaps instantly.
+      fireEvent.click(screen.getByRole('button', { name: 'Fine-tune' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /moderately populated/i }));
+      expect(screen.queryByText(/Search again/i)).toBeNull();
+      expect(screen.getByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
+      expect(discover).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows non-blocking loading notice when switching early and renders drives when background resolves', async () => {
+      const bg = deferred<DriveDiscoveryResponse>();
+      discover.mockImplementation((_body, _sig, opts) => (opts?.priority === 'background' ? bg.promise : Promise.resolve(ALL_RES)));
+
+      render(<SpiritedDrives />);
+      chooseCenter();
+      fireEvent.click(findButton());
+      await screen.findAllByRole('article');
+      await waitFor(() => expect(bgCalls(discover)).toHaveLength(1));
+
+      // Switch to Twisties before background resolves.
+      fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
+      expect(screen.getByText(/Loading quieter roads away from towns/)).toBeInTheDocument();
+      expect(screen.queryAllByRole('article')).toHaveLength(0);
+      expect(mapProps.onMapClick).toBeDefined();
+
+      // Background resolves -> new drives render automatically.
+      await act(async () => bg.resolve(QUIET_RES));
+      expect(await screen.findByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
+      expect(screen.queryByText(/Loading quieter roads away from towns/)).toBeNull();
+    });
+
+    it('does not show error on primary when background fails, and lets user retry when switching to it', async () => {
+      discover
+        .mockResolvedValueOnce(ALL_RES)
+        .mockRejectedValueOnce(new ApiRequestError('Background busy', 503, 'UPSTREAM_FAILED'))
+        .mockResolvedValueOnce(QUIET_RES);
+
+      render(<SpiritedDrives />);
+      chooseCenter();
+      fireEvent.click(findButton());
+      await screen.findAllByRole('article');
+      await waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('error'));
+
+      // Primary preference view shows NO error.
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByText(SAMPLE_OPEN_ROAD_DRIVE.name)).toBeInTheDocument();
+
+      // Switch to failed preference -> shows retry banner.
+      fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('Background busy');
+
+      // Clicking Retry loads the preference cleanly (foreground priority).
+      fireEvent.click(within(alert).getByRole('button', { name: /retry/i }));
+      expect(await screen.findByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(discover).toHaveBeenCalledTimes(3);
+      expect(discover.mock.calls[2][2]).toBeUndefined();
+    });
+
+    it('aborts in-flight background prefetch when Plan this drive or a new search starts', async () => {
+      const bgSignals: AbortSignal[] = [];
+      discover.mockImplementation((_body, sig, opts) => {
+        if (opts?.priority === 'background') {
+          if (sig) bgSignals.push(sig);
+          return new Promise<DriveDiscoveryResponse>(() => undefined);
+        }
+        return Promise.resolve(ALL_RES);
+      });
+
+      render(<SpiritedDrives />);
+      chooseCenter();
+      fireEvent.click(findButton());
+      await screen.findAllByRole('article');
+      await waitFor(() => expect(bgSignals).toHaveLength(1));
+      expect(bgSignals[0].aborted).toBe(false);
+
+      // Clicking "Plan this drive" aborts background prefetch.
+      fireEvent.click(within(screen.getAllByRole('article')[0]).getByRole('button', { name: /plan this drive/i }));
+      expect(bgSignals[0].aborted).toBe(true);
+
+      // Starting another search also aborts any in-flight background prefetch from the previous search.
+      fireEvent.click(findButton());
+      await waitFor(() => expect(bgSignals).toHaveLength(2));
+      expect(bgSignals[1].aborted).toBe(false);
+      fireEvent.click(findButton());
+      expect(bgSignals[1].aborted).toBe(true);
+    });
+
+    it('does not auto-retry prefetch immediately after the user clicks Cancel, and flags avoidUnpaved changes as stale', async () => {
+      const bg = deferred<DriveDiscoveryResponse>();
+      const secondPrimary = deferred<DriveDiscoveryResponse>();
+      let primaryCount = 0;
+      discover.mockImplementation((_body, _sig, opts) => {
+        if (opts?.priority === 'background') return bg.promise;
+        primaryCount++;
+        return primaryCount === 1 ? Promise.resolve(ALL_RES) : secondPrimary.promise;
+      });
+
+      render(<SpiritedDrives />);
+      chooseCenter();
+      fireEvent.click(findButton());
+      await screen.findAllByRole('article');
+      await waitFor(() => expect(bgCalls(discover)).toHaveLength(1));
+
+      // Toggling Avoid unpaved roads marks results stale and aborts prefetch without triggering a phantom retry.
+      fireEvent.click(screen.getByRole('checkbox', { name: /avoid unpaved roads/i }));
+      expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
+      // Toggle back to match searchedAvoidUnpaved so stale clears, switch to Twisties, start a search, then Cancel.
+      fireEvent.click(screen.getByRole('checkbox', { name: /avoid unpaved roads/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
+      fireEvent.click(findButton());
+      expect(await screen.findByText(/Scouting roads/)).toBeInTheDocument();
+      const callsBeforeCancel = discover.mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+      // Wait a tick and verify Cancel did NOT trigger a new retryPrefetch request.
+      await new Promise((r) => setTimeout(r, 20));
+      expect(discover.mock.calls.length).toBe(callsBeforeCancel);
     });
   });
 });

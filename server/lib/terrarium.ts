@@ -3,7 +3,7 @@
  *
  * Tiles are 256x256 PNGs encoding elevation in meters as `(R * 256 + G + B / 256) - 32768`.
  * Decoded tiles are stored compactly as `Uint16Array(w * h)` in biased decimeters (`(elevM + 500) * 10`,
- * 128 KB per tile covering `-500.0 m` to `+6,053.5 m`) inside a bounded 48-tile LRU (~6 MB), backed by
+ * 128 KB per tile covering `-500.0 m` to `+6,053.5 m`) inside a bounded 96-tile LRU (~12 MB), backed by
  * optional `edgeCache` (compressed PNG bytes) and `SharedInflight` per-tile deduplication.
  */
 import { inflateSync } from 'node:zlib';
@@ -16,10 +16,11 @@ const DEFAULT_BASE_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrariu
 const DEFAULT_ZOOM = 11;
 const FALLBACK_ZOOM = 10;
 const MAX_Z11_TILES = 24;
-const MAX_CACHED_TILES = 48;
+const MAX_CACHED_TILES = 96;
 const TILE_TTL_MS = 30 * 24 * 3600 * 1000;
 const EDGE_TTL_S = 30 * 24 * 3600;
 const TILE_CONCURRENCY = 6;
+const GLOBAL_TILE_FETCH_LIMIT = 4;
 const TIMEOUT_MS = 8_000;
 const MAX_MERCATOR_LAT = 85.05112878;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
@@ -41,8 +42,79 @@ interface ParsedPng {
   idat: Uint8Array;
 }
 
+class TileFetchSemaphore {
+  private active = 0;
+  private readonly waiters: Array<{
+    signal: AbortSignal;
+    grant: () => void;
+    cancel: () => void;
+  }> = [];
+
+  constructor(private readonly limit: number) {}
+
+  acquire(signal: AbortSignal): Promise<() => void> {
+    if (signal.aborted) {
+      return Promise.reject(new UpstreamError('Terrarium elevation request was cancelled', 'Terrarium elevation'));
+    }
+    if (this.active < this.limit) {
+      this.active++;
+      return Promise.resolve(this.makeRelease());
+    }
+    return new Promise<() => void>((resolve, reject) => {
+      const onAbort = () => {
+        const idx = this.waiters.indexOf(waiter);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        reject(new UpstreamError('Terrarium elevation request was cancelled', 'Terrarium elevation'));
+      };
+      const waiter = {
+        signal,
+        grant: () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(this.makeRelease());
+        },
+        cancel: () => {
+          signal.removeEventListener('abort', onAbort);
+          reject(new UpstreamError('Terrarium elevation request was cancelled', 'Terrarium elevation'));
+        },
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.waiters.push(waiter);
+    });
+  }
+
+  reset(): void {
+    while (this.waiters.length > 0) {
+      this.waiters.shift()!.cancel();
+    }
+    this.active = 0;
+  }
+
+  private makeRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active = Math.max(0, this.active - 1);
+      this.drain();
+    };
+  }
+
+  private drain(): void {
+    while (this.active < this.limit && this.waiters.length > 0) {
+      const next = this.waiters.shift()!;
+      if (next.signal.aborted) {
+        next.cancel();
+        continue;
+      }
+      this.active++;
+      next.grant();
+    }
+  }
+}
+
 let tileCache = new TtlLru<DecodedTerrariumTile>(MAX_CACHED_TILES, TILE_TTL_MS);
 let tileInflight = new SharedInflight<DecodedTerrariumTile>();
+let tileFetchSemaphore = new TileFetchSemaphore(GLOBAL_TILE_FETCH_LIMIT);
 
 function terrariumBaseUrl(): string {
   return (process.env.TERRARIUM_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, '');
@@ -268,7 +340,13 @@ async function loadTile(zoom: number, tileX: number, tileY: number, signal?: Abo
       }
     }
 
-    const pngBytes = await fetchTilePng(`${terrariumBaseUrl()}/${key}.png`, sharedSignal);
+    const release = await tileFetchSemaphore.acquire(sharedSignal);
+    let pngBytes: Uint8Array;
+    try {
+      pngBytes = await fetchTilePng(`${terrariumBaseUrl()}/${key}.png`, sharedSignal);
+    } finally {
+      release();
+    }
     const decoded = await decodeTerrariumPngAsync(pngBytes);
     tileCache.set(key, decoded);
     if (edgeStore) {
@@ -298,13 +376,22 @@ export const terrariumBatchFetcher: ElevationFetcher = async (batch, signal) => 
   }
 
   if (uniqueTiles.size > MAX_Z11_TILES) {
-    zoom = FALLBACK_ZOOM;
-    mapped = batch.map((p) => mapPoint(p, zoom));
-    uniqueTiles.clear();
-    for (const m of mapped) {
-      if (!m) continue;
-      const key = `${zoom}/${m.tileX}/${m.tileY}`;
-      if (!uniqueTiles.has(key)) uniqueTiles.set(key, { zoom, tileX: m.tileX, tileY: m.tileY });
+    let uncachedZ11 = 0;
+    for (const key of uniqueTiles.keys()) {
+      if (!tileCache.has(key)) {
+        uncachedZ11++;
+        if (uncachedZ11 > MAX_Z11_TILES) break;
+      }
+    }
+    if (uncachedZ11 > MAX_Z11_TILES) {
+      zoom = FALLBACK_ZOOM;
+      mapped = batch.map((p) => mapPoint(p, zoom));
+      uniqueTiles.clear();
+      for (const m of mapped) {
+        if (!m) continue;
+        const key = `${zoom}/${m.tileX}/${m.tileY}`;
+        if (!uniqueTiles.has(key)) uniqueTiles.set(key, { zoom, tileX: m.tileX, tileY: m.tileY });
+      }
     }
   }
 
@@ -326,4 +413,6 @@ export const terrariumBatchFetcher: ElevationFetcher = async (batch, signal) => 
 export function resetTerrariumState(): void {
   tileCache.clear();
   tileInflight = new SharedInflight();
+  tileFetchSemaphore.reset();
+  tileFetchSemaphore = new TileFetchSemaphore(GLOBAL_TILE_FETCH_LIMIT);
 }

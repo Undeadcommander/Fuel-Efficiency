@@ -62,8 +62,8 @@ export function createApp() {
   app.use('/api/geocode', rateLimit('address lookup', { perMinute: 180, burst: 60 }));
   app.use('/api/vehicles', rateLimit('vehicle lookup', { perMinute: 300, burst: 100 }));
   app.use('/api/export-stops', rateLimit('maps export check', { perMinute: 20, burst: 10 }));
-  // One spirited-drive search plans several loops (up to ~6 routing calls plus elevation), so it is limited harder.
-  app.use('/api/drives', rateLimit('drive discovery', { perMinute: 6, burst: 4 }));
+  // One spirited-drive search plans the active preference plus a background prefetch of the complementary preference.
+  app.use('/api/drives', rateLimit('drive discovery', { perMinute: 12, burst: 8 }));
 
   app.use('/api/vehicles', vehiclesRouter);
   app.use('/api/drives', drivesRouter);

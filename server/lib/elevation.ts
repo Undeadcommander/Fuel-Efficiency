@@ -147,7 +147,8 @@ function sampleRoutePoints(points: RoutePoint[], distances: number[]): LatLng[] 
 /** Picks a spacing that keeps uncached samples within budget and returns the sampled plans directly. */
 function buildSamplePlans(routes: RouteCandidate[], maxSamples = MAX_SAMPLES): SamplePlan[] {
   const totalLen = routes.reduce((s, r) => s + r.lengthM, 0);
-  let spacing = Math.max(BASE_SPACING_M, totalLen / (maxSamples * 3));
+  const divisor = cache.size === 0 ? maxSamples : maxSamples * 3;
+  let spacing = Math.max(BASE_SPACING_M, totalLen / divisor);
   for (let i = 0; ; i++) {
     const plans = routes.map((r) => {
       const distances = sampleDistances(r.lengthM, spacing);

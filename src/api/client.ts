@@ -138,8 +138,13 @@ export const api = {
   tileUrl: (layer: TileLayer) => `${API_BASE}/api/tiles/${layer}/{z}/{x}/{y}.png`,
 
   // Spirited drives: several routing calls plus elevation, so it gets the longer timeout.
-  discoverDrives: async (body: DriveDiscoveryRequest, signal?: AbortSignal): Promise<DriveDiscoveryResponse> => {
-    const raw = await request<WireDriveDiscoveryResponse>('/api/drives/discover?compact=1', {
+  discoverDrives: async (
+    body: DriveDiscoveryRequest,
+    signal?: AbortSignal,
+    opts?: { priority?: 'foreground' | 'background' },
+  ): Promise<DriveDiscoveryResponse> => {
+    const query = qs({ compact: 1, priority: opts?.priority === 'background' ? 'background' : undefined });
+    const raw = await request<WireDriveDiscoveryResponse>(`/api/drives/discover?${query}`, {
       method: 'POST',
       body: JSON.stringify(body),
       signal,

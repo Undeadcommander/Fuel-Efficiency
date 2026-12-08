@@ -13,7 +13,7 @@
  */
 import { DEFAULT_SIGNAL_SETTINGS } from '../../shared/signals';
 import { styleToWeights } from '../../shared/style';
-import type { DriveFit, DrivingStyle, FuelEstimate, Prices, SignalSettings, SpiritedDrive, VehicleProfile } from '../../shared/types';
+import type { DriveFit, DrivingStyle, FuelEstimate, Prices, RouteCandidate, SignalSettings, SpiritedDrive, VehicleProfile } from '../../shared/types';
 import {
   CO2_KG_PER_GAL_DIESEL,
   CO2_KG_PER_GAL_GASOLINE,
@@ -45,8 +45,72 @@ interface Evaluated {
   fit: number;
 }
 
+const MAX_ENERGY_CACHE_ENTRIES = 16;
+const energyCache = new WeakMap<RouteCandidate, Map<string, { fuel: FuelEstimate; timeS: number }>>();
+
+function sortedRecord(rec: Record<string, number> | undefined): Array<[string, number]> {
+  if (!rec) return [];
+  return Object.entries(rec).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function buildEnergyCacheKey(
+  vehicle: VehicleProfile,
+  style: DrivingStyle,
+  prices: Prices,
+  signals: SignalSettings,
+): string {
+  return JSON.stringify([
+    [
+      vehicle.id,
+      vehicle.powertrain,
+      vehicle.transmission,
+      vehicle.gears ?? null,
+      vehicle.drivetrain,
+      vehicle.vehicleClass,
+      vehicle.forcedInduction,
+      vehicle.startStop,
+      vehicle.regenCapable,
+      vehicle.massKg,
+      vehicle.dragCoefficient,
+      vehicle.frontalAreaM2,
+      vehicle.rollingResistance,
+      vehicle.peakPowerKw,
+      vehicle.drivetrainEfficiency,
+      vehicle.ratedCityMpg,
+      vehicle.ratedHighwayMpg,
+      vehicle.ratedCombinedMpg,
+      vehicle.fuel.kind,
+      vehicle.fuel.energyMjPerUnit,
+      vehicle.fuel.unit,
+      vehicle.sweetSpotSpeedMs.min,
+      vehicle.sweetSpotSpeedMs.max,
+      vehicle.efficientRpm ? [vehicle.efficientRpm.min, vehicle.efficientRpm.max] : null,
+      vehicle.constantSpeedConsumption.map((p) => [p.speedKmh, p.per100km]),
+      vehicle.curveBasis ?? null,
+      vehicle.epa?.displacementL ?? null,
+    ],
+    [
+      style.exhilaration,
+      style.levelId,
+      style.preferences.preferTwistyRoads,
+      style.preferences.avoidHighways,
+      style.preferences.avoidTolls,
+      style.preferences.maxExtraTimePct,
+    ],
+    [prices.gasUsdPerGal, prices.dieselUsdPerGal, prices.electricityUsdPerKwh],
+    [
+      signals.redChance,
+      signals.pedestrianRedChance,
+      signals.redWaitS,
+      signals.smartDefaults ?? true,
+      sortedRecord(signals.overrides),
+      sortedRecord(signals.waitOverrides),
+    ],
+  ]);
+}
+
 /** Fuel and time from the shared route engine; a rated-MPG estimate only if the route cannot be scored. */
-function estimateEnergy(
+function computeEnergy(
   drive: SpiritedDrive,
   vehicle: VehicleProfile,
   style: DrivingStyle,
@@ -75,6 +139,35 @@ function estimateEnergy(
     },
     timeS: drive.route.travelTimeS,
   };
+}
+
+function estimateEnergy(
+  drive: SpiritedDrive,
+  vehicle: VehicleProfile,
+  style: DrivingStyle,
+  prices: Prices,
+  signals: SignalSettings,
+  cacheKey: string,
+): { fuel: FuelEstimate; timeS: number } {
+  let perRoute = energyCache.get(drive.route);
+  const hit = perRoute?.get(cacheKey);
+  if (hit) {
+    perRoute!.delete(cacheKey);
+    perRoute!.set(cacheKey, hit);
+    return { fuel: { ...hit.fuel }, timeS: hit.timeS };
+  }
+  const computed = computeEnergy(drive, vehicle, style, prices, signals);
+  const stored = { fuel: { ...computed.fuel }, timeS: computed.timeS };
+  if (!perRoute) {
+    perRoute = new Map();
+    energyCache.set(drive.route, perRoute);
+  }
+  if (perRoute.size >= MAX_ENERGY_CACHE_ENTRIES) {
+    const oldest = perRoute.keys().next().value;
+    if (oldest !== undefined) perRoute.delete(oldest);
+  }
+  perRoute.set(cacheKey, stored);
+  return { fuel: { ...stored.fuel }, timeS: stored.timeS };
 }
 
 function fuelText(fuel: FuelEstimate): string {
@@ -180,9 +273,10 @@ export function personalizeDrives(
   const funW = w.fun / (w.fun + w.fuel);
   const energyW = 1 - funW;
 
+  const energyKey = buildEnergyCacheKey(vehicle, style, prices, signals);
   const rows = drives.map((drive, index) => {
     const metrics = roadMetrics(drive);
-    const { fuel, timeS } = estimateEnergy(drive, vehicle, style, prices, signals);
+    const { fuel, timeS } = estimateEnergy(drive, vehicle, style, prices, signals, energyKey);
     return { drive, index, metrics, factors: [...roadFactors(drive, metrics, car), ...(prefs ? preferenceFactors(drive, metrics, prefs) : [])], fuel, timeS };
   });
 

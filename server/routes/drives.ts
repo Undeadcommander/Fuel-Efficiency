@@ -109,9 +109,10 @@ function clientAbort(res: Response): AbortSignal {
 drivesRouter.post('/discover', async (req: Request, res: Response) => {
   const v = validateDriveRequest(req.body);
   if (!v.ok) return sendError(res, v.status, v.code, v.error);
+  const priority = req.query.priority === 'background' ? 'background' : 'foreground';
   const signal = clientAbort(res);
   try {
-    const response = await discoverDrives(v.value, signal);
+    const response = await discoverDrives({ ...v.value, priority }, signal);
     if (signal.aborted || res.headersSent) return;
     const compact = req.query.compact === '1' || req.header('x-compact-points') === '1';
     res.set('Cache-Control', 'no-store').json(compact ? compactDriveDiscoveryResponse(response) : response);

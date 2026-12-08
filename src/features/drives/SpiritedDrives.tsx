@@ -20,10 +20,15 @@ import { useLocationGate } from '../route/useLocationGate';
 import { AreaPicker, OUTSIDE_US_MESSAGE } from './AreaPicker';
 import { DriveCard } from './DriveCard';
 import { highlightCues, orderByFit, REMOTE_START_THRESHOLD_M } from './driveFormat';
-import { useDrivesStore, type DriveCenter } from './drivesStore';
+import { useDrivesStore, variantForAllowPopulated, type DriveCenter } from './drivesStore';
 import { PreferencesPanel } from './PreferencesPanel';
 import { usePreferencesStore } from './preferencesStore';
 import './drives.css';
+
+const sameBounds = (a?: GeoBounds, b?: GeoBounds) =>
+  !a || !b
+    ? !a === !b
+    : Math.abs(a.south - b.south) < 1e-4 && Math.abs(a.north - b.north) < 1e-4 && Math.abs(a.west - b.west) < 1e-4 && Math.abs(a.east - b.east) < 1e-4;
 
 const HIDDEN_LABEL: Record<HiddenReason, string> = {
   'too-short': 'shorter than your minimum',
@@ -54,17 +59,39 @@ export function SpiritedDrives() {
     startAtCenter,
     status,
     response,
+    responsesByPopulated,
+    prefetchStatus,
+    prefetchTarget,
+    prefetchError,
+    prefetchCancelled,
     error,
     selectedDriveId,
-    searchedAvoidPopulated,
     searchedStartAtCenter,
+    searchedAvoidUnpaved,
   } = useDrivesStore();
   const prefs = usePreferencesStore((s) => s.prefs);
+  const desiredVariant = variantForAllowPopulated(prefs.allowPopulated);
+  const hasCachedVariants = Object.keys(responsesByPopulated).length > 0;
+  const activeResponse = responsesByPopulated[desiredVariant] ?? (!hasCachedVariants ? response : undefined);
+  const baseResponse = response ?? activeResponse;
   const [showAll, setShowAll] = useState(false);
   // Hard filters apply to a result set; a new one starts filtered again.
-  useEffect(() => setShowAll(false), [response]);
-  const { setCenter, setRadiusMi, setAvoidUnpaved, setStartAtCenter, startDrawing, cancelDrawing, setDrawnBounds, clearBounds, select, search, cancel } =
-    useDrivesStore.getState();
+  useEffect(() => setShowAll(false), [activeResponse]);
+  const {
+    setCenter,
+    setRadiusMi,
+    setAvoidUnpaved,
+    setStartAtCenter,
+    startDrawing,
+    cancelDrawing,
+    setDrawnBounds,
+    clearBounds,
+    select,
+    search,
+    cancel,
+    retryPrefetch,
+    abortPrefetch,
+  } = useDrivesStore.getState();
 
   const [planningId, setPlanningId] = useState<string>();
   const [locating, setLocating] = useState(false);
@@ -100,22 +127,21 @@ export function SpiritedDrives() {
   };
 
   const fits = useMemo(
-    () => (vehicle && response ? personalizeDrives(response.drives, vehicle, style, prices, signals, prefs) : []),
-    [vehicle, response, style, prices, signals, prefs],
+    () => (vehicle && activeResponse ? personalizeDrives(activeResponse.drives, vehicle, style, prices, signals, prefs) : []),
+    [vehicle, activeResponse, style, prices, signals, prefs],
   );
   const filtered = useMemo(
-    () => (response ? filterByPreferences(response.drives, fits, prefs) : { shown: [], hidden: [] }),
-    [response, fits, prefs],
+    () => (activeResponse ? filterByPreferences(activeResponse.drives, fits, prefs) : { shown: [], hidden: [] }),
+    [activeResponse, fits, prefs],
   );
   const hiddenCount = showAll ? 0 : filtered.hidden.length;
-  const visibleDrives = useMemo(() => (showAll && response ? response.drives : filtered.shown), [showAll, response, filtered]);
+  const visibleDrives = useMemo(() => (showAll && activeResponse ? activeResponse.drives : filtered.shown), [showAll, activeResponse, filtered]);
   const ordered = useMemo(() => orderByFit(visibleDrives, fits), [visibleDrives, fits]);
   const hiddenSummary = useMemo(() => {
     const counts = new Map<HiddenReason, number>();
     for (const h of filtered.hidden) counts.set(h.reason, (counts.get(h.reason) ?? 0) + 1);
     return [...counts].map(([r, n]) => `${n} ${HIDDEN_LABEL[r]}`).join(', ');
   }, [filtered]);
-  const populatedChanged = Boolean(response) && searchedAvoidPopulated !== undefined && searchedAvoidPopulated !== !prefs.allowPopulated;
   const elevationMissing = prefs.hills !== 'some' && ordered.some((o) => o.drive.character.elevationKnown === false);
 
   const selectedDrive: SpiritedDrive | undefined = useMemo(
@@ -129,6 +155,73 @@ export function SpiritedDrives() {
   useEffect(() => {
     if (selectedDriveId && !ordered.some((o) => o.drive.id === selectedDriveId)) select(undefined);
   }, [ordered, selectedDriveId, select]);
+
+  const loading = status === 'loading';
+  const radiusM = bounds && drawnRadiusM !== undefined ? drawnRadiusM : milesToMeters(radiusMi);
+  const area = useMemo(
+    () => (center ? { center: { lat: center.lat, lng: center.lng }, radiusM, ...(bounds ? { bounds } : {}) } : undefined),
+    [center, radiusM, bounds],
+  );
+  const searched = baseResponse?.area;
+  const stale =
+    Boolean(baseResponse && searched && center) &&
+    (Math.abs(searched!.lat - center!.lat) > 1e-6 ||
+      Math.abs(searched!.lng - center!.lng) > 1e-6 ||
+      Math.abs(searched!.radiusM - radiusM) > 100 ||
+      !sameBounds(searched!.bounds, bounds) ||
+      (searchedStartAtCenter !== undefined && searchedStartAtCenter !== Boolean(!bounds && startAtCenter)) ||
+      (searchedAvoidUnpaved !== undefined && searchedAvoidUnpaved !== avoidUnpaved));
+  const waitingForPrefetch =
+    !loading && !stale && !activeResponse && status === 'ready' && prefetchStatus === 'loading' && prefetchTarget === desiredVariant;
+  const prefetchFailedForView =
+    !loading && !stale && !activeResponse && status === 'ready' && prefetchStatus === 'error' && prefetchTarget === desiredVariant;
+
+  // Auto-retry once on switch if background prefetch was aborted before completing (not on error or explicit Cancel).
+  useEffect(() => {
+    if (
+      vehicle &&
+      !loading &&
+      !stale &&
+      !prefetchCancelled &&
+      status === 'ready' &&
+      !activeResponse &&
+      baseResponse &&
+      prefetchStatus === 'idle'
+    ) {
+      void retryPrefetch(vehicle, style);
+    }
+  }, [vehicle, style, loading, stale, prefetchCancelled, status, activeResponse, baseResponse, prefetchStatus, retryPrefetch]);
+
+  const selectedStart = selectedDrive?.route.points[0];
+  const remoteStartDrive =
+    !stale && selectedDrive && selectedStart && center && haversineM(center, selectedStart) > REMOTE_START_THRESHOLD_M
+      ? selectedDrive
+      : undefined;
+  const waypoints: Waypoint[] = useMemo(
+    () =>
+      remoteStartDrive
+        ? [
+            {
+              id: `drive-start-${remoteStartDrive.id}`,
+              kind: 'start',
+              label: remoteStartDrive.startRoad ? `${remoteStartDrive.name} (${remoteStartDrive.startRoad})` : `${remoteStartDrive.name} start`,
+              lat: remoteStartDrive.route.points[0].lat,
+              lng: remoteStartDrive.route.points[0].lng,
+            },
+          ]
+        : center
+          ? [{ id: 'drive-center', kind: 'start', label: center.label, lat: center.lat, lng: center.lng }]
+          : [],
+    [remoteStartDrive, center],
+  );
+
+  const onSelectRoute = useCallback(
+    (routeId: string) => {
+      const hit = ordered.find((o) => o.drive.route.id === routeId);
+      if (hit) select(hit.drive.id);
+    },
+    [ordered, select],
+  );
 
   if (!vehicle) {
     return (
@@ -146,38 +239,8 @@ export function SpiritedDrives() {
 
   const carName = `${vehicle.selection.year} ${vehicle.selection.make} ${vehicle.selection.model}`;
   const outside = center ? !isInUnitedStates(center) : false;
-  const loading = status === 'loading';
   const canFind = Boolean(center) && !outside;
   const driveOrigin: LatLng | undefined = bounds ? (location.position && isInUnitedStates(location.position) ? location.position : center) : center;
-  const radiusM = bounds && drawnRadiusM !== undefined ? drawnRadiusM : milesToMeters(radiusMi);
-  const area = center ? { center: { lat: center.lat, lng: center.lng }, radiusM, ...(bounds ? { bounds } : {}) } : undefined;
-  const searched = response?.area;
-  const sameBounds = (a?: GeoBounds, b?: GeoBounds) =>
-    !a || !b
-      ? !a === !b
-      : Math.abs(a.south - b.south) < 1e-4 && Math.abs(a.north - b.north) < 1e-4 && Math.abs(a.west - b.west) < 1e-4 && Math.abs(a.east - b.east) < 1e-4;
-  const stale =
-    Boolean(response && searched && center) &&
-    (Math.abs(searched!.lat - center!.lat) > 1e-6 ||
-      Math.abs(searched!.lng - center!.lng) > 1e-6 ||
-      Math.abs(searched!.radiusM - radiusM) > 100 ||
-      !sameBounds(searched!.bounds, bounds) ||
-      (searchedStartAtCenter !== undefined && searchedStartAtCenter !== Boolean(!bounds && startAtCenter)));
-  const selectedStart = selectedDrive?.route.points[0];
-  const waypoints: Waypoint[] =
-    !stale && selectedDrive && selectedStart && center && haversineM(center, selectedStart) > REMOTE_START_THRESHOLD_M
-      ? [
-          {
-            id: `drive-start-${selectedDrive.id}`,
-            kind: 'start',
-            label: selectedDrive.startRoad ? `${selectedDrive.name} (${selectedDrive.startRoad})` : `${selectedDrive.name} start`,
-            lat: selectedStart.lat,
-            lng: selectedStart.lng,
-          },
-        ]
-      : center
-        ? [{ id: 'drive-center', kind: 'start', label: center.label, lat: center.lat, lng: center.lng }]
-        : [];
 
   const find = () => void search(vehicle, style);
 
@@ -200,6 +263,7 @@ export function SpiritedDrives() {
   };
 
   const plan = async (drive: SpiritedDrive) => {
+    abortPrefetch();
     setPlanningId(drive.id);
     try {
       await planDrive(drive);
@@ -255,10 +319,7 @@ export function SpiritedDrives() {
             waypoints={waypoints}
             routes={routes}
             selectedRouteId={selectedDrive?.route.id}
-            onSelectRoute={(routeId) => {
-              const hit = ordered.find((o) => o.drive.route.id === routeId);
-              if (hit) select(hit.drive.id);
-            }}
+            onSelectRoute={onSelectRoute}
             cues={cues}
             area={area}
             onMapClick={loading || drawing ? undefined : (p) => placeCenter(p, 'Dropped pin', true)}
@@ -284,9 +345,9 @@ export function SpiritedDrives() {
         <div className="sd-results stack">
           {/* Announce only the outcome of a search, not the whole card list. */}
           <p className="sr-only" role="status">
-            {!loading && response
-              ? response.drives.length
-                ? `${response.drives.length} ${response.drives.length === 1 ? 'drive' : 'drives'} found.`
+            {!loading && activeResponse
+              ? activeResponse.drives.length
+                ? `${activeResponse.drives.length} ${activeResponse.drives.length === 1 ? 'drive' : 'drives'} found.`
                 : 'Search finished with no drives in this area.'
               : ''}
           </p>
@@ -309,32 +370,43 @@ export function SpiritedDrives() {
             </div>
           )}
 
-          {!loading && response && (
+          {!loading && baseResponse && stale && (
+            <p className="alert info" role="note">
+              You changed the area. Press "Find spirited drives" to update these results.
+            </p>
+          )}
+
+          {waitingForPrefetch && (
+            <div className="alert info sd-loading" role="status">
+              <span className="spinner" aria-hidden />
+              <span className="sd-grow">
+                {prefs.allowPopulated ? 'Loading drives including moderately populated areas…' : 'Loading quieter roads away from towns…'}
+              </span>
+            </div>
+          )}
+
+          {prefetchFailedForView && (
+            <div className="alert danger sd-error" role="alert">
+              <span className="sd-grow">{prefetchError ?? 'Could not load drives for this preference. Try again.'}</span>
+              <button type="button" className="btn sm" onClick={() => void retryPrefetch(vehicle, style)}>
+                Retry
+              </button>
+            </div>
+          )}
+
+          {!loading && activeResponse && (
             <>
-              {stale && (
-                <p className="alert info" role="note">
-                  You changed the area. Press "Find spirited drives" to update these results.
-                </p>
-              )}
-              {populatedChanged && (
-                <div className="alert info sd-populated" role="note">
-                  <span className="sd-grow">Search again to apply your "Allow moderately populated areas" change.</span>
-                  <button type="button" className="btn sm" onClick={find} disabled={!canFind}>
-                    Search again
-                  </button>
-                </div>
-              )}
-              {response.warnings.length > 0 && (
+              {activeResponse.warnings.length > 0 && (
                 <div className="alert info" role="note">
                   <ul className="sd-list">
-                    {response.warnings.map((w, i) => (
+                    {activeResponse.warnings.map((w, i) => (
                       <li key={i}>{w}</li>
                     ))}
                   </ul>
                 </div>
               )}
 
-              {response.drives.length === 0 ? (
+              {activeResponse.drives.length === 0 ? (
                 <div className="card stack sd-empty">
                   <strong>No spirited drives found in this area.</strong>
                   <p className="subtle">
@@ -365,7 +437,7 @@ export function SpiritedDrives() {
                   {hiddenCount > 0 && (
                     <p className="subtle sd-filter-line">
                       <span>
-                        Showing {ordered.length} of {response.drives.length} drives
+                        Showing {ordered.length} of {activeResponse.drives.length} drives
                       </span>
                       <button type="button" className="btn sm ghost" onClick={() => setShowAll(true)}>
                         Show all
@@ -375,7 +447,7 @@ export function SpiritedDrives() {
                   {elevationMissing && <p className="subtle">Elevation unavailable for some drives, so hills can't be compared.</p>}
                   <p className="subtle sd-source">
                     {ordered.length} {ordered.length === 1 ? 'drive' : 'drives'}, best fit for your {vehicle.selection.model} first.{' '}
-                    {DATA_SOURCE_NOTE[response.dataSource]}
+                    {DATA_SOURCE_NOTE[activeResponse.dataSource]}
                   </p>
                   <div className="stack sd-cards">
                     {ordered.map(({ drive, fit }, i) => (
@@ -399,7 +471,7 @@ export function SpiritedDrives() {
             </>
           )}
 
-          {!loading && !response && status !== 'error' && (
+          {!loading && !baseResponse && status !== 'error' && (
             <p className="subtle sd-hint">Choose an area and press "Find spirited drives". We look for twisty, flowing, scenic roads you can enjoy legally and safely.</p>
           )}
 

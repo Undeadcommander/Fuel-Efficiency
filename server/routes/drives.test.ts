@@ -253,10 +253,21 @@ describe('POST /api/drives/discover', () => {
     expect(calls.length).toBeGreaterThan(first);
   });
 
+  it('accepts ?priority=background for non-blocking preference prefetch', async () => {
+    const res = await realFetch(`${base}/api/drives/discover?compact=1&priority=background`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': `10.1.0.${++clientN}` },
+      body: JSON.stringify({ area: AREA, avoidPopulated: true }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DriveDiscoveryResponse;
+    expect(body.drives.length).toBeGreaterThan(0);
+  });
+
   it('limits searches per client', async () => {
     upstream = () => json({ message: 'down' }, 503);
     const statuses: number[] = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 10; i++) {
       const res = await realFetch(`${base}/api/drives/discover`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '10.2.0.1' },
@@ -264,7 +275,7 @@ describe('POST /api/drives/discover', () => {
       });
       statuses.push(res.status);
     }
-    expect(statuses.slice(0, 4).every((s) => s === 400)).toBe(true);
+    expect(statuses.slice(0, 8).every((s) => s === 400)).toBe(true);
     expect(statuses.at(-1)).toBe(429);
   });
 
