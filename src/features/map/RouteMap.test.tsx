@@ -532,14 +532,13 @@ describe('RouteMap tile layers', () => {
 });
 
 describe('RouteMap smooth zoom and camera', () => {
-  it('configures fractional wheel zoom and tile fade animation on the Leaflet map', async () => {
+  it('configures continuous wheel zoom and tile fade animation on the Leaflet map', async () => {
     const { container } = render(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" height={300} />);
     await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
     const map = mapOf();
-    expect(map.options.zoomSnap).toBe(0.25);
+    expect(map.options.scrollWheelZoom).toBe(false);
+    expect(map.options.zoomSnap).toBe(0);
     expect(map.options.zoomDelta).toBe(1);
-    expect(map.options.wheelPxPerZoomLevel).toBe(120);
-    expect(map.options.wheelDebounceTime).toBe(30);
     expect(map.options.fadeAnimation).toBe(true);
     expect(map.options.zoomAnimation).toBe(true);
     expect(map.options.markerZoomAnimation).toBe(true);

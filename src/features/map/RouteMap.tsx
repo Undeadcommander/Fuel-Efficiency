@@ -57,6 +57,7 @@ import {
   type Bounds,
 } from './geometry';
 import { prefersReducedMotion, useIsDark, useMapProviders } from './mapEnv';
+import { SmoothWheelZoom } from './SmoothWheelZoom';
 import './RouteMap.css';
 
 export interface RouteMapProps {
@@ -349,11 +350,9 @@ function RouteMapImpl({
       <MapContainer
         className="rm-map"
         {...(start.bounds ? { bounds: start.bounds, boundsOptions: { padding: [28, 28], maxZoom: 15 } } : { center: start.center, zoom: start.zoom })}
-        scrollWheelZoom
-        zoomSnap={0.25}
+        scrollWheelZoom={false}
+        zoomSnap={0}
         zoomDelta={1}
-        wheelPxPerZoomLevel={120}
-        wheelDebounceTime={30}
         zoomAnimation={!reduceMotion}
         markerZoomAnimation={!reduceMotion}
         fadeAnimation={!reduceMotion}
@@ -361,6 +360,7 @@ function RouteMapImpl({
         minZoom={2}
         aria-label={ariaLabel}
       >
+        <SmoothWheelZoom />
         <AutoResize />
         <MapillaryAttribution active={usesMapillary} />
         {/* No basemap until /api/health has answered: the map background shows, and no tiles are requested
@@ -373,6 +373,7 @@ function RouteMapImpl({
               attribution='&copy; <a href="https://www.tomtom.com/" target="_blank" rel="noopener noreferrer">TomTom</a>'
               maxZoom={19}
               keepBuffer={4}
+              updateWhenZooming={false}
               eventHandlers={basemapHandlers}
             />
           ) : (
@@ -382,6 +383,7 @@ function RouteMapImpl({
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
               maxZoom={19}
               keepBuffer={4}
+              updateWhenZooming={false}
             />
           ))}
         {providers.tomtom && trafficOn && basemapLoaded && (
@@ -392,6 +394,7 @@ function RouteMapImpl({
             zIndex={5}
             maxZoom={19}
             keepBuffer={4}
+            updateWhenZooming={false}
             attribution="Traffic &copy; TomTom"
           />
         )}
