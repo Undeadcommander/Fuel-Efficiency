@@ -580,9 +580,9 @@ export interface GeoBounds {
 
 /**
  * The area the user wants to explore: a center point (inside the US) and a search radius, or a box the user drew on
- * the map. With `bounds`, lat/lng is where loops start (the box center, or the in-US point nearest it for a box over
- * the coast or a border) and radiusM the box half-diagonal (see `driveAreaFromBounds`),
- * and drives are kept inside the box.
+ * the map. With `bounds`, lat/lng is the box center (or the in-US point nearest it for a box over the coast or a
+ * border) and radiusM the box half-diagonal (see `driveAreaFromBounds`), and drives are kept inside the box.
+ * Loops may start at lat/lng or elsewhere inside the area unless `DriveDiscoveryRequest.startAtCenter` is true.
  */
 export interface DriveArea extends LatLng {
   /** Search radius, meters. The server clamps it to DRIVE_RADIUS_LIMITS_M (src/shared/api.ts). */
@@ -656,11 +656,15 @@ export interface SpiritedDrive {
   name: string;
   /** 'loop' ends where it starts; 'out-and-back' turns around at the far end and returns the same way. */
   shape: 'loop' | 'out-and-back';
-  /** The full drive from the area center back to it (flavor 'thrilling' when TomTom planned it). */
+  /** The full closed drive route (flavor 'thrilling' when TomTom planned it). May start at the area center or elsewhere in the area. */
   route: RouteCandidate;
   character: RoadCharacter;
   /** 1-5 best stretches, ascending by startDistanceM. */
   highlights: DriveHighlight[];
+  /** Straight-line distance from the search area center to where this drive starts, meters. */
+  startDistanceM?: number; // added by D (remote loop starts)
+  /** Road name where this drive begins, when known (helpful when the drive starts away from the center). */
+  startRoad?: string; // added by D (remote loop starts)
 }
 
 export interface DriveDiscoveryRequest {
@@ -675,6 +679,11 @@ export interface DriveDiscoveryRequest {
    * the whole area is built up, the quietest loops come back anyway with a warning, never an empty list for this alone.
    */
   avoidPopulated?: boolean; // added by parent (drive preferences)
+  /**
+   * Require every loop to start and end at `area` (default false: loops may also start elsewhere inside the area
+   * so better or quieter roads away from the user's location can be found).
+   */
+  startAtCenter?: boolean; // added by D (remote loop starts)
 }
 
 export interface DriveDiscoveryResponse {

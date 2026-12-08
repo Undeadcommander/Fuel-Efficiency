@@ -1,9 +1,9 @@
 /** One discovered drive with its car-specific fit (WORKSTREAM D). */
 import { fuelText } from '../plan/planFormat';
 import { formatDuration, formatMiles, formatUsd, metersToFeet } from '../../shared/units';
-import type { DriveFit, SpiritedDrive, VehicleProfile } from '../../shared/types';
+import type { DriveFit, LatLng, SpiritedDrive, VehicleProfile } from '../../shared/types';
 import { OpenInMaps } from '../map/OpenInMaps';
-import { characterChips, fitBadgeClass, HIGHLIGHT_LABEL } from './driveFormat';
+import { characterChips, fitBadgeClass, HIGHLIGHT_LABEL, remoteStartLabel } from './driveFormat';
 
 const IMPACT_BADGE: Record<'high' | 'medium' | 'low', string> = { high: 'fun', medium: 'info', low: 'ok' };
 
@@ -12,6 +12,7 @@ export interface DriveCardProps {
   fit?: DriveFit;
   rank: number;
   vehicle: VehicleProfile;
+  origin?: LatLng;
   selected: boolean;
   planning: boolean;
   planDisabled: boolean;
@@ -19,11 +20,12 @@ export interface DriveCardProps {
   onPlan: () => void;
 }
 
-export function DriveCard({ drive, fit, rank, vehicle, selected, planning, planDisabled, onShowOnMap, onPlan }: DriveCardProps) {
+export function DriveCard({ drive, fit, rank, vehicle, origin, selected, planning, planDisabled, onShowOnMap, onPlan }: DriveCardProps) {
   const c = drive.character;
   const chips = characterChips(c);
   const car = `${vehicle.selection.make} ${vehicle.selection.model}`;
   const titleId = `sd-drive-${drive.id}`;
+  const startNote = remoteStartLabel(drive, origin);
 
   return (
     <article className={`card sd-card stack ${selected ? 'is-selected' : ''}`} aria-labelledby={titleId} aria-current={selected ? 'true' : undefined}>
@@ -40,6 +42,8 @@ export function DriveCard({ drive, fit, rank, vehicle, selected, planning, planD
           <span className="chip">{drive.shape === 'loop' ? 'Loop' : 'Out and back'}</span>
         </span>
       </div>
+
+      {startNote && <p className="subtle sd-start-note">{startNote}</p>}
 
       {fit && <p className="sd-verdict">{fit.verdict}</p>}
 

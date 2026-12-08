@@ -1,5 +1,27 @@
 /** Pure display helpers for the Spirited drives UI (WORKSTREAM D). */
-import type { DriveFit, DriveHighlight, DriveHighlightKind, DrivingCue, RoadCharacter, SpiritedDrive } from '../../shared/types';
+import { bearingDeg, haversineM } from '../../shared/geo';
+import { formatMiles } from '../../shared/units';
+import type { DriveFit, DriveHighlight, DriveHighlightKind, DrivingCue, LatLng, RoadCharacter, SpiritedDrive } from '../../shared/types';
+
+export const REMOTE_START_THRESHOLD_M = 800;
+
+const COMPASS_8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+
+/** Plain-English note when a loop starts noticeably away from `origin` (or `drive.startDistanceM`). */
+export function remoteStartLabel(drive: SpiritedDrive, origin?: LatLng): string | undefined {
+  const startPt = drive.route.points[0];
+  const d = origin && startPt ? haversineM(origin, startPt) : drive.startDistanceM;
+  if (d === undefined || !Number.isFinite(d) || d <= REMOTE_START_THRESHOLD_M) return undefined;
+  let base: string;
+  if (origin && startPt) {
+    const dir = COMPASS_8[Math.round(bearingDeg(origin, startPt) / 45) % 8];
+    base = `Starts ${formatMiles(d)} ${dir}`;
+  } else {
+    base = `Starts ${formatMiles(d)} away`;
+  }
+  const road = drive.startRoad?.trim();
+  return road ? `${base} on ${road}` : base;
+}
 
 export interface CharacterChip {
   id: string;

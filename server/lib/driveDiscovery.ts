@@ -1,14 +1,17 @@
 /**
- * Spirited-drive discovery (WORKSTREAM D, server): finds fun loops around a center point.
+ * Spirited-drive discovery (WORKSTREAM D, server): finds fun loops in an area (center + radius, or a drawn box).
  *
- * 1. Lay out loop skeletons around the center (center -> A -> B -> center, A and B at a fraction of the radius,
- *    spread over every compass direction).
+ * 1. Lay out closed loop skeletons across the area: by default a mix of center-anchored loops and offset (remote) loops
+ *    placed in outer sectors of the area so good driving roads do not have to start at the user's doorstep (or all
+ *    center-anchored when `startAtCenter` is true). With `avoidPopulated`, skeletons are scored against the 2020 Census
+ *    density grid so loops can start and stay in quieter country when the center is in town.
  * 2. Route each loop: TomTom "thrilling" (hilly + winding, motorways avoided) when a key is configured, otherwise
  *    OpenStreetMap routing (OSRM), which only knows fastest roads, so it gets more skeletons to choose from.
  * 2b. Repair neighborhood detours: a waypoint that routing snapped onto residential streets or a dead end is moved onto
  *    the through road the route left, and the loop is re-routed (a few extra calls per search; see loopDetours.ts).
- *    Loops that still detour are dropped. With a drawn box, a start on residential streets moves to the first through road.
- *    A start that snapped onto a driveway moves to the road at its end, once per search (later loops reuse it).
+ *    Loops that still detour are dropped. With a drawn box or a remote loop start, a start on residential streets moves
+ *    to the first through road. A center start that snapped onto a driveway moves to the road at its end, once per
+ *    search (later center-starting loops reuse it without affecting remote loops).
  * 2c. Scan the whole loop for neighborhood stretches the router chose itself (loopDetours.scanLoopForEnclaves). On
  *    TomTom searches, probe the fastest way around the longest one and add a waypoint on it; loops with a lot of
  *    neighborhood left are dropped, the rest rank lower for what remains.
@@ -33,7 +36,7 @@ import {
   type DetourReport,
   type EnclaveScan,
 } from './loopDetours';
-import { isPopulatedAt, populatedShareAround, populatedShareOfPath, populatedShareOfRoute, type PopulatedTest } from './populationGrid';
+import { isPopulatedAt, populatedShareAround, populatedShareOfRoute, type PopulatedTest } from './populationGrid';
 import { analyzeCharacter, findHighlights } from './roadCharacter';
 import {
   breakerRemainingS,
@@ -66,6 +69,8 @@ export interface ValidDriveRequest {
   avoidUnpaved: boolean;
   /** Keep loops out of towns and suburbs (default false: moderately populated areas are allowed). */
   avoidPopulated: boolean;
+  /** Require every loop to start and end at `area` (default false: loops may also start elsewhere inside the area). */
+  startAtCenter?: boolean;
 }
 
 /** One routed loop before scoring. */
@@ -153,6 +158,11 @@ const MIN_BYPASS_ENCLAVE_SHARE = 0.05;
 const BOX_PAD = 0.1;
 /** ... for at most this share of its length. */
 const MAX_OUTSIDE_BOX_SHARE = 0.15;
+/** A loop whose start is farther than this from the search center counts as starting remotely. */
+export const REMOTE_START_THRESHOLD_M = 800;
+/** In circular searches, a loop's start must stay within this multiple of the search radius. */
+const MAX_START_DISTANCE_RADII = 1.15;
+const SQRT3 = Math.sqrt(3);
 
 let osrmPace = new MinInterval(OSRM_INTERVAL_MS, 16);
 /** OSRM results are free to cache; TomTom results are never cached (TomTom terms). */
@@ -167,74 +177,185 @@ export function resetDriveDiscoveryState(opts: { osrmIntervalMs?: number } = {})
 
 export const clampRadiusM = (r: number) => Math.min(DRIVE_RADIUS_LIMITS_M.max, Math.max(DRIVE_RADIUS_LIMITS_M.min, r));
 
+function centerLoop(area: DriveArea, heading: number, long: boolean): LatLng[] | undefined {
+  const center = { lat: area.lat, lng: area.lng };
+  const reachTo = (bearing: number) =>
+    area.bounds ? (long ? 0.8 : 0.55) * distanceToBoxEdge(center, bearing, area.bounds) : (long ? 0.6 : 0.4) * area.radiusM;
+  let ra = reachTo(heading - 30);
+  let rb = reachTo(heading + 30);
+  // A start on the box edge has no room on that side: skip loops that would go nowhere.
+  if (Math.min(ra, rb) < MIN_WAYPOINT_REACH_M) return undefined;
+  for (let attempt = 0; attempt < 3; attempt++, ra /= 2, rb /= 2) {
+    if (Math.min(ra, rb) < MIN_WAYPOINT_REACH_M) break;
+    const a = destination(center, heading - 30, ra);
+    const b = destination(center, heading + 30, rb);
+    if (isInUnitedStates(a) && isInUnitedStates(b)) return [center, a, b, center];
+  }
+  return undefined;
+}
+
 /**
- * Closed loop skeletons around the center: loop k heads out on bearing base + k * 360/count, visiting A and B
- * (30 deg either side of that bearing) before returning. Reach alternates between 60% and 40% of the radius so
- * a search offers longer and shorter drives; inside a drawn box it is 80% / 55% of the way to the box edge on each
- * waypoint's bearing, so loops fill the box without leaving it. Skeleton points outside the US are pulled in toward
- * the center; a skeleton that still leaves the US is skipped. Deterministic for a given area.
+ * An offset (remote) triangular loop [s, a, b, s] centered in the `heading` sector of `area`. Its start `s` is the
+ * vertex closest to `area` (minimizing drive-to-start) while the whole loop stays inside the search circle / box and
+ * inside the US.
+ */
+function offsetLoop(area: DriveArea, heading: number, outer: boolean): LatLng[] | undefined {
+  const center = { lat: area.lat, lng: area.lng };
+  const bounds = area.bounds;
+  if (bounds) {
+    const dEdge = distanceToBoxEdge(center, heading, bounds);
+    let dSub = (outer ? 0.58 : 0.46) * dEdge;
+    for (let attempt = 0; attempt < 3; attempt++, dSub *= 0.65) {
+      if (dSub < MIN_WAYPOINT_REACH_M * 0.5) break;
+      const sub = destination(center, heading, dSub);
+      if (!inBounds(sub, bounds)) continue;
+      const rcCap = (outer ? 0.3 : 0.34) * area.radiusM * 0.8 ** attempt;
+      const rc = Math.min(
+        0.8 * distanceToBoxEdge(sub, heading + 180, bounds),
+        0.8 * distanceToBoxEdge(sub, heading - 60, bounds),
+        0.8 * distanceToBoxEdge(sub, heading + 60, bounds),
+        rcCap,
+        0.75 * dSub,
+      );
+      if (SQRT3 * rc < MIN_WAYPOINT_REACH_M) continue;
+      const s = destination(sub, heading + 180, rc);
+      const a = destination(sub, heading - 60, rc);
+      const b = destination(sub, heading + 60, rc);
+      if (inBounds(s, bounds) && inBounds(a, bounds) && inBounds(b, bounds) && isInUnitedStates(s) && isInUnitedStates(a) && isInUnitedStates(b)) {
+        return [s, a, b, s];
+      }
+    }
+    return undefined;
+  }
+
+  let dSub = (outer ? 0.68 : 0.56) * area.radiusM;
+  let rc = (outer ? 0.24 : 0.28) * area.radiusM;
+  for (let attempt = 0; attempt < 3; attempt++, dSub *= 0.65, rc *= 0.8) {
+    if (SQRT3 * rc < MIN_WAYPOINT_REACH_M) break;
+    const sub = destination(center, heading, dSub);
+    const s = destination(sub, heading + 180, rc);
+    const a = destination(sub, heading - 60, rc);
+    const b = destination(sub, heading + 60, rc);
+    if (isInUnitedStates(s) && isInUnitedStates(a) && isInUnitedStates(b)) return [s, a, b, s];
+  }
+  return undefined;
+}
+
+/**
+ * Closed loop skeletons across the search area.
+ * - With `startAtCenter: true`, every loop begins and ends at `area` (center -> A -> B -> center).
+ * - By default (`startAtCenter: false`), mixes center-anchored loops with offset (remote) loops in outer sectors of the
+ *   area so loops do not have to start at the user's location.
+ * Skeleton points outside the US are pulled inward; a skeleton that still leaves the US is skipped. Deterministic.
  */
 export function loopSkeletons(
   area: DriveArea,
   count: number,
-  opts: { avoidPopulated?: boolean; isPopulated?: PopulatedTest } = {},
+  opts: { avoidPopulated?: boolean; isPopulated?: PopulatedTest; startAtCenter?: boolean } = {},
 ): LatLng[][] {
-  if (opts.avoidPopulated) return quietSkeletons(area, count, opts.isPopulated ?? isPopulatedAt);
-  const center = { lat: area.lat, lng: area.lng };
-  const base = Number.parseInt(hashString(`${area.lat.toFixed(3)},${area.lng.toFixed(3)}`), 36) % Math.round(360 / count);
+  const startAtCenter = opts.startAtCenter === true;
+  if (opts.avoidPopulated) return quietSkeletons(area, count, opts.isPopulated ?? isPopulatedAt, startAtCenter);
+  const base = Number.parseInt(hashString(`${area.lat.toFixed(3)},${area.lng.toFixed(3)}`), 36) % Math.round(360 / Math.max(1, count));
   const out: LatLng[][] = [];
-  for (let k = 0; k < count; k++) {
-    const heading = base + (k * 360) / count;
-    const long = k % 2 === 0;
-    const reachTo = (bearing: number) =>
-      area.bounds ? (long ? 0.8 : 0.55) * distanceToBoxEdge(center, bearing, area.bounds) : (long ? 0.6 : 0.4) * area.radiusM;
-    let ra = reachTo(heading - 30);
-    let rb = reachTo(heading + 30);
-    // A start on the box edge has no room on that side: skip loops that would go nowhere.
-    if (Math.min(ra, rb) < MIN_WAYPOINT_REACH_M) continue;
-    for (let attempt = 0; attempt < 3; attempt++, ra /= 2, rb /= 2) {
-      const a = destination(center, heading - 30, ra);
-      const b = destination(center, heading + 30, rb);
-      if (isInUnitedStates(a) && isInUnitedStates(b)) {
-        out.push([center, a, b, center]);
-        break;
-      }
+  if (startAtCenter) {
+    for (let k = 0; k < count; k++) {
+      const heading = base + (k * 360) / count;
+      const sk = centerLoop(area, heading, k % 2 === 0);
+      if (sk) out.push(sk);
     }
+    return out;
+  }
+
+  const centerCount = count <= 1 ? count : Math.max(1, Math.floor(count / 3));
+  const offsetCount = count - centerCount;
+  for (let k = 0; k < centerCount; k++) {
+    const heading = base + (k * 360) / centerCount;
+    const sk = centerLoop(area, heading, k % 2 === 0);
+    if (sk) out.push(sk);
+  }
+  for (let j = 0; j < offsetCount; j++) {
+    const heading = base + ((j + 0.5) * 360) / offsetCount;
+    const outer = j % 2 === 1;
+    const sk = offsetLoop(area, heading, outer) ?? centerLoop(area, heading, !outer);
+    if (sk) out.push(sk);
   }
   return out;
 }
 
 const QUIET_HEADINGS = 24;
 const QUIET_SPACING = 0.7;
+const QUIET_CANDIDATE_THRESHOLD = 0.25;
+/** Sample spacing (m) for straight skeleton legs in quietSkeletons (Census cells are ~2 km across). */
+const SKELETON_LEG_STEP_M = 1_000;
+
+function triangleCentroid(s: LatLng, a: LatLng, b: LatLng): LatLng {
+  return { lat: (s.lat + a.lat + b.lat) / 3, lng: (s.lng + a.lng + b.lng) / 3 };
+}
+
+/** Fast populated share along one straight leg, sampled every ~1 km (half a Census cell). */
+function legPopulatedShare(a: LatLng, b: LatLng, test: PopulatedTest): number {
+  const len = haversineM(a, b);
+  const steps = Math.max(1, Math.round(len / SKELETON_LEG_STEP_M));
+  let hits = 0;
+  for (let s = 0; s < steps; s++) {
+    const t = (s + 0.5) / steps;
+    if (test({ lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t })) hits++;
+  }
+  return hits / steps;
+}
 
 /**
- * Skeletons aimed away from towns: 24 headings x {long, short} reach are scored by how built-up their waypoints and
- * the A-B leg are, populated waypoints slide a little to find quieter ground, and `count` are picked greedily with
- * their headings spread apart. The legs to and from the center are not scored (the start may be in town).
+ * Skeletons aimed away from towns: evaluates 24 headings across reaches (and offset loops when `startAtCenter` is
+ * false), scores them against the Census population grid, nudges populated waypoints onto quieter ground, and picks
+ * `count` well-spaced loops. When `startAtCenter` is false and the center is in town, remote loops in quiet outer
+ * sectors score lowest and win automatically.
  */
-function quietSkeletons(area: DriveArea, count: number, test: PopulatedTest): LatLng[][] {
+function quietSkeletons(area: DriveArea, count: number, test: PopulatedTest, startAtCenter: boolean): LatLng[][] {
   const center = { lat: area.lat, lng: area.lng };
-  const base = Number.parseInt(hashString(`${area.lat.toFixed(3)},${area.lng.toFixed(3)}`), 36) % Math.round(360 / count);
+  const base = Number.parseInt(hashString(`${area.lat.toFixed(3)},${area.lng.toFixed(3)}`), 36) % Math.round(360 / Math.max(1, count));
   const maxReach = (bearing: number) => (area.bounds ? 0.9 * distanceToBoxEdge(center, bearing, area.bounds) : 0.75 * area.radiusM);
   const reachTo = (bearing: number, long: boolean) =>
     area.bounds ? (long ? 0.8 : 0.55) * distanceToBoxEdge(center, bearing, area.bounds) : (long ? 0.6 : 0.4) * area.radiusM;
-  const score = (a: LatLng, b: LatLng) =>
-    0.35 * populatedShareAround(a, 1500, test) + 0.35 * populatedShareAround(b, 1500, test) + 0.3 * populatedShareOfPath([a, b], test);
-  interface Cand { index: number; heading: number; a: LatLng; b: LatLng; score: number }
+  const centerAround = startAtCenter ? 0 : populatedShareAround(center, 1500, test);
+
+  interface Cand {
+    index: number;
+    heading: number;
+    isRemote: boolean;
+    s: LatLng;
+    a: LatLng;
+    b: LatLng;
+    centroid: LatLng;
+    score: number;
+  }
   const cands: Cand[] = [];
+
   for (let i = 0; i < QUIET_HEADINGS; i++) {
     const heading = base + i * 15;
-    for (const long of [true, false]) {
-      let bearA = heading - 30;
-      let bearB = heading + 30;
+    // In remote-capable mode, alternate long/short on center loops and mid/outer on offset loops so we evaluate
+    // 48 total candidates (24 center + 24 offset) across all 24 headings with low CPU cost.
+    const centerReaches = startAtCenter ? ([true, false] as const) : ([i % 2 === 0] as const);
+    for (const long of centerReaches) {
+      const bearA = heading - 30;
+      const bearB = heading + 30;
       let ra = reachTo(bearA, long);
       let rb = reachTo(bearB, long);
       if (Math.min(ra, rb) < MIN_WAYPOINT_REACH_M) continue;
       for (let attempt = 0; attempt < 3; attempt++, ra /= 2, rb /= 2) {
+        if (Math.min(ra, rb) < MIN_WAYPOINT_REACH_M) break;
         let a = destination(center, bearA, ra);
         let b = destination(center, bearB, rb);
         if (!isInUnitedStates(a) || !isInUnitedStates(b)) continue;
-        let best = score(a, b);
+        let aroundA = populatedShareAround(a, 1500, test);
+        let aroundB = populatedShareAround(b, 1500, test);
+        let legAB = legPopulatedShare(a, b, test);
+        let legCA = startAtCenter ? 0 : legPopulatedShare(center, a, test);
+        let legBC = startAtCenter ? 0 : legPopulatedShare(b, center, test);
+        const combine = (arA: number, arB: number, lAB: number, lCA: number, lBC: number) =>
+          startAtCenter
+            ? 0.35 * arA + 0.35 * arB + 0.3 * lAB
+            : 0.2 * centerAround + 0.2 * arA + 0.2 * arB + (0.4 / 3) * (lCA + lAB + lBC);
+        let best = combine(aroundA, aroundB, legAB, legCA, legBC);
         const variants = (bear: number, r: number) =>
           [[bear - 10, r], [bear + 10, r], [bear - 20, r], [bear + 20, r], [bear, r * 0.8], [bear, r * 1.2]] as const;
         const slide = (which: 'a' | 'b') => {
@@ -244,37 +365,174 @@ function quietSkeletons(area: DriveArea, count: number, test: PopulatedTest): La
             if (r > maxReach(bear) || r < MIN_WAYPOINT_REACH_M) continue;
             const p = destination(center, bear, r);
             if (!isInUnitedStates(p)) continue;
-            const sc = which === 'a' ? score(p, b) : score(a, p);
-            if (sc < best) {
-              best = sc;
-              if (which === 'a') a = p;
-              else b = p;
+            const arP = populatedShareAround(p, 1500, test);
+            if (which === 'a') {
+              const lAB = legPopulatedShare(p, b, test);
+              const lCA = startAtCenter ? 0 : legPopulatedShare(center, p, test);
+              const sc = combine(arP, aroundB, lAB, lCA, legBC);
+              if (sc < best) {
+                best = sc;
+                a = p;
+                aroundA = arP;
+                legAB = lAB;
+                legCA = lCA;
+              }
+            } else {
+              const lAB = legPopulatedShare(a, p, test);
+              const lBC = startAtCenter ? 0 : legPopulatedShare(p, center, test);
+              const sc = combine(aroundA, arP, lAB, legCA, lBC);
+              if (sc < best) {
+                best = sc;
+                b = p;
+                aroundB = arP;
+                legAB = lAB;
+                legBC = lBC;
+              }
             }
           }
         };
         slide('a');
         slide('b');
-        cands.push({ index: i, heading, a, b, score: best });
+        cands.push({ index: i, heading, isRemote: false, s: center, a, b, centroid: triangleCentroid(center, a, b), score: best });
         break;
       }
     }
+
+    if (!startAtCenter) {
+      const outer = i % 2 === 1;
+      const sk = offsetLoop(area, heading, outer) ?? offsetLoop(area, heading, !outer);
+      if (sk) {
+        let [s, a, b] = sk;
+        let aroundS = populatedShareAround(s, 1500, test);
+        let aroundA = populatedShareAround(a, 1500, test);
+        let aroundB = populatedShareAround(b, 1500, test);
+        let legSA = legPopulatedShare(s, a, test);
+        let legAB = legPopulatedShare(a, b, test);
+        let legBS = legPopulatedShare(b, s, test);
+        const combine = (arS: number, arA: number, arB: number, lSA: number, lAB: number, lBS: number) =>
+          0.2 * (arS + arA + arB) + (0.4 / 3) * (lSA + lAB + lBS);
+        let best = combine(aroundS, aroundA, aroundB, legSA, legAB, legBS);
+        const stepM = Math.max(1_000, Math.min(3_000, 0.12 * area.radiusM));
+        const validVertex = (p: LatLng, other1: LatLng, other2: LatLng): boolean => {
+          if (!isInUnitedStates(p)) return false;
+          if (area.bounds ? !inBounds(p, area.bounds) : haversineM(center, p) > 0.92 * area.radiusM) return false;
+          return haversineM(p, other1) >= MIN_WAYPOINT_REACH_M && haversineM(p, other2) >= MIN_WAYPOINT_REACH_M;
+        };
+        const slideVertex = (which: 's' | 'a' | 'b') => {
+          const cur = which === 's' ? s : which === 'a' ? a : b;
+          if (!test(cur)) return;
+          const [o1, o2] = which === 's' ? [a, b] : which === 'a' ? [s, b] : [s, a];
+          for (let bear = 0; bear < 360; bear += 60) {
+            const p = destination(cur, bear, stepM);
+            if (!validVertex(p, o1, o2)) continue;
+            const arP = populatedShareAround(p, 1500, test);
+            if (which === 's') {
+              const lSA = legPopulatedShare(p, a, test);
+              const lBS = legPopulatedShare(b, p, test);
+              const sc = combine(arP, aroundA, aroundB, lSA, legAB, lBS);
+              if (sc < best) {
+                best = sc;
+                s = p;
+                aroundS = arP;
+                legSA = lSA;
+                legBS = lBS;
+              }
+            } else if (which === 'a') {
+              const lSA = legPopulatedShare(s, p, test);
+              const lAB = legPopulatedShare(p, b, test);
+              const sc = combine(aroundS, arP, aroundB, lSA, lAB, legBS);
+              if (sc < best) {
+                best = sc;
+                a = p;
+                aroundA = arP;
+                legSA = lSA;
+                legAB = lAB;
+              }
+            } else {
+              const lAB = legPopulatedShare(a, p, test);
+              const lBS = legPopulatedShare(p, s, test);
+              const sc = combine(aroundS, aroundA, arP, legSA, lAB, lBS);
+              if (sc < best) {
+                best = sc;
+                b = p;
+                aroundB = arP;
+                legAB = lAB;
+                legBS = lBS;
+              }
+            }
+          }
+        };
+        slideVertex('s');
+        slideVertex('a');
+        slideVertex('b');
+        cands.push({ index: i, heading, isRemote: true, s, a, b, centroid: triangleCentroid(s, a, b), score: best });
+      }
+    }
   }
-  const order = cands.map((c, n) => ({ c, n })).sort((x, y) => x.c.score - y.c.score || x.c.index - y.c.index || x.n - y.n).map((x) => x.c);
-  const minGap = QUIET_SPACING * (360 / count);
+
+  const minGap = QUIET_SPACING * (360 / Math.max(1, count));
+  const headingStep = Math.max(1, Math.ceil(minGap / 15));
+  // When center and remote candidates tie on populated score (e.g. a rural area), keep ~1/3 center and ~2/3 remote.
+  const tieRank = (c: Cand) => {
+    if (startAtCenter) return 0;
+    const preferCenter = Math.floor(c.index / headingStep) % 3 === 0;
+    return c.isRemote === preferCenter ? 1 : 0;
+  };
+  const order = cands
+    .map((c, n) => ({ c, n }))
+    .sort((x, y) => x.c.score - y.c.score || x.c.index - y.c.index || tieRank(x.c) - tieRank(y.c) || x.n - y.n)
+    .map((x) => x.c);
   const gap = (x: number, y: number) => {
     const d = Math.abs(x - y) % 360;
     return Math.min(d, 360 - d);
   };
   const picked: Cand[] = [];
+  if (startAtCenter) {
+    for (const c of order) {
+      if (picked.length >= count) break;
+      if (picked.every((p) => gap(p.heading, c.heading) >= minGap)) picked.push(c);
+    }
+    for (const c of order) {
+      if (picked.length >= count) break;
+      if (!picked.includes(c)) picked.push(c);
+    }
+    return picked.map((c) => [c.s, c.a, c.b, c.s]);
+  }
+
+  // Pass 1: well-spaced quiet loops across the compass.
   for (const c of order) {
     if (picked.length >= count) break;
+    if (c.score > QUIET_CANDIDATE_THRESHOLD) break;
     if (picked.every((p) => gap(p.heading, c.heading) >= minGap)) picked.push(c);
+  }
+  // Pass 2: pack more spatially distinct quiet loops (e.g. a single mountain wedge beside a city) before picking town loops.
+  const tightGap = Math.max(22, 0.5 * minGap);
+  const minCentroidSepM = 0.25 * area.radiusM;
+  for (const c of order) {
+    if (picked.length >= count) break;
+    if (c.score > QUIET_CANDIDATE_THRESHOLD) break;
+    if (picked.includes(c)) continue;
+    if (picked.every((p) => gap(p.heading, c.heading) >= tightGap && haversineM(p.centroid, c.centroid) >= minCentroidSepM)) {
+      picked.push(c);
+    }
+  }
+  // Pass 3: remaining candidates spaced by minGap.
+  for (const c of order) {
+    if (picked.length >= count) break;
+    if (picked.includes(c)) continue;
+    if (picked.every((p) => gap(p.heading, c.heading) >= minGap)) picked.push(c);
+  }
+  // Pass 4: fill any leftover slots with the quietest remaining spatially distinct candidates, then any remaining.
+  for (const c of order) {
+    if (picked.length >= count) break;
+    if (picked.includes(c)) continue;
+    if (picked.every((p) => haversineM(p.centroid, c.centroid) >= 0.15 * area.radiusM)) picked.push(c);
   }
   for (const c of order) {
     if (picked.length >= count) break;
     if (!picked.includes(c)) picked.push(c);
   }
-  return picked.map((c) => [center, c.a, c.b, center]);
+  return picked.map((c) => [c.s, c.a, c.b, c.s]);
 }
 
 /** Meters from `p` (inside the box) to the box edge along `bearing` (flat-earth; boxes are at most ~120 km across). */
@@ -374,6 +632,19 @@ async function snapWaypoints(skeleton: LatLng[], nearest: NonNullable<DiscoveryD
   return out;
 }
 
+/** First named road near the start of the loop (used to label remote loop starts). */
+function startRoadOf(stretches: readonly RoadStretch[]): string | undefined {
+  for (const s of stretches) {
+    const name = s.name?.trim();
+    if (name && s.startDistanceM <= 500) return name;
+  }
+  for (const s of stretches) {
+    const name = s.name?.trim();
+    if (name && s.startDistanceM <= 1_500) return name;
+  }
+  return undefined;
+}
+
 /** "Via Skyline Blvd & CA-84" -> "Skyline Blvd & CA-84 loop". */
 function driveName(loop: RoutedLoop, shape: SpiritedDrive['shape'], heading: string): string {
   const via = labelFromShares(roadShares(loop.stretches, loop.candidate.points), loop.candidate.lengthM, '').replace(/^Via /, '');
@@ -468,8 +739,10 @@ async function routeWithRepair(
   budget: RepairBudget,
   routePath?: LoopRouter,
 ): Promise<RoutedLoop | undefined> {
-  const relocateStart = Boolean(ctx.req.area.bounds);
-  if (budget.start) skeleton = [budget.start, ...skeleton.slice(1, -1), budget.start];
+  const startsAtCenter = haversineM(skeleton[0], ctx.req.area) < 1;
+  // Remote loop starts and drawn-box starts are generated points, so relocate them off residential streets if needed.
+  const relocateStart = Boolean(ctx.req.area.bounds) || !startsAtCenter;
+  if (startsAtCenter && budget.start) skeleton = [budget.start, ...skeleton.slice(1, -1), budget.start];
   let best = await routeLoop(skeleton, ctx);
   if (!best || best.candidate.points.length < 2) return best;
   let bestSkeleton = skeleton;
@@ -496,9 +769,8 @@ async function routeWithRepair(
     bestSkeleton = next;
     report = nextReport;
   }
-  // Share the moved start only once a loop has routed from it without the driveway (a start that broke off partway
-  // up a curving driveway would otherwise send every later loop up it).
-  if (fixingStart && !report.startOnSpur && bestSkeleton[0] !== skeleton[0]) budget.start ??= bestSkeleton[0];
+  // Share the moved start only among center-anchored loops, once a loop has routed from it without the driveway.
+  if (startsAtCenter && fixingStart && !report.startOnSpur && bestSkeleton[0] !== skeleton[0]) budget.start ??= bestSkeleton[0];
   if (report.detours.length) {
     budget.dropped++;
     return undefined;
@@ -576,14 +848,18 @@ function isCleanLoop(l: RoutedLoop): boolean {
 function isSaneLoop(l: RoutedLoop, area: DriveArea): boolean {
   const c = l.candidate;
   const len = c.points.at(-1)?.distanceM ?? 0;
+  const start = c.points[0];
+  if (!start) return false;
   const center = { lat: area.lat, lng: area.lng };
   const bounds = area.bounds;
   return (
     len >= MIN_LENGTH_RADII * area.radiusM &&
     len <= MAX_LENGTH_RADII * area.radiusM &&
-    maxDistanceFrom(center, c.points) >= 0.15 * area.radiusM &&
+    maxDistanceFrom(start, c.points) >= 0.15 * area.radiusM &&
     !leavesUs(c) &&
-    (!bounds || outsideBoxShare(c, bounds) <= MAX_OUTSIDE_BOX_SHARE)
+    (bounds
+      ? outsideBoxShare(c, bounds) <= MAX_OUTSIDE_BOX_SHARE
+      : haversineM(center, start) <= MAX_START_DISTANCE_RADII * area.radiusM)
   );
 }
 
@@ -601,6 +877,7 @@ async function routeAll(
   const skeletons = loopSkeletons(req.area, provider === 'tomtom' ? TOMTOM_LOOPS : OSRM_LOOPS, {
     avoidPopulated: req.avoidPopulated,
     isPopulated: deps.isPopulated,
+    startAtCenter: req.startAtCenter,
   });
   const progress: SearchProgress = { startedAt: Date.now(), cleanCount: 0 };
   const budget: RepairBudget = { calls: provider === 'tomtom' ? MAX_REPAIR_CALLS : OSRM_REPAIR_CALLS, dropped: 0, progress };
@@ -681,8 +958,8 @@ export async function discoverDrives(req: ValidDriveRequest, signal: AbortSignal
   // OSRM-only searches are cacheable: same area, same answer for 30 min.
   const b = req.area.bounds;
   const box = b ? `|${[b.south, b.west, b.north, b.east].map((x) => x.toFixed(3)).join(',')}` : '';
-  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${req.avoidPopulated}|${discoveryStyle(req).exhilaration}${box}`;
-  const edgeKey = `drives:v1:${hashString(key)}`;
+  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${req.avoidPopulated}|${Boolean(req.startAtCenter)}|${discoveryStyle(req).exhilaration}${box}`;
+  const edgeKey = `drives:v2:${hashString(key)}`;
   const hit = osrmCache.get(key);
   if (hit) return { ...structuredClone(hit), area: req.area };
   const edgeHit = await edgeCacheGetJson<DriveDiscoveryResponse>(edgeKey);
@@ -786,13 +1063,18 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
     const shape = shapeOf(l.candidate);
     const name = driveName(l, shape, compassName(farthestBearing(center, l.candidate.points)));
     l.candidate.label = name;
+    const startPt = l.candidate.points[0];
+    const startDistanceM = startPt ? Math.round(haversineM(center, startPt)) : 0;
+    const startRoad = startRoadOf(l.stretches);
     const share = l.enclaves?.share ?? 0;
     let ranked = analysis.character.funScore * (1 - Math.min(MAX_ENCLAVE_RANK_PENALTY, ENCLAVE_RANK_WEIGHT * share));
     analysis.character.populatedShare =
       Math.round(populatedShareOfRoute(l.candidate.points, { isPopulated }) * 1000) / 1000;
     if (req.avoidPopulated) {
       const lengthM = l.candidate.points.at(-1)?.distanceM ?? 0;
-      const q = populatedShareOfRoute(l.candidate.points, { skipEndsM: Math.min(3000, 0.1 * lengthM), isPopulated });
+      // Only loops anchored at the search center get a town-exit allowance; remote loops can start outside town.
+      const skipEndsM = startDistanceM > REMOTE_START_THRESHOLD_M ? 0 : Math.min(3000, 0.1 * lengthM);
+      const q = populatedShareOfRoute(l.candidate.points, { skipEndsM, isPopulated });
       quiet.set(l.candidate.id, q);
       ranked *= 1 - Math.min(0.5, q);
     }
@@ -804,6 +1086,8 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
       route: l.candidate,
       character: analysis.character,
       highlights: findHighlights(l.candidate, analysis, l.stretches),
+      startDistanceM,
+      ...(startRoad ? { startRoad } : {}),
     });
   }
   if (droppedUnpaved) warnings.add(`${droppedUnpaved === 1 ? 'One loop was' : `${droppedUnpaved} loops were`} skipped for unpaved roads.`);

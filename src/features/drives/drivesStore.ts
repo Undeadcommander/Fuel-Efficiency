@@ -28,12 +28,15 @@ interface DrivesState {
   drawing: boolean;
   radiusMi: number;
   avoidUnpaved: boolean;
+  startAtCenter: boolean;
   status: DriveSearchStatus;
   response?: DriveDiscoveryResponse;
   error?: string;
   errorCode?: string;
   /** The avoidPopulated value the current `response` was searched with. */
   searchedAvoidPopulated?: boolean;
+  /** The startAtCenter value the current `response` was searched with. */
+  searchedStartAtCenter?: boolean;
   selectedDriveId?: string;
   /** Sets the center (address, my location, map click). Clears any drawn box and leaves draw mode. */
   setCenter: (center: DriveCenter | undefined) => void;
@@ -45,6 +48,7 @@ interface DrivesState {
   clearBounds: () => void;
   setRadiusMi: (mi: number) => void;
   setAvoidUnpaved: (on: boolean) => void;
+  setStartAtCenter: (on: boolean) => void;
   select: (driveId: string | undefined) => void;
   /** Runs one search for the current area; a search already in flight is aborted first. */
   search: (vehicle: VehicleProfile, style: DrivingStyle) => Promise<void>;
@@ -61,11 +65,13 @@ const initial = {
   drawing: false,
   radiusMi: DEFAULT_RADIUS_MI,
   avoidUnpaved: true,
+  startAtCenter: false,
   status: 'idle' as DriveSearchStatus,
   response: undefined,
   error: undefined,
   errorCode: undefined,
   searchedAvoidPopulated: undefined,
+  searchedStartAtCenter: undefined,
   selectedDriveId: undefined,
 };
 
@@ -89,12 +95,14 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
   clearBounds: () => set({ bounds: undefined, drawnRadiusM: undefined }),
   setRadiusMi: (radiusMi) => set({ radiusMi }),
   setAvoidUnpaved: (avoidUnpaved) => set({ avoidUnpaved }),
+  setStartAtCenter: (startAtCenter) => set({ startAtCenter }),
   select: (selectedDriveId) => set({ selectedDriveId }),
 
   search: async (vehicle, style) => {
-    const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved } = get();
+    const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter } = get();
     if (!center) return;
     const avoidPopulated = !usePreferencesStore.getState().prefs.allowPopulated;
+    const reqStartAtCenter = bounds ? false : startAtCenter;
     inflight?.abort();
     const controller = new AbortController();
     inflight = controller;
@@ -110,6 +118,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
           style,
           avoidUnpaved,
           avoidPopulated,
+          startAtCenter: reqStartAtCenter,
         },
         controller.signal,
       );
@@ -122,7 +131,16 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
         bounds && searched?.bounds && get().bounds === bounds
           ? { center: { lat: searched.lat, lng: searched.lng, label: center.label }, bounds: searched.bounds, drawnRadiusM: searched.radiusM }
           : {};
-      set({ status: 'ready', response, searchedAvoidPopulated: avoidPopulated, error: undefined, errorCode: undefined, selectedDriveId: undefined, ...adopt });
+      set({
+        status: 'ready',
+        response,
+        searchedAvoidPopulated: avoidPopulated,
+        searchedStartAtCenter: reqStartAtCenter,
+        error: undefined,
+        errorCode: undefined,
+        selectedDriveId: undefined,
+        ...adopt,
+      });
     } catch (err) {
       if (inflight !== controller) return; // cancelled or superseded
       inflight = undefined;

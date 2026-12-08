@@ -18,7 +18,7 @@ interface MapProps {
   routes?: RouteCandidate[];
   selectedRouteId?: string;
   cues?: DrivingCue[];
-  waypoints?: { kind: string; lat: number; lng: number }[];
+  waypoints?: { id?: string; kind: string; label?: string; lat: number; lng: number }[];
   area?: { center: LatLng; radiusM: number; bounds?: GeoBounds };
   onAreaDraw?: (b: GeoBounds) => void;
   onAreaDrawCancel?: () => void;
@@ -402,6 +402,113 @@ describe('SpiritedDrives', () => {
       act(() => mapProps.onAreaDraw?.({ south: 43.0, west: -81.5, north: 43.3, east: -81.2 }));
       expect(discover).not.toHaveBeenCalled();
       expect(screen.getByText('Spirited-drive search works only inside the United States.')).toBeInTheDocument();
+    });
+  });
+
+  describe('remote loop starts and startAtCenter', () => {
+    const startAtCenterBox = () => screen.getByRole('checkbox', { name: /start loops at this location/i });
+
+    it('defaults startAtCenter to false, sends true when checked, and marks results stale until re-searched', async () => {
+      discover.mockImplementation(async (body) => ({ ...SAMPLE_DRIVE_RESPONSE, area: body.area }));
+      render(<SpiritedDrives />);
+      expect(startAtCenterBox()).not.toBeChecked();
+
+      chooseCenter();
+      fireEvent.click(findButton());
+      await screen.findAllByRole('article');
+      expect(lastRequest(discover).startAtCenter).toBe(false);
+      expect(screen.queryByText(/You changed the area/)).toBeNull();
+
+      // Checking the toggle marks existing results stale and sends startAtCenter: true on re-search.
+      fireEvent.click(startAtCenterBox());
+      expect(startAtCenterBox()).toBeChecked();
+      expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
+
+      fireEvent.click(findButton());
+      await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+      expect(lastRequest(discover).startAtCenter).toBe(true);
+      expect(screen.queryByText(/You changed the area/)).toBeNull();
+
+      // Unchecking again also marks results stale until re-searched.
+      fireEvent.click(startAtCenterBox());
+      expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
+    });
+
+    it('hides the startAtCenter checkbox in drawn-box mode and always sends startAtCenter: false', async () => {
+      discover.mockImplementation(async (body) => ({ ...SAMPLE_DRIVE_RESPONSE, area: body.area }));
+      render(<SpiritedDrives />);
+      // Even if the user previously checked startAtCenter in radius mode, a drawn box sends false.
+      fireEvent.click(startAtCenterBox());
+      expect(startAtCenterBox()).toBeChecked();
+
+      fireEvent.click(screen.getByRole('button', { name: /draw area on map/i }));
+      fireEvent.click(screen.getByText('map-draw-box'));
+      await screen.findAllByRole('article');
+      expect(screen.queryByRole('checkbox', { name: /start loops at this location/i })).toBeNull();
+      expect(lastRequest(discover).startAtCenter).toBe(false);
+      expect(screen.queryByText(/You changed the area/)).toBeNull();
+
+      // Clearing the drawn box restores the checkbox (still checked) and marks results stale.
+      fireEvent.click(screen.getByRole('button', { name: 'Clear drawn area' }));
+      expect(startAtCenterBox()).toBeChecked();
+      expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
+    });
+
+    it('shows remote start notes and moves the start map pin when the selected drive starts away from center', async () => {
+      const neStart = { lat: 37.34, lng: -121.84 };
+      const swStart = { lat: 37.16, lng: -122.05 };
+      const shiftStart = (drive: SpiritedDrive, start: LatLng, startRoad?: string): SpiritedDrive => ({
+        ...drive,
+        startRoad,
+        route: {
+          ...drive.route,
+          points: [{ ...drive.route.points[0], ...start }, ...drive.route.points.slice(1)],
+        },
+      });
+      // personalizeDrives (mock) reverses the server array:
+      // rank 1 = open-road (NE remote start with startRoad), rank 2 = sweepers (SW remote start), rank 3 = twisty (at center).
+      const remoteNeDrive = shiftStart(SAMPLE_OPEN_ROAD_DRIVE, neStart, 'Skyline Blvd');
+      const remoteSwDrive = shiftStart(SAMPLE_SWEEPER_DRIVE, swStart);
+      discover.mockResolvedValue({
+        ...SAMPLE_DRIVE_RESPONSE,
+        drives: [SAMPLE_TWISTY_DRIVE, remoteSwDrive, remoteNeDrive],
+      });
+
+      await search();
+      const cards = screen.getAllByRole('article');
+      expect(cards).toHaveLength(3);
+
+      // Rank 1 (NE remote start with startRoad) shows compass direction and road name, and places map start pin at neStart.
+      expect(within(cards[0]).getByText(/Starts .* NE on Skyline Blvd/)).toBeInTheDocument();
+      expect(mapProps.waypoints).toHaveLength(1);
+      expect(mapProps.waypoints?.[0]).toMatchObject({
+        id: `drive-start-${remoteNeDrive.id}`,
+        kind: 'start',
+        label: `${remoteNeDrive.name} (Skyline Blvd)`,
+        lat: neStart.lat,
+        lng: neStart.lng,
+      });
+
+      // Rank 2 (SW remote start without startRoad) shows SW bearing without "on ...", and updates map pin on select.
+      expect(within(cards[1]).getByText(/^Starts .* SW$/)).toBeInTheDocument();
+      fireEvent.click(within(cards[1]).getByRole('button', { name: /show .* on map/i }));
+      expect(mapProps.waypoints?.[0]).toMatchObject({
+        id: `drive-start-${remoteSwDrive.id}`,
+        kind: 'start',
+        label: `${remoteSwDrive.name} start`,
+        lat: swStart.lat,
+        lng: swStart.lng,
+      });
+
+      // Rank 3 (starts at center) renders no remote start note and returns the map pin to center.
+      expect(within(cards[2]).queryByText(/^Starts /)).toBeNull();
+      fireEvent.click(within(cards[2]).getByRole('button', { name: /show .* on map/i }));
+      expect(mapProps.waypoints?.[0]).toMatchObject({
+        id: 'drive-center',
+        kind: 'start',
+        lat: LOS_GATOS.lat,
+        lng: LOS_GATOS.lng,
+      });
     });
   });
 });

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { filterByPreferences, type HiddenReason } from '../../engine/drives/preferences';
 import { personalizeDrives } from '../../engine/drives/personalize';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
+import { haversineM } from '../../shared/geo';
 import { levelById } from '../../shared/style';
 import { milesToMeters } from '../../shared/units';
 import { isInUnitedStates } from '../../shared/usBoundary';
@@ -18,7 +19,7 @@ import { reverseGeocode } from '../route/geocodeApi';
 import { useLocationGate } from '../route/useLocationGate';
 import { AreaPicker, OUTSIDE_US_MESSAGE } from './AreaPicker';
 import { DriveCard } from './DriveCard';
-import { highlightCues, orderByFit } from './driveFormat';
+import { highlightCues, orderByFit, REMOTE_START_THRESHOLD_M } from './driveFormat';
 import { useDrivesStore, type DriveCenter } from './drivesStore';
 import { PreferencesPanel } from './PreferencesPanel';
 import { usePreferencesStore } from './preferencesStore';
@@ -43,12 +44,26 @@ export function SpiritedDrives() {
   const setStep = useAppStore((s) => s.setStep);
   const planDrive = useAppStore((s) => s.planDrive);
 
-  const { center, bounds, drawnRadiusM, drawing, radiusMi, avoidUnpaved, status, response, error, selectedDriveId, searchedAvoidPopulated } = useDrivesStore();
+  const {
+    center,
+    bounds,
+    drawnRadiusM,
+    drawing,
+    radiusMi,
+    avoidUnpaved,
+    startAtCenter,
+    status,
+    response,
+    error,
+    selectedDriveId,
+    searchedAvoidPopulated,
+    searchedStartAtCenter,
+  } = useDrivesStore();
   const prefs = usePreferencesStore((s) => s.prefs);
   const [showAll, setShowAll] = useState(false);
   // Hard filters apply to a result set; a new one starts filtered again.
   useEffect(() => setShowAll(false), [response]);
-  const { setCenter, setRadiusMi, setAvoidUnpaved, startDrawing, cancelDrawing, setDrawnBounds, clearBounds, select, search, cancel } =
+  const { setCenter, setRadiusMi, setAvoidUnpaved, setStartAtCenter, startDrawing, cancelDrawing, setDrawnBounds, clearBounds, select, search, cancel } =
     useDrivesStore.getState();
 
   const [planningId, setPlanningId] = useState<string>();
@@ -133,7 +148,7 @@ export function SpiritedDrives() {
   const outside = center ? !isInUnitedStates(center) : false;
   const loading = status === 'loading';
   const canFind = Boolean(center) && !outside;
-  const waypoints: Waypoint[] = center ? [{ id: 'drive-center', kind: 'start', label: center.label, lat: center.lat, lng: center.lng }] : [];
+  const driveOrigin: LatLng | undefined = bounds ? (location.position && isInUnitedStates(location.position) ? location.position : center) : center;
   const radiusM = bounds && drawnRadiusM !== undefined ? drawnRadiusM : milesToMeters(radiusMi);
   const area = center ? { center: { lat: center.lat, lng: center.lng }, radiusM, ...(bounds ? { bounds } : {}) } : undefined;
   const searched = response?.area;
@@ -146,7 +161,23 @@ export function SpiritedDrives() {
     (Math.abs(searched!.lat - center!.lat) > 1e-6 ||
       Math.abs(searched!.lng - center!.lng) > 1e-6 ||
       Math.abs(searched!.radiusM - radiusM) > 100 ||
-      !sameBounds(searched!.bounds, bounds));
+      !sameBounds(searched!.bounds, bounds) ||
+      (searchedStartAtCenter !== undefined && searchedStartAtCenter !== Boolean(!bounds && startAtCenter)));
+  const selectedStart = selectedDrive?.route.points[0];
+  const waypoints: Waypoint[] =
+    !stale && selectedDrive && selectedStart && center && haversineM(center, selectedStart) > REMOTE_START_THRESHOLD_M
+      ? [
+          {
+            id: `drive-start-${selectedDrive.id}`,
+            kind: 'start',
+            label: selectedDrive.startRoad ? `${selectedDrive.name} (${selectedDrive.startRoad})` : `${selectedDrive.name} start`,
+            lat: selectedStart.lat,
+            lng: selectedStart.lng,
+          },
+        ]
+      : center
+        ? [{ id: 'drive-center', kind: 'start', label: center.label, lat: center.lat, lng: center.lng }]
+        : [];
 
   const find = () => void search(vehicle, style);
 
@@ -201,6 +232,7 @@ export function SpiritedDrives() {
             centerError={outside ? OUTSIDE_US_MESSAGE : undefined}
             radiusMi={radiusMi}
             avoidUnpaved={avoidUnpaved}
+            startAtCenter={startAtCenter}
             loading={loading}
             locating={locating || location.status === 'locating'}
             locationOff={location.status === 'denied'}
@@ -211,6 +243,7 @@ export function SpiritedDrives() {
             onCancelDrawing={cancelDrawing}
             onClearBounds={clearBounds}
             onAvoidUnpaved={setAvoidUnpaved}
+            onStartAtCenter={setStartAtCenter}
             onLocate={() => void onLocate()}
             onFind={find}
           />
@@ -352,6 +385,7 @@ export function SpiritedDrives() {
                         fit={fit}
                         rank={i + 1 /* position among the drives shown, not among all found */}
                         vehicle={vehicle}
+                        origin={driveOrigin}
                         selected={drive.id === selectedDrive?.id}
                         planning={planningId === drive.id}
                         planDisabled={planningId !== undefined}

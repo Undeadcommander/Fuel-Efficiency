@@ -29,6 +29,7 @@ export interface AreaPickerProps {
   centerError?: string;
   radiusMi: number;
   avoidUnpaved: boolean;
+  startAtCenter: boolean;
   loading: boolean;
   locating: boolean;
   locationOff: boolean;
@@ -39,6 +40,7 @@ export interface AreaPickerProps {
   onCancelDrawing: () => void;
   onClearBounds: () => void;
   onAvoidUnpaved: (on: boolean) => void;
+  onStartAtCenter: (on: boolean) => void;
   onLocate: () => void;
   onFind: () => void;
 }
@@ -125,6 +127,13 @@ export function AreaPicker(p: AreaPickerProps) {
         <input type="checkbox" checked={p.avoidUnpaved} disabled={p.loading} onChange={(e) => p.onAvoidUnpaved(e.target.checked)} />
         <span>Avoid unpaved roads</span>
       </label>
+
+      {!p.bounds && (
+        <label className="row gap-sm toggle">
+          <input type="checkbox" checked={p.startAtCenter} disabled={p.loading} onChange={(e) => p.onStartAtCenter(e.target.checked)} />
+          <span>Start loops at this location</span>
+        </label>
+      )}
 
       <button type="submit" className="btn primary sd-go" disabled={!p.canFind || p.loading}>
         Find spirited drives

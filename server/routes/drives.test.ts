@@ -166,6 +166,16 @@ describe('validateDriveRequest', () => {
     expect(get(v({ avoidPopulated: 1 }))).toBe(false);
   });
 
+  it('parses startAtCenter as a strict boolean that defaults to false', () => {
+    const v = (extra: object) => validateDriveRequest({ area: AREA, ...extra });
+    const get = (r: ReturnType<typeof validateDriveRequest>) => r.ok && r.value.startAtCenter;
+    expect(get(v({}))).toBe(false);
+    expect(get(v({ startAtCenter: true }))).toBe(true);
+    expect(get(v({ startAtCenter: false }))).toBe(false);
+    expect(get(v({ startAtCenter: 'yes' }))).toBe(false);
+    expect(get(v({ startAtCenter: 1 }))).toBe(false);
+  });
+
   it('clamps the radius, trims the label, defaults the style and avoids unpaved roads by default', () => {
     const tiny = validateDriveRequest({ area: { ...AREA, radiusM: 10, label: `  ${'x'.repeat(500)}  ` } });
     expect(tiny.ok && tiny.value.area.radiusM).toBe(DRIVE_RADIUS_LIMITS_M.min);
@@ -232,12 +242,15 @@ describe('POST /api/drives/discover', () => {
     expect(calls.some((u) => u.pathname.includes('/route/v1/driving/'))).toBe(true);
   });
 
-  it('serves a repeat OpenStreetMap search from cache', async () => {
+  it('serves a repeat OpenStreetMap search from cache, separated by startAtCenter', async () => {
     await post({ area: AREA });
     const first = calls.length;
     const res = await post({ area: AREA });
     expect(res.status).toBe(200);
     expect(calls.length).toBe(first);
+    const anchored = await post({ area: AREA, startAtCenter: true });
+    expect(anchored.status).toBe(200);
+    expect(calls.length).toBeGreaterThan(first);
   });
 
   it('limits searches per client', async () => {

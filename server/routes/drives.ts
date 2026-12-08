@@ -87,6 +87,7 @@ export function validateDriveRequest(body: unknown): Validation {
       style: parseStyle(b.style),
       avoidUnpaved: b.avoidUnpaved !== false,
       avoidPopulated: b.avoidPopulated === true,
+      startAtCenter: b.startAtCenter === true,
     },
   };
 }

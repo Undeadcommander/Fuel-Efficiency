@@ -15,6 +15,7 @@ import {
   MAX_POPULATED_SHARE,
   OSRM_LOOPS,
   OSRM_REPAIR_CALLS,
+  REMOTE_START_THRESHOLD_M,
   resetDriveDiscoveryState,
   TOMTOM_LOOPS,
   type LoopRouter,
@@ -45,8 +46,26 @@ function cycling(routes: RouteCandidate[]): LoopRouter & { calls: Array<{ provid
 beforeEach(() => resetDriveDiscoveryState({ osrmIntervalMs: 0 }));
 
 describe('loopSkeletons', () => {
-  it('makes closed loops in every direction, deterministically, inside the US', () => {
+  it('makes closed loops across the area (center and remote starts), deterministically, inside the US', () => {
     const a = loopSkeletons(AREA, 6);
+    expect(a).toHaveLength(6);
+    const centerStarts = a.filter((s) => haversineM(s[0], AREA) < 1);
+    const remoteStarts = a.filter((s) => haversineM(s[0], AREA) > REMOTE_START_THRESHOLD_M);
+    expect(centerStarts.length).toBeGreaterThan(0);
+    expect(remoteStarts.length).toBeGreaterThan(0);
+    for (const s of a) {
+      expect(s).toHaveLength(4);
+      expect(s[0]).toEqual(s[3]);
+      for (const p of s) {
+        expect(isInUnitedStates(p)).toBe(true);
+        expect(haversineM(AREA, p)).toBeLessThan(AREA.radiusM);
+      }
+    }
+    expect(loopSkeletons(AREA, 6)).toEqual(a);
+  });
+
+  it('anchors every loop at the center when startAtCenter is true', () => {
+    const a = loopSkeletons(AREA, 6, { startAtCenter: true });
     expect(a).toHaveLength(6);
     for (const s of a) {
       expect(s).toHaveLength(4);
@@ -54,7 +73,7 @@ describe('loopSkeletons', () => {
       expect(s[0]).toEqual({ lat: AREA.lat, lng: AREA.lng });
       for (const p of s) expect(isInUnitedStates(p)).toBe(true);
     }
-    expect(loopSkeletons(AREA, 6)).toEqual(a);
+    expect(loopSkeletons(AREA, 6, { startAtCenter: true })).toEqual(a);
   });
 
   it('pulls loops back inside the US near the border, or skips them', () => {
@@ -70,6 +89,33 @@ describe('loopSkeletons', () => {
 describe('loopSkeletons avoiding populated areas', () => {
   it('is unchanged without the option', () => {
     expect(loopSkeletons(AREA, 6, { avoidPopulated: false })).toEqual(loopSkeletons(AREA, 6));
+  });
+
+  it('places complete loops outside a populated center when startAtCenter is false', () => {
+    // Everything within 12 km of center is city/suburb; outside 12 km is open country.
+    const cityCenter = (p: LatLng) => haversineM(AREA, p) < 12_000;
+    const s = loopSkeletons(AREA, 6, { avoidPopulated: true, isPopulated: cityCenter });
+    expect(s).toHaveLength(6);
+    // Remote loops start away from the populated city center.
+    const remote = s.filter((l) => haversineM(AREA, l[0]) > REMOTE_START_THRESHOLD_M);
+    expect(remote.length).toBeGreaterThanOrEqual(4);
+    for (const l of remote) {
+      expect(l[0]).toEqual(l[3]);
+      for (const p of l) expect(isInUnitedStates(p)).toBe(true);
+    }
+    // With startAtCenter: true, every loop still begins at AREA.
+    const anchored = loopSkeletons(AREA, 6, { avoidPopulated: true, startAtCenter: true, isPopulated: cityCenter });
+    expect(anchored).toHaveLength(6);
+    for (const l of anchored) expect(l[0]).toEqual({ lat: AREA.lat, lng: AREA.lng });
+  });
+
+  it('keeps a mix of center and remote loops in uniformly rural areas when avoidPopulated is true', () => {
+    const s = loopSkeletons(AREA, 6, { avoidPopulated: true, isPopulated: () => false });
+    expect(s).toHaveLength(6);
+    const centerStarts = s.filter((l) => haversineM(AREA, l[0]) < 1);
+    const remoteStarts = s.filter((l) => haversineM(AREA, l[0]) > REMOTE_START_THRESHOLD_M);
+    expect(centerStarts.length).toBeGreaterThan(0);
+    expect(remoteStarts.length).toBeGreaterThan(0);
   });
 
   it('aims every waypoint away from an injected populated zone and spreads the headings', () => {
@@ -309,8 +355,8 @@ describe('neighborhood detours', () => {
 });
 
 describe('a search start up a driveway', () => {
-  it('moves the start onto the road once and shares it with the loops routed afterwards', async () => {
-    const center = loopSkeletons(AREA, TOMTOM_LOOPS)[0][0];
+  it('moves the start onto the road once and shares it with center-anchored loops routed afterwards', async () => {
+    const center = loopSkeletons(AREA, TOMTOM_LOOPS, { startAtCenter: true })[0][0];
     const calls: LatLng[][] = [];
     const routeLoop: LoopRouter = async (skeleton, ctx) => {
       calls.push(skeleton);
@@ -334,7 +380,7 @@ describe('a search start up a driveway', () => {
         stretches: [],
       };
     };
-    await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
+    await discoverDrives(req({ startAtCenter: true }), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
 
     const firstMoved = calls.find((s) => haversineM(s[0], center) > 1);
     expect(firstMoved).toBeDefined();
@@ -351,6 +397,139 @@ describe('a search start up a driveway', () => {
     expect(onShared.length).toBeGreaterThanOrEqual(TOMTOM_LOOPS - 3);
     // The fix is shared, not repeated per loop: fewer than two routing calls per skeleton.
     expect(calls.length).toBeLessThan(2 * TOMTOM_LOOPS);
+  });
+
+  it('does not overwrite remote loop starts with a repaired center driveway start', async () => {
+    const center = { lat: AREA.lat, lng: AREA.lng };
+    const calls: LatLng[][] = [];
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      calls.push(skeleton);
+      if (haversineM(skeleton[0], center) > 1) return { candidate: throughSkeleton(skeleton, ctx.id, false), stretches: [] };
+      const road = destination(center, 90, 80);
+      const base = throughSkeleton([road, ...skeleton.slice(1, -1), road], ctx.id, false);
+      const stem = [1, 2, 3, 4].map((i) => ({ lat: center.lat + ((road.lat - center.lat) * i) / 4, lng: center.lng + ((road.lng - center.lng) * i) / 4 }));
+      const back = [...stem].reverse().slice(1).concat(center);
+      const coords = [center, ...stem, ...base.points.slice(1).map((p) => ({ lat: p.lat, lng: p.lng })), ...back];
+      const points = withCumulativeDistance(coords);
+      const lengthM = points.at(-1)!.distanceM;
+      return {
+        candidate: {
+          ...base,
+          points,
+          lengthM,
+          speedLimits: [{ startDistanceM: 0, endDistanceM: lengthM, limitMs: mphToMs(45) }],
+          roadSections: [{ startDistanceM: 0, endDistanceM: lengthM, kind: 'rural' }],
+        },
+        stretches: [],
+      };
+    };
+    const res = await discoverDrives(req({ startAtCenter: false }), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
+    const remoteCalls = calls.filter((s) => haversineM(s[0], center) > REMOTE_START_THRESHOLD_M);
+    expect(remoteCalls.length).toBeGreaterThanOrEqual(3);
+    expect(res.drives.some((d) => (d.startDistanceM ?? 0) > REMOTE_START_THRESHOLD_M)).toBe(true);
+  });
+});
+
+describe('remote loop starts in discovery', () => {
+  it('records startDistanceM and startRoad on returned drives', async () => {
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      const c = throughSkeleton(skeleton, ctx.id, false);
+      return {
+        candidate: c,
+        stretches: [{ name: 'Skyline Blvd', startDistanceM: 0, endDistanceM: c.lengthM }],
+      };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    expect(res.drives.length).toBeGreaterThan(0);
+    for (const d of res.drives) {
+      expect(typeof d.startDistanceM).toBe('number');
+      expect(d.startDistanceM).toBeCloseTo(haversineM(AREA, d.route.points[0]), -1);
+      expect(d.startRoad).toBe('Skyline Blvd');
+    }
+    expect(res.drives.some((d) => (d.startDistanceM ?? 0) > REMOTE_START_THRESHOLD_M)).toBe(true);
+  });
+
+  it('omits startRoad when only distant road stretches are named', async () => {
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      const c = throughSkeleton(skeleton, ctx.id, false);
+      return {
+        candidate: c,
+        stretches: [{ name: 'Faraway Hwy', startDistanceM: 5_000, endDistanceM: c.lengthM }],
+      };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    expect(res.drives.length).toBeGreaterThan(0);
+    for (const d of res.drives) expect(d.startRoad).toBeUndefined();
+  });
+
+  it('rejects a tiny collapsed remote loop even though it sits far from the area center', async () => {
+    // A 15 km loop whose points all stay within 1 km of its remote start (e.g. circling a block) fails the span check.
+    const farStart = destination(AREA, 45, 16_000);
+    const tinyPts: LatLng[] = [];
+    for (let i = 0; i < 60; i++) {
+      const a = (i / 60) * 2 * Math.PI * 6;
+      tinyPts.push(destination(farStart, (a * 180) / Math.PI, 400));
+    }
+    const pts = withCumulativeDistance(tinyPts);
+    const len = pts.at(-1)!.distanceM;
+    const tiny: RouteCandidate = {
+      ...structuredClone(SAMPLE_TWISTY_DRIVE.route),
+      points: pts,
+      lengthM: len,
+      speedLimits: [{ startDistanceM: 0, endDistanceM: len, limitMs: mphToMs(45) }],
+      roadSections: [{ startDistanceM: 0, endDistanceM: len, kind: 'rural' }],
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop: cycling([tiny]), addElevation: noElevation });
+    expect(res.drives).toEqual([]);
+  });
+
+  it('rejects a loop whose start sits far outside the circular search radius', async () => {
+    const farAway = destination(AREA, 90, AREA.radiusM * 1.6);
+    const base = SAMPLE_TWISTY_DRIVE.route;
+    const dLat = farAway.lat - base.points[0].lat;
+    const dLng = farAway.lng - base.points[0].lng;
+    const shifted: RouteCandidate = {
+      ...structuredClone(base),
+      points: base.points.map((p) => ({ ...p, lat: p.lat + dLat, lng: p.lng + dLng })),
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop: cycling([shifted]), addElevation: noElevation });
+    expect(res.drives).toEqual([]);
+  });
+
+  it('relocates a remote loop start off a residential street onto the first through road', async () => {
+    const calls: LatLng[][] = [];
+    const routeLoop: LoopRouter = async (skeleton, ctx) => {
+      calls.push(skeleton);
+      const base = throughSkeleton(skeleton, ctx.id, false);
+      const isRemoteOrig = haversineM(skeleton[0], AREA) > REMOTE_START_THRESHOLD_M && calls.filter((c) => c[0] === skeleton[0]).length === 1;
+      if (!isRemoteOrig) return { candidate: base, stretches: [] };
+      // First 500 m and last 500 m are 25 mph urban residential streets; the rest is 45 mph rural through road.
+      const L = base.lengthM;
+      const c: RouteCandidate = {
+        ...base,
+        speedLimits: [
+          { startDistanceM: 0, endDistanceM: 500, limitMs: mphToMs(25) },
+          { startDistanceM: 500, endDistanceM: L - 500, limitMs: mphToMs(45) },
+          { startDistanceM: L - 500, endDistanceM: L, limitMs: mphToMs(25) },
+        ],
+        roadSections: [
+          { startDistanceM: 0, endDistanceM: 500, kind: 'urban' },
+          { startDistanceM: 500, endDistanceM: L - 500, kind: 'rural' },
+          { startDistanceM: L - 500, endDistanceM: L, kind: 'urban' },
+        ],
+      };
+      return {
+        candidate: c,
+        stretches: [
+          { name: 'Maple Ct', startDistanceM: 0, endDistanceM: 500 },
+          { name: 'Skyline Blvd', startDistanceM: 500, endDistanceM: L - 500 },
+          { name: 'Maple Ct', startDistanceM: L - 500, endDistanceM: L },
+        ],
+      };
+    };
+    await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    // At least one remote loop had its start relocated onto the through road (re-routed from a new start).
+    expect(calls.length).toBeGreaterThan(OSRM_LOOPS);
   });
 });
 

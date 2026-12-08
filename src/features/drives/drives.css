@@ -155,6 +155,10 @@
   font-size: 0.8rem;
   font-weight: 750;
 }
+.sd-start-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .sd-verdict {
   margin: 0;
   font-weight: 600;
