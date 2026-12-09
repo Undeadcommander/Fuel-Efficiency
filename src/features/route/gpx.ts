@@ -360,23 +360,19 @@ export function parseGpx(xml: string): GpxParseResult {
     throw new GpxParseError('Input is not a GPX file (no <gpx> root element found).');
   }
 
-  let source: GpxParseResult['source'];
-  let rawPoints: LatLng[];
-  let segments: number;
-
-  if (trkPoints.length > 0) {
-    source = 'track';
-    rawPoints = trkPoints;
-    segments = Math.max(1, trkSegments);
-  } else if (rtePoints.length > 0) {
-    source = 'route';
-    rawPoints = rtePoints;
-    segments = Math.max(1, rteSegments);
-  } else {
-    source = 'waypoints';
-    rawPoints = wptPoints;
-    segments = 1;
-  }
+  // Prefer a track, then a route, then waypoints, but only one that yields a drivable path (2+ distinct points):
+  // a one-point <trk> stub beside a good <rte> or <wpt> list must not hide it.
+  const candidates: { source: GpxParseResult['source']; raw: LatLng[]; segments: number }[] = [
+    { source: 'track', raw: trkPoints, segments: Math.max(1, trkSegments) },
+    { source: 'route', raw: rtePoints, segments: Math.max(1, rteSegments) },
+    { source: 'waypoints', raw: wptPoints, segments: 1 },
+  ];
+  const usable = candidates.find((c) => dedupeConsecutive(c.raw).length >= 2);
+  // Nothing usable: report on the first source that had any points (for the right error message).
+  const chosen = usable ?? candidates.find((c) => c.raw.length > 0) ?? candidates[2];
+  const source = chosen.source;
+  const rawPoints = chosen.raw;
+  const segments = chosen.segments;
 
   const rawPointCount = rawPoints.length;
   const points = dedupeConsecutive(rawPoints);

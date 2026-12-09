@@ -280,17 +280,8 @@ export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverC
     }
   }
 
-  // Stops and slow turns.
-  for (const s of slows) {
-    cap[s.idx] = Math.min(cap[s.idx], s.speedMs);
-    want[s.idx] = Math.min(want[s.idx], cap[s.idx]);
-  }
-  for (const s of stops) {
-    cap[s.idx] = 0;
-    want[s.idx] = 0;
-    dwell[s.idx] = s.dwellS;
-  }
-  // Typical driver: stop-and-go waves through heavy traffic.
+  // Typical driver: stop-and-go waves through heavy traffic. Written BEFORE the real stops and slow turns below, which
+  // must win inside a queue (a stop sign in a jam is still a full stop).
   if (!cfg.smoothTraffic) {
     for (const w of inputs.trafficWaves) {
       const waveM = clamp(w.speedMs * 30, 80, 320);
@@ -313,6 +304,16 @@ export function planSpeeds(inputs: PlanInputs, model: PhysicsModel, cfg: DriverC
         dwell[i] = wait;
       }
     }
+  }
+  // Stops and slow turns.
+  for (const s of slows) {
+    cap[s.idx] = Math.min(cap[s.idx], s.speedMs);
+    want[s.idx] = Math.min(want[s.idx], cap[s.idx]);
+  }
+  for (const s of stops) {
+    cap[s.idx] = 0;
+    want[s.idx] = 0;
+    dwell[s.idx] = Math.max(dwell[s.idx], s.dwellS);
   }
   // Merges: reach traffic speed by the end of the ramp, even in gentle styles.
   for (const m of merges) {

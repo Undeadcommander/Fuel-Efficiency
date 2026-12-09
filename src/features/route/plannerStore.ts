@@ -1,5 +1,6 @@
 /** Small UI store local to the route planner (WORKSTREAM B). Survives step changes, not reloads. */
 import { create } from 'zustand';
+import type { LatLng } from '../../shared/types';
 
 export interface GpxMeta {
   name?: string;
@@ -9,6 +10,8 @@ export interface GpxMeta {
   keptPointCount: number;
   source: 'track' | 'route' | 'waypoints';
   fileName: string;
+  /** The exact points handed to the store as fixedPath; the details only apply while the store still holds this path. */
+  path?: LatLng[];
 }
 
 interface PlannerUiState {

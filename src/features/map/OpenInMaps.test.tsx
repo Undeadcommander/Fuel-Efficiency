@@ -61,6 +61,17 @@ describe('OpenInMaps', () => {
     expect(title).toBe(name);
   });
 
+  it('forgets the "Saved" status when another route or name is shown', async () => {
+    vi.spyOn(saveModule, 'saveRouteFile').mockResolvedValue('downloaded');
+    const other = { ...route, id: 'other-route', points: route.points.map((p) => ({ ...p, lat: p.lat + 0.5 })) };
+    const { rerender } = render(<OpenInMaps route={route} name={name} />);
+    fireEvent.click(screen.getByRole('button', { name: `Save ${name} as a GPX file` }));
+    expect(await screen.findByRole('status')).toHaveTextContent(`Saved ${gpxFileName(name)}.`);
+    rerender(<OpenInMaps route={other} name="Another drive" />);
+    expect(screen.getByRole('status')).toHaveTextContent('');
+    expect(screen.queryByText(/Saved/)).toBeNull();
+  });
+
   it('stays quiet when the share sheet was used and reports a failure', async () => {
     const save = vi.spyOn(saveModule, 'saveRouteFile').mockResolvedValueOnce('shared');
     render(<OpenInMaps route={route} name={name} />);

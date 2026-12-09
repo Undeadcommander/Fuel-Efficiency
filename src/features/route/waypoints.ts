@@ -8,6 +8,9 @@
 import { haversineM } from '../../shared/geo';
 import type { LatLng, Waypoint } from '../../shared/types';
 
+/** Most points the server accepts in one request (MAX_WAYPOINTS in server/routes/routing.ts). */
+export const MAX_WAYPOINT_SLOTS = 25;
+
 let counter = 0;
 export const newWaypointId = () => `wp-${Date.now().toString(36)}-${(counter++).toString(36)}`;
 

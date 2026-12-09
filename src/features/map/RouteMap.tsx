@@ -445,12 +445,13 @@ function RouteMapImpl({
             )}
           </Pane>
 
-          {placed.map((w, i) => (
+          {placed.map((w) => (
             <WaypointPin
               key={w.id}
               waypoint={w}
-              index={i}
-              waypoints={placed}
+              // Numbered from the full slot list so a pin matches its "Stop N" form row even when an earlier stop is empty.
+              index={waypoints.indexOf(w)}
+              waypoints={waypoints}
               onMove={onWaypointMove}
               onDragActivity={onDragActivity}
             />
@@ -551,6 +552,8 @@ function AltRoute({ route, onSelect }: { route: RouteCandidate; onSelect?: (id: 
         positions={positions}
         {...{ className: onSelect ? 'rm-hit' : 'rm-hit rm-hit--static', weight: 18, opacity: 0 }}
         interactive
+        // Picking an alternative must not also reach the map's click handler (it would move the search center).
+        bubblingMouseEvents={!onSelect}
         eventHandlers={handlers}
       >
         <Tooltip sticky>{onSelect ? `${tip} · click to pick` : tip}</Tooltip>
@@ -886,7 +889,7 @@ function fitBoundsSmooth(
   map.fitBounds(bounds, options);
 }
 
-/** Fits the view when the visible target extent changes; with only waypoints, moves only if one is off screen. */
+/** Fits the view when the visible target extent changes; with only waypoints, moves only if one is off screen or the view is far wider than the points. */
 function FitView({
   routes,
   waypoints,
@@ -952,8 +955,17 @@ function FitView({
     const b = boundsOf([], waypoints);
     if (!b) return;
     const lb = L.latLngBounds([b.south, b.west], [b.north, b.east]);
-    if (map.getBounds().contains(lb)) return;
-    if (waypoints.length === 1) map.setView(lb.getCenter(), Math.max(map.getZoom(), 12), { animate });
+    // Already in view is not enough: from the US-wide view both points are "in view" yet far too small to use.
+    const size = map.getSize();
+    const zoom = map.getZoom();
+    const closeEnough =
+      waypoints.length === 1
+        ? zoom >= 10
+        : size.x > 0 && size.y > 0
+          ? Math.min(14, map.getBoundsZoom(lb, false, L.point(40, 40))) - zoom <= 1
+          : true;
+    if (map.getBounds().contains(lb) && closeEnough) return;
+    if (waypoints.length === 1) map.setView(lb.getCenter(), Math.max(zoom, 12), { animate });
     else fitBoundsSmooth(map, lb, { padding: [40, 40], maxZoom: 14, animate });
   }, [fitKey]);
   return null;
@@ -1100,7 +1112,7 @@ function ClickCatcher({ onMapClick, ignoreUntil }: { onMapClick: (p: LatLng) => 
         // Drops on or near a marker can surface as map clicks; they are not "add a point" clicks.
         if (Date.now() < ignoreRef.current()) return;
         const target = e.originalEvent?.target as Element | null;
-        if (target?.closest?.('.leaflet-marker-icon, .leaflet-popup, .leaflet-control')) return;
+        if (target?.closest?.('.leaflet-marker-icon, .leaflet-popup, .leaflet-control, .rm-hit:not(.rm-hit--static)')) return;
         const p = e.latlng.wrap();
         clickRef.current({ lat: p.lat, lng: p.lng });
       },

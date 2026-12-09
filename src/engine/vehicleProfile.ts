@@ -12,6 +12,7 @@ import type {
   VehicleClass,
   VehicleProfile,
 } from '../shared/types';
+import { KWH_PER_GGE } from '../shared/units';
 import { BUCKET_FOR_CLASS, CLASS_PHYSICS, DRIVER_KG } from './vehicleData/classTables';
 import {
   type EnergyModel,
@@ -37,7 +38,7 @@ import {
   parseTransmission,
   parseVehicleClass,
 } from './vehicleData/epaParsing';
-import { FUELS, per100kmToRating } from './vehicleData/fuels';
+import { FUELS, idleFuelPerHour, per100kmToRating, ratingToPer100km as per100kmFromRating } from './vehicleData/fuels';
 import { displayModelName, isHatchbackName, vehicleDisplayName } from './vehicleData/modelNames';
 
 /** What the user can type when their car isn't in the EPA database. */
@@ -113,6 +114,11 @@ const kwToHp = (kw: number) => kw / 0.7457;
 const fmtLb = (kg: number) => `${(Math.round(kgToLb(kg) / 10) * 10).toLocaleString('en-US')} lb`;
 
 const isElectricDrive = (p: Powertrain) => p === 'electric' || p === 'hydrogen';
+
+const idleText = (baseKw: number, kind: FuelKind) => {
+  const idle = idleFuelPerHour(baseKw, kind);
+  return `${idle.amount.toFixed(2)} ${idle.unit}`;
+};
 
 /** Usable battery from EPA range x consumption (consumption is measured at the wall, ~12% charging loss). */
 function batteryFromRange(rangeMi?: number, kwhPer100Mi?: number): number | undefined {
@@ -449,7 +455,7 @@ function finishProfile(
       ? `Electric drive: ~${Math.round(model.marginalEff * 100)}% of wall energy reaches the wheels (charging, battery, inverter and motor losses), plus ~${(model.baseKw * 1000).toFixed(0)} W for electronics and climate.`
       : shape.kind === 'fuelcell'
         ? `Fuel cell: ~${Math.round(model.marginalEff * 100)}% of the hydrogen's energy reaches the wheels, plus ~${model.baseKw.toFixed(1)} kW of system and accessory load.`
-        : `Engine: each extra unit of fuel turns ~${Math.round(model.marginalEff * 100)}% of its energy into motion; just keeping the engine turning at idle burns ~${((model.baseKw / (FUELS[ctx.fuelKind].energyMjPerUnit / 3.6)) * 0.264172).toFixed(2)} gal/h, rising with rpm.`,
+        : `Engine: each extra unit of fuel turns ~${Math.round(model.marginalEff * 100)}% of its energy into motion; just keeping the engine turning at idle burns ~${idleText(model.baseKw, ctx.fuelKind)}, rising with rpm.`,
   );
   if (shape.kind === 'hybrid') notes.push(`Hybrid: below ~${Math.round(shape.evCruiseKmh / 1.609)} mph and under light load the engine mostly shuts off; ~${Math.round(shape.regenFraction * 100)}% of gentle-braking energy is recovered.`);
   if (shape.kind === 'ev') notes.push(`Regenerative braking returns ~${Math.round(shape.regenFraction * 100)}% of the energy of gentle stops.`);
@@ -600,7 +606,7 @@ function buildManualProfileRaw(input: ManualVehicleInput): VehicleProfile {
   const powertrain = input.powertrain;
   const fuelKind: FuelKind =
     powertrain === 'electric' ? 'electricity' : powertrain === 'diesel' ? 'diesel' : powertrain === 'hydrogen' ? 'hydrogen' : powertrain === 'cng' ? 'cng' : 'gasoline';
-  const transmission: TransmissionKind = isElectricDrive(powertrain) ? 'single-speed' : input.transmission;
+  const transmission: TransmissionKind = isElectricDrive(powertrain) ? 'single-speed' : input.transmission === 'single-speed' ? 'automatic' : input.transmission;
   const bucket = BUCKET_FOR_CLASS[input.vehicleClass];
   const ctx: Ctx = {
     year: input.year,
@@ -610,17 +616,19 @@ function buildManualProfileRaw(input: ManualVehicleInput): VehicleProfile {
     fuelKind,
     mildHybrid: false,
     transmission,
-    gears: transmission === 'single-speed' ? 1 : input.gears,
+    gears: transmission === 'single-speed' ? 1 : okNum(input.gears, 1, 12) ? Math.round(input.gears) : undefined,
     drivetrain: input.drivetrain,
     bucket,
     vehicleClass: input.vehicleClass,
     displacementL: isElectricDrive(powertrain) ? undefined : input.displacementL,
-    cylinders: input.cylinders,
+    cylinders: okNum(input.cylinders, 1, 16) ? Math.round(input.cylinders) : undefined,
     turbo: Boolean(input.turbo) || powertrain === 'diesel',
     supercharged: Boolean(input.supercharged),
     startStop: Boolean(input.startStop),
     motorKw: [],
     evRangeMi: input.evRangeMi,
+    // A full EV's combined MPGe gives its wall-to-wheels use, so a typed range can size the battery when kWh is unknown.
+    kwhPer100Mi: powertrain === 'electric' && okNum(input.combinedMpg, 1, 500) ? (KWH_PER_GGE * 100) / input.combinedMpg : undefined,
     batteryKwh: input.batteryKwh,
     premiumFuel: false,
     curbKgKnown: input.curbWeightLb ? lbToKg(input.curbWeightLb) : undefined,
@@ -731,7 +739,8 @@ export function buildManualProfile(input: ManualVehicleInput): VehicleProfile {
 export function sanitizeProfile(p: VehicleProfile): VehicleProfile {
   const combined = clampTo(p.ratedCombinedMpg, 1, 500, 25);
   const curve = (p.constantSpeedConsumption ?? []).filter((c) => okNum(c.speedKmh, 1, 300) && okNum(c.per100km, 0.01, 500));
-  const flat = 235.214583 / combined; // L/100km (or kWh-equivalent scale) at the rated combined figure
+  // Per-100-km use at the rated combined figure, in the fuel's own unit (L, kWh or kg), not always liters.
+  const flat = FUELS[p.fuel?.kind]?.unitsPerGge !== undefined ? per100kmFromRating(combined, p.fuel.kind) : 235.214583 / combined;
   return {
     ...p,
     massKg: clampTo(p.massKg, 400, 12_000, 1_600),
@@ -751,6 +760,6 @@ export function sanitizeProfile(p: VehicleProfile): VehicleProfile {
     constantSpeedConsumption:
       curve.length >= 2
         ? curve
-        : [20, 50, 80, 110, 130].map((speedKmh) => ({ speedKmh, per100km: flat * (speedKmh > 90 ? 1 + (speedKmh - 90) / 120 : 1) })),
+        : [20, 50, 70, 90, 110, 130].map((speedKmh) => ({ speedKmh, per100km: flat * (speedKmh > 90 ? 1 + (speedKmh - 90) / 120 : 1) })),
   };
 }

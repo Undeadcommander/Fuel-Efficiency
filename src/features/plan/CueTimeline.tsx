@@ -73,8 +73,11 @@ export function CueTimeline({
   }, [route]);
 
   const [hidden, setHidden] = useState<Set<CueKind>>(() => new Set());
-  const [windowState, setWindowState] = useState<{ cues: DrivingCue[]; count: number }>(() => ({
-    cues,
+  // How many cues are rendered, per route: a re-plan of the same route (e.g. editing one light) hands over a new
+  // cues array, and must not collapse the list back to the first page (that would unmount an open light editor).
+  const routeKey = route?.id;
+  const [windowState, setWindowState] = useState<{ routeKey: string | undefined; count: number }>(() => ({
+    routeKey,
     count: CUE_PAGE_SIZE,
   }));
   const listRef = useRef<HTMLOListElement>(null);
@@ -94,7 +97,7 @@ export function CueTimeline({
     return new Map(cues.map((c, i) => [c, k[i]] as const));
   }, [cues]);
   const visible = useMemo(() => cues.filter((c) => !hidden.has(c.kind)), [cues, hidden]);
-  const baseCount = windowState.cues === cues ? windowState.count : CUE_PAGE_SIZE;
+  const baseCount = windowState.routeKey === routeKey ? windowState.count : CUE_PAGE_SIZE;
   const activeIndex = useMemo(() => (activeCueId ? visible.findIndex((c) => c.id === activeCueId) : -1), [visible, activeCueId]);
   const effectiveCount = activeIndex >= baseCount ? activeIndex + 1 : baseCount;
   const rendered = useMemo(
@@ -105,9 +108,9 @@ export function CueTimeline({
 
   useEffect(() => {
     if (activeIndex >= baseCount) {
-      setWindowState({ cues, count: activeIndex + 1 });
+      setWindowState({ routeKey, count: activeIndex + 1 });
     }
-  }, [cues, activeIndex, baseCount]);
+  }, [routeKey, activeIndex, baseCount]);
 
   useEffect(() => {
     if (!pendingFocusIdRef.current || !listRef.current) return;
@@ -120,10 +123,10 @@ export function CueTimeline({
 
   const showMore = useCallback(() => {
     setWindowState((prev) => {
-      const cur = prev.cues === cues ? prev.count : CUE_PAGE_SIZE;
-      return { cues, count: cur + CUE_PAGE_SIZE };
+      const cur = prev.routeKey === routeKey ? prev.count : CUE_PAGE_SIZE;
+      return { routeKey, count: cur + CUE_PAGE_SIZE };
     });
-  }, [cues]);
+  }, [routeKey]);
 
   useEffect(() => {
     if (remainingCount <= 0 || typeof IntersectionObserver === 'undefined') return;
@@ -182,7 +185,7 @@ export function CueTimeline({
     if (next === base) return;
     const id = visible[next].id;
     if (next >= effectiveCount) {
-      setWindowState({ cues, count: Math.max(effectiveCount, next + 1) });
+      setWindowState({ routeKey, count: Math.max(effectiveCount, next + 1) });
       pendingFocusIdRef.current = id;
     }
     onSelect(id);

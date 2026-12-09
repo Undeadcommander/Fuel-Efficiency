@@ -711,8 +711,9 @@ export function applySignalEstimates(route: RouteCandidate, opts: ApplySignalEst
 
   const baseDate = opts.departAt ? new Date(opts.departAt) : opts.now ?? new Date(route.departureTime || Date.now());
   const baseMs = Number.isNaN(baseDate.getTime()) ? Date.now() : baseDate.getTime();
-  const totalLen = Math.max(1, route.lengthM);
-  const totalTimeMs = Math.max(0, route.travelTimeS) * 1000;
+  const lengthM = Number.isFinite(route.lengthM) && route.lengthM >= 0 ? route.lengthM : route.points?.at(-1)?.distanceM;
+  const totalLen = Math.max(1, Number.isFinite(lengthM) ? (lengthM as number) : 0);
+  const totalTimeMs = Number.isFinite(route.travelTimeS) ? Math.max(0, route.travelTimeS) * 1000 : 0;
   // One zone lookup per route (unless it crosses a zone line) and one Intl call per zone and quarter hour.
   let zoneAt: ((p: LatLng) => string) | undefined;
   const clock = createLocalClock();
@@ -721,7 +722,7 @@ export function applySignalEstimates(route: RouteCandidate, opts: ApplySignalEst
   const signalIndices: number[] = [];
   const signalDistances: number[] = [];
   controls.forEach((c, idx) => {
-    if (c.kind === 'signal') {
+    if (c.kind === 'signal' && Number.isFinite(c.distanceM)) {
       signalIndices.push(idx);
       signalDistances.push(c.distanceM);
     }
@@ -740,6 +741,7 @@ export function applySignalEstimates(route: RouteCandidate, opts: ApplySignalEst
   for (let i = 0; i < controls.length; i++) {
     const c = controls[i];
     if (c.kind !== 'signal' && c.kind !== 'pedestrian-signal') continue;
+    if (!Number.isFinite(c.distanceM)) continue; // a malformed control gets no estimate; the rest of the route still does
 
     let turnOnRed = c.turnOnRed;
     let turnOnRedSource = opts.turnOnRedSourceByControl?.get(c);
@@ -752,6 +754,7 @@ export function applySignalEstimates(route: RouteCandidate, opts: ApplySignalEst
     const movement = movementAtControl(route.maneuvers, c.distanceM, signalDistances);
     const atLightMs = baseMs + (Math.min(1, Math.max(0, c.distanceM / totalLen)) * totalTimeMs);
     zoneAt ??= routeZoneResolver(route, controls.filter((x) => x.kind === 'signal' || x.kind === 'pedestrian-signal').length);
+    if (!Number.isFinite(atLightMs)) continue;
     const { hour, weekday } = clock(new Date(atLightMs), zoneAt(c));
     const regime = timeRegime(hour, weekday);
 

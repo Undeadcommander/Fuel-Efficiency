@@ -184,6 +184,17 @@ describe('VehiclePicker: VIN', () => {
     expect(screen.queryByText(/Sedan\/Saloon/)).not.toBeInTheDocument();
   });
 
+  it('does not cap the box at 17 characters, so a pasted VIN with spaces or hyphens survives', () => {
+    mockApi();
+    render(<VehiclePicker />);
+    fireEvent.click(screen.getByRole('tab', { name: /Decode VIN/ }));
+    const input = screen.getByLabelText(/Vehicle identification number/);
+    // A maxLength would truncate the paste to 17 raw characters before the separators are stripped.
+    expect(input).not.toHaveAttribute('maxlength');
+    fireEvent.change(input, { target: { value: '1hgcm-826 33a0-04352' } });
+    expect(input).toHaveValue('1HGCM82633A004352');
+  });
+
   it('hands a decode to manual entry, pre-filled', async () => {
     mockApi();
     render(<VehiclePicker />);

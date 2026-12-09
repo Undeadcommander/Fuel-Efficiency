@@ -1294,6 +1294,71 @@ describe('route acquisition speedups (2-phase enrich, compact wire, single-flavo
     expect(expanded2.candidates[0].points[0].elevationM).toBeDefined();
   });
 
+  describe('POST /api/routes/enrich input validation', () => {
+    const goodPoints = [
+      { lat: 37.44, lng: -122.14, distanceM: 0 },
+      { lat: 37.45, lng: -122.15, distanceM: 1500 },
+    ];
+    const goodCandidate = (over: Record<string, unknown> = {}) => ({
+      id: 'c1',
+      flavor: 'fastest',
+      label: 'Test',
+      points: goodPoints,
+      lengthM: 1500,
+      travelTimeS: 200,
+      noTrafficTravelTimeS: 200,
+      trafficDelayS: 0,
+      departureTime: '2026-01-01T00:00:00Z',
+      arrivalTime: '2026-01-01T00:03:20Z',
+      traffic: [],
+      speedLimits: [],
+      maneuvers: [],
+      roadSections: [],
+      dataSource: 'simulated',
+      ...over,
+    });
+    const enrich = async (candidate: unknown) => {
+      const res = await realFetch(`${base}/api/routes/enrich`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ candidates: [candidate], skipElevation: true }),
+      });
+      return { status: res.status, body: (await res.json()) as { code?: string } };
+    };
+
+    it('accepts a well-formed candidate', async () => {
+      expect((await enrich(goodCandidate())).status).toBe(200);
+    });
+
+    it.each([
+      ['numeric compactPoints.p6', { points: undefined, compactPoints: { p6: 5 } }],
+      ['non-string compactPoints.e10', { points: undefined, compactPoints: { p6: '_p~iF~ps|U', e10: 7 } }],
+      ['missing id', { id: undefined }],
+      ['empty id', { id: '' }],
+      ['non-finite-on-the-wire lengthM (null)', { lengthM: null }],
+      ['negative travelTimeS', { travelTimeS: -1 }],
+      ['string lengthM', { lengthM: '1500' }],
+      ['non-array roadSections', { roadSections: 'x' }],
+      ['non-array maneuvers', { maneuvers: {} }],
+      ['null point coordinate', { points: [{ lat: null, lng: -122.14, distanceM: 0 }, goodPoints[1]] }],
+      ['missing distanceM', { points: [{ lat: 37.44, lng: -122.14 }, goodPoints[1]] }],
+      [
+        'more than 250,000 points (compact wire)',
+        // polyline6: the first point, then 250,000 zero deltas ('?' encodes 0 for lat and for lng).
+        { points: undefined, compactPoints: { p6: `_p~iF~ps|U${'??'.repeat(250_000)}` } },
+      ],
+    ])('rejects %s with 400 BAD_REQUEST', async (_name, over) => {
+      const r = await enrich(goodCandidate(over));
+      expect(r.status).toBe(400);
+      expect(r.body.code).toBe('BAD_REQUEST');
+    });
+
+    it('accepts a long provider route (more points than an imported GPX path may have)', async () => {
+      const points = Array.from({ length: 20_001 }, (_, i) => ({ lat: 37.44 + i * 1e-5, lng: -122.14, distanceM: i * 1.11 }));
+      expect((await enrich(goodCandidate({ points, lengthM: 20_000 * 1.11 }))).status).toBe(200);
+    });
+  });
+
   it('fetches only the requested flavor subset when flavors:["thrilling"] is passed with TomTom', async () => {
     process.env.TOMTOM_API_KEY = 'test-key';
     const seenTypes: string[] = [];

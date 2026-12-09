@@ -125,6 +125,11 @@ type Validation = { ok: true; value: ValidRouteRequest } | { ok: false; status: 
 
 const MAX_WAYPOINTS = 25;
 const MAX_FIXED_POINTS = 20_000;
+/**
+ * Phase-2 enrichment takes provider routes back as routed (never thinned): a coast-to-coast trip has well over
+ * MAX_FIXED_POINTS points. The 4 MB JSON body limit (~500k compact points) is the real bound; this only stops abuse.
+ */
+const MAX_ENRICH_POINTS = 250_000;
 /** Imported paths are simplified once, here, so later steps (and the cache key) work on a small array. */
 const FIXED_PATH_WORKING_POINTS = 5_000;
 
@@ -907,6 +912,39 @@ routingRouter.post('/routes', async (req: Request, res: Response) => {
   }
 });
 
+const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** Shape checks on a wire candidate before it is decoded (returns an error message, or undefined when it is fine). */
+function validateWireCandidate(c: Record<string, unknown>): string | undefined {
+  if (typeof c.id !== 'string' || c.id.length === 0) return 'Each candidate needs a non-empty id.';
+  if (!isFiniteNum(c.lengthM) || c.lengthM < 0) return 'Each candidate needs a finite, non-negative lengthM.';
+  if (!isFiniteNum(c.travelTimeS) || c.travelTimeS < 0) return 'Each candidate needs a finite, non-negative travelTimeS.';
+  const cp = c.compactPoints;
+  if (c.points !== undefined && c.points !== null) {
+    if (!Array.isArray(c.points)) return 'Candidate points must be an array.';
+    if (c.points.length > MAX_ENRICH_POINTS) return `A candidate can have at most ${MAX_ENRICH_POINTS} route points.`;
+  } else if (cp !== undefined && cp !== null) {
+    if (typeof cp !== 'object') return 'compactPoints must be an object.';
+    const g = cp as Record<string, unknown>;
+    if (typeof g.p6 !== 'string') return 'compactPoints.p6 must be a string.';
+    if (g.e10 !== undefined && g.e10 !== null && typeof g.e10 !== 'string') return 'compactPoints.e10 must be a string.';
+  }
+  if (c.roadSections !== undefined && !Array.isArray(c.roadSections)) return 'roadSections must be an array.';
+  if (c.maneuvers !== undefined && !Array.isArray(c.maneuvers)) return 'maneuvers must be an array.';
+  return undefined;
+}
+
+function validateExpandedPoints(points: RouteCandidate['points']): string | undefined {
+  if (points.length > MAX_ENRICH_POINTS) return `A candidate can have at most ${MAX_ENRICH_POINTS} route points.`;
+  for (const p of points) {
+    if (!p || typeof p !== 'object' || !isFiniteNum(p.lat) || !isFiniteNum(p.lng) || !isFiniteNum(p.distanceM)) {
+      return 'Every route point needs finite lat, lng and distanceM.';
+    }
+    if (p.elevationM !== undefined && !isFiniteNum(p.elevationM)) return 'Route point elevationM must be finite when present.';
+  }
+  return undefined;
+}
+
 /**
  * Phase 2 enrichment endpoint: adds elevation, OSM traffic controls, and per-light signal estimates to already-routed
  * candidates (supports compactPoints on input and output). Lets the UI render routes in ~1-1.8 s while enrichment finishes.
@@ -919,10 +957,19 @@ routingRouter.post('/routes/enrich', async (req: Request, res: Response) => {
   const candidates: RouteCandidate[] = [];
   for (const raw of body.candidates) {
     if (!raw || typeof raw !== 'object') return sendError(res, 400, 'BAD_REQUEST', 'Each candidate must be an object.');
-    const expanded = expandRouteCandidate(raw as WireRouteCandidate);
+    const shapeError = validateWireCandidate(raw as Record<string, unknown>);
+    if (shapeError) return sendError(res, 400, 'BAD_REQUEST', shapeError);
+    let expanded: RouteCandidate;
+    try {
+      expanded = expandRouteCandidate(raw as WireRouteCandidate);
+    } catch {
+      return sendError(res, 400, 'BAD_REQUEST', 'A route candidate could not be decoded.');
+    }
     if (!Array.isArray(expanded.points) || expanded.points.length < 2) {
       return sendError(res, 400, 'BAD_REQUEST', 'Each candidate must have at least two route points.');
     }
+    const pointsError = validateExpandedPoints(expanded.points);
+    if (pointsError) return sendError(res, 400, 'BAD_REQUEST', pointsError);
     if (!isInUnitedStates(expanded.points[0])) {
       return sendError(res, 400, 'OUTSIDE_US', 'Route enrichment works only inside the United States.');
     }

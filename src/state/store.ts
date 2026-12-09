@@ -149,6 +149,9 @@ export const DEFAULT_PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7
 let inflight: AbortController | undefined;
 let inflightSig: RequestSignature | undefined;
 
+/** planInputsKey() fingerprints of fixed paths (declared before create(): persist hydrates synchronously). */
+const fixedPathKeys = new WeakMap<readonly LatLng[], string>();
+
 /** Short-lived browser-local session cache (same user only, compliant with TomTom §11.4). */
 const SESSION_CACHE_TTL_MS = 60_000;
 const SESSION_CACHE_MAX = 12;
@@ -726,13 +729,25 @@ export const useAppStore = create<AppState>()(
         for (const c of job.streamed) onStreamed(c);
         job.listeners.add(onStreamed);
 
+        /**
+         * The user edited the trip while this request ran, so its answer belongs to another trip and is dropped.
+         * Leave "loading"/streaming anyway: otherwise "Plan my drive" stays disabled and auto-refresh stays paused.
+         */
+        const settleSuperseded = () => {
+          if (inflight !== controller) return;
+          const cur = get().routes;
+          if (cur.status === 'loading' || cur.streaming) {
+            set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', streaming: false } });
+          }
+        };
+
         try {
           const fetched = await job.promise;
           finished = true;
           job.listeners.delete(onStreamed);
           if (controller.signal.aborted) return;
           // Ignore late responses if the user already edited the trip inputs while this request was in flight.
-          if (planInputsKey(get()) !== inputsKey) return;
+          if (planInputsKey(get()) !== inputsKey) return settleSuperseded();
 
           // When fetching only an incremental flavor (e.g. ['thrilling']), merge it with existing eco/fastest candidates.
           let response = fetched;
@@ -831,7 +846,7 @@ export const useAppStore = create<AppState>()(
           finished = true;
           if (controller.signal.aborted) return;
           // Ignore late responses if the user already edited the trip inputs while this request was in flight.
-          if (planInputsKey(get()) !== inputsKey) return;
+          if (planInputsKey(get()) !== inputsKey) return settleSuperseded();
           const message = err instanceof Error ? err.message : 'Could not plan the route.';
           const cur = get().routes;
           // Streamed routes stay on screen: give all of them their stop signs/lights and hills.
@@ -1012,10 +1027,27 @@ export const useAppStore = create<AppState>()(
  */
 export const TRAFFIC_REFRESH_MS = 15 * 60 * 1000;
 
+/** FNV-1a fingerprint of a fixed path (every point at 1e-5 deg), memoized per array (paths are never mutated). */
+function fixedPathKey(path: readonly LatLng[]): string {
+  let key = fixedPathKeys.get(path);
+  if (key === undefined) {
+    let h = 0x811c9dc5;
+    for (const p of path) {
+      h = Math.imul(h ^ Math.round(p.lat * 1e5), 0x01000193);
+      h = Math.imul(h ^ Math.round(p.lng * 1e5), 0x01000193);
+    }
+    // Two spirited loops from the same start, both thinned to MAX_DRIVE_PATH_POINTS, share length and ends:
+    // only the full-path hash tells them apart.
+    key = `${path.length}:${(h >>> 0).toString(36)}`;
+    fixedPathKeys.set(path, key);
+  }
+  return key;
+}
+
 /** Identity of the trip inputs a plan was made for (points, imported path, departure). */
 export function planInputsKey(s: Pick<AppState, 'waypoints' | 'fixedPath' | 'departAt'>): string {
   const pts = s.waypoints.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng)).map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`);
-  const fp = s.fixedPath?.length ? `${s.fixedPath.length}:${s.fixedPath[0].lat.toFixed(5)}:${s.fixedPath[s.fixedPath.length - 1].lng.toFixed(5)}` : '';
+  const fp = s.fixedPath?.length ? fixedPathKey(s.fixedPath) : '';
   return `${pts.join(';')}|${fp}|${s.departAt ?? 'now'}`;
 }
 

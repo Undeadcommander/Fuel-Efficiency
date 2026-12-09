@@ -477,6 +477,18 @@ describe('applySignalEstimates', () => {
     expect('estimate' in stop).toBe(false);
   });
 
+  it('does not throw on non-finite lengthM / travelTimeS / control distances; estimates what it can', () => {
+    const route = makeRoute([atRoute(0), atRoute(2000)]);
+    (route as { lengthM: number }).lengthM = Number.NaN;
+    (route as { travelTimeS: number }).travelTimeS = Number.POSITIVE_INFINITY;
+    route.trafficControls = [ctl(atRoute(500), 500), ctl(atRoute(800), Number.NaN), ctl(atRoute(1000), 1000)];
+    expect(() => applySignalEstimates(route, { now: new Date('2026-12-03T20:00:00Z') })).not.toThrow();
+    const [a, bad, c] = route.trafficControls;
+    expect(a.estimate).toBeDefined();
+    expect(c.estimate).toBeDefined();
+    expect(bad.estimate).toBeUndefined(); // that one light is skipped
+  });
+
   it('is a no-op for a route without (or with empty) traffic controls', () => {
     const none = makeRoute([atRoute(0), atRoute(500)]);
     expect(() => applySignalEstimates(none)).not.toThrow();

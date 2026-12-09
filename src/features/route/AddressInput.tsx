@@ -44,6 +44,12 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const blurTimer = useRef<number | undefined>(undefined);
+  // Late (debounced / in-flight) results may only open the list while this field has focus and was not dismissed;
+  // otherwise Start's suggestions pop open over Destination while the user is typing there.
+  const focusedRef = useRef(false);
+  const openIfFocused = () => {
+    if (focusedRef.current) setOpen(true);
+  };
 
   // Mirror external changes (map click, drag, GPX). A new point from outside wins over half-typed text.
   const lastPoint = useRef(`${value.lat},${value.lng}`);
@@ -75,7 +81,7 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
         setResults([{ id: `coords-${label}`, label, kind: 'Coordinates', lat, lng }]);
         setStatus('ready');
         setActive(0);
-        setOpen(true);
+        openIfFocused();
         return;
       }
     }
@@ -88,13 +94,13 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
           setResults(r);
           setStatus('ready');
           setActive(r.length ? 0 : -1);
-          setOpen(true);
+          openIfFocused();
         },
         () => {
           if (controller.signal.aborted) return;
           setResults([]);
           setStatus('error');
-          setOpen(true);
+          openIfFocused();
         },
       );
     }, SEARCH_DEBOUNCE_MS);
@@ -171,15 +177,18 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
             value={text}
             disabled={disabled}
             onChange={(e) => {
+              focusedRef.current = true; // typing implies focus
               setText(e.target.value);
               setEditing(true);
               if (!e.target.value.trim() && filled) onClear();
             }}
             onFocus={() => {
+              focusedRef.current = true;
               window.clearTimeout(blurTimer.current);
               if (editing && results.length) setOpen(true);
             }}
             onBlur={() => {
+              focusedRef.current = false;
               blurTimer.current = window.setTimeout(() => setOpen(false), 120);
             }}
             onKeyDown={onKeyDown}

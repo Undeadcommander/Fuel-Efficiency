@@ -199,6 +199,27 @@ describe('parsePowertrain', () => {
       }),
     ).toEqual({ powertrain: 'gas', fuel: 'gasoline', mildHybrid: true });
   });
+
+  // Shapes from EPA vehicles.csv: 875 of 876 mild-hybrid records carry atvType "Hybrid".
+  it.each([
+    ['Ram 1500 eTorque', { engineDescription: 'Mild Hybrid; eTorque', evMotor: '48V Li-Ion', fuelType: 'Regular' }],
+    ['Mercedes E450', { engineDescription: 'SIDI; Mild Hybrid', evMotor: '48V Li-Ion', fuelType: 'Premium' }],
+    ['BMW X5 xDrive40i', { engineDescription: 'SIDI; Mild Hybrid', evMotor: '44V Li-Ion', fuelType: 'Premium' }],
+    ['BMW 430i (no motor listed)', { engineDescription: 'SIDI; Mild Hybrid', evMotor: '', fuelType: 'Premium' }],
+  ])('keeps a 48 V mild hybrid tagged atvType "Hybrid" a gas car (%s)', (_name, rec) => {
+    expect(parsePowertrain({ atvType: 'Hybrid', ...rec })).toEqual({ powertrain: 'gas', fuel: 'gasoline', mildHybrid: true });
+  });
+
+  it('a high-voltage motor is a full hybrid even when EPA text says "Mild Hybrid" (Lexus UX 250h)', () => {
+    expect(
+      parsePowertrain({ atvType: 'Hybrid', fuelType: 'Regular', engineDescription: 'Mild Hybrid', evMotor: '216V Ni-MH' }),
+    ).toEqual({ powertrain: 'hybrid', fuel: 'gasoline', mildHybrid: false });
+    expect(parsePowertrain({ atvType: 'Hybrid', fuelType: 'Regular', engineDescription: '', evMotor: '288V Ni-MH' })).toEqual({
+      powertrain: 'hybrid',
+      fuel: 'gasoline',
+      mildHybrid: false,
+    });
+  });
 });
 
 describe('parseMotorKw and parseBatteryKwh', () => {

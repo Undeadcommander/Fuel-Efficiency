@@ -47,7 +47,7 @@ export function funBreakdown(a: RouteAnalysis): FunBreakdown {
     turning += grid.curvature[i] * ds;
     const mph = msToMph(grid.limit[i]);
     const kind = kindAt(grid, i);
-    if (mph >= 34 && mph <= 56 && kind !== 'motorway' && kind !== 'tunnel') roadM += ds * (kind === 'rural' ? 1 : kind === 'unpaved' ? 0.2 : 0.35);
+    if (mph >= 34 && mph <= 56 && kind !== 'motorway' && !grid.tunnel[i]) roadM += ds * (grid.unpaved[i] ? 0.2 : kind === 'rural' ? 1 : 0.35);
   }
   const turningDegPerKm = ((turning * 180) / Math.PI) / km;
   const twistyM = twisty.reduce((s, t) => s + (t.endM - t.startM), 0);
@@ -98,7 +98,8 @@ interface Row {
 type DensityBucket = 'urban' | 'rural';
 const bucketAt = (grid: RouteGrid, i: number): DensityBucket | undefined => {
   const k = kindAt(grid, i);
-  return k === 'urban' ? 'urban' : k === 'rural' || k === 'unpaved' ? 'rural' : undefined;
+  if (k === 'motorway') return undefined;
+  return k === 'urban' && !grid.unpaved[i] ? 'urban' : 'rural';
 };
 
 /** Meters of [a, b] inside `spans`. */
@@ -195,7 +196,7 @@ export function scoreRoutes(
       const k = kindAt(grid, i);
       const ds = grid.dist[i + 1] - grid.dist[i];
       if (k === 'motorway') motorway += ds;
-      if (k === 'toll') toll += ds;
+      if (grid.toll[i]) toll += ds;
     }
     return {
       route,

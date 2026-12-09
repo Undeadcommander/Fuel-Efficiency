@@ -57,6 +57,13 @@ describe('exportStops', () => {
     expect(s.waypoints.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('never returns more than `max` stops, even on a loop that would like at least three', () => {
+    const route = SAMPLE_TWISTY_DRIVE.route;
+    expect(exportStops(route, 1)!.waypoints.length).toBeLessThanOrEqual(1);
+    expect(exportStops(route, 2)!.waypoints.length).toBeLessThanOrEqual(2);
+    expect(exportStops(route, 0)!.waypoints).toHaveLength(0);
+  });
+
   it('gives up on a route without length', () => {
     const p = SAMPLE_TWISTY_DRIVE.route.points[0];
     expect(exportStops({ points: [p], maneuvers: [], lengthM: 0 })).toBeUndefined();
@@ -141,6 +148,19 @@ describe('refineExportStops', () => {
     expect(out.offRouteM).toBeGreaterThan(1_500);
     expect(calls.length).toBeLessThanOrEqual(4);
     expect(out.waypoints.length).toBeLessThanOrEqual(MAX_EXPORT_STOPS);
+  });
+
+  it('still makes its one allowed router check when maxChecks is 1', async () => {
+    const route = SAMPLE_TWISTY_DRIVE.route;
+    let calls = 0;
+    const out = (await refineExportStops(
+      route,
+      async () => (calls++, route.points.map(({ lat, lng }) => ({ lat, lng }))),
+      { maxChecks: 1 },
+    ))!;
+    expect(calls).toBe(1);
+    expect(out.checks).toBe(1);
+    expect(out.verified).toBe(true);
   });
 
   it('falls back to the plain stops, unverified, when the router fails', async () => {

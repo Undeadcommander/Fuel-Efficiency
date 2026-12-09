@@ -200,9 +200,35 @@ function modelElectrification(model: string): Electrification {
   return 'none';
 }
 
-/** Score how well a fueleconomy.gov model name matches the decoded vehicle (higher is better, < 20 = no match). */
+/**
+ * Score how well a fueleconomy.gov model name matches the decoded vehicle (higher is better, < 20 = no match).
+ * vPIC sometimes repeats the make in the model ("Mazda3", make MAZDA) where the EPA drops it ("3 4-Door 2WD"),
+ * so the model is also scored with that leading make removed and the better score wins.
+ */
 export function scoreModel(decoded: VpicDecoded, epaModel: string): number {
-  const vModel = decoded.model ?? '';
+  const full = scoreModelAs(decoded, decoded.model ?? '', epaModel);
+  const stripped = stripMakePrefix(decoded.make, decoded.model);
+  if (stripped) return Math.max(full, scoreModelAs(decoded, stripped, epaModel));
+  return full;
+}
+
+/** "Mazda3" + make "MAZDA" -> "3"; undefined when the model doesn't start with the make or nothing would be left. */
+function stripMakePrefix(make: string | undefined, model: string | undefined): string | undefined {
+  const want = compact(make ?? '');
+  if (want.length < 2 || !model) return undefined;
+  let seen = '';
+  for (let i = 0; i < model.length; i++) {
+    seen += compact(model[i]);
+    if (seen.length > want.length || !want.startsWith(seen)) return undefined;
+    if (seen === want) {
+      const rest = model.slice(i + 1).replace(/^[\s\-:]+/, '');
+      return compact(rest) ? rest : undefined;
+    }
+  }
+  return undefined;
+}
+
+function scoreModelAs(decoded: VpicDecoded, vModel: string, epaModel: string): number {
   const v = compact(vModel);
   const e = compact(epaModel);
   if (!v || !e) return 0;

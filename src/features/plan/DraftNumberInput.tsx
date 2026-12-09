@@ -17,14 +17,19 @@ export interface DraftNumberInputProps
   max: number;
   /** Called with a clamped, rounded value when the user commits an edit. */
   onCommit: (n: number) => void;
-  /** Live, uncommitted value while typing (e.g. to move a paired slider). */
+  /** Live, uncommitted value while typing (e.g. to move a paired slider). Also called with the committed value when an edit is abandoned. */
   onDraft?: (n: number) => void;
+  /**
+   * The value to fall back to when an edit is abandoned (Escape, or leaving the field empty/invalid). Defaults to
+   * `value`; pass it when `value` is a live draft rather than the committed value.
+   */
+  revertValue?: number;
   /** Also commit after this long without typing. Omit to commit only on Enter/blur. */
   debounceMs?: number;
   inputRef?: Ref<HTMLInputElement>;
 }
 
-export function DraftNumberInput({ value, min, max, onCommit, onDraft, debounceMs, inputRef, onKeyDown, className, ...rest }: DraftNumberInputProps) {
+export function DraftNumberInput({ value, revertValue, min, max, onCommit, onDraft, debounceMs, inputRef, onKeyDown, className, ...rest }: DraftNumberInputProps) {
   const [text, setText] = useState(String(value));
   const textRef = useRef(text);
   /** The user has typed since focusing the field: their text wins over store updates. */
@@ -33,8 +38,10 @@ export function DraftNumberInput({ value, min, max, onCommit, onDraft, debounceM
   const timer = useRef<number | undefined>(undefined);
   const commitRef = useRef(onCommit);
   commitRef.current = onCommit;
-  const valueRef = useRef(value);
-  valueRef.current = value;
+  const valueRef = useRef(revertValue ?? value);
+  valueRef.current = revertValue ?? value;
+  const draftRef = useRef(onDraft);
+  draftRef.current = onDraft;
 
   const show = (t: string) => {
     textRef.current = t;
@@ -56,6 +63,7 @@ export function DraftNumberInput({ value, min, max, onCommit, onDraft, debounceM
     if (n === undefined) {
       // Empty or invalid text is abandoned (the caller shows the value again), not saved later.
       dirty.current = false;
+      draftRef.current?.(valueRef.current);
       return valueRef.current;
     }
     if (!dirty.current) return n;
@@ -119,6 +127,7 @@ export function DraftNumberInput({ value, min, max, onCommit, onDraft, debounceM
           window.clearTimeout(timer.current);
           typing.current = false;
           dirty.current = false;
+          draftRef.current?.(valueRef.current);
           show(String(valueRef.current));
         }
         onKeyDown?.(e);

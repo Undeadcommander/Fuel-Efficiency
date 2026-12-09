@@ -172,6 +172,15 @@ describe('scoreModel', () => {
     expect(scoreModel(mx5, 'MX-5')).toBeGreaterThanOrEqual(20);
   });
 
+  it('matches vPIC models that carry the make ("Mazda3") to EPA names that drop it ("3 4-Door 2WD")', () => {
+    const hatch = makeDecoded({ year: 2025, make: 'MAZDA', model: 'Mazda3', driveType: 'FWD/Front Wheel Drive', bodyClass: 'Hatchback/Liftback/Notchback' });
+    expect(scoreModel(hatch, '3 5-Door 2WD')).toBeGreaterThanOrEqual(20);
+    expect(scoreModel(hatch, '3 5-Door 2WD')).toBeGreaterThan(scoreModel(hatch, '3 4-Door 2WD'));
+    expect(scoreModel(hatch, 'CX-5 2WD')).toBeLessThan(20);
+    const m6 = makeDecoded({ year: 2020, make: 'MAZDA', model: 'Mazda6' });
+    expect(scoreModel(m6, '6')).toBeGreaterThanOrEqual(20);
+  });
+
   it('matches Tesla Model 3 to Model 3 Long Range AWD', () => {
     const model3 = makeDecoded({
       year: 2019,

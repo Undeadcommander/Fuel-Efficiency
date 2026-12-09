@@ -186,6 +186,8 @@ describe('enrichment reuse by geometry', () => {
   });
 
   it('enriches the selected route on its own first', async () => {
+    // Hold enrichment open: once it lands, re-scoring may (correctly) pick another best route.
+    enrichMock.mockImplementation(() => new Promise<RouteResponse>(() => undefined));
     routesMock.mockResolvedValueOnce(bare());
     await useAppStore.getState().planRoutes();
     const selectedId = useAppStore.getState().routes.selectedRouteId;

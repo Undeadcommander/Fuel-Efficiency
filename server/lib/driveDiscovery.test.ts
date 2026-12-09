@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_DRIVES_PER_SEARCH } from '../../src/shared/api';
 import { SAMPLE_DRIVE_CENTER, SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE } from '../../src/shared/fixtures/drives';
 import { F150_2019, MX5_2020 } from '../../src/shared/fixtures/vehicles';
@@ -22,6 +22,7 @@ import {
   type ValidDriveRequest,
 } from './driveDiscovery';
 import { UpstreamError, type RoadStretch } from './routingShared';
+import { setEdgeCacheStore } from './edgeCache';
 import { resetTomTomPacer } from './tomtom';
 
 const AREA = { ...SAMPLE_DRIVE_CENTER, radiusM: 32_000 };
@@ -1116,5 +1117,75 @@ describe('avoiding populated areas in discovery', () => {
     expect(routeLoop.calls.length).toBeGreaterThan(n1);
     expect(r1.drives.length).toBeGreaterThan(0);
     expect(r2.drives.length).toBeGreaterThan(0);
+  });
+});
+
+describe('OSRM-only cache key', () => {
+  afterEach(() => setEdgeCacheStore(undefined));
+
+  it('keys cached searches on avoidTolls, which changes the routes asked for', async () => {
+    const keys: string[] = [];
+    const body = new TextEncoder().encode(JSON.stringify({ dataSource: 'osm', drives: [], warnings: [], area: AREA }));
+    setEdgeCacheStore({
+      async get(key) {
+        keys.push(key);
+        return body;
+      },
+      async put() {},
+    });
+    const d = { useTomTom: false, addElevation: noElevation };
+    const noTolls = { ...DEFAULT_STYLE, preferences: { ...DEFAULT_STYLE.preferences, avoidTolls: true } };
+    await discoverDrives(req(), signal(), d);
+    await discoverDrives(req({ style: noTolls }), signal(), d);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+});
+
+describe('OSRM NoRoute handling', () => {
+  const noRoute = () => Object.assign(new Error('OSRM: NoRoute'), { osrmCode: 'NoRoute' });
+
+  it('skips a skeleton OSRM cannot route without warning, and answers with no drives when every one is NoRoute', async () => {
+    const routeLoop: LoopRouter = async () => {
+      throw noRoute();
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    expect(res.drives).toEqual([]);
+    expect(res.warnings.join(' ')).toMatch(/bigger radius/);
+    expect(res.warnings.join(' ')).not.toMatch(/could not be routed/);
+  });
+
+  it('does not warn about unroutable directions when only some skeletons are NoRoute', async () => {
+    let n = 0;
+    const routeLoop: LoopRouter = async (_s, ctx) => {
+      if (n++ % 2) throw noRoute();
+      return { candidate: clone(SAMPLE_TWISTY_DRIVE.route, ctx.id), stretches: [] };
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: false, routeLoop, addElevation: noElevation });
+    expect(res.drives).toHaveLength(1);
+    expect(res.warnings.join(' ')).not.toMatch(/could not be routed/);
+  });
+
+  it('skips NoRoute from the OpenStreetMap fallback after TomTom becomes unavailable', async () => {
+    const routeLoop: LoopRouter = async (_s, ctx) => {
+      if (ctx.provider === 'tomtom') throw new UpstreamError('TomTom returned HTTP 429', 'TomTom routing', 429);
+      throw noRoute();
+    };
+    const res = await discoverDrives(req(), signal(), { useTomTom: true, routeLoop, addElevation: noElevation });
+    expect(res.drives).toEqual([]);
+  });
+});
+
+describe('TomTom then OSM full-failure', () => {
+  it('does not run a second OSM pass when every loop already fell back to OSM and failed', async () => {
+    const osmCalls: string[] = [];
+    const routeLoop: LoopRouter = async (_s, ctx) => {
+      if (ctx.provider === 'tomtom') throw new UpstreamError('TomTom returned HTTP 429', 'TomTom routing', 429);
+      osmCalls.push(ctx.id);
+      throw new UpstreamError('OSRM returned HTTP 503', 'OpenStreetMap routing (OSRM)', 503);
+    };
+    await expect(discoverDrives(req(), signal(), { useTomTom: true, routeLoop, addElevation: noElevation })).rejects.toBeInstanceOf(UpstreamError);
+    // One OSM attempt per skeleton that got that far; not a second full pass.
+    expect(osmCalls.length).toBeLessThanOrEqual(TOMTOM_LOOPS);
   });
 });

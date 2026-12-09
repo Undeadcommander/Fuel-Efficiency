@@ -36,7 +36,7 @@ export function PlanKpis({
   const usd = plan.baselineEstimate.costUsd - plan.estimate.costUsd;
   const co2 = plan.baselineEstimate.co2Kg - plan.estimate.co2Kg;
   const dep = departureTime ? new Date(departureTime) : undefined;
-  const arrive = dep && !Number.isNaN(dep.getTime()) ? clockTime(new Date(dep.getTime() + plan.travelTimeS * 1000).toISOString(), timeZone) : undefined;
+  const arrive = dep && !Number.isNaN(dep.getTime()) && Number.isFinite(plan.travelTimeS) ? clockTime(new Date(dep.getTime() + plan.travelTimeS * 1000).toISOString(), timeZone) : undefined;
   const better = plan.estimate.mpg >= plan.baselineEstimate.mpg;
   const controls = plan.controls;
   const totalLights = controls ? controls.signals + controls.pedestrianSignals : 0;

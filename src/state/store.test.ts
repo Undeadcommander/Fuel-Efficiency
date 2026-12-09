@@ -73,6 +73,52 @@ describe('planRoutes races', () => {
   });
 });
 
+describe('trip edited while a plan is in flight (audit regressions)', () => {
+  const moveEnd = () =>
+    useAppStore.getState().setWaypoints([
+      useAppStore.getState().waypoints[0],
+      { id: 'b', kind: 'end', label: 'Redwood City', lat: 37.4852, lng: -122.2364 },
+    ]);
+
+  it('leaves "loading" when the late answer is dropped, so the user can plan again', async () => {
+    const d = deferred<RouteResponse>();
+    routesMock.mockReturnValueOnce(d.promise);
+    const pending = useAppStore.getState().planRoutes();
+    expect(useAppStore.getState().routes.status).toBe('loading');
+    moveEnd();
+    d.resolve(fresh());
+    await pending;
+    expect(useAppStore.getState().routes.status).toBe('idle');
+    expect(useAppStore.getState().routes.response).toBeUndefined();
+  });
+
+  it('leaves "loading" when the dropped request fails, keeping the previous plan usable', async () => {
+    await planOnce();
+    const d = deferred<RouteResponse>();
+    routesMock.mockReturnValueOnce(d.promise);
+    const pending = useAppStore.getState().planRoutes({ fresh: true });
+    moveEnd();
+    d.reject(new Error('boom'));
+    await pending;
+    const s = useAppStore.getState();
+    expect(s.routes.status).toBe('ready');
+    expect(s.routes.error).toBeUndefined();
+    expect(isPlanStale(s)).toBe(true);
+  });
+});
+
+describe('planInputsKey with fixed paths', () => {
+  it('tells apart two paths with the same length, start and end', async () => {
+    const { planInputsKey } = await import('./store');
+    const start = { lat: 37.44, lng: -122.14 };
+    const a = [start, { lat: 37.45, lng: -122.15 }, { lat: 37.46, lng: -122.13 }, start];
+    const b = [start, { lat: 37.43, lng: -122.12 }, { lat: 37.42, lng: -122.16 }, start];
+    const base = { waypoints: [], departAt: undefined };
+    expect(planInputsKey({ ...base, fixedPath: a })).not.toBe(planInputsKey({ ...base, fixedPath: b }));
+    expect(planInputsKey({ ...base, fixedPath: a })).toBe(planInputsKey({ ...base, fixedPath: a.map((p) => ({ ...p })) }));
+  });
+});
+
 describe('failed refresh', () => {
   it('keeps the last plan usable and flags the error separately', async () => {
     await planOnce();

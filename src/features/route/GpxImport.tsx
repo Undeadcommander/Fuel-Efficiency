@@ -33,6 +33,7 @@ export function importGpxText(xml: string, fileName: string): ImportedPath {
       keptPointCount: points.length,
       source: parsed.source,
       fileName,
+      path: points,
     },
   };
 }

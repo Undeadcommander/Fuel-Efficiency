@@ -3,7 +3,7 @@
  * driving style (buildCoachReport), plus what each level costs for this car.
  */
 import { useId, useMemo, useState } from 'react';
-import { buildCoachReport, compareLevels, CRUISE_BAND_LIMIT_MPH } from '../../engine/coach';
+import { buildCoachReport, compareLevels, CRUISE_BAND_LIMIT_MPH, estimateStyle } from '../../engine/coach';
 import { HYDROGEN_USD_PER_KG } from '../../engine/vehicleData/fuels';
 import type { CoachCategory, CoachTip } from '../../shared/types';
 import { useAppStore } from '../../state/store';
@@ -43,6 +43,8 @@ export function CoachPanel() {
   // The level comparison doesn't depend on the style: compute it once per car/prices and reuse it in the report.
   const rows = useMemo(() => (vehicle ? compareLevels(vehicle, prices) : undefined), [vehicle, prices]);
   const report = useMemo(() => (vehicle && rows ? buildCoachReport(vehicle, style, prices, rows) : undefined), [vehicle, style, prices, rows]);
+  // The same estimate the acceleration guide and trade-off text use, at the exact slider value (not the nearest preset).
+  const zeroTo45S = useMemo(() => (vehicle ? estimateStyle(vehicle, style.exhilaration, prices).zeroTo45S : undefined), [vehicle, style.exhilaration, prices]);
   const groups = useMemo(() => {
     if (!report) return [];
     const map = new Map<CoachCategory, CoachTip[]>();
@@ -65,7 +67,6 @@ export function CoachPanel() {
   }
 
   const unit = rows[0].ratingUnit;
-  const current = rows.find((r) => r.levelId === report.style.levelId) ?? rows[0];
 
   return (
     <section className="card cp" aria-labelledby="cp-headline">
@@ -101,7 +102,7 @@ export function CoachPanel() {
         </div>
         <div className="kpi">
           <span className="kpi-label">0-45 mph</span>
-          <span className="kpi-value">{current.zeroTo45S.toFixed(1)} s</span>
+          <span className="kpi-value">{(zeroTo45S ?? rows[0].zeroTo45S).toFixed(1)} s</span>
           <span className="kpi-sub">at this level</span>
         </div>
       </div>

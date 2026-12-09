@@ -73,7 +73,6 @@ export function VinDecoder({ onPick, onManual }: Props) {
             autoCapitalize="characters"
             spellCheck={false}
             inputMode="text"
-            maxLength={17}
             aria-invalid={touched && problem ? true : undefined}
             aria-describedby={hintId}
           />

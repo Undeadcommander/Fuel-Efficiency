@@ -198,11 +198,28 @@ export function SmoothWheelZoom() {
       if (!internalZoom && active) cancel();
     };
 
+    // Grabbing the map mid-zoom must not strand the gesture: we already fired zoomstart and only scaled layers
+    // with pinch moves, so commit the zoom reached (non-pinch move, then zoomend/moveend) before the drag begins.
+    // Otherwise vector layers and tiles keep the pre-zoom projection until the next zoom.
+    const onDragStart = () => {
+      if (internalZoom || !active) return;
+      cancel();
+      internalZoom = true;
+      try {
+        map._move(centerForZoom(currentZoom), currentZoom);
+        map._moveEnd(true);
+      } finally {
+        internalZoom = false;
+      }
+    };
+
     container.addEventListener('wheel', onWheel, { passive: false });
-    map.on('dragstart zoomstart', onExternalInterrupt);
+    map.on('zoomstart', onExternalInterrupt);
+    map.on('dragstart', onDragStart);
     return () => {
       container.removeEventListener('wheel', onWheel);
-      map.off('dragstart zoomstart', onExternalInterrupt);
+      map.off('zoomstart', onExternalInterrupt);
+    map.off('dragstart', onDragStart);
       if (rafId) window.cancelAnimationFrame(rafId);
       active = false;
     };

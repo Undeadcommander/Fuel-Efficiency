@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { estimateStyle } from '../../engine/coach';
 import { CIVIC_2020, MODEL3_2022 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE } from '../../shared/style';
 import { DEFAULT_PRICES, useAppStore } from '../../state/store';
@@ -80,6 +81,16 @@ describe('CoachPanel', () => {
     const tips = document.querySelectorAll('.cp-tip');
     expect(tips.length).toBeGreaterThanOrEqual(8);
     expect(tips.length).toBeLessThanOrEqual(14);
+  });
+
+  it('shows the 0-45 mph time for the exact fine-tuned level, not the nearest preset', () => {
+    const x = 62;
+    const exact = estimateStyle(CIVIC_2020, x).zeroTo45S.toFixed(1);
+    const preset = estimateStyle(CIVIC_2020, 75).zeroTo45S.toFixed(1);
+    expect(exact).not.toBe(preset); // otherwise this test could not tell the two apart
+    useAppStore.setState({ style: { ...DEFAULT_STYLE, exhilaration: x, levelId: 'spirited' } });
+    render(<CoachPanel />);
+    expect(screen.getByText('0-45 mph', { selector: '.kpi-label' }).closest('.kpi')).toHaveTextContent(`${exact} s`);
   });
 
   it('follows the style: exhilarating shows fun tips', () => {

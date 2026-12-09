@@ -4,6 +4,7 @@ import type { LatLng, Maneuver, RoadSection, RouteCandidate } from '../../src/sh
 import { UpstreamError } from './routingShared';
 import {
   addTrafficControls,
+  controlOsmFeatures,
   controlTurnOnRedSources,
   applyControlStopsToManeuvers,
   buildOverpassQuery,
@@ -166,6 +167,32 @@ describe('trafficControls', () => {
     expect(controls[2].distanceM).toBeCloseTo(700, 0);
     expect(controls[2].lat).toBeCloseTo(pYield.lat, 6);
     expect(controls[2].lng).toBeCloseTo(pYield.lng, 6);
+  });
+
+  describe('2b. turning intersection: the approach road is the route road', () => {
+    // North on Oak Street (ends at the corner node), then turn east onto Main Avenue (runs through the corner).
+    const corner = atRoute(300);
+    const route = makeRoute([atRoute(0), corner, destination(corner, 90, 300)]);
+    const oak = makeWay(300, [1, 2], [atRoute(0), corner], { highway: 'residential', name: 'Oak Street' });
+    const mainAve = (id = 301) =>
+      makeWay(id, [3, 2, 4], [destination(corner, 270, 300), corner, destination(corner, 90, 300)], { highway: 'primary', name: 'Main Avenue' });
+
+    it('keeps a direction=N stop sign (stop for the northbound approach) when the route then turns east', () => {
+      const node = makeNode(2, corner, { highway: 'stop', direction: 'N' });
+      const controls = matchControls(route, [node], [oak, mainAve()]);
+      expect(controls).toHaveLength(1);
+      expect(controls[0].kind).toBe('stop-sign');
+      expect(controls[0].crossStreet).toBe('Main Ave');
+    });
+
+    it('describes a signal with the approach road as the route road and the other road as the cross road', () => {
+      const node = makeNode(2, corner, { highway: 'traffic_signals' });
+      const controls = matchControls(route, [node], [oak, mainAve()]);
+      expect(controls).toHaveLength(1);
+      const f = controlOsmFeatures.get(controls[0]);
+      expect(f?.routeHighway).toBe('residential');
+      expect(f?.crossHighway).toBe('primary');
+    });
   });
 
   describe('3. direction and oneway filtering', () => {

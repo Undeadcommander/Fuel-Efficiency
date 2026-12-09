@@ -147,7 +147,10 @@ export function cachedFetch<T>(key: string, fetcher: () => Promise<T>, onRefresh
   if (entry) {
     // Stale: answer now, refresh behind the scenes.
     void request.then(
-      (data) => onRefresh?.(data),
+      (data) => {
+        // A blank answer is never cached, so it must not replace the good menu the caller is showing.
+        if (!isEmpty(data)) onRefresh?.(data);
+      },
       () => undefined,
     );
     return Promise.resolve(entry.d as T);
@@ -231,7 +234,9 @@ async function yearMenu<T>(
     const file = hasCatalogYear(index, year) ? await loadCatalogYear(year) : null;
     const data = file ? fromCatalog(file) : undefined;
     if (data === undefined || isEmpty(data)) throw err;
-    remember(key, data);
+    // Keep the snapshot only as an already-stale entry: it answers at once, but the next call retries the live API.
+    memory.set(key, { t: 0, d: data });
+    missing.delete(key);
     return data;
   }
 }

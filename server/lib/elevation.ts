@@ -144,14 +144,18 @@ function sampleRoutePoints(points: RoutePoint[], distances: number[]): LatLng[] 
   return out;
 }
 
+const finiteOr0 = (v: number | undefined): number => (v !== undefined && Number.isFinite(v) && v >= 0 ? v : 0);
+
 /** Picks a spacing that keeps uncached samples within budget and returns the sampled plans directly. */
 function buildSamplePlans(routes: RouteCandidate[], maxSamples = MAX_SAMPLES): SamplePlan[] {
-  const totalLen = routes.reduce((s, r) => s + r.lengthM, 0);
+  // A non-finite/negative lengthM must not poison the spacing (NaN) for every route in the batch.
+  const lengths = routes.map((r) => (Number.isFinite(r.lengthM) && r.lengthM >= 0 ? r.lengthM : finiteOr0(r.points.at(-1)?.distanceM)));
+  const totalLen = lengths.reduce((s, l) => s + l, 0);
   const divisor = cache.size === 0 ? maxSamples : maxSamples * 3;
   let spacing = Math.max(BASE_SPACING_M, totalLen / divisor);
   for (let i = 0; ; i++) {
-    const plans = routes.map((r) => {
-      const distances = sampleDistances(r.lengthM, spacing);
+    const plans = routes.map((r, ri) => {
+      const distances = sampleDistances(lengths[ri], spacing);
       const grid = sampleRoutePoints(r.points, distances);
       return { route: r, distances, keys: grid.map(keyOf), grid };
     });

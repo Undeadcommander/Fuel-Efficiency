@@ -212,8 +212,9 @@ export async function snapToNearestRoad(
     const loc = body.code === 'Ok' ? body.waypoints?.[0]?.location : undefined;
     if (!Array.isArray(loc) || !Number.isFinite(loc[0]) || !Number.isFinite(loc[1])) return undefined;
     // OSRM reports how far it moved the point; without it, measure it ourselves.
-    const reported = Number(body.waypoints?.[0]?.distance);
-    const moved = Number.isFinite(reported) ? reported : haversineM(p, { lat: Number(loc[1]), lng: Number(loc[0]) });
+    // (Number(null) and Number('') are 0, so only a real finite number counts as OSRM's report.)
+    const reported = body.waypoints?.[0]?.distance;
+    const moved = typeof reported === 'number' && Number.isFinite(reported) ? reported : haversineM(p, { lat: Number(loc[1]), lng: Number(loc[0]) });
     if (!(moved <= maxM)) return undefined;
     const lng = Number(loc[0]);
     const lat = Number(loc[1]);

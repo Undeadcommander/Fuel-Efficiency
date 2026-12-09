@@ -30,6 +30,7 @@ import {
   ensureSlots,
   fillNext,
   isFilled,
+  MAX_WAYPOINT_SLOTS,
   moveSlot,
   removeSlot,
   reverseSlots,
@@ -55,7 +56,10 @@ async function refineLabel(id: string, p: LatLng, prefix?: string) {
   }
 }
 
-function placePoint(p: LatLng, prefix?: string): string {
+function placePoint(p: LatLng, prefix?: string): string | undefined {
+  const list = current();
+  // A map click with every slot filled inserts a new stop; the server rejects more than MAX_WAYPOINT_SLOTS points.
+  if (list.length >= MAX_WAYPOINT_SLOTS && list.every(isFilled)) return undefined;
   const { waypoints, id } = fillNext(current(), p, prefix ?? `Dropped pin (${coordLabel(p)})`);
   commit(waypoints);
   void refineLabel(id, p, prefix);
@@ -83,7 +87,12 @@ export function RoutePlanner() {
   const stale = useAppStore(isPlanStale);
   const vehicle = useAppStore((s) => s.vehicle);
   const setStep = useAppStore((s) => s.setStep);
-  const { gpx, setGpx, departMode, setDepartMode } = usePlannerUi();
+  const { gpx: storedGpx, setGpx, departMode, setDepartMode } = usePlannerUi();
+  // The imported file's details belong to the path that was imported; "Plan this drive" replaces fixedPath with another.
+  const gpx = storedGpx && (!storedGpx.path || storedGpx.path === fixedPath) ? storedGpx : undefined;
+  useEffect(() => {
+    if (storedGpx && !gpx) setGpx(undefined);
+  }, [storedGpx, gpx, setGpx]);
 
   const slots = useMemo(() => ensureSlots(storeWaypoints), [storeWaypoints]);
   const startSlot = slots.find((w) => w.kind === 'start');
@@ -111,6 +120,7 @@ export function RoutePlanner() {
   };
 
   const locked = Boolean(fixedPath && fixedPath.length > 1);
+  const atPointLimit = slots.length >= MAX_WAYPOINT_SLOTS && slots.every(isFilled);
   const filled = slots.filter(isFilled);
   const outside = filled.filter((w) => !isInUnitedStates(w));
   const departIssue = departMode === 'at' ? departureProblem(departAt) : undefined;
@@ -151,11 +161,13 @@ export function RoutePlanner() {
 
   const mapHint = locked
     ? 'Showing your imported path. Remove it to place points on the map.'
-    : !isFilled(slots[0])
-      ? 'Click the map to set your start.'
-      : !isFilled(slots[slots.length - 1])
-        ? 'Click the map to set your destination.'
-        : 'Click the map to add a stop along the way. Drag a pin to move it.';
+    : atPointLimit
+      ? `You have reached the ${MAX_WAYPOINT_SLOTS}-point limit. Remove a stop to add another.`
+      : !isFilled(slots[0])
+        ? 'Click the map to set your start.'
+        : !isFilled(slots[slots.length - 1])
+          ? 'Click the map to set your destination.'
+          : 'Click the map to add a stop along the way. Drag a pin to move it.';
 
   return (
     <section className="card rp" aria-labelledby="rp-title">
@@ -260,7 +272,7 @@ export function RoutePlanner() {
             ))}
             {!locked && (
               <div className="row wrap gap-sm">
-                <button type="button" className="btn sm" onClick={() => commit(addStop(current()))} disabled={slots.length >= 25}>
+                <button type="button" className="btn sm" onClick={() => commit(addStop(current()))} disabled={slots.length >= MAX_WAYPOINT_SLOTS}>
                   + Add stop
                 </button>
                 <button type="button" className="btn sm ghost" onClick={() => commit(reverseSlots(current()))}>

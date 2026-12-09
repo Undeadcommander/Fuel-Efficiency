@@ -74,6 +74,7 @@ function RangeControl({ label, sublabel, numberAriaLabel, value, unit, sliderMax
             max={inputMax}
             step={5}
             value={draft}
+            revertValue={value}
             aria-label={numberAriaLabel}
             debounceMs={TYPING_COMMIT_DELAY_MS}
             onDraft={setDraft}

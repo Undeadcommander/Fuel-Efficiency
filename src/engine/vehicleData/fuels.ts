@@ -47,6 +47,15 @@ export function per100kmToRating(per100km: number, kind: FuelKind): number {
   return (MI_PER_100KM * FUELS[kind].unitsPerGge) / per100km;
 }
 
+/**
+ * What an engine burns just idling, from its fuel power (kW): gallons per hour for liquid fuels, gasoline-gallon
+ * equivalents (GGE) per hour for CNG (whose unit is kg, not liters).
+ */
+export function idleFuelPerHour(baseKw: number, kind: FuelKind): { amount: number; unit: 'gal/h' | 'GGE/h' } {
+  const unitsPerHour = baseKw / kwhPerUnit(kind);
+  return { amount: unitsPerHour / FUELS[kind].unitsPerGge, unit: kind === 'cng' ? 'GGE/h' : 'gal/h' };
+}
+
 /** Fuel units used per 100 miles at a given rating. */
 export const unitsPer100Mi = (rating: number, kind: FuelKind) =>
   rating > 0 ? (100 / rating) * FUELS[kind].unitsPerGge : Number.POSITIVE_INFINITY;

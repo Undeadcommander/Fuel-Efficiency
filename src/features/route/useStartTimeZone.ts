@@ -31,12 +31,14 @@ export function useStartTimeZone(start: LatLng | undefined, enabled = true): str
     return () => controller.abort();
   }, [lat, lng, enabled, setDepartTimeZone]);
 
-  // Re-anchor an already-chosen departure to the new zone's wall clock.
+  // Re-anchor an already-chosen departure to the new zone's wall clock (only between two known zones).
   const previous = useRef(timeZone);
   useEffect(() => {
     const before = previous.current;
     previous.current = timeZone;
     if (before === timeZone) return;
+    // No zone known yet: the instant was chosen against the device clock (e.g. the default time), so keep it.
+    if (before === undefined) return;
     const { departAt, setDepartAt } = useAppStore.getState();
     if (!departAt) return;
     const wall = toZonedInputValue(new Date(departAt), before);

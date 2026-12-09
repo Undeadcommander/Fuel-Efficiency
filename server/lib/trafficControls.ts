@@ -2019,30 +2019,42 @@ export function matchControls(
           }
         | undefined;
 
-      for (const routeBrg of pass.bearings) {
-        for (const pb of eligible) {
-          for (const wBrg of pb.bearings) {
-            const diffFwd = angleDiffDeg(wBrg, routeBrg);
-            const diffBwd = angleDiffDeg((wBrg + 180) % 360, routeBrg);
-            const diff = Math.min(diffFwd, diffBwd);
-            if (diff > MAX_BEARING_DIFF_DEG) continue;
-            const travelAlongWay = diffFwd <= diffBwd ? 'forward' : 'backward';
-            const onewayOk = onewayAllows(pb.way, travelAlongWay);
-            const hasNext =
-              travelAlongWay === 'forward' ? pb.ref.index < pb.way.geometry!.length - 1 : pb.ref.index > 0;
-            if (
-              !bestAlign ||
-              (onewayOk && !bestAlign.onewayOk) ||
-              (onewayOk === bestAlign.onewayOk &&
-                (Math.abs(diff - bestAlign.diff) < 1
-                  ? (hasNext && !bestAlign.hasNext) || (hasNext === bestAlign.hasNext && diff < bestAlign.diff)
-                  : diff < bestAlign.diff))
-            ) {
-              bestAlign = { way: pb.way, nodeIndex: pb.ref.index, hasNext, routeBrg, travelAlongWay, diff, onewayOk };
+      const alignWith = (bearings: readonly number[]): void => {
+        for (const routeBrg of bearings) {
+          for (const pb of eligible) {
+            for (const wBrg of pb.bearings) {
+              const diffFwd = angleDiffDeg(wBrg, routeBrg);
+              const diffBwd = angleDiffDeg((wBrg + 180) % 360, routeBrg);
+              const diff = Math.min(diffFwd, diffBwd);
+              if (diff > MAX_BEARING_DIFF_DEG) continue;
+              const travelAlongWay = diffFwd <= diffBwd ? 'forward' : 'backward';
+              const onewayOk = onewayAllows(pb.way, travelAlongWay);
+              const hasNext =
+                travelAlongWay === 'forward' ? pb.ref.index < pb.way.geometry!.length - 1 : pb.ref.index > 0;
+              if (
+                !bestAlign ||
+                (onewayOk && !bestAlign.onewayOk) ||
+                (onewayOk === bestAlign.onewayOk &&
+                  (Math.abs(diff - bestAlign.diff) < 1
+                    ? (hasNext && !bestAlign.hasNext) || (hasNext === bestAlign.hasNext && diff < bestAlign.diff)
+                    : diff < bestAlign.diff))
+              ) {
+                bestAlign = { way: pb.way, nodeIndex: pb.ref.index, hasNext, routeBrg, travelAlongWay, diff, onewayOk };
+              }
             }
           }
         }
+      };
+
+      // At a corner vertex the pass carries both the incoming and the outgoing route bearing. The road the driver
+      // is ON when reaching the control is the approach road, so align with the incoming bearing first; the
+      // departure bearing is only a fallback (e.g. no parent way lines up with the approach).
+      if (pass.bearings.length > 1) {
+        const incoming = approachBearing(route.points, pass.distanceM, pass.bearings[0]);
+        const preferred = pass.bearings.reduce((a, b) => (angleDiffDeg(b, incoming) < angleDiffDeg(a, incoming) ? b : a));
+        alignWith([preferred]);
       }
+      if (!bestAlign) alignWith(pass.bearings);
 
       if (!bestAlign || !bestAlign.onewayOk) continue;
 

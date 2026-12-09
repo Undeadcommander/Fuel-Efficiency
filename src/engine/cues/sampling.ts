@@ -39,8 +39,14 @@ export interface RouteGrid {
   limit: Float64Array;
   /** True when the limit came from the provider (not a default). */
   limitKnown: Uint8Array;
-  /** Index into ROAD_KINDS. */
+  /** Index into ROAD_KINDS: the base kind only (motorway / urban / rural). Overlays are the flags below. */
   kind: Uint8Array;
+  /** 1 where a toll section overlays the base road. */
+  toll: Uint8Array;
+  /** 1 where a tunnel section overlays the base road. */
+  tunnel: Uint8Array;
+  /** 1 where an unpaved section overlays the base road. */
+  unpaved: Uint8Array;
   /** Traffic flow speed, m/s, NaN when free-flowing. */
   trafficSpeed: Float64Array;
   /** Index into route.traffic, -1 when none. */
@@ -140,17 +146,34 @@ export function buildGrid(route: RouteCandidate): RouteGrid {
     }
   }
 
-  // Road kind, limits & traffic per sample.
+  // Road kind, limits & traffic per sample. roadSections = a contiguous base partition (motorway/urban/rural)
+  // followed by OVERLAPPING overlays (tunnel/toll/unpaved): the base fills `kind`, each overlay its own flag.
+  const isOverlay = (k: RoadKind) => k === 'tunnel' || k === 'toll' || k === 'unpaved';
   const kind = new Uint8Array(n).fill(ROAD_KINDS.indexOf('urban'));
-  const roads = [...route.roadSections].sort((a, b) => a.startDistanceM - b.startDistanceM);
-  if (roads.length === 0) kind.fill(ROAD_KINDS.indexOf('rural'));
-  fillSections(dist, roads, (i, s) => {
+  const base = route.roadSections.filter((s) => !isOverlay(s.kind)).sort((a, b) => a.startDistanceM - b.startDistanceM);
+  if (base.length === 0) kind.fill(ROAD_KINDS.indexOf('rural'));
+  fillSections(dist, base, (i, s) => {
     kind[i] = Math.max(0, ROAD_KINDS.indexOf(s.kind));
   });
+  const toll = new Uint8Array(n);
+  const tunnel = new Uint8Array(n);
+  const unpaved = new Uint8Array(n);
+  const flagFor = { toll, tunnel, unpaved } as const;
+  for (const s of route.roadSections) {
+    if (!isOverlay(s.kind)) continue;
+    const flags = flagFor[s.kind as keyof typeof flagFor];
+    // A sample covers [dist[i], dist[i+1]): mark it when it starts inside the overlay (the last sample at the route end).
+    for (let i = Math.max(0, Math.floor(s.startDistanceM / step) - 1); i < n && dist[i] <= s.endDistanceM + 1e-6; i++) {
+      if (dist[i] >= s.startDistanceM - 1e-6 && (dist[i] < s.endDistanceM - 1e-6 || s.endDistanceM >= lengthM - 1e-6)) flags[i] = 1;
+    }
+  }
 
   const limit = new Float64Array(n);
   const limitKnown = new Uint8Array(n);
-  for (let i = 0; i < n; i++) limit[i] = DEFAULT_LIMIT_MS[ROAD_KINDS[kind[i]]] ?? mphToMs(40);
+  for (let i = 0; i < n; i++) {
+    const def = DEFAULT_LIMIT_MS[ROAD_KINDS[kind[i]]] ?? mphToMs(40);
+    limit[i] = unpaved[i] ? Math.min(def, DEFAULT_LIMIT_MS.unpaved) : def;
+  }
   // Ignore nonsense limits (0, negative, NaN, or above ~100 mph): planning must never exceed a real posted limit.
   const limits = [...route.speedLimits]
     .filter((s) => Number.isFinite(s.limitMs) && s.limitMs > 0 && s.limitMs <= 45)
@@ -200,7 +223,7 @@ export function buildGrid(route: RouteCandidate): RouteGrid {
     }
   });
 
-  return { n, step, lengthM, dist, lat, lng, elev, hasElevation, grade, curvature, limit, limitKnown, kind, trafficSpeed, trafficIdx };
+  return { n, step, lengthM, dist, lat, lng, elev, hasElevation, grade, curvature, limit, limitKnown, kind, toll, tunnel, unpaved, trafficSpeed, trafficIdx };
 }
 
 function fillSections<T extends { startDistanceM: number; endDistanceM: number }>(
@@ -212,7 +235,13 @@ function fillSections<T extends { startDistanceM: number; endDistanceM: number }
   let k = 0;
   for (let i = 0; i < dist.length; i++) {
     const d = dist[i];
-    while (k < sections.length - 1 && d >= sections[k].endDistanceM) k++;
+    // Move to the next section once d is past this one's end, or at its end when the next starts here (contiguous).
+    // With a gap after the section, the boundary sample stays with it (inclusive end) instead of matching nothing.
+    while (
+      k < sections.length - 1 &&
+      (d > sections[k].endDistanceM + 1e-6 || (d >= sections[k].endDistanceM && sections[k + 1].startDistanceM <= d + 1e-6))
+    )
+      k++;
     const s = sections[k];
     if (d >= s.startDistanceM - 1e-6 && d <= s.endDistanceM + 1e-6) apply(i, s);
     else if (k === sections.length - 1 && d > s.endDistanceM) apply(i, s); // past the last section: carry it

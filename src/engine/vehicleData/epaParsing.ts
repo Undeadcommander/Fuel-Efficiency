@@ -173,14 +173,18 @@ export function parsePowertrain(r: Pick<EpaVehicleRecord, 'atvType' | 'fuelType'
   const atv = (r.atvType ?? '').toLowerCase();
   const fuel = r.fuelType.toLowerCase();
   const eng = (r.engineDescription ?? '').toLowerCase();
-  const mildHybrid = /mild hybrid/.test(eng) || /^\s*(12|14|24|36|40|44|46|48)\s*v\b/i.test(r.evMotor ?? '');
+  // EPA tags 48 V systems (Ram eTorque, Mercedes EQ Boost, Audi/BMW/Land Rover MHEV) atvType "Hybrid" too, so the
+  // engine text / motor voltage decides. A high-voltage motor is a full hybrid whatever the text says (Lexus UX 250h).
+  const volts = Number(/^\s*(\d+)\s*v\b/i.exec(r.evMotor ?? '')?.[1]);
+  const highVoltage = Number.isFinite(volts) && volts > 60;
+  const mildHybrid = !highVoltage && (/mild hybrid/.test(eng) || (Number.isFinite(volts) && volts <= 60));
 
   if (atv === 'ev' || fuel === 'electricity') return { powertrain: 'electric', fuel: 'electricity', mildHybrid: false };
   if (atv.includes('plug-in') || /gas (and|or) electricity/.test(fuel)) {
     return { powertrain: 'plugin-hybrid', fuel: 'gasoline', mildHybrid: false };
   }
   if (atv.includes('fcv') || fuel.includes('hydrogen')) return { powertrain: 'hydrogen', fuel: 'hydrogen', mildHybrid: false };
-  if (atv === 'hybrid' || (/\bhybrid\b|\bhev\b/.test(eng) && !mildHybrid)) {
+  if ((atv === 'hybrid' || /\bhybrid\b|\bhev\b/.test(eng)) && !mildHybrid) {
     return { powertrain: 'hybrid', fuel: fuel.includes('diesel') ? 'diesel' : 'gasoline', mildHybrid: false };
   }
   if (atv === 'diesel' || fuel === 'diesel') return { powertrain: 'diesel', fuel: 'diesel', mildHybrid };

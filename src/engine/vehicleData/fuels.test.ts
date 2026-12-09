@@ -4,6 +4,7 @@ import {
   FUELS,
   HYDROGEN_USD_PER_KG,
   costPer100Mi,
+  idleFuelPerHour,
   isElectricRating,
   kwhPerUnit,
   per100kmToRating,
@@ -85,5 +86,18 @@ describe('fuel metadata and pricing', () => {
     expect(isElectricRating('diesel')).toBe(false);
     expect(kwhPerUnit('electricity')).toBeCloseTo(1, 9);
     expect(kwhPerUnit('gasoline')).toBeCloseTo(FUELS.gasoline.energyMjPerUnit / 3.6, 9);
+  });
+});
+
+describe('idleFuelPerHour', () => {
+  it('reports gallons for liquid fuels and GGE (not gallons of kg) for CNG', () => {
+    const gas = idleFuelPerHour(5, 'gasoline');
+    expect(gas.unit).toBe('gal/h');
+    expect(gas.amount).toBeCloseTo(5 / (32 / 3.6) / 3.785411784, 3);
+    const cng = idleFuelPerHour(5, 'cng');
+    expect(cng.unit).toBe('GGE/h');
+    // The same 5 kW of fuel power is about the same energy as for gasoline, in gasoline-gallon equivalents.
+    expect(cng.amount).toBeGreaterThan(gas.amount * 0.9);
+    expect(cng.amount).toBeLessThan(gas.amount * 1.1);
   });
 });

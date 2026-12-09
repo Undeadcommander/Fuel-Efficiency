@@ -24,7 +24,7 @@ import { isInUnitedStates } from '../../src/shared/usBoundary';
 import type { DriveArea, DriveDiscoveryResponse, DrivingStyle, GeoBounds, LatLng, RouteCandidate, SpiritedDrive, VehicleProfile } from '../../src/shared/types';
 import { addElevation } from './elevation';
 import { edgeCacheGetJson, edgeCachePutJson } from './edgeCache';
-import { fetchOsrmRoutes, normalizeOsrmRoute, pickThroughRoad, type NearestRoad } from './osrm';
+import { fetchOsrmRoutes, isOsrmNoRoute, normalizeOsrmRoute, pickThroughRoad, type NearestRoad } from './osrm';
 import { fetchValhallaRoutes, normalizeValhallaRoute, valhallaConfigured } from './valhalla';
 import {
   enclaveGates,
@@ -598,6 +598,11 @@ function osrmSkeletonKey(skeleton: readonly LatLng[], req: ValidDriveRequest): s
   return `${req.avoidUnpaved}|${req.style.preferences.avoidTolls}|${pts}`;
 }
 
+/** The provider has no route between these points (an island, a lake): skip the skeleton rather than count a failure. */
+function isSkippableNoRoute(provider: LoopProvider, err: unknown): boolean {
+  return provider === 'tomtom' ? isNoRouteError(err) : isOsrmNoRoute(err);
+}
+
 const defaultRouteLoop: LoopRouter = async (skeleton, { id, provider, req, departure, signal, noRetry }) => {
   const priority: PacerPriority = req.priority ?? 'foreground';
   if (provider === 'tomtom') {
@@ -803,12 +808,14 @@ async function finishLoopRepairs(
   for (let round = 0; round < MAX_REPAIRS_PER_LOOP && (report.detours.length || report.betterStart); round++) {
     if (round >= 1 && softDeadlineHit(budget.progress)) break;
     if (budget.calls <= 0 || ctx.signal.aborted) break;
-    budget.calls--;
     const effectiveReport =
       startsAtCenter && budget.start && report.startOnSpur && haversineM(bestSkeleton[0], budget.start) >= 1
         ? { ...report, betterStart: budget.start }
         : report;
     const next = repairSkeleton(bestSkeleton, effectiveReport);
+    // Every waypoint merged away: nothing left to route, so spend no budget on a degenerate loop.
+    if (next.length < 3) break;
+    budget.calls--;
     let routed: RoutedLoop | undefined;
     try {
       routed = await routeLoop(next, { ...ctx, noRetry: true });
@@ -891,6 +898,8 @@ interface RouteAllResult {
   detoured: number;
   /** TomTom loops re-routed with OpenStreetMap because TomTom became unavailable mid-search. */
   fellBack: number;
+  /** TomTom loops whose per-loop OpenStreetMap fallback was already attempted and failed (OSRM itself looks down). */
+  osmFallbackFailed: number;
   firstError?: unknown;
   elevationPromises: Array<Promise<string | undefined>>;
 }
@@ -990,6 +999,7 @@ async function routeAll(
     budget: RepairBudget;
   }
 
+  let osmFallbackFailed = 0;
   const outcomes: Outcome[] = new Array(skeletons.length);
   const repairJobs: RepairJob[] = [];
   const bypassJobs: BypassJob[] = [];
@@ -1050,7 +1060,7 @@ async function routeAll(
         outcomes[k] = { error: err };
         return;
       }
-      if (effProvider === 'tomtom' && isNoRouteError(err)) {
+      if (isSkippableNoRoute(effProvider, err)) {
         outcomes[k] = {};
         return;
       }
@@ -1062,7 +1072,11 @@ async function routeAll(
           initial = await runInitialFor('osm', usedSkeleton, osmBudget);
           if (initial.loop) loopFellBack = true;
         } catch (err2) {
-          outcomes[k] = { error: err2 };
+          if (isSkippableNoRoute('osm', err2) && !signal.aborted) outcomes[k] = {};
+          else {
+            osmFallbackFailed++;
+            outcomes[k] = { error: err2 };
+          }
           return;
         }
       } else {
@@ -1174,7 +1188,7 @@ async function routeAll(
       if (o.fellBack) fellBack++;
     }
   }
-  return { loops, failed, detoured: budget.dropped + osmBudget.dropped, fellBack, firstError, elevationPromises };
+  return { loops, failed, detoured: budget.dropped + osmBudget.dropped, fellBack, osmFallbackFailed, firstError, elevationPromises };
 }
 
 /** Share of the route (by sampled length) more than BOX_PAD outside the drawn box. */
@@ -1194,8 +1208,8 @@ export async function discoverDrives(req: ValidDriveRequest, signal: AbortSignal
   // OSRM-only searches are cacheable: same area, same answer for 30 min.
   const b = req.area.bounds;
   const box = b ? `|${[b.south, b.west, b.north, b.east].map((x) => x.toFixed(3)).join(',')}` : '';
-  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${req.avoidPopulated}|${Boolean(req.startAtCenter)}|${discoveryStyle(req).exhilaration}${box}`;
-  const edgeKey = `drives:v2:${hashString(key)}`;
+  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${req.avoidPopulated}|${Boolean(req.startAtCenter)}|${discoveryStyle(req).exhilaration}|${req.style.preferences.avoidTolls}${box}`;
+  const edgeKey = `drives:v3:${hashString(key)}`;
   const hit = osrmCache.get(key);
   if (hit) return { ...structuredClone(hit), area: req.area };
   const edgeHit = await edgeCacheGetJson<DriveDiscoveryResponse>(edgeKey);
@@ -1229,7 +1243,8 @@ async function discoverUncached(req: ValidDriveRequest, signal: AbortSignal, dep
     if (signal.aborted) throw routed.firstError ?? new UpstreamError('request was cancelled', 'drives');
     warnings.add("TomTom's twisty-road routing is unavailable right now, so these drives come from OpenStreetMap routing and may be less winding.");
     provider = 'osm';
-    routed = await routeAll(provider, req, departure, signal, deps);
+    // When the per-loop fallbacks already tried OpenStreetMap and all failed, a second full pass only re-hits a down server.
+    if (!routed.osmFallbackFailed) routed = await routeAll(provider, req, departure, signal, deps);
   } else if (provider === 'osm') {
     if (tomtomConfigured() && !deps.routeLoop) {
       const mins = Math.max(1, Math.round(breakerRemainingS('tomtom') / 60));

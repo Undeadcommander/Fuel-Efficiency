@@ -209,8 +209,12 @@ function fetchPosition(opts: { silent?: boolean; permissionGranted?: boolean } =
     } else if (!wasSilent) {
       // Keep any previously known fix usable if a refresh failed; otherwise mark unavailable.
       const prev = useAppStore.getState().location;
-      if (prev.position && (prev.status === 'in-us' || prev.status === 'outside-us')) {
-        useAppStore.getState().setLocation(prev);
+      // (The status is already 'locating' here, so restore it from the position instead of reading it.)
+      if (prev.position) {
+        useAppStore.getState().setLocation({
+          status: isInUnitedStates(prev.position) ? 'in-us' : 'outside-us',
+          position: prev.position,
+        });
       } else {
         useAppStore.getState().setLocation({ status: 'unavailable' });
       }

@@ -1056,6 +1056,7 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
     for (const tw of pieces) {
       let maxLim = 0;
       for (let k = tw.startIdx; k <= tw.endIdx; k++) maxLim = Math.max(maxLim, limit[k]);
+      const strictLim = minLimit(tw.startIdx, tw.endIdx);
       let man: Maneuver | undefined;
       for (let mi = route.maneuvers.length - 1; mi >= 0; mi--) {
         const m = route.maneuvers[mi];
@@ -1077,7 +1078,7 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
         'fun',
         tw.startIdx,
         `Twisty section: ${dist(len)} of bends${st ? ` on ${st}` : ''}`,
-        `Brake in a straight line before each bend, turn in smoothly and roll on from the apex: never above the ${mph(maxLim)} mph limit or faster than you can see to stop. ${how}`,
+        `Brake in a straight line before each bend, turn in smoothly and roll on from the apex: never above the ${mph(strictLim)} mph limit or faster than you can see to stop. ${how}`,
         { endIdx: tw.endIdx, intensity: ctx.dyn.accelIntensity },
       );
     }

@@ -37,6 +37,10 @@ type Form = Record<
 const str = (n: number | undefined) => (n === undefined || !Number.isFinite(n) ? '' : String(n));
 const THIS_YEAR = new Date().getFullYear();
 
+/** An engine can't be "single-speed"; that value only belongs to electric and hydrogen drives. */
+const sanitizeTransmission = (powertrain: Powertrain, t: TransmissionKind): TransmissionKind =>
+  !isElectricDrive(powertrain) && t === 'single-speed' ? 'automatic' : t;
+
 function initialForm(p?: Partial<ManualVehicleInput>): Form {
   return {
     year: str(p?.year),
@@ -54,7 +58,7 @@ function initialForm(p?: Partial<ManualVehicleInput>): Form {
     evRangeMi: str(p?.evRangeMi),
     batteryKwh: str(p?.batteryKwh),
     powertrain: p?.powertrain ?? 'gas',
-    transmission: p?.transmission ?? 'automatic',
+    transmission: sanitizeTransmission(p?.powertrain ?? 'gas', p?.transmission ?? 'automatic'),
     drivetrain: p?.drivetrain ?? 'fwd',
     vehicleClass: p?.vehicleClass ?? 'midsize',
     turbo: Boolean(p?.turbo),
@@ -76,22 +80,31 @@ function validate(f: Form): Errors {
   else if (!Number.isInteger(year) || year < 1950 || year > THIS_YEAR + 2) e.year = `Enter a year from 1950 to ${THIS_YEAR + 2}`;
   if (!f.make.trim()) e.make = 'Required';
   if (!f.model.trim()) e.model = 'Required';
-  const positive = (k: keyof Form, max: number, label: string) => {
+  const electric = isElectricDrive(f.powertrain);
+  const pluggable = f.powertrain === 'electric' || f.powertrain === 'plugin-hybrid';
+  // Only check fields the form currently shows; a hidden field's error would be invisible and block submit.
+  const check = (k: keyof Form, min: number, max: number, label: string, integer = false) => {
     const raw = f[k];
     if (typeof raw !== 'string' || raw === '') return;
     const n = Number(raw);
-    if (!Number.isFinite(n) || n <= 0 || n > max) e[k] = `${label} must be between 0 and ${max.toLocaleString('en-US')}`;
+    if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) {
+      e[k] = `${label} must be ${integer ? 'a whole number ' : ''}between ${min.toLocaleString('en-US')} and ${max.toLocaleString('en-US')}`;
+    }
   };
-  positive('cityMpg', 250, 'City');
-  positive('highwayMpg', 250, 'Highway');
-  positive('combinedMpg', 250, 'Combined');
-  positive('curbWeightLb', 12000, 'Weight');
-  positive('horsepower', 2000, 'Horsepower');
-  positive('displacementL', 10, 'Engine size');
-  positive('cylinders', 16, 'Cylinders');
-  positive('gears', 12, 'Gears');
-  positive('evRangeMi', 600, 'Range');
-  positive('batteryKwh', 250, 'Battery');
+  check('cityMpg', 1, 250, 'City');
+  check('highwayMpg', 1, 250, 'Highway');
+  check('combinedMpg', 1, 250, 'Combined');
+  check('curbWeightLb', 800, 12000, 'Weight');
+  check('horsepower', 20, 2000, 'Horsepower');
+  if (!electric) {
+    check('displacementL', 0.3, 10, 'Engine size');
+    check('cylinders', 1, 16, 'Cylinders', true);
+    if (f.transmission !== 'cvt') check('gears', 1, 12, 'Gears', true);
+  }
+  if (pluggable) {
+    check('evRangeMi', 1, 600, 'Range');
+    check('batteryKwh', 1, 250, 'Battery');
+  }
   return e;
 }
 
@@ -117,8 +130,8 @@ export function ManualEntry({ prefill, onPick }: Props) {
       model: form.model.trim(),
       trim: form.trim.trim() || undefined,
       powertrain: form.powertrain,
-      transmission: electric ? 'single-speed' : form.transmission,
-      gears: electric ? 1 : num(form.gears),
+      transmission: electric ? 'single-speed' : sanitizeTransmission(form.powertrain, form.transmission),
+      gears: electric ? 1 : form.transmission === 'cvt' ? undefined : num(form.gears),
       drivetrain: form.drivetrain,
       vehicleClass: form.vehicleClass,
       cityMpg: num(form.cityMpg),
@@ -156,7 +169,15 @@ export function ManualEntry({ prefill, onPick }: Props) {
         <TextField label="Model" value={form.model} error={errors.model} onChange={(v) => set('model', v)} required autoComplete="off" />
         <TextField label="Trim (optional)" value={form.trim} onChange={(v) => set('trim', v)} autoComplete="off" />
 
-        <SelectField label="Powertrain" value={form.powertrain} options={POWERTRAIN_LABEL} onChange={(v) => set('powertrain', v as Powertrain)} />
+        <SelectField
+          label="Powertrain"
+          value={form.powertrain}
+          options={POWERTRAIN_LABEL}
+          onChange={(v) => {
+            const powertrain = v as Powertrain;
+            setForm((f) => ({ ...f, powertrain, transmission: sanitizeTransmission(powertrain, f.transmission) }));
+          }}
+        />
         {!electric && (
           <SelectField
             label="Transmission"

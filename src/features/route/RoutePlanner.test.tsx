@@ -165,6 +165,56 @@ describe('RoutePlanner', () => {
   });
 });
 
+describe('RoutePlanner: limits and imported-route details', () => {
+  const filledSlots = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `w${i}`,
+      kind: (i === 0 ? 'start' : i === n - 1 ? 'end' : 'stop') as 'start' | 'stop' | 'end',
+      label: `Point ${i}`,
+      lat: 37.4 + i * 0.01,
+      lng: -122.1 - i * 0.01,
+    }));
+
+  it('refuses map clicks past the 25-point cap and says why', () => {
+    clickTargets = [SAN_MATEO];
+    useAppStore.setState({ waypoints: filledSlots(25) });
+    render(<RoutePlanner />);
+    fireEvent.click(screen.getByText('map-click-0'));
+    expect(useAppStore.getState().waypoints).toHaveLength(25);
+    expect(screen.getByText(/25-point limit/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '+ Add stop' })).toBeDisabled();
+  });
+
+  it('still fills an empty slot at the cap', () => {
+    clickTargets = [SAN_MATEO];
+    const slots = filledSlots(25);
+    slots[10] = { ...slots[10], label: '', lat: NaN, lng: NaN };
+    useAppStore.setState({ waypoints: slots });
+    render(<RoutePlanner />);
+    fireEvent.click(screen.getByText('map-click-0'));
+    expect(useAppStore.getState().waypoints).toHaveLength(25);
+    expect(useAppStore.getState().waypoints[10]).toMatchObject(SAN_MATEO);
+  });
+
+  it('drops the old GPX title once the fixed path is replaced by another one', () => {
+    const gpx = `<?xml version="1.0"?><gpx version="1.1"><metadata><name>Commute</name></metadata><trk><trkseg>
+      <trkpt lat="37.4419" lon="-122.143"/><trkpt lat="37.49" lon="-122.22"/><trkpt lat="37.5507" lon="-122.3138"/>
+    </trkseg></trk></gpx>`;
+    const imported = importGpxText(gpx, 'commute.gpx');
+    useAppStore.setState({ fixedPath: imported.points });
+    usePlannerUi.setState({ gpx: imported.meta });
+    render(<RoutePlanner />);
+    expect(screen.getByText('Commute')).toBeInTheDocument();
+    // "Plan this drive" replaces the path with a spirited drive's exact route.
+    act(() => {
+      useAppStore.setState({ fixedPath: [PALO_ALTO, { lat: 37.46, lng: -122.2 }, SAN_MATEO] });
+    });
+    expect(screen.queryByText('Commute')).toBeNull();
+    expect(screen.getByText('Imported route')).toBeInTheDocument();
+    expect(usePlannerUi.getState().gpx).toBeUndefined();
+  });
+});
+
 describe('importGpxText', () => {
   it('rejects routes that leave the US', () => {
     const gpx = `<gpx version="1.1"><trk><trkseg><trkpt lat="42.3314" lon="-83.0458"/><trkpt lat="42.30" lon="-83.03"/></trkseg></trk></gpx>`;

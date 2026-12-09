@@ -117,7 +117,7 @@ export function exportStops(route: ExportableRoute, max = MAX_EXPORT_STOPS): Exp
 
   const isLoop = haversineM(origin, destination) <= LOOP_CLOSE_M;
   let n = Math.min(max, Math.ceil(length / STOP_SPACING_M));
-  if (isLoop) n = Math.max(n, MIN_LOOP_STOPS);
+  if (isLoop) n = Math.max(n, Math.min(MIN_LOOP_STOPS, max)); // a loop wants three stops, but never more than `max`
   // Never more stops than there is room for between the clear zones at the ends.
   n = Math.max(0, Math.min(n, Math.floor((length - 2 * CLEAR_OF_TURN_M) / (2 * CLEAR_OF_TURN_M))));
 
@@ -409,7 +409,7 @@ export async function refineExportStops(route: ExportableRoute, router: StopsRou
   const stuck: Skip[] = [];
   let tried: Skip[] = [];
   let current = seeds;
-  while (checks < maxChecks - 1) {
+  while (checks < Math.max(1, maxChecks - 1)) {
     const result = await check(current);
     if (!result) break;
     if (!best || badness(result) < badness(best.result)) best = { stops: current, result };
@@ -475,7 +475,7 @@ export async function refineExportStops(route: ExportableRoute, router: StopsRou
   }
 
   let final = best;
-  if (filled.length > best.stops.length) {
+  if (filled.length > best.stops.length && checks < maxChecks) {
     const result = await check(filled);
     // More stops on the route only pin it harder; keep them unless the router did worse through them.
     if (!result) final = { stops: filled, result: best.result };

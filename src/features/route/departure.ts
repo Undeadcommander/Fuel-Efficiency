@@ -1,10 +1,11 @@
 /** Departure-time helpers for the planner (WORKSTREAM B). */
 
 const pad = (n: number) => String(n).padStart(2, '0');
+const pad4 = (n: number) => String(n).padStart(4, '0');
 
 /** Date -> "YYYY-MM-DDTHH:mm" in the browser's local time (the datetime-local format). */
 export function toLocalInputValue(d: Date): string {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${pad4(d.getFullYear())}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /** datetime-local value -> ISO string, or undefined when empty/invalid. */
@@ -83,14 +84,18 @@ function wallClockIn(date: Date, timeZone: string): WallClock {
 /** UTC offset of `timeZone` at instant `date`, in ms (wall clock minus UTC). */
 export function zoneOffsetMs(date: Date, timeZone: string): number {
   const w = wallClockIn(date, timeZone);
-  return Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi, w.s) - Math.floor(date.getTime() / 1000) * 1000;
+  // Date.UTC maps years 0-99 to 1900-1999, so set the year explicitly.
+  const wall = new Date(0);
+  wall.setUTCFullYear(w.y, w.mo - 1, w.d);
+  wall.setUTCHours(w.h, w.mi, w.s, 0);
+  return wall.getTime() - Math.floor(date.getTime() / 1000) * 1000;
 }
 
 /** Instant -> datetime-local value as seen in `timeZone` (device zone when omitted). */
 export function toZonedInputValue(d: Date, timeZone?: string): string {
   if (!timeZone) return toLocalInputValue(d);
   const w = wallClockIn(d, timeZone);
-  return `${w.y}-${pad(w.mo)}-${pad(w.d)}T${pad(w.h)}:${pad(w.mi)}`;
+  return `${pad4(w.y)}-${pad(w.mo)}-${pad(w.d)}T${pad(w.h)}:${pad(w.mi)}`;
 }
 
 /** datetime-local value read as wall-clock time in `timeZone` -> ISO instant. Handles DST. */
@@ -98,10 +103,21 @@ export function fromZonedInputValue(value: string, timeZone?: string): string | 
   if (!timeZone) return fromLocalInputValue(value);
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
   if (!m) return undefined;
-  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], m[6] ? +m[6] : 0);
+  // Date.UTC maps years 0-99 to 1900-1999, so set the year explicitly.
+  const wallDate = new Date(0);
+  wallDate.setUTCFullYear(+m[1], +m[2] - 1, +m[3]);
+  wallDate.setUTCHours(+m[4], +m[5], m[6] ? +m[6] : 0, 0);
+  const wall = wallDate.getTime();
+  if (Number.isNaN(wall)) return undefined;
   // Two passes: the offset is taken at the guessed instant, which settles across DST edges.
-  let t = wall - zoneOffsetMs(new Date(wall), timeZone);
-  t = wall - zoneOffsetMs(new Date(t), timeZone);
+  const t1 = wall - zoneOffsetMs(new Date(wall), timeZone);
+  let t = wall - zoneOffsetMs(new Date(t1), timeZone);
+  if (t !== t1) {
+    // The passes disagree: either the wall time falls in a spring-forward gap (it does not exist) or an
+    // ambiguous fall-back hour. In a gap, take the later instant so an hour spinner moves forward, not back.
+    const exists = toZonedInputValue(new Date(t), timeZone) === value.slice(0, 16);
+    if (!exists) t = Math.max(t, t1);
+  }
   return Number.isNaN(t) ? undefined : new Date(t).toISOString();
 }
 

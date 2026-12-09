@@ -18,7 +18,7 @@ import type {
 import { DEFAULT_STYLE, EFFICIENCY_LEVELS, levelById, withExhilaration } from '../shared/style';
 import { MS_PER_MPH } from '../shared/units';
 import { aeroShare, roadLoadN, steadyPer100km, type EnergyModel } from './vehicleData/energyModel';
-import { FUELS, costPer100Mi, per100kmToRating } from './vehicleData/fuels';
+import { FUELS, costPer100Mi, idleFuelPerHour, per100kmToRating } from './vehicleData/fuels';
 import { type StyleOutcome, TYPICAL_HIGHWAY_LIMIT_MPH, carTraits, evaluateStyle } from './vehicleData/styleModel';
 import { describeTransmission, energyModelFor } from './vehicleProfile';
 
@@ -65,6 +65,10 @@ const CLASS_WORD: Record<VehicleProfile['vehicleClass'], string> = {
 
 const isElectric = (v: VehicleProfile) => v.powertrain === 'electric' || v.powertrain === 'hydrogen';
 const isHybrid = (v: VehicleProfile) => v.powertrain === 'hybrid' || v.powertrain === 'plugin-hybrid';
+/** Charges from a plug: full EVs and plug-in hybrids (hydrogen cars are electric to drive but never plug in). */
+const isPluggable = (v: VehicleProfile) => v.powertrain === 'electric' || v.powertrain === 'plugin-hybrid';
+/** "an EV" / "a fuel-cell car", for copy shared by every electric drive. */
+const electricNoun = (v: VehicleProfile) => (v.powertrain === 'hydrogen' ? 'a fuel-cell car' : 'an EV');
 const isEngineOnly = (v: VehicleProfile) => !isElectric(v) && !isHybrid(v);
 const bigBody = (v: VehicleProfile) => ['pickup', 'suv-large', 'van', 'minivan'].includes(v.vehicleClass);
 
@@ -131,9 +135,9 @@ function torqueBand(v: VehicleProfile, redline: number | undefined): string {
   return rpmRange(lo, top * 0.92);
 }
 
-function idleGallonsPerHour(m: EnergyModel, v: VehicleProfile): number {
-  const kwhPerUnit = FUELS[v.fuel.kind].energyMjPerUnit / 3.6;
-  return (m.baseKw / kwhPerUnit) * 0.264172;
+function idleFuelText(m: EnergyModel, v: VehicleProfile): string {
+  const idle = idleFuelPerHour(m.baseKw, v.fuel.kind);
+  return `${idle.amount.toFixed(2)} ${idle.unit}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -636,7 +640,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
           'traffic',
           'low',
           "Don't idle when parked",
-          `Your ${engineWord(v)} burns ~${idleGallonsPerHour(m, v).toFixed(2)} gal/h at idle. When parked or waiting (not in traffic), switch off after ~10 seconds; restarting a warm engine uses less ${fw} than that.`,
+          `Your ${engineWord(v)} burns ~${idleFuelText(m, v)} at idle. When parked or waiting (not in traffic), switch off after ~10 seconds; restarting a warm engine uses less ${fw} than that.`,
           2,
         ),
       );
@@ -691,7 +695,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
       ),
     );
   }
-  if (ev || v.powertrain === 'plugin-hybrid') {
+  if (isPluggable(v)) {
     const heaterShare = (4 / (4 + (roadLoadN(m, 30 * MS_PER_MPH) * 30 * MS_PER_MPH) / 1000 / m.marginalEff + m.baseKw)) * 100;
     tips.push(
       tip(
@@ -803,7 +807,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'fun',
         'medium',
         'Enjoy the instant torque, in short bursts',
-        `A brisk 30-50 mph pull to merge or pass is the fun part of an EV and costs little, because regen returns much of it when you slow down. Sustained high speed drains range, not quick pulls (0-45 mph in ~${secs(o.maxZeroTo45S)} s flat out).`,
+        `A brisk 30-50 mph pull to merge or pass is the fun part of ${electricNoun(v)} and costs little, because regen returns much of it when you slow down. Sustained high speed drains range, not quick pulls (0-45 mph in ~${secs(o.maxZeroTo45S)} s flat out).`,
       ),
     );
   } else if (!hybrid) {
@@ -936,7 +940,7 @@ function overviewText(c: Ctx): string {
   const level = levelById(c.style.levelId);
   if (t < 0.15) {
     parts.push(
-      `At ${level.name} you're squeezing out every ${unit === 'MPGe' ? 'mile of range' : 'mile per gallon'}: anticipate everything, coast whenever you can, and cruise at the low end of the flow of traffic.`,
+      `At ${level.name} you're squeezing out every ${unit === 'MPGe' ? 'mile of range' : 'mile per gallon'}: anticipate everything, launch patiently, and coast whenever you can.`,
     );
   } else if (t < 0.4) {
     parts.push(`At ${level.name} you keep the habits that save the most and drop the ones that make driving tedious.`);
@@ -944,7 +948,9 @@ function overviewText(c: Ctx): string {
     parts.push(`At ${level.name} you drive briskly and smoothly; the savings come from anticipation and smart speeds rather than slow launches.`);
   } else if (t < 0.9) {
     parts.push(
-      `At ${level.name} you enjoy the drive: brisk pulls into the engine's strong range, better roads, and momentum carried through bends, while still wasting nothing on idling, late braking or straight-line speed. Everything stays within posted limits.`,
+      isElectric(v)
+        ? `At ${level.name} you enjoy the drive: brisk pulls, better roads, and momentum carried through bends, while still wasting nothing on late braking or straight-line speed. Everything stays within posted limits.`
+        : `At ${level.name} you enjoy the drive: brisk pulls into the engine's strong range, better roads, and momentum carried through bends, while still wasting nothing on idling, late braking or straight-line speed. Everything stays within posted limits.`,
     );
   } else {
     parts.push(
@@ -963,9 +969,9 @@ function accelerationGuideText(c: Ctx): string {
 
   if (isElectric(v)) {
     if (t < 0.4) {
-      return `Press smoothly to about ${thr}% pedal for roughly ${time} ${cap}. Acceleration costs an EV little because regen returns much of it, but gentle launches avoid the hard braking that usually follows. Let off early and let regen do the slowing.`;
+      return `Press smoothly to about ${thr}% pedal for roughly ${time} ${cap}. Acceleration costs ${electricNoun(v)} little because regen returns much of it, but gentle launches avoid the hard braking that usually follows. Let off early and let regen do the slowing.`;
     }
-    return `Use about ${thr}% pedal for ~${time} ${cap}. Short, brisk pulls are cheap in an EV; just ease off at the limit and let regen handle the slowing.`;
+    return `Use about ${thr}% pedal for ~${time} ${cap}. Short, brisk pulls are cheap in ${electricNoun(v)}; just ease off at the limit and let regen handle the slowing.`;
   }
   if (isHybrid(v)) {
     const evMph = Math.round(c.m.evCruiseKmh / 1.609);
@@ -1001,7 +1007,7 @@ function tradeoffText(c: Ctx, rows: LevelComparison[]): string {
       ? 'with the same fuel-optimal launches'
       : `for 0-45 mph in ${secs(est.zeroTo45S)} s instead of ${secs(hyper.zeroTo45S)} s`;
   if (t < 0.05) {
-    return `Lowest cost (${usd(est.costPer100Mi)} per 100 mi, ~${est.expectedMpg.combined} ${unit}) in exchange for patient launches (${secs(est.zeroTo45S)} s to 45 mph) and lower highway speeds; Exhilarating would cost ~${usd(fun.costPer100Mi - est.costPer100Mi)} more per 100 mi.`;
+    return `Lowest cost (${usd(est.costPer100Mi)} per 100 mi, ~${est.expectedMpg.combined} ${unit}) in exchange for patient launches (${secs(est.zeroTo45S)} s to 45 mph) and early, long coasts; Exhilarating would cost ~${usd(fun.costPer100Mi - est.costPer100Mi)} more per 100 mi.`;
   }
   if (t > 0.95) {
     return `The most fun this car offers legally, for ~${usd(est.costPer100Mi - hyper.costPer100Mi)} more per 100 mi than Hypermiler (${est.expectedMpg.combined} vs ${hyper.expectedMpg.combined} ${unit}), with 0-45 mph in ${secs(est.zeroTo45S)} s instead of ${secs(hyper.zeroTo45S)} s.`;

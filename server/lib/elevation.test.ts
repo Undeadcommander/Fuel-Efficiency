@@ -53,6 +53,17 @@ describe('elevation', () => {
     expect(tRoute[0].points.every((p) => p.elevationM === 222)).toBe(true);
   });
 
+  it('a route with a non-finite lengthM does not drop elevation for the other routes in the batch', async () => {
+    const bad = clone(SAMPLE_ECO_ROUTE);
+    (bad as { lengthM: number }).lengthM = Number.NaN;
+    const good = clone(SAMPLE_FASTEST_ROUTE);
+    const warning = await addElevation([bad, good], { fetchers: [fakeFetcher] });
+    expect(warning).toBeUndefined();
+    expect(good.points.every((p) => Number.isFinite(p.elevationM))).toBe(true);
+    // The bad route falls back to its last point's distance.
+    expect(bad.points.every((p) => Number.isFinite(p.elevationM))).toBe(true);
+  });
+
   it('samples both ends', () => {
     const d = sampleDistances(1000, 150);
     expect(d[0]).toBe(0);

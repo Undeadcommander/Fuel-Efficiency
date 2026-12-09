@@ -8,6 +8,7 @@ import {
   nearestRoads,
   normalizeOsrmRoute,
   pickThroughRoad,
+  snapToNearestRoad,
   type OsrmRoute,
   type OsrmStep,
 } from './osrm';
@@ -518,6 +519,46 @@ describe('nearestRoads', () => {
     const ac = new AbortController();
     ac.abort();
     await expect(nearestRoads(P, { signal: ac.signal })).rejects.toThrow();
+  });
+});
+
+describe('snapToNearestRoad', () => {
+  const P: LatLng = { lat: 37.44, lng: -122.2 };
+  let reply: unknown;
+
+  beforeEach(() => {
+    resetBreakers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(reply)),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  // ~11 km north of P: far beyond the 3 km snap limit when measured ourselves.
+  const FAR: [number, number] = [-122.2, 37.54];
+
+  it('returns the snapped point when OSRM reports a small distance', async () => {
+    reply = { code: 'Ok', waypoints: [{ location: [-122.2001, 37.4401], distance: 12.5 }] };
+    expect(await snapToNearestRoad(P)).toEqual({ lat: 37.4401, lng: -122.2001 });
+  });
+
+  it('rejects a snap whose reported distance exceeds the limit', async () => {
+    reply = { code: 'Ok', waypoints: [{ location: [-122.2001, 37.4401], distance: 5000 }] };
+    expect(await snapToNearestRoad(P)).toBeUndefined();
+  });
+
+  it.each([['null', null], ['empty string', ''], ['missing', undefined], ['non-numeric string', 'far']])(
+    'measures the move itself when the reported distance is %s (not treated as 0 m)',
+    async (_name, distance) => {
+      reply = { code: 'Ok', waypoints: [{ location: FAR, distance }] };
+      expect(await snapToNearestRoad(P)).toBeUndefined();
+    },
+  );
+
+  it('still accepts a near snap whose distance is missing (measured by haversine)', async () => {
+    reply = { code: 'Ok', waypoints: [{ location: [-122.2001, 37.4401], distance: null }] };
+    expect(await snapToNearestRoad(P)).toEqual({ lat: 37.4401, lng: -122.2001 });
   });
 });
 

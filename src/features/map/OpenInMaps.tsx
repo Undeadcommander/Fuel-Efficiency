@@ -41,6 +41,13 @@ export function OpenInMaps({ route, name, size, autoCheck = true }: OpenInMapsPr
   const routeKey = useMemo(() => (hasLinks ? routeExportKey(route) : ''), [route, hasLinks]);
 
   const [gpx, setGpx] = useState<GpxState>({ kind: 'idle' });
+  // The "Saved route-a.gpx." status belongs to the route/name it was saved for.
+  const gpxKey = `${routeKey}|${name}`;
+  const gpxKeyRef = useRef(gpxKey);
+  gpxKeyRef.current = gpxKey;
+  useEffect(() => {
+    setGpx({ kind: 'idle' });
+  }, [gpxKey]);
   const [check, setCheck] = useState<CheckState | null>(null);
   const [requestedKey, setRequestedKey] = useState<string>('');
   const [startOpen, setStartOpen] = useState(false);
@@ -116,12 +123,14 @@ export function OpenInMaps({ route, name, size, autoCheck = true }: OpenInMapsPr
 
   const saveGpx = async () => {
     const fileName = gpxFileName(name);
+    const savedFor = gpxKey;
     setGpx({ kind: 'busy' });
     try {
       const outcome = await saveRouteFile(routeToGpx(route.points, { name, description: 'Planned with Throttle Coach' }), fileName, GPX_MIME, name);
+      if (gpxKeyRef.current !== savedFor) return; // another route was picked while saving
       setGpx(outcome === 'downloaded' ? { kind: 'done', message: `Saved ${fileName}.` } : { kind: 'idle' });
     } catch {
-      setGpx({ kind: 'error' });
+      if (gpxKeyRef.current === savedFor) setGpx({ kind: 'error' });
     }
   };
 

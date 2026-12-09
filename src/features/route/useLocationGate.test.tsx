@@ -109,4 +109,33 @@ describe('useLocationGate', () => {
     expect(watchPosition).not.toHaveBeenCalled();
     expect(useAppStore.getState().location.status).toBe('unknown');
   });
+
+  it('keeps the known position (and its status) when a refresh times out', async () => {
+    useAppStore.setState({ location: { status: 'in-us', position: PALO_ALTO } });
+    const getCurrentPosition = vi.fn((_ok: unknown, err: (e: GeolocationPositionError) => void) => {
+      err({ code: 3, message: 'timeout' } as GeolocationPositionError);
+    });
+    vi.stubGlobal('navigator', { ...navigator, geolocation: { getCurrentPosition }, permissions: undefined });
+
+    const { result } = renderHook(() => useLocationGate());
+    let res: unknown = 'unset';
+    await act(async () => {
+      res = await result.current.locate();
+    });
+    expect(res).toBeUndefined();
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().location).toEqual({ status: 'in-us', position: PALO_ALTO });
+  });
+
+  it('marks location unavailable when a first lookup fails and there is no earlier fix', async () => {
+    const getCurrentPosition = vi.fn((_ok: unknown, err: (e: GeolocationPositionError) => void) => {
+      err({ code: 3, message: 'timeout' } as GeolocationPositionError);
+    });
+    vi.stubGlobal('navigator', { ...navigator, geolocation: { getCurrentPosition }, permissions: undefined });
+    const { result } = renderHook(() => useLocationGate());
+    await act(async () => {
+      await result.current.locate();
+    });
+    expect(useAppStore.getState().location.status).toBe('unavailable');
+  });
 });

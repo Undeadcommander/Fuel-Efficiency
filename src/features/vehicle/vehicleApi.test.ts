@@ -93,3 +93,19 @@ describe('vehicle menu cache', () => {
     expect(years).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('background revalidation', () => {
+  it('never tells the caller to replace a good menu with an empty one', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-01T00:00:00Z'), toFake: ['Date'] });
+    years.mockResolvedValue([2022, 2021]);
+    await vehicleMenus.years();
+    vi.setSystemTime(Date.now() + MENU_FRESH_MS + 1000);
+    years.mockResolvedValue([]);
+    const onRefresh = vi.fn();
+    await expect(vehicleMenus.years(onRefresh)).resolves.toEqual([2022, 2021]);
+    await vi.waitFor(() => expect(years).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(peekCached<number[]>(menuKeys.years())).toEqual([2022, 2021]);
+  });
+});

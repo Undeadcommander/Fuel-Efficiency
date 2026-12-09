@@ -5,7 +5,7 @@ import { DEFAULT_STYLE, EFFICIENCY_LEVELS, withExhilaration } from '../shared/st
 import type { CoachCategory, CoachReport, CoachTip, VehicleProfile } from '../shared/types';
 import { COACH_DEFAULT_PRICES, buildCoachReport, compareLevels, estimateStyle } from './coach';
 import rawSamples from './vehicleData/fixtures/epa-raw-samples.json';
-import { buildVehicleProfile } from './vehicleProfile';
+import { buildManualProfile, buildVehicleProfile } from './vehicleProfile';
 
 const EXHILARATIONS = [0, 25, 50, 75, 100] as const;
 
@@ -212,6 +212,63 @@ describe('compareLevels and estimateStyle', () => {
       expect(Number.isFinite(a.expectedMpg.combined)).toBe(true);
       expect(Number.isFinite(a.costPer100Mi)).toBe(true);
       expect(Number.isFinite(a.zeroTo45S)).toBe(true);
+    }
+  });
+});
+
+describe('coach copy by powertrain', () => {
+  const reportsFor = (p: VehicleProfile) => EXHILARATIONS.map((x) => buildCoachReport(p, withExhilaration(DEFAULT_STYLE, x)));
+  const tipIds = (p: VehicleProfile) => new Set(reportsFor(p).flatMap((r) => r.tips.map((t) => t.id)));
+
+  it('keeps plug-in advice off hydrogen cars but on for EVs', () => {
+    const fcv = epaByCategory.get('hydrogen')!;
+    expect(fcv.powertrain).toBe('hydrogen');
+    const ids = tipIds(fcv);
+    expect(ids.has('ev-precondition')).toBe(false);
+    expect(ids.has('ev-seat-heat')).toBe(false);
+    const ev = epaByCategory.get('ev-sedan')!;
+    expect(tipIds(ev).has('ev-precondition')).toBe(true);
+  });
+
+  it('does not call a hydrogen car "an EV" in its tips or acceleration guide', () => {
+    for (const r of reportsFor(epaByCategory.get('hydrogen')!)) {
+      for (const text of [r.accelerationGuide, ...r.tips.map((t) => t.body)]) expect(text).not.toMatch(/\ban EV\b/);
+    }
+  });
+
+  it('describes CNG idle burn in GGE per hour, not gallons', () => {
+    const cng = buildManualProfile({
+      year: 2015,
+      make: 'Honda',
+      model: 'Civic Natural Gas',
+      powertrain: 'cng',
+      transmission: 'automatic',
+      drivetrain: 'fwd',
+      vehicleClass: 'compact',
+      combinedMpg: 31,
+    });
+    expect(cng.assumptions.join(' ')).toMatch(/GGE\/h/);
+    expect(cng.assumptions.join(' ')).not.toMatch(/gal\/h/);
+    const idleTips = reportsFor(cng).flatMap((r) => r.tips.filter((t) => t.id === 'traffic-idle'));
+    expect(idleTips.length).toBeGreaterThan(0);
+    for (const t of idleTips) {
+      expect(t.body).toMatch(/GGE\/h/);
+      expect(t.body).not.toMatch(/gal\/h/);
+    }
+  });
+
+  it('keeps engine and idling talk out of the Spirited overview for EVs and fuel-cell cars', () => {
+    for (const cat of ['ev-sedan', 'hydrogen']) {
+      const r = buildCoachReport(epaByCategory.get(cat)!, withExhilaration(DEFAULT_STYLE, 75));
+      expect(r.overview).not.toMatch(/engine|idling/i);
+    }
+  });
+
+  it('never tells Hypermiler drivers to cruise below the limit or below the flow of traffic', () => {
+    for (const { profile } of epaSamples) {
+      const r = buildCoachReport(profile, withExhilaration(DEFAULT_STYLE, 0));
+      expect(r.overview).not.toMatch(/low end of the flow|lower highway speeds/i);
+      expect(r.tradeoff).not.toMatch(/lower highway speeds/i);
     }
   });
 });

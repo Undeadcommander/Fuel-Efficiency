@@ -110,4 +110,45 @@ describe('SmoothWheelZoom map integration', () => {
     queue.shift()?.(now);
     expect(map.getZoom()).toBeLessThan(peakZoom);
   });
+
+  it('commits the in-flight zoom (non-pinch move + zoomend) when a drag starts mid-gesture', async () => {
+    let now = 0;
+    const queue: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      queue.push(cb);
+      return queue.length;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+
+    const { container } = render(<RouteMap height={300} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const map = lastMap!;
+    vi.spyOn(map, 'getSize').mockReturnValue(Leaflet.point(800, 500));
+    map.setZoom(10, { animate: false });
+    const zoomEnds = vi.fn();
+    map.on('zoomend', zoomEnds);
+    const move = vi.spyOn(map as unknown as { _move: (...a: unknown[]) => unknown }, '_move');
+
+    const el = map.getContainer();
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: 400, clientY: 250, bubbles: true, cancelable: true }));
+    now += 16;
+    queue.shift()?.(now);
+    const midZoom = map.getZoom();
+    expect(midZoom).toBeGreaterThan(10);
+    expect(zoomEnds).not.toHaveBeenCalled();
+
+    // The user grabs the map before the ease-out finishes.
+    map.fire('dragstart');
+    expect(zoomEnds).toHaveBeenCalledTimes(1);
+    // Layers must see a normal (non-pinch) move at the zoom reached, or vectors and tiles keep the pre-zoom projection.
+    const last = move.mock.calls[move.mock.calls.length - 1];
+    expect(last[1]).toBeCloseTo(midZoom, 6);
+    expect(last[2]).toBeUndefined();
+    expect(map.getZoom()).toBeCloseTo(midZoom, 6);
+
+    // The stale frame callback is a no-op and the gesture does not settle a second time.
+    while (queue.length) queue.shift()?.((now += 16));
+    expect(zoomEnds).toHaveBeenCalledTimes(1);
+    expect(map.getZoom()).toBeCloseTo(midZoom, 6);
+  });
 });

@@ -428,3 +428,26 @@ describe('path utilities', () => {
     expect(downsampled[downsampled.length - 1]).toEqual(pts[pts.length - 1]);
   });
 });
+
+describe('parseGpx source fallback', () => {
+  it('uses the route when the track is a one-point stub', () => {
+    const gpx = `<gpx version="1.1"><trk><trkseg><trkpt lat="37.7" lon="-122.4"/></trkseg></trk>
+      <rte><rtept lat="37.70" lon="-122.40"/><rtept lat="37.75" lon="-122.45"/><rtept lat="37.80" lon="-122.50"/></rte></gpx>`;
+    const r = parseGpx(gpx);
+    expect(r.source).toBe('route');
+    expect(r.points).toHaveLength(3);
+  });
+
+  it('uses waypoints when both the track and the route are unusable stubs', () => {
+    const gpx = `<gpx version="1.1"><trk><trkseg><trkpt lat="37.7" lon="-122.4"/><trkpt lat="37.7" lon="-122.4"/></trkseg></trk>
+      <wpt lat="37.70" lon="-122.40"/><wpt lat="37.75" lon="-122.45"/></gpx>`;
+    const r = parseGpx(gpx);
+    expect(r.source).toBe('waypoints');
+    expect(r.points).toHaveLength(2);
+  });
+
+  it('still reports a clear error when nothing yields two distinct points', () => {
+    expect(() => parseGpx(`<gpx version="1.1"><trk><trkseg><trkpt lat="37.7" lon="-122.4"/></trkseg></trk></gpx>`)).toThrow(/at least 2 distinct/);
+    expect(() => parseGpx(`<gpx version="1.1"></gpx>`)).toThrow(/no valid coordinates/);
+  });
+});

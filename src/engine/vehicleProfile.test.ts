@@ -5,7 +5,7 @@ import { MS_PER_MPH } from '../shared/units';
 import { steadyPer100km } from './vehicleData/energyModel';
 import rawSamples from './vehicleData/fixtures/epa-raw-samples.json';
 import { per100kmToRating } from './vehicleData/fuels';
-import { type ManualVehicleInput, buildManualProfile, buildVehicleProfile, energyModelFor } from './vehicleProfile';
+import { type ManualVehicleInput, buildManualProfile, buildVehicleProfile, energyModelFor, sanitizeProfile } from './vehicleProfile';
 
 const samples = rawSamples.map((s) => ({
   category: s.category,
@@ -279,5 +279,63 @@ describe('EPA display names (2025 Mazda3)', () => {
     expect(awd.drivetrain).toBe('awd');
     expect(awd.selection.model).toBe('Mazda3 Hatchback AWD');
     expect(awd.assumptions.join(' ')).toMatch(/all-wheel-drive system/);
+  });
+});
+
+describe('sanitizeProfile curve repair', () => {
+  const evInput: ManualVehicleInput = {
+    year: 2023,
+    make: 'Hyundai',
+    model: 'Ioniq 6',
+    powertrain: 'electric',
+    transmission: 'single-speed',
+    drivetrain: 'rwd',
+    vehicleClass: 'midsize',
+    combinedMpg: 120,
+  };
+
+  it('repairs a missing EV curve in kWh/100 km, not liters', () => {
+    const ev = buildManualProfile(evInput);
+    const repaired = sanitizeProfile({ ...ev, constantSpeedConsumption: [] });
+    assertProfileSanity(repaired);
+    const at50 = repaired.constantSpeedConsumption.find((c) => c.speedKmh === 50)!;
+    // 120 MPGe = 120 mi per 33.705 kWh = ~17.5 kWh/100 km (the liter formula gave ~1.96)
+    expect(at50.per100km).toBeGreaterThan(16);
+    expect(at50.per100km).toBeLessThan(19);
+  });
+
+  it('repairs a missing gasoline curve in L/100 km', () => {
+    const gas = buildManualProfile({ ...evInput, powertrain: 'gas', transmission: 'automatic', combinedMpg: 30 });
+    const repaired = sanitizeProfile({ ...gas, constantSpeedConsumption: [] });
+    assertProfileSanity(repaired);
+    const at50 = repaired.constantSpeedConsumption.find((c) => c.speedKmh === 50)!;
+    expect(at50.per100km).toBeCloseTo(7.84, 1);
+  });
+});
+
+describe('buildManualProfile EV range', () => {
+  const ev: ManualVehicleInput = {
+    year: 2023,
+    make: 'Test',
+    model: 'Long-Range EV',
+    powertrain: 'electric',
+    transmission: 'single-speed',
+    drivetrain: 'rwd',
+    vehicleClass: 'midsize',
+    combinedMpg: 120,
+  };
+
+  it('uses a typed electric range (with the combined MPGe) to size the battery and weight', () => {
+    const without = buildManualProfile(ev);
+    const longRange = buildManualProfile({ ...ev, evRangeMi: 500 });
+    const shortRange = buildManualProfile({ ...ev, evRangeMi: 150 });
+    expect(longRange.massKg).toBeGreaterThan(without.massKg + 100);
+    expect(shortRange.massKg).toBeLessThan(without.massKg);
+  });
+
+  it('never leaves single-speed on an engine, and rounds gears and cylinders', () => {
+    const p = buildManualProfile({ ...ev, powertrain: 'gas', transmission: 'single-speed', gears: 6.4, cylinders: 3.6 });
+    expect(p.transmission).toBe('automatic');
+    expect(p.gears).toBe(6);
   });
 });
