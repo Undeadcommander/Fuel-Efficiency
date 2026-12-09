@@ -16,9 +16,18 @@ tells the user when they are in an unsupported area.
 - `TOMTOM_API_KEY` lives in `.env` (gitignored, see `.env.example`), and local Worker secrets live in `.dev.vars` (gitignored). Never commit keys or send them to the browser.
   New git worktrees do not inherit gitignored files automatically; the T3 `Install deps & env` worktree setup script copies `.env` and `.dev.vars` from the main checkout when missing.
   Without a key the server must fall back to OpenStreetMap routing (OSRM) plus **simulated** traffic, labeled as such.
-- **Deployments:** Pushing to `main` only deploys the GitHub Pages frontend (`.github/workflows/pages.yml`). Whenever
-  deploying/pushing changes, **always update the Cloudflare Worker too** (`npm run worker:deploy`) so the live API
-  stays in sync with the frontend (CORS headers, new endpoints, wire format).
+- **Deployments:** Pushing to `main` deploys only the frontends, never the API:
+  - **Primary: Cloudflare Pages** at https://throttle-coach.pages.dev/ (Git-connected project `throttle-coach`, branch
+    `main`, root `/`). Build command `npm ci && npm run typecheck && npm test && npm run catalog && npm run build`,
+    output `dist`, env `NODE_VERSION=22` and `VITE_API_BASE=<Worker URL>`, no `PAGES_BASE`. Security and cache
+    headers (CSP, nosniff, Referrer-Policy, Cache-Control) live in `public/_headers`; a new browser-side origin
+    (API, tiles, images) must be added to its CSP.
+  - **Secondary: GitHub Pages** at https://undeadcommander.github.io/Fuel-Efficiency/ (`.github/workflows/pages.yml`,
+    `PAGES_BASE=/Fuel-Efficiency/`), kept as a fallback during the transition. It ignores `_headers`.
+  Whenever deploying/pushing changes, **always update the Cloudflare Worker too** (`npm run worker:deploy`) so the
+  live API stays in sync with the frontend (CORS headers, new endpoints, wire format). Worker CORS takes exact
+  origins in `ALLOWED_ORIGINS` (`wrangler.jsonc`); Pages preview URLs (`<hash>.throttle-coach.pages.dev`) are
+  intentionally not allowed.
 
 ## Stack
 

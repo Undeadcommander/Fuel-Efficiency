@@ -1,0 +1,28 @@
+# Cloudflare Pages response headers (https://developers.cloudflare.com/pages/configuration/headers/).
+# GitHub Pages ignores this file. Rules apply in file order, and a header set by two matching rules is joined
+# with a comma, so each path below gets exactly one Cache-Control rule.
+#
+# CSP notes:
+# - connect-src / img-src: the API and the TomTom basemap + traffic tiles (<img>, /api/tiles/...) come from the
+#   Cloudflare Worker; OpenStreetMap tiles are the no-key fallback. data:/blob: cover Leaflet's CSS images.
+# - worker-src 'self': the plan Web Worker is bundled as a same-origin module under /assets/.
+# - style-src 'self' (no 'unsafe-inline'): React's style prop and Leaflet set styles through CSSOM
+#   (element.style.*), which CSP does not restrict. Only style="" in HTML strings or setAttribute('style') and
+#   <style> tags would need it, so keep map/divIcon HTML strings free of inline style attributes.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob: https://throttle-coach-api.dosely-push-worker.workers.dev https://tile.openstreetmap.org; connect-src 'self' https://throttle-coach-api.dosely-push-worker.workers.dev; frame-ancestors 'none'; base-uri 'none'; object-src 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/vehicles/v1/*
+  Cache-Control: public, max-age=86400
+
+/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache

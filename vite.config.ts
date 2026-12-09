@@ -56,6 +56,9 @@ export default defineConfig(({ mode }) => {
       environment: 'node',
       include: ['src/**/*.test.{ts,tsx}', 'server/**/*.test.ts', 'tests/unit/**/*.test.{ts,tsx}'],
       setupFiles: ['./vitest.setup.ts'],
+      // Tests mock same-origin `/api/...` URLs. Cloudflare Pages exposes VITE_API_BASE to the whole build command
+      // (tests included), so pin it empty here or the API client would call the real Worker URL instead.
+      env: { VITE_API_BASE: '' },
     },
   };
 });
