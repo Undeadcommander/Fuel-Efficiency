@@ -48,7 +48,7 @@ asking how V2 should be used.
 post-merge reviewers; superseded above per `~/.gemini/config/GEMINI.md`.)*
 
 Other notes:
-- **Cloudflare Worker deploys:** Pushing to `main` only triggers GitHub Pages (`.github/workflows/pages.yml`). Always
+- **Cloudflare Worker deploys:** Pushing to `main` only triggers the Cloudflare Pages frontend build. Always
   update the Cloudflare Worker (`npm run worker:deploy`) as well whenever deploying/pushing changes so the API stays
   in sync with the frontend.
 - Codex (GPT-6.1 Terra, used in Haven's audits) was **not authenticated** on 2026-12-02.

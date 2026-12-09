@@ -8,13 +8,13 @@
   "vars": {
     // Cloudflare compresses at the edge; Express compression must be off here.
     "DISABLE_COMPRESSION": "1",
-    // The frontend is on Cloudflare Pages (GitHub Pages as fallback); the Worker serves only /api.
+    // The frontend is on Cloudflare Pages; the Worker serves only /api.
     "SERVE_STATIC": "0",
     // Requests arrive through Cloudflare, which sets cf-connecting-ip itself: trust it for per-client rate limits.
     "TRUST_CF_CONNECTING_IP": "1",
     // Comma-separated exact origins allowed to call the API from a browser (no wildcards: Pages preview hashes are
-    // intentionally rejected). Cloudflare Pages is primary; GitHub Pages stays until it is retired.
-    "ALLOWED_ORIGINS": "https://throttle-coach.pages.dev,https://undeadcommander.github.io,http://localhost:5173,http://localhost:4173",
+    // intentionally rejected).
+    "ALLOWED_ORIGINS": "https://throttle-coach.pages.dev,http://localhost:5173,http://localhost:4173",
     // Self-contained AWS Mapzen Terrarium DEM elevation tiles (falls back to Open-Meteo -> OpenTopoData).
     "ELEVATION_PROVIDER": "terrarium"
     // Optional overrides:

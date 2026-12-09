@@ -1,6 +1,6 @@
 /**
  * Cloudflare Worker entry: runs the same Express API (server/app.ts) through
- * Workers' Node.js HTTP server support. The frontend is served by GitHub Pages.
+ * Workers' Node.js HTTP server support. The frontend is served by Cloudflare Pages.
  * Secrets: TOMTOM_API_KEY, MAPILLARY_TOKEN, optional VALHALLA_API_KEY (wrangler secret).
  * Vars: ALLOWED_ORIGINS, ELEVATION_PROVIDER, optional VALHALLA_BASE_URL, TOMTOM_QPS_LIMIT.
  * Optional R2 bindings: CONTROLS_BUCKET (static US OSM traffic-control tiles), CACHE_BUCKET (edge cache).

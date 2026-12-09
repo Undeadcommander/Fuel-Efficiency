@@ -1,6 +1,6 @@
 # Throttle Coach
 
-**Try it live:** https://throttle-coach.pages.dev/ (mirror: https://undeadcommander.github.io/Fuel-Efficiency/)
+**Try it live:** https://throttle-coach.pages.dev/
 
 Throttle Coach coaches you to drive your own car more efficiently or more enjoyably. Pick
 your car and a driving style, enter a trip, and it plans the route and tells you when to

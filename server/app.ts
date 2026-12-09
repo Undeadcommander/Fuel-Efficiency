@@ -16,7 +16,7 @@ export function createApp() {
   // Route responses are 1-3 MB of JSON; gzip cuts them ~5-8x. (PNG tiles are skipped automatically.)
   // Skipped on Cloudflare Workers: the edge compresses responses itself (double-encoding breaks clients).
   if (process.env.DISABLE_COMPRESSION !== '1') app.use(compression());
-  // CORS: only when the frontend is hosted elsewhere (GitHub Pages -> Worker). Same-origin dev/prod needs none.
+  // CORS: only when the frontend is hosted elsewhere (Cloudflare Pages -> Worker). Same-origin dev/prod needs none.
   app.use((req, res, next) => {
     const allowed = (process.env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const origin = req.headers.origin;
@@ -77,7 +77,7 @@ export function createApp() {
     res.status(404).json({ error: 'Unknown API endpoint', code: 'NOT_FOUND' });
   });
 
-  // The Worker build sets SERVE_STATIC=0: GitHub Pages serves the frontend and Workers have no filesystem.
+  // The Worker build sets SERVE_STATIC=0: Cloudflare Pages serves the frontend and Workers have no filesystem.
   if (process.env.NODE_ENV === 'production' && process.env.SERVE_STATIC !== '0') {
     const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
     app.use(

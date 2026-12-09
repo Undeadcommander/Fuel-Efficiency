@@ -16,7 +16,7 @@
 
 ## Vehicle catalog: static + live
 
-- `npm run catalog` (part of `build:pages`) downloads fueleconomy.gov's bulk dataset and writes `public/vehicles/v1/`
+- `npm run catalog` (part of the Cloudflare Pages build command) downloads fueleconomy.gov's bulk dataset and writes `public/vehicles/v1/`
   (`index.json` + one file per model year; never committed). The format is in `src/shared/vehicleCatalog.ts`.
 - Model years up to `settledThrough` (build year − 2) come from those files with no API call. EPA stops adding cars to
   a model year by about spring of the following year, so these files never need refreshing to stay correct.

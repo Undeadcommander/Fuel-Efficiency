@@ -1,5 +1,5 @@
 # Cloudflare Pages response headers (https://developers.cloudflare.com/pages/configuration/headers/).
-# GitHub Pages ignores this file. Rules apply in file order, and a header set by two matching rules is joined
+# Rules apply in file order, and a header set by two matching rules is joined
 # with a comma, so each path below gets exactly one Cache-Control rule.
 #
 # CSP notes:

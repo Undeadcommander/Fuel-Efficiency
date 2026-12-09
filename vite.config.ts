@@ -6,7 +6,7 @@ const API_PORT = Number(process.env.API_PORT ?? 8787);
 
 /**
  * Injects `<link rel="preconnect">` + `dns-prefetch` for the API origin into index.html when VITE_API_BASE is set at
- * build time (GitHub Pages build -> Cloudflare Worker). Same-origin builds (unset) get nothing.
+ * build time (Cloudflare Pages build -> Cloudflare Worker). Same-origin builds (unset) get nothing.
  */
 function apiPreconnect(apiBase: string): Plugin {
   return {
@@ -31,7 +31,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_');
   const apiBase = process.env.VITE_API_BASE ?? env.VITE_API_BASE ?? '';
   return {
-    // GitHub Pages serves the site under /Fuel-Efficiency/ (set by build:pages).
+    // Root by default (Cloudflare Pages). Set PAGES_BASE only to host under a subpath, e.g. /Fuel-Efficiency/.
     base: process.env.PAGES_BASE ?? '/',
     plugins: [react(), apiPreconnect(apiBase)],
     build: {

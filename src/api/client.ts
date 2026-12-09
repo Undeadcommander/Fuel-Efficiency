@@ -31,7 +31,7 @@ import type {
   RouteResponse,
 } from '../shared/types';
 
-/** API origin. Empty in dev/same-origin; set VITE_API_BASE for the GitHub Pages build (Cloudflare Worker URL). */
+/** API origin. Empty in dev/same-origin; set VITE_API_BASE for the Cloudflare Pages build (Worker URL). */
 export const API_BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '');
 
 export class ApiRequestError extends Error {
