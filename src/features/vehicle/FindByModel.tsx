@@ -60,6 +60,14 @@ export function FindByModel({ initial, onPick }: Props) {
     const labels = displayModelNames(make, models.data, year ? vehicleMenus.modelClasses(Number(year), make) : undefined);
     return models.data.map((m) => ({ value: m, label: labels.get(m) ?? m }));
   }, [models, make, year]);
+  // The menu's label, or once the record loads, one built from its EPA class (so a new SUV nameplate the name-based
+  // guess doesn't know never shows as a "Sedan").
+  const selectedModelLabel = useMemo(() => {
+    if (record.status === 'ready' && record.data.make === make && record.data.model === model) {
+      return displayModelName(make, model, record.data.vehicleClass);
+    }
+    return modelItems.find((i) => i.value === model)?.label ?? displayModelName(make, model);
+  }, [record, make, model, modelItems]);
   const onlyModel = models.status === 'ready' && models.data.length === 1 ? models.data[0] : undefined;
   const onlyOptionId = options.status === 'ready' && options.data.length === 1 ? options.data[0].id : undefined;
   useEffect(() => {
@@ -130,7 +138,7 @@ export function FindByModel({ initial, onPick }: Props) {
           disabled={!make}
           emptyText={`No ${year} ${make} models are listed. Try "Enter manually".`}
           items={modelItems}
-          valueLabel={model ? displayModelName(make, model) : undefined}
+          valueLabel={model ? selectedModelLabel : undefined}
           onChange={(v) => {
             setModel(v);
             setOptionId('');

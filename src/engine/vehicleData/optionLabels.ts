@@ -12,6 +12,7 @@ import { parsePowertrain } from './epaParsing';
 const POWERTRAIN_TRAIT: Partial<Record<Powertrain, string>> = {
   hybrid: 'Hybrid',
   'plugin-hybrid': 'Plug-in hybrid',
+  'extended-range-ev': 'Extended-range EV',
   'flex-fuel': 'Flex-fuel',
   diesel: 'Diesel',
   cng: 'CNG',

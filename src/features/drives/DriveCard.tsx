@@ -1,6 +1,8 @@
 /** One discovered drive with its car-specific fit (WORKSTREAM D). */
-import { fuelText } from '../plan/planFormat';
-import { formatDuration, formatMiles, formatUsd, metersToFeet } from '../../shared/units';
+import { costBandText, fuelAmountBandText } from '../../engine/drives/fuelBandText';
+import { vehicleConfidence } from '../../engine/vehicleData/confidence';
+import { isElectricVehicle } from '../plan/planFormat';
+import { formatDuration, formatMiles, metersToFeet } from '../../shared/units';
 import type { DriveFit, LatLng, SpiritedDrive, VehicleProfile } from '../../shared/types';
 import { OpenInMaps } from '../map/OpenInMaps';
 import { characterChips, fitBadgeClass, HIGHLIGHT_LABEL, remoteStartLabel } from './driveFormat';
@@ -26,6 +28,7 @@ export function DriveCard({ drive, fit, rank, vehicle, origin, selected, plannin
   const car = `${vehicle.selection.make} ${vehicle.selection.model}`;
   const titleId = `sd-drive-${drive.id}`;
   const startNote = remoteStartLabel(drive, origin);
+  const conf = vehicleConfidence(vehicle);
 
   return (
     <article className={`card sd-card stack ${selected ? 'is-selected' : ''}`} aria-labelledby={titleId} aria-current={selected ? 'true' : undefined}>
@@ -60,8 +63,8 @@ export function DriveCard({ drive, fit, rank, vehicle, origin, selected, plannin
             </div>
             <div className="kpi">
               <dt className="kpi-label">Est. fuel</dt>
-              <dd className="kpi-value">{fuelText(vehicle, fit.fuel)}</dd>
-              <dd className="kpi-sub">{formatUsd(fit.fuel.costUsd)}</dd>
+              <dd className="kpi-value">{fuelAmountBandText(isElectricVehicle(vehicle), fit.fuel, conf)}</dd>
+              <dd className="kpi-sub">{costBandText(fit.fuel.costUsd, conf)}</dd>
             </div>
           </>
         )}

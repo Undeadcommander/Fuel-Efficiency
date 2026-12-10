@@ -2,6 +2,7 @@
 import { useId, useState } from 'react';
 import { type ManualVehicleInput, buildManualProfile } from '../../engine/vehicleProfile';
 import type { Drivetrain, Powertrain, TransmissionKind, VehicleClass, VehicleProfile } from '../../shared/types';
+import { isMotorDriven, isPluggable } from '../../shared/powertrain';
 import { CLASS_LABEL, DRIVETRAIN_LABEL, POWERTRAIN_LABEL, TRANSMISSION_LABEL, isElectricDrive } from './vehicleUi';
 
 interface Props {
@@ -37,9 +38,9 @@ type Form = Record<
 const str = (n: number | undefined) => (n === undefined || !Number.isFinite(n) ? '' : String(n));
 const THIS_YEAR = new Date().getFullYear();
 
-/** An engine can't be "single-speed"; that value only belongs to electric and hydrogen drives. */
+/** An engine-driven car can't be "single-speed"; that value only belongs to motor-driven cars (EV, fuel cell, extended-range EV). */
 const sanitizeTransmission = (powertrain: Powertrain, t: TransmissionKind): TransmissionKind =>
-  !isElectricDrive(powertrain) && t === 'single-speed' ? 'automatic' : t;
+  isMotorDriven(powertrain) ? 'single-speed' : t === 'single-speed' ? 'automatic' : t;
 
 function initialForm(p?: Partial<ManualVehicleInput>): Form {
   return {
@@ -81,7 +82,8 @@ function validate(f: Form): Errors {
   if (!f.make.trim()) e.make = 'Required';
   if (!f.model.trim()) e.model = 'Required';
   const electric = isElectricDrive(f.powertrain);
-  const pluggable = f.powertrain === 'electric' || f.powertrain === 'plugin-hybrid';
+  const motorDriven = isMotorDriven(f.powertrain);
+  const pluggable = isPluggable(f.powertrain);
   // Only check fields the form currently shows; a hidden field's error would be invisible and block submit.
   const check = (k: keyof Form, min: number, max: number, label: string, integer = false) => {
     const raw = f[k];
@@ -99,7 +101,7 @@ function validate(f: Form): Errors {
   if (!electric) {
     check('displacementL', 0.3, 10, 'Engine size');
     check('cylinders', 1, 16, 'Cylinders', true);
-    if (f.transmission !== 'cvt') check('gears', 1, 12, 'Gears', true);
+    if (f.transmission !== 'cvt' && !motorDriven) check('gears', 1, 12, 'Gears', true);
   }
   if (pluggable) {
     check('evRangeMi', 1, 600, 'Range');
@@ -112,8 +114,10 @@ export function ManualEntry({ prefill, onPick }: Props) {
   const [form, setForm] = useState<Form>(() => initialForm(prefill));
   const [errors, setErrors] = useState<Errors>({});
   const [submitError, setSubmitError] = useState<string | undefined>();
+  // `electric`: no engine at all (EV, fuel cell). `motorDriven` adds extended-range EVs: an engine, but no gears.
   const electric = isElectricDrive(form.powertrain);
-  const pluggable = form.powertrain === 'electric' || form.powertrain === 'plugin-hybrid';
+  const motorDriven = isMotorDriven(form.powertrain);
+  const pluggable = isPluggable(form.powertrain);
   const unit = electric ? 'MPGe' : 'MPG';
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
@@ -130,8 +134,8 @@ export function ManualEntry({ prefill, onPick }: Props) {
       model: form.model.trim(),
       trim: form.trim.trim() || undefined,
       powertrain: form.powertrain,
-      transmission: electric ? 'single-speed' : sanitizeTransmission(form.powertrain, form.transmission),
-      gears: electric ? 1 : form.transmission === 'cvt' ? undefined : num(form.gears),
+      transmission: sanitizeTransmission(form.powertrain, form.transmission),
+      gears: motorDriven ? 1 : form.transmission === 'cvt' ? undefined : num(form.gears),
       drivetrain: form.drivetrain,
       vehicleClass: form.vehicleClass,
       cityMpg: num(form.cityMpg),
@@ -141,8 +145,8 @@ export function ManualEntry({ prefill, onPick }: Props) {
       horsepower: num(form.horsepower),
       displacementL: electric ? undefined : num(form.displacementL),
       cylinders: electric ? undefined : num(form.cylinders),
-      turbo: !electric && form.turbo,
-      startStop: !electric && form.startStop,
+      turbo: !motorDriven && form.turbo,
+      startStop: !motorDriven && form.startStop,
       evRangeMi: pluggable ? num(form.evRangeMi) : undefined,
       batteryKwh: pluggable ? num(form.batteryKwh) : undefined,
       // Keep the VIN only while the form still describes the decoded car.
@@ -178,7 +182,7 @@ export function ManualEntry({ prefill, onPick }: Props) {
             setForm((f) => ({ ...f, powertrain, transmission: sanitizeTransmission(powertrain, f.transmission) }));
           }}
         />
-        {!electric && (
+        {!motorDriven && (
           <SelectField
             label="Transmission"
             value={form.transmission}
@@ -186,7 +190,7 @@ export function ManualEntry({ prefill, onPick }: Props) {
             onChange={(v) => set('transmission', v as TransmissionKind)}
           />
         )}
-        {!electric && form.transmission !== 'cvt' && (
+        {!motorDriven && form.transmission !== 'cvt' && (
           <TextField label="Gears (optional)" value={form.gears} error={errors.gears} inputMode="numeric" onChange={(v) => set('gears', v)} />
         )}
         <SelectField label="Drive" value={form.drivetrain} options={DRIVETRAIN_LABEL} onChange={(v) => set('drivetrain', v as Drivetrain)} />
@@ -221,7 +225,7 @@ export function ManualEntry({ prefill, onPick }: Props) {
             </>
           )}
         </div>
-        {!electric && (
+        {!motorDriven && (
           <div className="row wrap gap-md">
             <label className="row gap-sm toggle">
               <input type="checkbox" checked={form.turbo} onChange={(e) => set('turbo', e.target.checked)} />

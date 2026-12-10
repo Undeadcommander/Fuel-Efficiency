@@ -21,6 +21,7 @@ import {
   roadLoadN,
 } from './energyModel';
 import { costPer100Mi } from './fuels';
+import { vehicleTraits } from './traits';
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -65,18 +66,8 @@ export interface CarTraits {
 }
 
 export function carTraits(v: VehicleProfile): CarTraits {
-  const electric = v.powertrain === 'electric' || v.powertrain === 'hydrogen';
-  const hybrid = v.powertrain === 'hybrid' || v.powertrain === 'plugin-hybrid';
-  const displ = v.epa?.displacementL ?? 2.5;
-  let redline: number | undefined;
-  if (!electric) {
-    redline = v.fuel.kind === 'diesel' ? 4500 : displ <= 2.0 ? 6800 : displ <= 3.0 ? 6500 : displ <= 4.5 ? 6300 : 6000;
-    if (v.forcedInduction && v.fuel.kind !== 'diesel') redline -= 300;
-    if (v.vehicleClass === 'sports' && v.fuel.kind !== 'diesel') redline += 400;
-    if (hybrid) redline = 5200;
-  }
-  const drivenTraction = v.drivetrain === 'awd' || v.drivetrain === '4wd' ? 0.95 : v.drivetrain === 'rwd' ? 0.55 : 0.58;
-  return { ice: !electric && !hybrid, hybrid, electric, redlineRpm: redline, drivenTraction };
+  const t = vehicleTraits(v);
+  return { ice: t.ice, hybrid: t.hybrid, electric: t.electric, redlineRpm: t.redlineRpm, drivenTraction: t.drivenTraction };
 }
 
 /** Time to reach `targetMs` using at most `wantAccel` (or flat out if undefined). */
@@ -270,8 +261,11 @@ export function evaluateStyle(
     1.45,
   );
 
-  const city = v.ratedCityMpg * cityRatio;
-  const highway = v.ratedHighwayMpg * hwyRatio;
+  // The owner's real-world correction (tires or fuel log, phase 4): the ratios above are model-relative, so the
+  // scaled consumption curve cancels out of them and the correction is applied here.
+  const real = v.realWorldFactor && Number.isFinite(v.realWorldFactor) ? v.realWorldFactor : 1;
+  const city = v.ratedCityMpg * cityRatio * real;
+  const highway = v.ratedHighwayMpg * hwyRatio * real;
   const combined = combineRatings(city, highway);
   const outcome: StyleOutcome = {
     exhilaration: style.exhilaration,

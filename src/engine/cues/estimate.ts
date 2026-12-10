@@ -21,7 +21,7 @@ export function isElectric(vehicle: VehicleProfile): boolean {
 }
 
 const modelKind = (v: VehicleProfile): ModelKind =>
-  v.powertrain === 'electric' ? 'ev' : v.powertrain === 'hydrogen' ? 'fuelcell' : v.powertrain === 'hybrid' || v.powertrain === 'plugin-hybrid' ? 'hybrid' : 'ice';
+  v.powertrain === 'electric' ? 'ev' : v.powertrain === 'hydrogen' ? 'fuelcell' : v.powertrain === 'hybrid' || v.powertrain === 'plugin-hybrid' || v.powertrain === 'extended-range-ev' ? 'hybrid' : 'ice';
 
 const factorCache = new WeakMap<VehicleProfile, number>();
 

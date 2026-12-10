@@ -11,12 +11,15 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { api } from '../api/client';
 import { computePlan, computePlanSync, planWorkerAvailable, type PlanComputeInput, type PlanComputeResult } from '../engine/planWorker/client';
 import { buildDrivePlan } from '../engine/routePlan';
+import { carKey, tuneVehicle } from '../engine/vehicleData/tuning';
 import { buildVehicleProfile } from '../engine/vehicleProfile';
 import { scoreRoutes } from '../engine/routeScoring';
 import { DEFAULT_STYLE, thrillLevel, withExhilaration } from '../shared/style';
 import { haversineM } from '../shared/geo';
 import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import { isInUnitedStates } from '../shared/usBoundary';
+import { vehicleForRequest } from '../shared/vehicleRequest';
+import { useOwnerData } from './ownerData';
 import type {
   DrivePlan,
   DrivingStyle,
@@ -162,11 +165,6 @@ export function clearSessionRouteCache(): void {
   sessionRouteCache.clear();
 }
 
-/** Strips non-routing metadata (`epa`, `assumptions`) before POSTing VehicleProfile to /api/routes. */
-function slimVehicleForRequest(v: VehicleProfile): VehicleProfile {
-  const { epa: _epa, ...rest } = v;
-  return { ...rest, assumptions: [] };
-}
 
 function sessionCacheKey(inputsKey: string, sig: RequestSignature, vehicleId: string): string {
   return `${inputsKey}|${sig.avoidHighways ? 1 : 0}|${sig.avoidTolls ? 1 : 0}|${sig.thrill}|${vehicleId}`;
@@ -385,7 +383,7 @@ function routeRequestBody(s: AppState, vehicle: VehicleProfile, flavors?: RouteF
   return {
     waypoints,
     departAt: s.departAt,
-    vehicle: slimVehicleForRequest(vehicle),
+    vehicle: vehicleForRequest(vehicle),
     style: s.style,
     fixedPath: s.fixedPath,
     ...(flavors ? { flavors } : {}),
@@ -541,7 +539,7 @@ export const useAppStore = create<AppState>()(
         }
       },
       setVehicle: (vehicle) => {
-        set({ vehicle });
+        set({ vehicle: vehicle && withOwnerData(vehicle) });
         get().restyle();
         scheduleRoutePrefetch();
       },
@@ -1164,3 +1162,28 @@ function mergePersisted(persisted: unknown, current: AppState): AppState {
   if (typeof p.trafficAutoRefresh === 'boolean') out.trafficAutoRefresh = p.trafficAutoRefresh;
   return out;
 }
+
+/**
+ * The car with the owner's "Tune for my car" answers and fuel log applied (personalization phase 4). Anything
+ * that fails, or comes out physically implausible, falls back to the car as given.
+ */
+export function withOwnerData(v: VehicleProfile): VehicleProfile {
+  try {
+    const key = carKey(v);
+    const od = useOwnerData.getState();
+    const tuned = tuneVehicle(v, od.tuning[key], od.fuelLog[key]);
+    return isUsableVehicle(tuned) ? tuned : v;
+  } catch {
+    return v;
+  }
+}
+
+// Saving answers or a fill-up re-applies them to the car on screen (and once at start-up, after both stores load).
+function refreshOwnerData(): void {
+  const v = useAppStore.getState().vehicle;
+  if (!v) return;
+  const next = withOwnerData(v);
+  if (next.id !== v.id) useAppStore.getState().setVehicle(next);
+}
+useOwnerData.subscribe(refreshOwnerData);
+refreshOwnerData();

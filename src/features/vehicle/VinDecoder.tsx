@@ -43,7 +43,10 @@ export function VinDecoder({ onPick, onManual }: Props) {
 
   useEffect(() => {
     if (record.status !== 'ready' || !submitted) return;
-    const profile = buildVehicleProfile(record.data);
+    // EPA listings carry no horsepower; the VIN decode often does.
+    const d = decode.status === 'ready' ? decode.data : undefined;
+    const facts = d && { horsepower: d.horsepower, displacementL: d.displacementL, cylinders: d.cylinders, turbo: d.turbo, driveType: d.driveType };
+    const profile = buildVehicleProfile(record.data, facts);
     onPick({ ...profile, selection: { ...profile.selection, source: 'vin', vin: submitted } });
     // Only when a new record arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps

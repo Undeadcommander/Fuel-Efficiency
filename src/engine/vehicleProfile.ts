@@ -7,13 +7,19 @@ import type {
   Drivetrain,
   EpaVehicleRecord,
   FuelKind,
+  ManualVehicleInput,
   Powertrain,
+  ProvenanceSource,
   TransmissionKind,
   VehicleClass,
   VehicleProfile,
+  VehicleProvenance,
+  VinFacts,
 } from '../shared/types';
+import { isHybridDrive, isMotorDriven, isPlugInGasElectric, isPluggable } from '../shared/powertrain';
 import { KWH_PER_GGE } from '../shared/units';
 import { BUCKET_FOR_CLASS, CLASS_PHYSICS, DRIVER_KG } from './vehicleData/classTables';
+import { refDisplacementFor } from './vehicleData/classTrends';
 import {
   type EnergyModel,
   type EnergyPriors,
@@ -29,8 +35,11 @@ import {
   steadyPer100km,
 } from './vehicleData/energyModel';
 import {
+  COUPE_OR_OPEN_BODY,
   type ClassBucket,
+  driveFromVin,
   looksLikeSportsCar,
+  looksSportyFromData,
   parseBatteryKwh,
   parseDrive,
   parseMotorKw,
@@ -39,44 +48,17 @@ import {
   parseVehicleClass,
 } from './vehicleData/epaParsing';
 import { FUELS, idleFuelPerHour, per100kmToRating, ratingToPer100km as per100kmFromRating } from './vehicleData/fuels';
-import { displayModelName, isHatchbackName, vehicleDisplayName } from './vehicleData/modelNames';
+import { classKind, displayModelName, isHatchbackName, vehicleDisplayName } from './vehicleData/modelNames';
 
-/** What the user can type when their car isn't in the EPA database. */
-export interface ManualVehicleInput {
-  year: number;
-  make: string;
-  model: string;
-  trim?: string;
-  powertrain: Powertrain;
-  transmission: TransmissionKind;
-  gears?: number;
-  drivetrain: Drivetrain;
-  vehicleClass: VehicleClass;
-  /** Combined MPG (MPGe for EVs) if known. */
-  combinedMpg?: number;
-  cityMpg?: number;
-  highwayMpg?: number;
-  curbWeightLb?: number;
-  horsepower?: number;
-  displacementL?: number;
-  turbo?: boolean;
-  // Optional extras (workstream A):
-  cylinders?: number;
-  supercharged?: boolean;
-  startStop?: boolean;
-  /** EVs/PHEVs: rated electric range, miles. */
-  evRangeMi?: number;
-  /** EVs/PHEVs: usable battery size, kWh. */
-  batteryKwh?: number;
-  /** When the car came from a VIN decode. */
-  vin?: string;
-}
+export type { ManualVehicleInput, VinFacts } from '../shared/types';
 
 // ---------------------------------------------------------------------------
 // Shared estimation context
 // ---------------------------------------------------------------------------
 
 interface Ctx {
+  /** Where the car's identity came from: an EPA listing or the manual-entry form. */
+  origin: 'epa' | 'manual';
   year: number;
   make: string;
   model: string;
@@ -101,6 +83,14 @@ interface Ctx {
   premiumFuel: boolean;
   curbKgKnown?: number;
   powerKwKnown?: number;
+  /** Who supplied `powerKwKnown`. */
+  powerSource?: 'owner' | 'vin';
+  /** EPA listed a powertrain type we don't know; `powertrain` is the closest match. */
+  powertrainGuessed?: boolean;
+  /** A VIN decode settled EPA's ambiguous "4-Wheel Drive". */
+  drivetrainFromVin?: boolean;
+  /** Promoted to 'sports' by power-to-weight data rather than EPA's class or a known nameplate. */
+  classFromData?: boolean;
 }
 
 const round = (x: number, step = 1) => {
@@ -146,7 +136,7 @@ function estimateMass(ctx: Ctx, notes: string[]): number {
     );
   } else {
     if (ctx.displacementL !== undefined && ctx.powertrain !== 'hydrogen') {
-      const delta = clamp(45 * (ctx.displacementL - phys.refDisplacementL), -150, 250);
+      const delta = clamp(45 * (ctx.displacementL - refDisplacementFor(ctx.bucket, ctx.year)), -150, 250);
       if (Math.abs(delta) >= 15) {
         curb += delta;
         why.push(`${delta > 0 ? 'plus' : 'minus'} ~${fmtLb(Math.abs(delta))} for its ${ctx.displacementL.toFixed(1)} L engine`);
@@ -160,8 +150,8 @@ function estimateMass(ctx: Ctx, notes: string[]): number {
       curb += 70;
       why.push('plus ~150 lb of hybrid battery and motors');
     }
-    if (ctx.powertrain === 'plugin-hybrid') {
-      const battery = ctx.batteryKwh ?? batteryFromRange(ctx.evRangeMi, ctx.kwhPer100Mi) ?? 12;
+    if (isPlugInGasElectric(ctx.powertrain)) {
+      const battery = ctx.batteryKwh ?? batteryFromRange(ctx.evRangeMi, ctx.kwhPer100Mi) ?? (ctx.powertrain === 'extended-range-ev' ? 30 : 12);
       const extra = 60 + battery * 7.5;
       curb += extra;
       why.push(`plus ~${fmtLb(extra)} for a ~${Math.round(battery)} kWh plug-in battery and motors`);
@@ -192,12 +182,13 @@ function estimateMass(ctx: Ctx, notes: string[]): number {
 }
 
 function estimatePowerKw(ctx: Ctx, notes: string[]): number {
+  const motorSum = ctx.motorKw.reduce((a, b) => a + b, 0);
   if (ctx.powerKwKnown) {
-    notes.push(`Power: ${Math.round(kwToHp(ctx.powerKwKnown))} hp (as entered).`);
+    notes.push(`Power: ${Math.round(kwToHp(ctx.powerKwKnown))} hp ${ctx.powerSource === 'vin' ? "from your VIN's engine rating" : '(as entered)'}.`);
     return ctx.powerKwKnown;
   }
-  const motorSum = ctx.motorKw.reduce((a, b) => a + b, 0);
-  if (isElectricDrive(ctx.powertrain)) {
+  // Motors alone drive an extended-range EV, so their rating is its power, as on an EV.
+  if (isMotorDriven(ctx.powertrain)) {
     if (motorSum > 0) {
       // Dual-motor system output is usually a bit under the sum of the motor ratings.
       const kw = ctx.motorKw.length > 1 ? motorSum * 0.85 : motorSum;
@@ -206,6 +197,7 @@ function estimatePowerKw(ctx: Ctx, notes: string[]): number {
       );
       return kw;
     }
+    // (An extended-range EV's engine size says nothing about its motors.)
     const kw = CLASS_PHYSICS[ctx.bucket].powerKw * 1.1;
     notes.push(`Power: ~${Math.round(kwToHp(kw))} hp, typical for an electric ${CLASS_PHYSICS[ctx.bucket].label} (no motor rating listed).`);
     return kw;
@@ -240,7 +232,7 @@ function estimatePowerKw(ctx: Ctx, notes: string[]): number {
   const yearFactor = ctx.year < 1995 ? 0.7 : ctx.year < 2005 ? 0.85 : ctx.year < 2012 ? 0.93 : 1;
   if (yearFactor < 1) parts.push(`${ctx.year} technology`);
   let kw = displ * perL * yearFactor;
-  if (ctx.powertrain === 'hybrid' || ctx.powertrain === 'plugin-hybrid') {
+  if (isHybridDrive(ctx.powertrain)) {
     kw = kw * 0.85 + 0.35 * motorSum;
     parts.push('Atkinson-cycle hybrid engine plus electric boost');
   }
@@ -257,7 +249,7 @@ function estimateAero(ctx: Ctx, notes: string[]): { cd: number; area: number; cr
     cd -= 0.03;
     crr *= 0.85;
     why.push('smooth underbody and low-rolling-resistance tires typical of EVs');
-  } else if ((ctx.powertrain === 'hybrid' || ctx.powertrain === 'plugin-hybrid') && !ctx.bucket.startsWith('suv') && ctx.bucket !== 'minivan') {
+  } else if ((isHybridDrive(ctx.powertrain) || ctx.powertrain === 'extended-range-ev') && !ctx.bucket.startsWith('suv') && ctx.bucket !== 'minivan') {
     cd -= 0.02;
     crr *= 0.88;
     why.push('slippery body and low-rolling-resistance tires typical of hybrids');
@@ -285,7 +277,8 @@ function estimateAero(ctx: Ctx, notes: string[]): { cd: number; area: number; cr
 }
 
 function efficientRpmBand(ctx: Ctx): { min: number; max: number } | undefined {
-  if (isElectricDrive(ctx.powertrain)) return undefined;
+  // An extended-range EV's engine runs at whatever speed charging needs; the driver never picks its rpm.
+  if (isMotorDriven(ctx.powertrain)) return undefined;
   const d = ctx.displacementL ?? 2.5;
   let band =
     ctx.fuelKind === 'diesel'
@@ -300,7 +293,7 @@ function efficientRpmBand(ctx: Ctx): { min: number; max: number } | undefined {
             ? { min: 1400, max: 2300 }
             : { min: 1200, max: 2100 };
   if (ctx.turbo && ctx.fuelKind !== 'diesel') band = { min: band.min - 100, max: band.max - 200 };
-  if (ctx.powertrain === 'hybrid' || ctx.powertrain === 'plugin-hybrid') band = { min: 1200, max: 2400 };
+  if (isHybridDrive(ctx.powertrain)) band = { min: 1200, max: 2400 };
   return band;
 }
 
@@ -338,6 +331,9 @@ function peakEfficiency(model: EnergyModel): number {
 function describeEngine(ctx: Ctx, peakKw: number): string {
   if (ctx.powertrain === 'electric') return `electric · ${Math.round(kwToHp(peakKw))} hp`;
   if (ctx.powertrain === 'hydrogen') return 'hydrogen fuel cell';
+  if (ctx.powertrain === 'extended-range-ev') {
+    return `extended-range EV · ${Math.round(kwToHp(peakKw))} hp${ctx.displacementL ? ` · ${ctx.displacementL.toFixed(1)}L range extender` : ''}`;
+  }
   const parts: string[] = [];
   if (ctx.displacementL) parts.push(`${ctx.displacementL.toFixed(1)}L`);
   if (ctx.cylinders) parts.push(ctx.cylinders >= 6 && ctx.cylinders % 2 === 0 ? `V${ctx.cylinders}` : `${ctx.cylinders}-cyl`);
@@ -400,6 +396,42 @@ interface Ratings {
   highway: number;
   combined: number;
   estimated: boolean;
+}
+
+/** Where each tracked value in a finished profile came from (mirrors the estimate functions above). */
+function provenanceFor(ctx: Ctx, ratingsIn: Partial<Omit<Ratings, 'estimated'>>): VehicleProvenance {
+  const identity: ProvenanceSource = ctx.origin === 'epa' ? 'epa' : 'owner';
+  const electric = isElectricDrive(ctx.powertrain);
+  const batteryKnown = Boolean(ctx.batteryKwh || (ctx.evRangeMi && ctx.kwhPer100Mi));
+  const mass: ProvenanceSource = ctx.curbKgKnown
+    ? 'owner'
+    : (ctx.displacementL !== undefined && !electric) || (batteryKnown && isPluggable(ctx.powertrain))
+      ? 'derived'
+      : 'class-default';
+  const power: ProvenanceSource = ctx.powerKwKnown
+    ? (ctx.powerSource ?? 'owner')
+    : isMotorDriven(ctx.powertrain) && ctx.motorKw.some((k) => k > 0)
+      ? 'epa'
+      : !isMotorDriven(ctx.powertrain) && ctx.displacementL
+        ? 'derived'
+        : 'class-default';
+  const { city, highway, combined } = ratingsIn;
+  const ratings: ProvenanceSource = city && highway ? identity : city || highway || combined ? 'derived' : 'class-default';
+  const out: VehicleProvenance = {
+    // An unknown EPA type was mapped to the closest powertrain: that is our inference, not EPA's.
+    powertrain: ctx.powertrainGuessed ? 'derived' : identity,
+    transmission: identity,
+    drivetrain: ctx.drivetrainFromVin ? 'vin' : identity,
+    vehicleClass: ctx.classFromData ? 'derived' : identity,
+    ratings,
+    massKg: mass,
+    peakPowerKw: power,
+    aero: 'class-default',
+    rollingResistance: 'class-default',
+  };
+  // Hybrids get one band for the whole type (efficientRpmBand), whatever the engine size; motor-driven cars have none.
+  if (!isMotorDriven(ctx.powertrain)) out.efficientRpm = ctx.displacementL && !isHybridDrive(ctx.powertrain) ? 'derived' : 'class-default';
+  return out;
 }
 
 function finishProfile(
@@ -472,6 +504,11 @@ function finishProfile(
   if (ctx.powertrain === 'plugin-hybrid') {
     notes.push('Plug-in hybrid: the curve and MPG ratings describe hybrid (battery-sustaining) driving; electric-mode use is coached separately.');
   }
+  if (ctx.powertrain === 'extended-range-ev') {
+    notes.push(
+      'Extended-range EV: the motors always drive the wheels; the gas engine only charges the battery once it runs low (or on long climbs). The curve and MPG ratings describe driving on the range extender; electric driving is coached separately.',
+    );
+  }
   if (ctx.powertrain === 'flex-fuel') notes.push('Flex-fuel: modeled on gasoline. On E85 expect roughly 25% fewer miles per gallon.');
 
   const sweet = sweetSpot(model);
@@ -479,12 +516,13 @@ function finishProfile(
   if (rpm) notes.push(`Efficient engine speed: ${rpm.min.toLocaleString('en-US')}-${rpm.max.toLocaleString('en-US')} rpm, typical for this engine type.`);
 
   const engine = describeEngine(ctx, peakKw);
-  const hybridish = ctx.powertrain === 'hybrid' || ctx.powertrain === 'plugin-hybrid';
+  // Has an engine that switches itself off (hybrids, and range extenders that only run to charge).
+  const hybridish = isHybridDrive(ctx.powertrain) || ctx.powertrain === 'extended-range-ev';
   const trans = describeTransmission(ctx.transmission, ctx.gears, hybridish);
   const name = `${vehicleDisplayName(ctx.year, ctx.make, ctx.model)}${base.trimLabel ? ` ${base.trimLabel}` : ''}`;
   const label = ctx.transmission === 'single-speed' ? `${name} · ${engine}` : `${name} · ${engine} · ${trans}`;
 
-  const regenCapable = ctx.powertrain === 'hybrid' || ctx.powertrain === 'plugin-hybrid' || isElectricDrive(ctx.powertrain) || ctx.mildHybrid;
+  const regenCapable = hybridish || isElectricDrive(ctx.powertrain) || ctx.mildHybrid;
 
   return {
     id: base.id,
@@ -513,6 +551,7 @@ function finishProfile(
     efficientRpm: rpm,
     constantSpeedConsumption: curve,
     assumptions: notes,
+    provenance: provenanceFor(ctx, ratingsIn),
   };
 }
 
@@ -520,7 +559,62 @@ function finishProfile(
 // Public API
 // ---------------------------------------------------------------------------
 
-function buildVehicleProfileRaw(record: EpaVehicleRecord): VehicleProfile {
+const POWERTRAIN_NOUN: Record<Powertrain, string> = {
+  gas: 'a gas car',
+  diesel: 'a diesel',
+  hybrid: 'a hybrid',
+  'plugin-hybrid': 'a plug-in hybrid',
+  'extended-range-ev': 'an extended-range EV',
+  electric: 'an EV',
+  'flex-fuel': 'a flex-fuel car',
+  cng: 'a natural-gas car',
+  hydrogen: 'a fuel-cell car',
+};
+
+/**
+ * Power to use for an EPA listing from its VIN's horsepower, or undefined with a note saying why not. vPIC
+ * sometimes returns another trim's engine, so the decode must match the listing's engine (displacement within
+ * 0.15 L, same cylinder count and boost when both say) and land within 0.5-2.2x of the engine-size estimate.
+ */
+function vinPowerKw(ctx: Ctx, vin: VinFacts | undefined, notes: string[]): number | undefined {
+  const hp = vin?.horsepower;
+  if (!okNum(hp, 40, 2_000)) return undefined;
+  if (isMotorDriven(ctx.powertrain) && ctx.motorKw.some((k) => k > 0)) return undefined; // the EPA motor rating is better
+  const reject = (why: string) => {
+    notes.push(`VIN: ${why}, so its ${Math.round(hp)} hp rating was not used.`);
+    return undefined;
+  };
+  // vPIC doesn't say whether a hybrid's EngineHP is the engine alone or the combined system output.
+  if (isHybridDrive(ctx.powertrain) || ctx.powertrain === 'extended-range-ev') {
+    return reject('on a hybrid the decode may rate the engine or the whole system');
+  }
+  if (ctx.displacementL !== undefined) {
+    if (!okNum(vin?.displacementL, 0.3, 12)) return reject('the decode did not include an engine size to check against this listing');
+    if (Math.round(Math.abs(ctx.displacementL - vin.displacementL) * 100) > 15) {
+      return reject(`decoded a ${vin.displacementL.toFixed(1)} L engine but this listing has ${ctx.displacementL.toFixed(1)} L`);
+    }
+  }
+  if (ctx.cylinders !== undefined && okNum(vin?.cylinders, 1, 16) && Math.round(vin.cylinders) !== ctx.cylinders) {
+    return reject(`decoded ${Math.round(vin.cylinders)} cylinders but this listing has ${ctx.cylinders}`);
+  }
+  // vPIC's Turbo flag says nothing about superchargers, and diesels are modeled as turbocharged regardless.
+  if (ctx.fuelKind !== 'diesel') {
+    if (vin?.turbo === true && !ctx.turbo && !ctx.supercharged) return reject('decoded a turbocharged engine but this listing is not boosted');
+    if (vin?.turbo === false && ctx.turbo) return reject('decoded a non-turbo engine but this listing is turbocharged');
+  }
+  const kw = hp * 0.7457;
+  const ratio = kw / estimatePowerKw({ ...ctx, powerKwKnown: undefined, powerSource: undefined }, []);
+  if (ratio < 0.5 || ratio > 2.2) return reject('the decoded rating is far from what this engine typically makes');
+  return kw;
+}
+
+/** Weight and horsepower the owner confirmed in "Tune for my car" (personalization phase 4). */
+export interface OwnerFacts {
+  curbWeightLb?: number;
+  horsepower?: number;
+}
+
+function buildVehicleProfileRaw(record: EpaVehicleRecord, vin?: VinFacts, owner?: OwnerFacts): VehicleProfile {
   const pt = parsePowertrain(record);
   const epaClass = parseVehicleClass(record.vehicleClass, record.displacementL);
   const displayModel = displayModelName(record.make, record.model, record.vehicleClass);
@@ -529,15 +623,17 @@ function buildVehicleProfileRaw(record: EpaVehicleRecord): VehicleProfile {
   const hatchStepDown = epaClass.bucket === 'midsize' && isHatchbackName(record.model, record.vehicleClass);
   const parsedClass = hatchStepDown ? { vehicleClass: 'compact' as const, bucket: 'compact' as const } : epaClass;
   const trans = parseTransmission(record.transmission, pt.powertrain);
+  const epaDrive = parseDrive(record.drive, record.vehicleClass, record.model) ?? (parsedClass.bucket.startsWith('pickup') ? 'rwd' : 'fwd');
+  // EPA's "4-Wheel Drive" covers both AWD crossovers and real 4x4s; a VIN decode says which. It never turns a
+  // two-wheel-drive listing into an all-wheel one, and only trucks and SUVs get 4WD from it.
+  const vinDrive = driveFromVin(vin?.driveType);
+  const truckLike = ['suv', 'pickup'].includes(classKind(record.vehicleClass) ?? '');
   const drivetrain =
-    parseDrive(record.drive, record.vehicleClass, record.model) ?? (parsedClass.bucket.startsWith('pickup') ? 'rwd' : 'fwd');
+    vinDrive && (epaDrive === 'awd' || epaDrive === '4wd') && (vinDrive === 'awd' || truckLike) ? vinDrive : epaDrive;
   const motorKw = parseMotorKw(record.evMotor);
 
-  let vehicleClass: VehicleClass = parsedClass.vehicleClass;
-  const sportyName = looksLikeSportsCar(record.model) || looksLikeSportsCar(displayModel);
-  if (sportyName && ['compact', 'midsize', 'large'].includes(vehicleClass)) vehicleClass = 'sports';
-
   const ctx: Ctx = {
+    origin: 'epa',
     year: record.year,
     make: record.make,
     model: displayModel,
@@ -549,7 +645,7 @@ function buildVehicleProfileRaw(record: EpaVehicleRecord): VehicleProfile {
     simulatedSteps: trans.simulatedSteps,
     drivetrain,
     bucket: parsedClass.bucket,
-    vehicleClass,
+    vehicleClass: parsedClass.vehicleClass,
     displacementL: record.displacementL,
     cylinders: record.cylinders,
     turbo: record.turbo,
@@ -561,12 +657,53 @@ function buildVehicleProfileRaw(record: EpaVehicleRecord): VehicleProfile {
     batteryKwh: parseBatteryKwh(record.evMotor),
     premiumFuel: /premium/i.test(record.fuelType),
     powerKwKnown: undefined,
+    powertrainGuessed: Boolean(pt.unknownType),
+    drivetrainFromVin: drivetrain !== epaDrive,
   };
+  const vinNotes: string[] = [];
+  const vinKw = vinPowerKw(ctx, vin, vinNotes);
+  if (vinKw !== undefined) {
+    ctx.powerKwKnown = vinKw;
+    ctx.powerSource = 'vin';
+  }
+  // The owner's own figures win over the VIN's and the estimates.
+  if (owner?.horsepower) {
+    ctx.powerKwKnown = owner.horsepower * 0.7457;
+    ctx.powerSource = 'owner';
+  }
+  if (owner?.curbWeightLb) ctx.curbKgKnown = lbToKg(owner.curbWeightLb);
+
+  // Sports car: a known nameplate, or the data (power-to-weight plus a driver-focused choice). EPA sizes cars by
+  // interior volume, so a Supra or an AMG coupe is otherwise a "compact" or "midsize".
+  const sportyName = looksLikeSportsCar(record.model) || looksLikeSportsCar(displayModel);
+  let sportyData = false;
+  if (!sportyName && ['compact', 'midsize', 'large'].includes(ctx.vehicleClass)) {
+    const massKg = estimateMass(ctx, []);
+    sportyData = looksSportyFromData({
+      wPerKg: (estimatePowerKw(ctx, []) * 1000) / massKg,
+      powerKnown: Boolean(ctx.powerKwKnown) || (isMotorDriven(ctx.powertrain) && motorKw.some((k) => k > 0)),
+      massKg,
+      manual: trans.kind === 'manual',
+      coupeOrOpen: COUPE_OR_OPEN_BODY.test(displayModel),
+      small: ['minicompact', 'subcompact', 'compact'].includes(parsedClass.bucket),
+    });
+  }
+  if ((sportyName || sportyData) && ['compact', 'midsize', 'large'].includes(ctx.vehicleClass)) ctx.vehicleClass = 'sports';
+  ctx.classFromData = sportyData;
 
   const profile = finishProfile(
     ctx,
     {
-      id: `epa-${record.id}`,
+      // A VIN-tuned profile can differ from the plain listing, so it must not share caches keyed by vehicle id.
+      id: [
+        `epa-${record.id}`,
+        vinKw !== undefined && `vin${Math.round(vin!.horsepower!)}`,
+        drivetrain !== epaDrive && drivetrain,
+        owner?.horsepower && `hp${Math.round(owner.horsepower)}`,
+        owner?.curbWeightLb && `lb${Math.round(owner.curbWeightLb)}`,
+      ]
+        .filter(Boolean)
+        .join('-'),
       selection: {
         source: 'epa',
         epaId: record.id,
@@ -587,7 +724,9 @@ function buildVehicleProfileRaw(record: EpaVehicleRecord): VehicleProfile {
       `Body: modeled as a compact hatchback. EPA files the ${displayModel} as “${record.vehicleClass}” because its cargo area counts toward interior volume.`,
     );
   }
-  if (drivetrain === 'awd' && /^4-wheel drive$/i.test(record.drive.trim())) {
+  if (drivetrain !== epaDrive) {
+    parsedNotes.push(`Drive: EPA lists “${record.drive}”; your VIN decodes as ${drivetrain === '4wd' ? 'a true 4WD system' : 'all-wheel drive'}.`);
+  } else if (drivetrain === 'awd' && /^4-wheel drive$/i.test(record.drive.trim())) {
     parsedNotes.push('Drive: EPA lists “4-Wheel Drive”; on this vehicle that is an all-wheel-drive system.');
   }
   if (trans.kind === 'cvt' && trans.simulatedSteps) {
@@ -595,9 +734,20 @@ function buildVehicleProfileRaw(record: EpaVehicleRecord): VehicleProfile {
   }
   if (sportyName && parsedClass.vehicleClass !== 'sports') {
     parsedNotes.push(`Treated as a sports car: EPA files the ${record.model} as "${record.vehicleClass}" by interior size.`);
+  } else if (sportyData) {
+    parsedNotes.push(
+      `Treated as a sports car: strong power for its weight (~${Math.round(kwToHp(profile.peakPowerKw) / (profile.massKg * 2.20462 / 1000))} hp per 1,000 lb) in a ${trans.kind === 'manual' ? 'manual-gearbox ' : ''}car EPA files as "${record.vehicleClass}" by interior size.`,
+    );
+  }
+  if (pt.unknownType) {
+    parsedNotes.push(`New powertrain type: EPA lists “${pt.unknownType}”, which this app doesn't know yet, so it is treated as ${POWERTRAIN_NOUN[pt.powertrain]} and the advice is general.`);
+  }
+  if (pt.powertrain === 'extended-range-ev' && !/\berev\b|extended.range|range.extend/i.test(record.atvType ?? '')) {
+    parsedNotes.push('Extended-range EV: EPA files it as a plug-in hybrid, but its engine only charges the battery, so it drives like an EV.');
   }
   if (pt.mildHybrid) parsedNotes.push('Mild hybrid: a small 48 V system smooths start-stop and recovers a little braking energy.');
   if (record.cylinderDeactivation) parsedNotes.push('Cylinder deactivation: at light, steady throttle the engine runs on half its cylinders.');
+  parsedNotes.push(...vinNotes);
   profile.assumptions = [...parsedNotes, ...profile.assumptions];
   return profile;
 }
@@ -606,9 +756,10 @@ function buildManualProfileRaw(input: ManualVehicleInput): VehicleProfile {
   const powertrain = input.powertrain;
   const fuelKind: FuelKind =
     powertrain === 'electric' ? 'electricity' : powertrain === 'diesel' ? 'diesel' : powertrain === 'hydrogen' ? 'hydrogen' : powertrain === 'cng' ? 'cng' : 'gasoline';
-  const transmission: TransmissionKind = isElectricDrive(powertrain) ? 'single-speed' : input.transmission === 'single-speed' ? 'automatic' : input.transmission;
+  const transmission: TransmissionKind = isMotorDriven(powertrain) ? 'single-speed' : input.transmission === 'single-speed' ? 'automatic' : input.transmission;
   const bucket = BUCKET_FOR_CLASS[input.vehicleClass];
   const ctx: Ctx = {
+    origin: 'manual',
     year: input.year,
     make: input.make.trim(),
     model: input.model.trim(),
@@ -633,6 +784,7 @@ function buildManualProfileRaw(input: ManualVehicleInput): VehicleProfile {
     premiumFuel: false,
     curbKgKnown: input.curbWeightLb ? lbToKg(input.curbWeightLb) : undefined,
     powerKwKnown: input.horsepower ? input.horsepower * 0.7457 : undefined,
+    powerSource: input.horsepower ? 'owner' : undefined,
   };
   const slug = `${input.year}-${input.make}-${input.model}${input.trim ? `-${input.trim}` : ''}`
     .toLowerCase()
@@ -677,7 +829,7 @@ export function energyModelFor(v: VehicleProfile): EnergyModel {
     crr: v.rollingResistance,
     peakPowerKw: v.peakPowerKw,
     startStop: v.startStop,
-    mildHybrid: v.regenCapable && v.powertrain !== 'electric' && v.powertrain !== 'hybrid' && v.powertrain !== 'plugin-hybrid' && v.powertrain !== 'hydrogen',
+    mildHybrid: v.regenCapable && !isPluggable(v.powertrain) && !isHybridDrive(v.powertrain) && v.powertrain !== 'hydrogen',
     sporty: v.vehicleClass === 'sports',
     forcedInduction: v.forcedInduction,
     displacementL: v.epa?.displacementL,
@@ -706,7 +858,15 @@ export function baseLossShare(m: EnergyModel, v: number): number {
 const okNum = (x: unknown, lo: number, hi: number): x is number => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
 const clampTo = (x: number, lo: number, hi: number, fallback: number) => (Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : fallback);
 
-export function buildVehicleProfile(record: EpaVehicleRecord): VehicleProfile {
+/**
+ * Profile for an EPA listing. `vin` adds what a VIN decode knows that EPA doesn't (engine horsepower); it is used
+ * only when it plausibly describes the same engine, and the reason is noted in `assumptions` either way.
+ */
+/**
+ * A profile for an EPA listing. `vin` adds a decode's facts (checked against the listing); `owner` adds weight and
+ * horsepower the owner confirmed, which win over both.
+ */
+export function buildVehicleProfile(record: EpaVehicleRecord, vin?: VinFacts, owner?: OwnerFacts): VehicleProfile {
   const mpgs = [record.combinedMpg, record.cityMpg, record.highwayMpg].filter((m) => okNum(m, 1, 500));
   const fallback = mpgs[0] ?? 25;
   const fixed: EpaVehicleRecord = {
@@ -717,8 +877,19 @@ export function buildVehicleProfile(record: EpaVehicleRecord): VehicleProfile {
     displacementL: okNum(record.displacementL, 0.3, 12) ? record.displacementL : undefined,
     cylinders: okNum(record.cylinders, 1, 16) ? record.cylinders : undefined,
   };
-  const profile = { ...sanitizeProfile(buildVehicleProfileRaw(fixed)), curveBasis: 'lab' as const };
-  if (mpgs.length < 3) profile.assumptions = [...profile.assumptions, 'Some EPA MPG values were missing or invalid and were filled from the others.'];
+  const owned: OwnerFacts | undefined = owner && {
+    curbWeightLb: okNum(owner.curbWeightLb, 800, 26_000) ? owner.curbWeightLb : undefined,
+    horsepower: okNum(owner.horsepower, 20, 2_500) ? owner.horsepower : undefined,
+  };
+  const profile: VehicleProfile = {
+    ...sanitizeProfile(buildVehicleProfileRaw(fixed, vin, owned)),
+    curveBasis: 'lab' as const,
+    ...(vin && { buildInput: { vin } }),
+  };
+  if (mpgs.length < 3) {
+    profile.assumptions = [...profile.assumptions, 'Some EPA MPG values were missing or invalid and were filled from the others.'];
+    if (profile.provenance) profile.provenance = { ...profile.provenance, ratings: mpgs.length ? 'derived' : 'class-default' };
+  }
   return profile;
 }
 
@@ -732,7 +903,7 @@ export function buildManualProfile(input: ManualVehicleInput): VehicleProfile {
     cityMpg: okNum(input.cityMpg, 1, 500) ? input.cityMpg : undefined,
     highwayMpg: okNum(input.highwayMpg, 1, 500) ? input.highwayMpg : undefined,
   };
-  return { ...sanitizeProfile(buildManualProfileRaw(fixed)), curveBasis: 'lab' as const };
+  return { ...sanitizeProfile(buildManualProfileRaw(fixed)), curveBasis: 'lab' as const, buildInput: { manual: fixed } };
 }
 
 /** Clamps every physics field into a physically possible range and repairs the consumption curve. */

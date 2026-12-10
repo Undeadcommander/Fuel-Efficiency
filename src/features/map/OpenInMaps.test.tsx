@@ -53,7 +53,7 @@ describe('OpenInMaps', () => {
     const save = vi.spyOn(saveModule, 'saveRouteFile').mockResolvedValue('downloaded');
     render(<OpenInMaps route={route} name={name} />);
     fireEvent.click(screen.getByRole('button', { name: `Save ${name} as a GPX file` }));
-    expect(await screen.findByRole('status')).toHaveTextContent(`Saved ${gpxFileName(name)}.`);
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(`Saved ${gpxFileName(name)}.`));
     const [xml, fileName, mime, title] = save.mock.calls[0];
     expect(parseGpx(xml).points).toHaveLength(route.points.length);
     expect(fileName).toBe(gpxFileName(name));
@@ -66,7 +66,7 @@ describe('OpenInMaps', () => {
     const other = { ...route, id: 'other-route', points: route.points.map((p) => ({ ...p, lat: p.lat + 0.5 })) };
     const { rerender } = render(<OpenInMaps route={route} name={name} />);
     fireEvent.click(screen.getByRole('button', { name: `Save ${name} as a GPX file` }));
-    expect(await screen.findByRole('status')).toHaveTextContent(`Saved ${gpxFileName(name)}.`);
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(`Saved ${gpxFileName(name)}.`));
     rerender(<OpenInMaps route={other} name="Another drive" />);
     expect(screen.getByRole('status')).toHaveTextContent('');
     expect(screen.queryByText(/Saved/)).toBeNull();

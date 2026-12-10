@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mapEpaRecord } from '../../../server/lib/fueleconomy';
 import samples from '../../engine/vehicleData/fixtures/epa-raw-samples.json';
+import { buildManualProfile, buildVehicleProfile } from '../../engine/vehicleProfile';
 import { DEFAULT_STYLE } from '../../shared/style';
+import { useOwnerData } from '../../state/ownerData';
 import { useAppStore } from '../../state/store';
 import { VehiclePicker } from './VehiclePicker';
 import { resetVehicleCache } from './vehicleApi';
@@ -48,6 +50,8 @@ function mockApi(overrides: Record<string, () => Promise<Response>> = {}) {
 
 beforeEach(() => {
   resetVehicleCache();
+  localStorage.clear();
+  useOwnerData.setState({ tuning: {}, fuelLog: {} });
   useAppStore.setState({ vehicle: undefined, style: DEFAULT_STYLE });
 });
 afterEach(() => {
@@ -150,6 +154,32 @@ describe('VehiclePicker: VIN', () => {
     fireEvent.click(option);
     await waitFor(() => expect(useAppStore.getState().vehicle?.selection.source).toBe('vin'));
     expect(useAppStore.getState().vehicle?.selection.vin).toBe('1HGCM82633A004352');
+    // This decode has no horsepower, so power stays an estimate.
+    expect(useAppStore.getState().vehicle?.provenance?.peakPowerKw).toBe('derived');
+  });
+
+  it("uses the VIN's horsepower for the chosen EPA listing", async () => {
+    mockApi({
+      '/api/vehicles/vin/': () =>
+        json({
+          vin: '1HGCM82633A004352',
+          year: 2021,
+          make: 'Toyota',
+          model: 'Camry',
+          options: [{ id: camry.id, label: 'Camry LE/SE · Auto (S8), 4 cyl, 2.5 L' }],
+          displacementL: 2.5,
+          horsepower: 203,
+        }),
+    });
+    render(<VehiclePicker />);
+    fireEvent.click(screen.getByRole('tab', { name: /Decode VIN/ }));
+    fireEvent.change(screen.getByLabelText(/Vehicle identification number/), { target: { value: '1HGCM82633A004352' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Decode' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Camry LE\/SE/ }));
+    await waitFor(() => expect(useAppStore.getState().vehicle?.selection.source).toBe('vin'));
+    const v = useAppStore.getState().vehicle!;
+    expect(v.provenance?.peakPowerKw).toBe('vin');
+    expect(v.peakPowerKw).toBe(Math.round(203 * 0.7457));
   });
 
   it('prefixes EPA listings with tidied model names when the options span several models', async () => {
@@ -242,5 +272,53 @@ describe('VehiclePicker: manual entry', () => {
     expect(screen.getByRole('tab', { name: /Decode VIN/ })).toHaveAttribute('aria-selected', 'true');
     fireEvent.keyDown(screen.getByRole('tab', { name: /Decode VIN/ }), { key: 'ArrowLeft' });
     expect(first).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+describe('VehiclePicker: upgrade prompt', () => {
+  const ratedManual = (extra: Record<string, number> = {}) =>
+    buildManualProfile({
+      year: 2019, make: 'Novus', model: 'Zephyr', powertrain: 'gas', transmission: 'automatic', drivetrain: 'fwd', vehicleClass: 'midsize',
+      cityMpg: 24, highwayMpg: 33, ...extra,
+    });
+
+  it('"Tune for my car" opens the tune panel and focuses its first field', async () => {
+    mockApi();
+    useAppStore.getState().setVehicle(buildVehicleProfile(camry));
+    render(<VehiclePicker />);
+    expect(screen.getByText('Based on EPA ratings; weight and power estimated')).toBeInTheDocument();
+    const panel = screen.getByText('Tune for my car', { selector: '.owner-panel-title' }).closest('details')!;
+    expect(panel).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByRole('button', { name: 'Tune for my car' }));
+    await waitFor(() => expect(panel).toHaveAttribute('open'));
+    await waitFor(() => expect(screen.getByLabelText('Curb weight (lb)')).toHaveFocus());
+    // The way of finding the car did not change.
+    expect(screen.getByRole('tab', { name: /Find by model/ })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('"Log your fill-ups" opens the fuel log and focuses its first field', async () => {
+    mockApi();
+    useAppStore.getState().setVehicle(ratedManual({ horsepower: 190, curbWeightLb: 3400 }));
+    render(<VehiclePicker />);
+    const panel = screen.getByText('Fuel log', { selector: '.owner-panel-title' }).closest('details')!;
+    fireEvent.click(screen.getByRole('button', { name: 'Log your fill-ups' }));
+    await waitFor(() => expect(panel).toHaveAttribute('open'));
+    await waitFor(() => expect(screen.getByLabelText('Date')).toHaveFocus());
+  });
+
+  it('"Add your MPG" opens manual entry pre-filled with the current car', () => {
+    mockApi();
+    useAppStore.getState().setVehicle(buildManualProfile({
+      year: 2019, make: 'Novus', model: 'Zephyr', powertrain: 'gas', transmission: 'automatic', drivetrain: 'fwd', vehicleClass: 'midsize',
+    }));
+    render(<VehiclePicker />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add your MPG' }));
+    expect(screen.getByRole('tab', { name: /Enter manually/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByLabelText(/^Make/)).toHaveValue('Novus');
+    expect(screen.getByLabelText(/^Model/)).toHaveValue('Zephyr');
+    // Estimated weight and power are not copied over as if they were known.
+    const form = within(screen.getByRole('tabpanel'));
+    expect(form.getByLabelText(/^Curb weight/)).toHaveValue('');
+    expect(form.getByLabelText(/^Horsepower/)).toHaveValue('');
   });
 });

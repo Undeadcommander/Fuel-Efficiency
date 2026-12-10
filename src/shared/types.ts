@@ -38,7 +38,13 @@ export type Powertrain =
   | 'electric'
   | 'flex-fuel'
   | 'cng'
-  | 'hydrogen';
+  | 'hydrogen'
+  /**
+   * Extended-range EV: motors alone drive the wheels and a small gas engine only charges the battery (BMW i3 REx,
+   * Karma Revero, Ram Ramcharger). EPA rates it like a plug-in hybrid (electric range, then gas MPG).
+   * Added by parent (personalization phase 2).
+   */
+  | 'extended-range-ev';
 
 export type TransmissionKind = 'automatic' | 'manual' | 'cvt' | 'dct' | 'single-speed';
 export type Drivetrain = 'fwd' | 'rwd' | 'awd' | '4wd';
@@ -177,7 +183,135 @@ export interface VehicleProfile {
    * Plan estimates convert 'lab' simulations to real-world with the EPA's own adjustment.
    */
   curveBasis?: 'lab' | 'real-world'; // added by parent (review round)
+  /**
+   * Where each key value came from. Missing on profiles saved before it existed and on hand-made fixtures;
+   * treat a missing entry as an estimate. See docs/vehicle-personalization.md.
+   */
+  provenance?: VehicleProvenance; // added by parent (personalization phase 1)
+  /** What the profile was built from (VIN facts, manual-entry form), so owner tuning can rebuild it. */
+  buildInput?: VehicleBuildInput; // added by parent (personalization phase 4)
+  /** The owner's "Tune for my car" answers this profile was built with. */
+  tuning?: OwnerTuning; // added by parent (personalization phase 4)
+  /**
+   * Real-world MPG multiplier already applied to `constantSpeedConsumption` (tires, or fitted from the fuel log;
+   * 0.85-1.15). Divide it back out to get the rated-only model. Missing means 1. Not the same thing as the
+   * lab-to-sticker `realWorldFactor()` in src/engine/cues/estimate.ts, which every car gets.
+   */
+  realWorldFactor?: number; // added by parent (personalization phase 4)
 }
+
+/** Inputs a profile can be rebuilt from. The EPA record itself is `VehicleProfile.epa`. */
+export interface VehicleBuildInput {
+  vin?: VinFacts;
+  manual?: ManualVehicleInput;
+}
+
+/** What the user can type when their car isn't in the EPA database. */
+export interface ManualVehicleInput {
+  year: number;
+  make: string;
+  model: string;
+  trim?: string;
+  powertrain: Powertrain;
+  transmission: TransmissionKind;
+  gears?: number;
+  drivetrain: Drivetrain;
+  vehicleClass: VehicleClass;
+  /** Combined MPG (MPGe for EVs) if known. */
+  combinedMpg?: number;
+  cityMpg?: number;
+  highwayMpg?: number;
+  curbWeightLb?: number;
+  horsepower?: number;
+  displacementL?: number;
+  turbo?: boolean;
+  cylinders?: number;
+  supercharged?: boolean;
+  startStop?: boolean;
+  /** EVs/PHEVs: rated electric range, miles. */
+  evRangeMi?: number;
+  /** EVs/PHEVs: usable battery size, kWh. */
+  batteryKwh?: number;
+  /** When the car came from a VIN decode. */
+  vin?: string;
+}
+
+/** Facts from a VIN decode (NHTSA vPIC) that the EPA record doesn't carry. */
+export interface VinFacts {
+  /** vPIC `EngineHP`: the engine's rated horsepower (engine only on hybrids). */
+  horsepower?: number;
+  /** vPIC `DisplacementL`, `EngineCylinders` and `Turbo`: used to check the decode describes the listing's engine. */
+  displacementL?: number;
+  cylinders?: number;
+  turbo?: boolean;
+  /** vPIC `DriveType` ("4WD/4-Wheel Drive/4x4", "AWD/All-Wheel Drive"...): settles EPA's ambiguous "4-Wheel Drive". */
+  driveType?: string;
+}
+
+/**
+ * The owner's answers from the "Tune for my car" panel (personalization phase 4). Every field is optional and
+ * `undefined` means "not answered"; `false` means the owner said the car doesn't have it. Stored on the device,
+ * keyed by `carKey` (src/engine/vehicleData/tuning.ts).
+ */
+export interface OwnerTuning {
+  curbWeightLb?: number;
+  horsepower?: number;
+  /** How the car's regenerative braking can be set. */
+  regen?: 'none' | 'fixed' | 'levels' | 'one-pedal';
+  ecoMode?: boolean;
+  sportMode?: boolean;
+  /** Manual gear selection: paddles or a +/- gate (automatics, DCTs, CVTs with steps). */
+  manualShift?: boolean;
+  adaptiveCruise?: boolean;
+  /** Eco-coasting ("sailing"): the car decouples the engine when you lift off. */
+  ecoCoasting?: boolean;
+  /** Plug-ins: a battery hold/save mode. */
+  chargeHold?: boolean;
+  /** Holds the car at a stop without the brake pedal. */
+  autoHold?: boolean;
+  tires?: 'stock' | 'winter' | 'all-terrain';
+}
+
+/** One fill-up or trip-computer reading in the owner's fuel log (personalization phase 4). */
+export interface FuelLogEntry {
+  id: string;
+  /** ISO date (yyyy-mm-dd). */
+  date: string;
+  /** A fill-up (miles since the last fill, fuel added) or a trip-computer reading after a drive. */
+  kind: 'fill-up' | 'trip';
+  distanceMi: number;
+  /** Fuel used: gallons, or kWh for battery EVs. */
+  amount: number;
+  unit: 'gal' | 'kWh';
+  /** MPG (MPGe) the rated-only model expected for this driving, before any real-world factor. */
+  expectedMpg: number;
+}
+
+/**
+ * Where a profile value came from: `owner` (typed or confirmed by the driver), `vin` (NHTSA vPIC
+ * decode), `epa` (published by fueleconomy.gov), `learned` (fitted from the driver's trips), `derived` (estimated
+ * from this car's own facts, e.g. power from engine size), `class-default` (a typical value for its size class).
+ */
+export type ProvenanceSource = 'owner' | 'vin' | 'epa' | 'learned' | 'derived' | 'class-default';
+
+/** Profile values whose source is tracked. `ratings` covers the city/highway/combined trio. */
+export type ProvenanceField =
+  | 'powertrain'
+  | 'transmission'
+  | 'drivetrain'
+  | 'vehicleClass'
+  | 'ratings'
+  | 'massKg'
+  | 'peakPowerKw'
+  | 'aero'
+  | 'rollingResistance'
+  | 'efficientRpm'
+  /** Driver-selectable features (regen, drive modes, cruise...) from the "Tune for my car" panel. */
+  | 'features'
+  /** The real-world MPG factor: `owner` (tires) or `learned` (fuel log). */
+  | 'realWorld';
+
+export type VehicleProvenance = Partial<Record<ProvenanceField, ProvenanceSource>>;
 
 // ---------------------------------------------------------------------------
 // Driving style (efficiency <-> exhilaration)
@@ -272,6 +406,10 @@ export interface CoachReport {
   /** One sentence on what this style trades away vs. the extremes. */
   tradeoff: string;
   tips: CoachTip[];
+  /** Confidence tier of the car's data (0 Standard ... 3 Learned); see vehicleData/confidence.ts. */
+  tier?: 0 | 1 | 2 | 3; // added by parent (personalization phase 3)
+  /** One line on how precise the numbers are, e.g. "Based on EPA ratings; weight and power estimated". */
+  confidenceLabel?: string; // added by parent (personalization phase 3)
 }
 
 // ---------------------------------------------------------------------------

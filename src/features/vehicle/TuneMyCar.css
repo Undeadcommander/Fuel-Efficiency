@@ -1,0 +1,93 @@
+/* Shared look of the owner panels (Tune for my car, fuel log) plus the tune form. Tokens only. */
+
+.owner-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: var(--space-4) var(--space-5);
+  min-width: 0;
+}
+.owner-panel > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  cursor: pointer;
+  list-style: none;
+}
+.owner-panel > summary::-webkit-details-marker {
+  display: none;
+}
+/* A flex summary loses the native disclosure triangle: draw one so the panel reads as expandable. */
+.owner-panel > summary::before {
+  content: '';
+  align-self: center;
+  width: 0.45em;
+  height: 0.45em;
+  border-right: 2px solid var(--text-2);
+  border-bottom: 2px solid var(--text-2);
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+}
+.owner-panel[open] > summary::before {
+  transform: rotate(45deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .owner-panel > summary::before {
+    transition: none;
+  }
+}
+.owner-panel > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+.owner-panel[open] > summary {
+  margin-bottom: var(--space-4);
+}
+.owner-panel-title {
+  font-weight: 700;
+  color: var(--text);
+}
+@media (max-width: 480px) {
+  .owner-panel {
+    padding: var(--space-3) var(--space-4);
+  }
+}
+
+.tm-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.tm-group > legend {
+  padding: 0 var(--space-2);
+  font-weight: 600;
+  font-size: 0.875rem;
+  color: var(--text-2);
+}
+.tm-features {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+.tm-error {
+  font-size: 0.8125rem;
+  color: var(--danger);
+}
+.tm-saved {
+  min-height: 1.25em;
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.875rem;
+}
+.tm-form input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

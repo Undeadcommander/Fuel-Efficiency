@@ -1,0 +1,147 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mapEpaRecord } from '../../../server/lib/fueleconomy';
+import { vehicleConfidence } from '../../engine/vehicleData/confidence';
+import samples from '../../engine/vehicleData/fixtures/epa-raw-samples.json';
+import { carKey } from '../../engine/vehicleData/tuning';
+import { buildManualProfile, buildVehicleProfile } from '../../engine/vehicleProfile';
+import { useOwnerData } from '../../state/ownerData';
+import { useAppStore } from '../../state/store';
+import { TuneMyCar } from './TuneMyCar';
+
+const epa = (category: string) => buildVehicleProfile(mapEpaRecord((samples as Array<{ category: string; raw: Record<string, unknown> }>).find((s) => s.category === category)!.raw));
+const ratedManual = () =>
+  buildManualProfile({
+    year: 2019, make: 'Novus', model: 'Zephyr', powertrain: 'gas', transmission: 'automatic', drivetrain: 'fwd', vehicleClass: 'midsize',
+    cityMpg: 24, highwayMpg: 33, horsepower: 190,
+  });
+
+function Harness() {
+  const v = useAppStore((s) => s.vehicle);
+  return v ? <TuneMyCar vehicle={v} openRequest={1} /> : null;
+}
+const current = () => useAppStore.getState().vehicle!;
+const show = (v = epa('gas-compact-cvt')) => {
+  useAppStore.getState().setVehicle(v);
+  return render(<Harness />);
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  useOwnerData.setState({ tuning: {}, fuelLog: {} });
+  useAppStore.setState({ vehicle: undefined });
+});
+afterEach(cleanup);
+
+describe('TuneMyCar', () => {
+  it('shows the estimates as placeholders and helper text without prefilling', () => {
+    show();
+    const weight = screen.getByLabelText('Curb weight (lb)') as HTMLInputElement;
+    expect(weight.value).toBe('');
+    expect(weight.placeholder).toMatch(/^[\d,]+$/);
+    expect(screen.getByText(/^Estimate: [\d,]+ lb/)).toBeInTheDocument();
+    expect(screen.getByText(/^Estimate: [\d,]+ hp/)).toBeInTheDocument();
+  });
+
+  it('typing weight and horsepower on an EPA car reaches tier 2 and stores the answers under the car key', () => {
+    show();
+    expect(vehicleConfidence(current()).tier).toBe(1);
+    const key = carKey(current());
+    fireEvent.change(screen.getByLabelText('Curb weight (lb)'), { target: { value: '3,350' } });
+    fireEvent.change(screen.getByLabelText('Horsepower (hp)'), { target: { value: '170' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(useOwnerData.getState().tuning[key]).toEqual({ curbWeightLb: 3350, horsepower: 170 });
+    expect(current().tuning).toEqual({ curbWeightLb: 3350, horsepower: 170 });
+    expect(vehicleConfidence(current()).tier).toBe(2);
+    expect(screen.getByText(/^Saved\./)).toBeInTheDocument();
+  });
+
+  it('a manual car with ratings and horsepower reaches tier 2 by answering features', () => {
+    show(ratedManual());
+    expect(vehicleConfidence(current()).tier).toBe(1);
+    fireEvent.change(screen.getByLabelText('Eco drive mode'), { target: { value: 'yes' } });
+    fireEvent.change(screen.getByLabelText('Adaptive cruise control'), { target: { value: 'no' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(useOwnerData.getState().tuning[carKey(current())]).toEqual({ ecoMode: true, adaptiveCruise: false });
+    expect(vehicleConfidence(current()).tier).toBe(2);
+  });
+
+  it('rejects an out-of-range weight with an inline error and saves nothing', () => {
+    show();
+    const weight = screen.getByLabelText('Curb weight (lb)');
+    fireEvent.change(weight, { target: { value: '300' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByText(/Enter a value between 800 and 26,000 lb/)).toBeInTheDocument();
+    expect(weight).toHaveAttribute('aria-invalid', 'true');
+    expect(useOwnerData.getState().tuning).toEqual({});
+    fireEvent.change(weight, { target: { value: 'heavy' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByText(/Enter a number between 800 and 26,000 lb/)).toBeInTheDocument();
+    expect(useOwnerData.getState().tuning).toEqual({});
+  });
+
+  it('rejects out-of-range horsepower', () => {
+    show();
+    fireEvent.change(screen.getByLabelText('Horsepower (hp)'), { target: { value: '9000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByText(/between 20 and 2,500 hp/)).toBeInTheDocument();
+    expect(useOwnerData.getState().tuning).toEqual({});
+  });
+
+  it('"Clear my answers" removes the stored answers and the form', () => {
+    show();
+    const key = carKey(current());
+    fireEvent.change(screen.getByLabelText('Horsepower (hp)'), { target: { value: '170' } });
+    fireEvent.change(screen.getByLabelText('Tires on the car now'), { target: { value: 'winter' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(useOwnerData.getState().tuning[key]).toMatchObject({ horsepower: 170, tires: 'winter' });
+    fireEvent.click(screen.getByRole('button', { name: 'Clear my answers' }));
+    expect(useOwnerData.getState().tuning[key]).toBeUndefined();
+    expect(current().tuning).toBeUndefined();
+    expect(screen.getByLabelText('Horsepower (hp)')).toHaveValue('');
+    expect(screen.getByLabelText('Tires on the car now')).toHaveValue('');
+    expect(screen.getByText('Answers cleared.')).toBeInTheDocument();
+  });
+
+  it('fills the form from stored answers when the car is shown', () => {
+    const v = epa('gas-compact-cvt');
+    useOwnerData.getState().saveTuning(carKey(v), { curbWeightLb: 3000, sportMode: false });
+    show(v);
+    expect(screen.getByLabelText('Curb weight (lb)')).toHaveValue('3000');
+    expect(screen.getByLabelText('Sport drive mode')).toHaveValue('no');
+  });
+
+  it('shows fields by powertrain', () => {
+    const { unmount } = show(epa('gas-compact-cvt'));
+    expect(screen.queryByLabelText('Regenerative braking')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/^Eco-coasting/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Battery hold or save mode')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Manual gear selection')).toBeInTheDocument();
+    unmount();
+
+    const ev = show(epa('ev-sedan'));
+    expect(screen.getByLabelText('Regenerative braking')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Eco-coasting/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Battery hold or save mode')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Manual gear selection')).not.toBeInTheDocument();
+    ev.unmount();
+
+    show(epa('phev-car'));
+    expect(screen.getByLabelText('Regenerative braking')).toBeInTheDocument();
+    expect(screen.getByLabelText('Battery hold or save mode')).toBeInTheDocument();
+  });
+
+  it('hides gear selection on a manual gearbox', () => {
+    show(epa('sports-manual-na'));
+    expect(screen.queryByLabelText('Manual gear selection')).not.toBeInTheDocument();
+  });
+
+  it('disables weight and horsepower, with a reason, when the car cannot be rebuilt', () => {
+    const v = { ...epa('gas-compact-cvt'), epa: undefined, buildInput: undefined };
+    show(v);
+    expect(screen.getByLabelText('Curb weight (lb)')).toBeDisabled();
+    expect(screen.getByLabelText('Horsepower (hp)')).toBeDisabled();
+    expect(screen.getByText(/can’t be applied to this saved car/)).toBeInTheDocument();
+  });
+});

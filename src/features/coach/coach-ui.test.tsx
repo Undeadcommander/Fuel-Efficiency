@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { estimateStyle } from '../../engine/coach';
+import { buildManualProfile } from '../../engine/vehicleProfile';
 import { CIVIC_2020, MODEL3_2022 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE } from '../../shared/style';
 import { DEFAULT_PRICES, useAppStore } from '../../state/store';
@@ -85,12 +86,34 @@ describe('CoachPanel', () => {
 
   it('shows the 0-45 mph time for the exact fine-tuned level, not the nearest preset', () => {
     const x = 62;
-    const exact = estimateStyle(CIVIC_2020, x).zeroTo45S.toFixed(1);
-    const preset = estimateStyle(CIVIC_2020, 75).zeroTo45S.toFixed(1);
+    // A specified (tier 2) car, so the time is a single exact value rather than a range.
+    const tuned = buildManualProfile({
+      year: 2020, make: 'Honda', model: 'Civic', powertrain: 'gas', transmission: 'cvt', drivetrain: 'fwd', vehicleClass: 'compact',
+      cityMpg: 30, highwayMpg: 38, curbWeightLb: 2900, horsepower: 158,
+    });
+    const exact = estimateStyle(tuned, x).zeroTo45S.toFixed(1);
+    const preset = estimateStyle(tuned, 75).zeroTo45S.toFixed(1);
     expect(exact).not.toBe(preset); // otherwise this test could not tell the two apart
-    useAppStore.setState({ style: { ...DEFAULT_STYLE, exhilaration: x, levelId: 'spirited' } });
+    useAppStore.setState({ vehicle: tuned, style: { ...DEFAULT_STYLE, exhilaration: x, levelId: 'spirited' } });
     render(<CoachPanel />);
     expect(screen.getByText('0-45 mph', { selector: '.kpi-label' }).closest('.kpi')).toHaveTextContent(`${exact} s`);
+  });
+
+  it('says how well the car is known, and that numbers are estimates at tiers 0-1', () => {
+    render(<CoachPanel />);
+    expect(screen.getByText(/Based on your ratings; weight and power estimated\. Numbers are estimates; ranges show the likely spread\./)).toBeInTheDocument();
+  });
+
+  it('shows the label without the estimate note for a tuned (tier 2) car', () => {
+    useAppStore.setState({
+      vehicle: buildManualProfile({
+        year: 2019, make: 'Novus', model: 'Zephyr', powertrain: 'gas', transmission: 'automatic', drivetrain: 'fwd', vehicleClass: 'midsize',
+        cityMpg: 24, highwayMpg: 33, curbWeightLb: 3400, horsepower: 190,
+      }),
+    });
+    render(<CoachPanel />);
+    expect(screen.getByText('Tuned to your car')).toBeInTheDocument();
+    expect(screen.queryByText(/Numbers are estimates/)).not.toBeInTheDocument();
   });
 
   it('follows the style: exhilarating shows fun tips', () => {

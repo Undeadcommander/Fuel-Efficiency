@@ -73,6 +73,14 @@ SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea
      "Plan this drive" → store.planDrive(drive): exact path as fixedPath → route step → drive plan
 ```
 
+Vehicle personalization (in progress): read `docs/vehicle-personalization.md` before changing how a car's profile,
+traits or advice are built. It is the repo copy of the design doc (https://claude.ai/artifact/8xDzhXPQ84VoJnpcaPFBrd,
+readable with the Claude Docs `read` tool) and records the owner's decisions and phase status. Key rules: every
+`VehicleProfile` value carries `provenance`; car character (power class, redline, traction, agility, body) comes only
+from `vehicleTraits` in `src/engine/vehicleData/traits.ts`; group powertrains with `src/shared/powertrain.ts` (there is an
+`extended-range-ev` type) rather than comparing strings; cars without good data get standardized advice, never
+precise-looking numbers built on class averages.
+
 ## Ownership (parallel workstreams; edit only what you own)
 
 | Owner | Files |

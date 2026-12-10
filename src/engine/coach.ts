@@ -15,10 +15,27 @@ import type {
   Prices,
   VehicleProfile,
 } from '../shared/types';
+import { isHybridDrive, isMotorDriven, isPluggable as pluggable } from '../shared/powertrain';
 import { DEFAULT_STYLE, EFFICIENCY_LEVELS, levelById, withExhilaration } from '../shared/style';
 import { MS_PER_MPH } from '../shared/units';
 import { aeroShare, roadLoadN, steadyPer100km, type EnergyModel } from './vehicleData/energyModel';
 import { FUELS, costPer100Mi, idleFuelPerHour, per100kmToRating } from './vehicleData/fuels';
+import {
+  approxFeet,
+  approxPercent,
+  approxPower,
+  approxRpm,
+  approxRpmBand,
+  approxSeconds,
+  approxWeightLb,
+  bandText,
+  costBand,
+  fuelBand,
+  ifFeature,
+  type NumberStyle,
+  ratingWord,
+  vehicleConfidence,
+} from './vehicleData/confidence';
 import { type StyleOutcome, TYPICAL_HIGHWAY_LIMIT_MPH, carTraits, evaluateStyle } from './vehicleData/styleModel';
 import { describeTransmission, energyModelFor } from './vehicleProfile';
 
@@ -45,6 +62,51 @@ const lb = (kg: number) => `${(Math.round(kg / 0.45359237 / 50) * 50).toLocaleSt
 const roundTo = (x: number, step: number) => Math.round(x / step) * step;
 const secs = (s: number) => (s < 10 ? s.toFixed(1) : String(Math.round(s)));
 
+/**
+ * Car-specific number formatters for one report, by the car's confidence tier: exact at tiers 2-3 (identical to the
+ * module helpers above), ranges at tier 1, ranges and plain-language distances at tier 0. Road facts (mph, grades)
+ * never go through these.
+ */
+interface Fmt {
+  numbers: NumberStyle['numbers'];
+  rpmText: (rpm: number) => string;
+  rpmRange: (lo: number, hi: number) => string;
+  secs: (s: number) => string;
+  lb: (kg: number) => string;
+  /** A car-specific distance in feet, already rounded to `step`. */
+  ft: (ft: number, step?: number) => string;
+  pedal: (pct: number) => string;
+  kw: (kw: number) => string;
+}
+
+function fmtFor(style: NumberStyle): Fmt {
+  if (style.numbers === 'exact') {
+    return {
+      numbers: 'exact',
+      rpmText,
+      rpmRange,
+      secs,
+      lb,
+      ft: (ft) => `${ft.toLocaleString('en-US')} ft`,
+      pedal: (p) => `${Math.round(p)}%`,
+      kw: (kw) => `${Math.round(kw)} kW`,
+    };
+  }
+  return {
+    numbers: style.numbers,
+    rpmText: (rpm) => approxRpm(rpm, style),
+    rpmRange: (lo, hi) => approxRpmBand(lo, hi, style),
+    secs: (s) => approxSeconds(s, style),
+    lb: (kg) => approxWeightLb(kg, style),
+    ft: (ft, step = 50) => approxFeet(ft, style, step),
+    pedal: (p) => approxPercent(p, style),
+    kw: (kw) => approxPower(kw, 'kW', style),
+  };
+}
+
+/** "~1,900-2,500 rpm" reads oddly; a range already says "roughly". */
+const tidyRanges = (text: string) => text.replace(/~(?=\$?\d[\d,.]*-\$?\d)/g, '').replace(/(about|around) about /g, '$1 ').replace(/~under /g, 'under ');
+
 /** A short name: "2021 Toyota Camry LE/SE". */
 const shortName = (v: VehicleProfile) => `${v.selection.year} ${v.selection.make} ${v.selection.model}`;
 /** The nameplate alone: "Camry LE/SE". */
@@ -63,10 +125,11 @@ const CLASS_WORD: Record<VehicleProfile['vehicleClass'], string> = {
   van: 'van',
 };
 
-const isElectric = (v: VehicleProfile) => v.powertrain === 'electric' || v.powertrain === 'hydrogen';
-const isHybrid = (v: VehicleProfile) => v.powertrain === 'hybrid' || v.powertrain === 'plugin-hybrid';
-/** Charges from a plug: full EVs and plug-in hybrids (hydrogen cars are electric to drive but never plug in). */
-const isPluggable = (v: VehicleProfile) => v.powertrain === 'electric' || v.powertrain === 'plugin-hybrid';
+/** Motors alone drive the wheels: EVs, fuel-cell cars and extended-range EVs (whose engine only charges). */
+const isElectric = (v: VehicleProfile) => isMotorDriven(v.powertrain);
+const isHybrid = (v: VehicleProfile) => isHybridDrive(v.powertrain);
+/** Charges from a plug: EVs, plug-in hybrids and extended-range EVs (hydrogen cars are electric to drive but never plug in). */
+const isPluggable = (v: VehicleProfile) => pluggable(v.powertrain);
 /** "an EV" / "a fuel-cell car", for copy shared by every electric drive. */
 const electricNoun = (v: VehicleProfile) => (v.powertrain === 'hydrogen' ? 'a fuel-cell car' : 'an EV');
 const isEngineOnly = (v: VehicleProfile) => !isElectric(v) && !isHybrid(v);
@@ -86,7 +149,7 @@ function fuelWord(v: VehicleProfile): string {
 }
 
 function engineWord(v: VehicleProfile): string {
-  if (v.powertrain === 'electric') return 'electric drive';
+  if (v.powertrain === 'electric' || v.powertrain === 'extended-range-ev') return 'electric drive';
   if (v.powertrain === 'hydrogen') return 'fuel-cell drive';
   const d = v.epa?.displacementL;
   const size = d ? `${d.toFixed(1)} L ` : '';
@@ -126,13 +189,13 @@ function liftOffDistanceFt(m: EnergyModel, fromMph: number): number {
 const gentleStopFt = (mph: number) => (mph * MS_PER_MPH) ** 2 / (2 * 1.2) / 0.3048;
 
 /** Strong torque band for fun advice. */
-function torqueBand(v: VehicleProfile, redline: number | undefined): string {
-  if (v.fuel.kind === 'diesel') return '1,600-3,200 rpm';
-  if (v.forcedInduction) return rpmRange(1800, (redline ?? 6000) * 0.78);
+function torqueBand(v: VehicleProfile, redline: number | undefined, f: Pick<Fmt, 'rpmRange'> = { rpmRange }): string {
+  if (v.fuel.kind === 'diesel') return f.rpmRange(1600, 3200);
+  if (v.forcedInduction) return f.rpmRange(1800, (redline ?? 6000) * 0.78);
   const top = redline ?? 6500;
   const cyl = v.epa?.cylinders ?? 4;
   const lo = cyl >= 8 ? 3000 : 3500;
-  return rpmRange(lo, top * 0.92);
+  return f.rpmRange(lo, top * 0.92);
 }
 
 function idleFuelText(m: EnergyModel, v: VehicleProfile): string {
@@ -216,6 +279,7 @@ interface Ctx {
   unit: 'MPG' | 'MPGe';
   redline?: number;
   prices: Prices;
+  fmt: Fmt;
 }
 
 /**
@@ -255,6 +319,7 @@ function tip(
 
 function candidateTips(c: Ctx): TipCandidate[] {
   const { v, m, t, o, hyper, unit } = c;
+  const { rpmText, rpmRange, secs, lb } = c.fmt;
   const tips: TipCandidate[] = [];
   const name = nameplate(v);
   const eff = v.efficientRpm;
@@ -279,7 +344,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'acceleration',
         'high',
         'Launch briskly but smoothly, then settle',
-        `Creeping away from lights doesn't save fuel in your ${engineWord(v)}: at very light load the engine runs throttled and inefficient for longer. About ${secs(launch.zeroTo45S)} s to 45 mph (~${hyperThrottle}% pedal), ${v.transmission === 'manual' ? `upshifting by ~${rpmText(rpmHi - 300)}` : `easing off slightly once moving so it upshifts by ~${rpmText(rpmHi - 300)}`}, then holding a steady speed is the sweet spot.`,
+        `Creeping away from lights doesn't save fuel in your ${engineWord(v)}: at very light load the engine runs throttled and inefficient for longer. About ${secs(launch.zeroTo45S)} s to 45 mph (~${c.fmt.pedal(hyperThrottle)} pedal), ${v.transmission === 'manual' ? `upshifting by ~${rpmText(rpmHi - 300)}` : `easing off slightly once moving so it upshifts by ~${rpmText(rpmHi - 300)}`}, then holding a steady speed is the sweet spot.`,
         4,
       ),
     );
@@ -293,7 +358,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'acceleration',
         'medium',
         'Stay off boost unless you want it',
-        `Your ${engineWord(v)} earns its EPA numbers off boost. Below roughly ${Math.min(hyperThrottle + 10, 45)}% pedal the turbo barely spools; past that it adds power and fuel together, and runs a richer mixture to protect itself. Use boost for merging and passing, not for everyday launches.`,
+        `Your ${engineWord(v)} earns its EPA numbers off boost. Below roughly ${c.fmt.pedal(Math.min(hyperThrottle + 10, 45))} pedal the turbo barely spools; past that it adds power and fuel together, and runs a richer mixture to protect itself. Use boost for merging and passing, not for everyday launches.`,
         4,
       ),
     );
@@ -307,7 +372,9 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'acceleration',
         'medium',
         'Ride the low-rpm torque',
-        `Your diesel makes its torque low, from about 1,500 to 2,500 rpm. Upshift by ~${rpmText(Math.min(rpmHi, 2000))} and let the torque pull; revving past 3,000 rpm adds noise and ${fw} for very little extra shove.`,
+        c.fmt.numbers === 'exact'
+          ? `Your diesel makes its torque low, from about 1,500 to 2,500 rpm. Upshift by ~${rpmText(Math.min(rpmHi, 2000))} and let the torque pull; revving past 3,000 rpm adds noise and ${fw} for very little extra shove.`
+          : `Diesels make their torque low, typically about 1,500-2,500 rpm. Upshift by ${rpmText(Math.min(rpmHi, 2000))} and let the torque pull; revving high adds noise and ${fw} for very little extra shove.`,
         4,
       ),
     );
@@ -322,7 +389,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'hybrid',
         'high',
         'Feather away from stops on electric power',
-        `Below ~${evMph} mph your ${name} can move on its motor alone if you press gently (~${hyperThrottle}% pedal; keep the power meter in its Eco zone or the EV light on). Once rolling, accelerate moderately to your speed and then ease off: the engine is most efficient when it works briefly and then shuts off.`,
+        `Below ~${evMph} mph your ${name} can move on its motor alone if you press gently (~${c.fmt.pedal(hyperThrottle)} pedal; keep the power meter in its Eco zone or the EV light on). Once rolling, accelerate moderately to your speed and then ease off: the engine is most efficient when it works briefly and then shuts off.`,
         8,
       ),
     );
@@ -336,7 +403,13 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'acceleration',
         'medium',
         'Smooth launches stretch range',
-        `Your ${name} has full torque from zero, so hard launches are tempting. They aren't hugely wasteful (regen returns much of it), but they push more current through the battery and motor and usually end in harder braking. Around ${Math.abs(hyper.zeroTo45S - o.zeroTo45S) < 1 ? secs(o.zeroTo45S) : `${secs(o.zeroTo45S)}-${secs(hyper.zeroTo45S)}`} s to 45 mph is plenty in traffic.`,
+        `Your ${name} has full torque from zero, so hard launches are tempting. They aren't hugely wasteful (regen returns much of it), but they push more current through the battery and motor and usually end in harder braking. Around ${
+          Math.abs(hyper.zeroTo45S - o.zeroTo45S) < 1
+            ? secs(o.zeroTo45S)
+            : c.fmt.numbers === 'exact'
+              ? `${secs(o.zeroTo45S)}-${secs(hyper.zeroTo45S)}`
+              : `${secs(Math.min(o.zeroTo45S, hyper.zeroTo45S)).split('-')[0]}-${secs(Math.max(o.zeroTo45S, hyper.zeroTo45S)).split('-').pop()}`
+        } s to 45 mph is plenty in traffic.`,
         3,
       ),
     );
@@ -388,7 +461,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'shifting',
         'medium',
         'Let it upshift early',
-        `Your ${gearWord} upshifts as soon as you ease the pedal slightly once moving; by 40 mph it should be in a tall gear around ${rpmRange(rpmLo, rpmHi)}. Use Eco or Normal mode for everyday driving; Sport mode holds gears longer and costs a few percent.`,
+        `Your ${gearWord} upshifts as soon as you ease the pedal slightly once moving; by 40 mph it should be in a tall gear around ${rpmRange(rpmLo, rpmHi)}. ${ifFeature(v, 'eco-mode', 'Use Eco (or Normal) mode for everyday driving so it shifts up early.', 'If your car has drive modes, use Eco or Normal for everyday driving; Sport holds gears longer and costs a few percent.', 'A light, steady pedal is what lets it shift up early.')}`,
         3,
       ),
     );
@@ -428,8 +501,8 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'shift-sport-mode',
         'fun',
         'medium',
-        'Sport mode for the twisty bits',
-        `On a winding road, Sport mode (or the paddles/manual gate if fitted) holds a lower gear so the engine is ready at ${torqueBand(v, c.redline)} for corner exits. Switch back to Normal on the highway, where holding revs just costs ${fw}.`,
+        ifFeature(v, 'sport-mode', 'Sport mode for the twisty bits', 'Hold a lower gear on the twisty bits', ifFeature(v, 'paddle-shift', 'Hold a lower gear on the twisty bits', 'Keep the engine ready on the twisty bits', 'Keep the engine ready on the twisty bits')),
+        `On a winding road, ${ifFeature(v, 'sport-mode', 'Sport mode (or the paddles/manual gate if fitted)', 'Sport mode or the paddles/manual gate, if your car has them,', ifFeature(v, 'paddle-shift', 'the paddles or manual gate', 'the paddles or manual gate, if your car has them,', 'a slightly firmer pedal before the bend'))} holds a lower gear so the engine is ready at ${torqueBand(v, c.redline, c.fmt)} for corner exits. Switch back to Normal on the highway, where holding revs just costs ${fw}.`,
       ),
     );
   }
@@ -521,6 +594,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
 
   // ----- coasting & braking -----
   const glideFt = roundTo(liftOffDistanceFt(m, 45), 50);
+  const glideText = `${c.fmt.ft(glideFt)}${c.fmt.numbers === 'exact' && glideFt >= 1100 ? ' (about a quarter mile)' : ''}`;
   tips.push(
     tip(
       'eff',
@@ -529,7 +603,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
       'coasting',
       'high',
       'Lift early for red lights',
-      `From 45 mph, lifting off about ${glideFt.toLocaleString('en-US')} ft${glideFt >= 1100 ? ' (about a quarter mile)' : ''} before a stop lets your ${name} ${regen ? 'slow mostly on regen' : 'glide with the fuel cut off'}; the brakes only finish the job. Look 10-15 seconds ahead: arriving as a light turns green turns a full stop into a roll, and every stop throws away the ${fw} it took to reach that speed.`,
+      `From 45 mph, lifting off ${c.fmt.numbers === 'general' ? glideText : `about ${glideText}`} before a stop lets your ${name} ${regen ? 'slow mostly on regen' : 'glide with the fuel cut off'}; the brakes only finish the job. Look 10-15 seconds ahead: arriving as a light turns green turns a full stop into a roll, and every stop throws away the ${fw} it took to reach that speed.`,
       8,
     ),
   );
@@ -569,12 +643,12 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'braking',
         'high',
         'Brake gently so the motor does the braking',
-        `Light braking lets the motor recover energy (about ${pct(m.regenFraction * 100)} of it comes back on a gentle stop); a hard stop blends in the friction brakes and turns that energy into heat. From 45 mph, start a gentle stop about ${stopFt.toLocaleString('en-US')} ft out.`,
+        `Light braking lets the motor recover energy (about ${pct(m.regenFraction * 100)} of it comes back on a gentle stop); a hard stop blends in the friction brakes and turns that energy into heat. From 45 mph, start a gentle stop ${c.fmt.numbers === 'general' ? c.fmt.ft(stopFt, 25) : `about ${c.fmt.ft(stopFt, 25)}`} out.`,
         6,
       ),
     );
   }
-  if (v.powertrain === 'electric') {
+  if (v.powertrain === 'electric' || v.powertrain === 'extended-range-ev') {
     tips.push(
       tip(
         'free',
@@ -582,8 +656,8 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'coast-one-pedal',
         'ev',
         'medium',
-        'Use one-pedal or strong regen',
-        'Strong regen makes smooth driving easy: ease off early and let the motor slow you instead of the brake pedal. On long downhills it tops the battery back up.',
+        ifFeature(v, 'one-pedal', 'Use one-pedal or strong regen', 'Lean on regenerative braking', 'Lean on regenerative braking'),
+        `${ifFeature(v, 'one-pedal', 'Strong regen', 'If your car has a one-pedal or strong-regen setting, use it: strong regen', ifFeature(v, 'regen-levels', 'Your car’s strongest regen level', 'Regen', 'Regen'))} makes smooth driving easy: ease off early and let the motor slow you instead of the brake pedal. On long downhills it tops the battery back up.`,
         4,
       ),
     );
@@ -599,7 +673,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
       'hills',
       'medium',
       'Let speed sag on climbs, recover on descents',
-      `Holding 60 mph up a 6% grade takes ~${Math.round(gradeKw)} kW more than on the flat for your ${lb(m.massKg)} ${CLASS_WORD[v.vehicleClass]}. Build a little momentum before the hill (within the limit), let a few mph go on the climb instead of pressing harder${engine ? ' (which forces a downshift' + (v.forcedInduction ? ' and boost)' : ')') : ''}, and let gravity bring you back up on the way down${regen ? ' while regen banks the excess' : ''}.`,
+      `Holding 60 mph up a 6% grade takes ~${c.fmt.kw(gradeKw)} more than on the flat for your ${lb(m.massKg)} ${CLASS_WORD[v.vehicleClass]}. Build a little momentum before the hill (within the limit), let a few mph go on the climb instead of pressing harder${engine ? ' (which forces a downshift' + (v.forcedInduction ? ' and boost)' : ')') : ''}, and let gravity bring you back up on the way down${regen ? ' while regen banks the excess' : ''}.`,
       4,
     ),
   );
@@ -648,6 +722,34 @@ function candidateTips(c: Ctx): TipCandidate[] {
   }
 
   // ----- hybrid / plug-in / EV specifics -----
+  if (v.powertrain === 'extended-range-ev') {
+    const e = v.epa?.electricMpge;
+    const kwh100 = v.epa?.kwhPer100Mi;
+    const evCost = kwh100 ? kwh100 * c.prices.electricityUsdPerKwh : undefined;
+    const gasCost = costPer100Mi(v.ratedCombinedMpg, v.fuel.kind, c.prices);
+    tips.push(
+      tip(
+        'free',
+        10,
+        'erev-plug-in',
+        'hybrid',
+        'high',
+        'Plug in every night; the engine is only a backup',
+        `${v.epa?.evRangeMi ? `Your ${v.epa.evRangeMi} mi of electric range` : 'Electric driving'}${e ? ` (${e.combined} MPGe)` : ''} costs about ${evCost ? `$${evCost.toFixed(2)}` : 'a third as much'} per 100 mi at home rates, vs ~$${gasCost.toFixed(2)} once the range extender runs. Start each day charged and most trips never start the engine.`,
+        40,
+      ),
+      tip(
+        'eff',
+        6,
+        'erev-climbs',
+        'hills',
+        'medium',
+        'Start long climbs with charge in the battery',
+        `The range extender only charges the battery. On a long, steep climb with the battery low it may not keep up, so your ${name} can lose power near the top. Before a mountain drive, charge up (or use a charge-hold mode if your car has one) instead of relying on the engine.`,
+        3,
+      ),
+    );
+  }
   if (v.powertrain === 'plugin-hybrid') {
     const e = v.epa?.electricMpge;
     const kwh100 = v.epa?.kwhPer100Mi;
@@ -662,7 +764,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'hybrid',
         'high',
         'Plug in every night; use EV mode in town',
-        `${v.epa?.evRangeMi ? `Your ${v.epa.evRangeMi} mi of electric range` : 'Electric driving'}${e ? ` (${e.combined} MPGe)` : ''} costs about ${evCost ? `$${evCost.toFixed(2)}` : 'a third as much'} per 100 mi at home rates, vs ~$${gasCost.toFixed(2)} on gas. Use EV mode for town driving and save the battery (Hold mode) for the slow end of a long highway trip, where electric driving pays off most.`,
+        `${v.epa?.evRangeMi ? `Your ${v.epa.evRangeMi} mi of electric range` : 'Electric driving'}${e ? ` (${e.combined} MPGe)` : ''} costs about ${evCost ? `$${evCost.toFixed(2)}` : 'a third as much'} per 100 mi at home rates, vs ~$${gasCost.toFixed(2)} on gas. Use EV mode for town driving and save the battery (${ifFeature(v, 'charge-hold', 'Hold mode', 'Hold or Save mode, if your car has one', 'as far as your car lets you')}) for the slow end of a long highway trip, where electric driving pays off most.`,
         40,
       ),
     );
@@ -819,7 +921,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'fun',
         'medium',
         'Use the meaty part of the rev range',
-        `Your ${engineWord(v)} pulls hardest around ${torqueBand(v, c.redline)}. On a clear on-ramp or a corner exit, hold the gear into that band, then upshift. It's brisk, legal and over in seconds; just stop accelerating at the limit.`,
+        `Your ${engineWord(v)} pulls hardest around ${torqueBand(v, c.redline, c.fmt)}. On a clear on-ramp or a corner exit, hold the gear into that band, then upshift. It's brisk, legal and over in seconds; just stop accelerating at the limit.`,
       ),
     );
   } else {
@@ -831,7 +933,7 @@ function candidateTips(c: Ctx): TipCandidate[] {
         'fun',
         'medium',
         'Use the electric boost',
-        `Your hybrid's motor adds instant torque off the line. In Sport or Power mode, a brisk pull to merge uses energy you recovered while braking, so it costs less than it feels.`,
+        `Your hybrid's motor adds instant torque off the line. ${ifFeature(v, 'sport-mode', 'In Sport or Power mode, a brisk pull', 'A brisk pull (in Sport or Power mode, if your car has one)', 'A brisk pull')} to merge uses energy you recovered while braking, so it costs less than it feels.`,
       ),
     );
   }
@@ -858,6 +960,7 @@ function selectTips(all: TipCandidate[], t: number): CoachTip[] {
 
 function overviewText(c: Ctx): string {
   const { v, m, t, unit } = c;
+  const { rpmRange, lb } = c.fmt;
   const name = nameplate(v);
   const parts: string[] = [];
   const p75 = speedPenaltyPct(m, 65, 75);
@@ -881,6 +984,13 @@ function overviewText(c: Ctx): string {
         `Your ${name} saves fuel by shutting the engine off at low speed and recapturing braking energy. The two big levers are gentle throttle at low speed (so it stays in EV mode) and long, gentle braking (so the motor, not the brake pads, slows you).`,
       );
       break;
+    case 'extended-range-ev': {
+      const range = v.epa?.evRangeMi;
+      parts.push(
+        `Your ${name} always drives on its electric motors${range ? ` (${range} mi of battery range)` : ''}; once the battery runs low a small gas engine charges it, at ~${v.ratedCombinedMpg} MPG. Drive it like an EV: smooth pedal, gentle regen braking, and moderate highway speeds. Plugging in daily keeps the engine off, and charging before long climbs keeps full power on hand.`,
+      );
+      break;
+    }
     case 'plugin-hybrid': {
       const range = v.epa?.evRangeMi;
       const e = v.epa?.electricMpge?.combined;
@@ -962,23 +1072,24 @@ function overviewText(c: Ctx): string {
 
 function accelerationGuideText(c: Ctx): string {
   const { v, t, o } = c;
-  const thr = Math.round(clamp(o.throttleFraction, 0.1, 1) * 20) * 5;
+  const { rpmText, secs } = c.fmt;
+  const thr = c.fmt.pedal(Math.round(clamp(o.throttleFraction, 0.1, 1) * 20) * 5);
   const name = nameplate(v);
   const time = `${secs(o.zeroTo45S)} s to 45 mph`;
   const cap = `(it can do it in ~${secs(o.maxZeroTo45S)} s flat out)`;
 
   if (isElectric(v)) {
     if (t < 0.4) {
-      return `Press smoothly to about ${thr}% pedal for roughly ${time} ${cap}. Acceleration costs ${electricNoun(v)} little because regen returns much of it, but gentle launches avoid the hard braking that usually follows. Let off early and let regen do the slowing.`;
+      return `Press smoothly to about ${thr} pedal for roughly ${time} ${cap}. Acceleration costs ${electricNoun(v)} little because regen returns much of it, but gentle launches avoid the hard braking that usually follows. Let off early and let regen do the slowing.`;
     }
-    return `Use about ${thr}% pedal for ~${time} ${cap}. Short, brisk pulls are cheap in ${electricNoun(v)}; just ease off at the limit and let regen handle the slowing.`;
+    return `Use about ${thr} pedal for ~${time} ${cap}. Short, brisk pulls are cheap in ${electricNoun(v)}; just ease off at the limit and let regen handle the slowing.`;
   }
   if (isHybrid(v)) {
     const evMph = Math.round(c.m.evCruiseKmh / 1.609);
     if (t < 0.4) {
-      return `From a stop, press gently (~${thr}% pedal) so the motor does the work until ~${evMph} mph, about ${time}${t < 0.15 ? ' where traffic allows, without holding anyone up' : ''}. Then accelerate moderately to your speed and ease off so the engine can shut down.`;
+      return `From a stop, press gently (~${thr} pedal) so the motor does the work until ~${evMph} mph, about ${time}${t < 0.15 ? ' where traffic allows, without holding anyone up' : ''}. Then accelerate moderately to your speed and ease off so the engine can shut down.`;
     }
-    return `Press to about ${thr}% pedal for ~${time} ${cap}; the motor fills in low-speed torque, so the engine can stay near ${rpmText(o.shiftRpm ?? 2500)}. Ease off once at speed so it can switch back to electric.`;
+    return `Press to about ${thr} pedal for ~${time} ${cap}; the motor fills in low-speed torque, so the engine can stay near ${rpmText(o.shiftRpm ?? 2500)}. Ease off once at speed so it can switch back to electric.`;
   }
 
   // Engine cars.
@@ -987,27 +1098,29 @@ function accelerationGuideText(c: Ctx): string {
   const shiftText = manual ? `upshift at ~${rpmText(shift)}` : `let the ${describeTransmission(v.transmission, v.gears)} shift by ~${rpmText(shift)}`;
   if (t < 0.4) {
     const turbo = v.forcedInduction && v.fuel.kind !== 'diesel' ? ' This keeps the turbo off boost.' : '';
-    return `Accelerate at about ${thr}% pedal, reaching 45 mph in ~${secs(o.zeroTo45S)} s ${cap}, and ${shiftText}. That's not the gentlest possible launch on purpose: engines are most efficient at moderate load and low rpm, so a smooth, purposeful launch and an early upshift beats creeping away in a low gear.${turbo}`;
+    return `Accelerate at about ${thr} pedal, reaching 45 mph in ~${secs(o.zeroTo45S)} s ${cap}, and ${shiftText}. That's not the gentlest possible launch on purpose: engines are most efficient at moderate load and low rpm, so a smooth, purposeful launch and an early upshift beats creeping away in a low gear.${turbo}`;
   }
   if (t < 0.65) {
-    return `Use about ${thr}% pedal for ~${time} ${cap} and ${shiftText}. Brisk enough to lead traffic, smooth enough that passengers don't notice the shifts.`;
+    return `Use about ${thr} pedal for ~${time} ${cap} and ${shiftText}. Brisk enough to lead traffic, smooth enough that passengers don't notice the shifts.`;
   }
-  return `On a clear road, use about ${thr}% pedal for ~${time} ${cap} and ${manual ? `hold each gear to ~${rpmText(shift)}` : `let it hold gears to ~${rpmText(shift)} (Sport mode helps)`}, where your ${name} pulls hardest. Save full pulls for on-ramps and corner exits, and stop accelerating at the limit.`;
+  return `On a clear road, use about ${thr} pedal for ~${time} ${cap} and ${manual ? `hold each gear to ~${rpmText(shift)}` : `let it hold gears to ~${rpmText(shift)} (${ifFeature(v, 'sport-mode', 'Sport mode helps', 'Sport mode helps, if your car has it', 'a firm, steady pedal keeps it there')})`}, where your ${name} pulls hardest. Save full pulls for on-ramps and corner exits, and stop accelerating at the limit.`;
 }
 
 /** One sentence on what this style trades away. */
 function tradeoffText(c: Ctx, rows: LevelComparison[]): string {
+  const { secs } = c.fmt;
   const { t, unit } = c;
   const est = estimateStyle(c.v, c.style.exhilaration, c.prices);
   const hyper = rows[0];
   const fun = rows[rows.length - 1];
   const usd = (x: number) => `$${Math.max(0, x).toFixed(2)}`;
+  const conf = vehicleConfidence(c.v);
   const launch =
     Math.abs(est.zeroTo45S - hyper.zeroTo45S) < 0.5
       ? 'with the same fuel-optimal launches'
       : `for 0-45 mph in ${secs(est.zeroTo45S)} s instead of ${secs(hyper.zeroTo45S)} s`;
   if (t < 0.05) {
-    return `Lowest cost (${usd(est.costPer100Mi)} per 100 mi, ~${est.expectedMpg.combined} ${unit}) in exchange for patient launches (${secs(est.zeroTo45S)} s to 45 mph) and early, long coasts; Exhilarating would cost ~${usd(fun.costPer100Mi - est.costPer100Mi)} more per 100 mi.`;
+    return `Lowest cost (${costBand(est.costPer100Mi, conf)} per 100 mi, ~${bandText(est.expectedMpg.combined, conf)} ${unit}) in exchange for patient launches (${secs(est.zeroTo45S)} s to 45 mph) and early, long coasts; Exhilarating would cost ~${usd(fun.costPer100Mi - est.costPer100Mi)} more per 100 mi.`;
   }
   if (t > 0.95) {
     return `The most fun this car offers legally, for ~${usd(est.costPer100Mi - hyper.costPer100Mi)} more per 100 mi than Hypermiler (${est.expectedMpg.combined} vs ${hyper.expectedMpg.combined} ${unit}), with 0-45 mph in ${secs(est.zeroTo45S)} s instead of ${secs(hyper.zeroTo45S)} s.`;
@@ -1033,30 +1146,41 @@ export function buildCoachReport(
   const hyper = evaluateStyle(vehicle, m, { exhilaration: 0 }, prices);
   const unit = FUELS[vehicle.fuel.kind].rating;
   const traits = carTraits(vehicle);
-  const c: Ctx = { v: vehicle, m, style: synced, t, o, hyper, unit, redline: traits.redlineRpm, prices };
+  const conf = vehicleConfidence(vehicle);
+  const c: Ctx = { v: vehicle, m, style: synced, t, o, hyper, unit, redline: traits.redlineRpm, prices, fmt: fmtFor(conf) };
   const rows = levelRows ?? compareLevels(vehicle, prices);
   const level = levelById(synced.levelId);
 
   const combined = Math.round(o.expectedMpg.combined);
   const vsEpa = combined - vehicle.ratedCombinedMpg;
-  const headline = `${level.name} driving in your ${shortName(vehicle)}: about ${combined} ${unit} combined${
-    vsEpa === 0 ? ', right on its EPA rating' : ` (EPA ${vehicle.ratedCombinedMpg})`
-  }`;
+  const band = fuelBand(o.expectedMpg.combined, conf);
+  // Tiers 0-1: a band, and "EPA" only when the rating really is EPA's.
+  const ratedBy = ratingWord(vehicle);
+  const headline = band
+    ? `${level.name} driving in your ${shortName(vehicle)}: about ${bandText(combined, conf)} ${unit} combined${
+        conf.tier === 0 ? ' (estimated)' : ` (${ratedBy} ${vehicle.ratedCombinedMpg})`
+      }`
+    : `${level.name} driving in your ${shortName(vehicle)}: about ${combined} ${unit} combined${
+        vsEpa === 0 ? `, right on its ${ratedBy === 'EPA' ? 'EPA ' : ''}rating` : ` (${ratedBy} ${vehicle.ratedCombinedMpg})`
+      }`;
+  const tidy = conf.numbers === 'exact' ? (x: string) => x : tidyRanges;
 
   return {
     vehicleId: vehicle.id,
     style: synced,
     headline,
-    overview: overviewText(c),
-    accelerationGuide: accelerationGuideText(c),
+    overview: tidy(overviewText(c)),
+    accelerationGuide: tidy(accelerationGuideText(c)),
     targetCruiseMph: o.highwayCruiseMph,
     expectedMpg: {
       city: Math.round(o.expectedMpg.city),
       highway: Math.round(o.expectedMpg.highway),
       combined,
     },
-    tradeoff: tradeoffText(c, rows),
-    tips: selectTips(candidateTips(c), t),
+    tradeoff: tidy(tradeoffText(c, rows)),
+    tips: selectTips(candidateTips(c), t).map((tp) => (conf.numbers === 'exact' ? tp : { ...tp, body: tidy(tp.body) })),
+    tier: conf.tier,
+    confidenceLabel: conf.label,
   };
 }
 

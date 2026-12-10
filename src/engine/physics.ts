@@ -96,7 +96,7 @@ const smoothstep = (lo: number, hi: number, x: number) => {
 
 export function driveKindOf(vehicle: VehicleProfile): DriveKind {
   if (vehicle.powertrain === 'electric' || vehicle.powertrain === 'hydrogen' || vehicle.fuel.kind === 'electricity') return 'ev';
-  if (vehicle.powertrain === 'hybrid' || vehicle.powertrain === 'plugin-hybrid') return 'hybrid';
+  if (vehicle.powertrain === 'hybrid' || vehicle.powertrain === 'plugin-hybrid' || vehicle.powertrain === 'extended-range-ev') return 'hybrid';
   return 'ice';
 }
 

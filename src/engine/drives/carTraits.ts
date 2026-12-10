@@ -3,29 +3,13 @@
  * Everything here is an explainable rule of thumb, not physics (fuel and time come from the shared route engine).
  */
 import type { Drivetrain, Powertrain, TransmissionKind, VehicleClass, VehicleProfile } from '../../shared/types';
+import { approxPower, approxRange, approxWeightLb, vehicleConfidence, type VehicleConfidence } from '../vehicleData/confidence';
+import { POWER_HIGH_WPKG, POWER_LOW_WPKG, type PowerClass, vehicleTraits } from '../vehicleData/traits';
 
-export type PowerClass = 'low' | 'mid' | 'high';
+export { POWER_HIGH_WPKG, POWER_LOW_WPKG, type PowerClass };
 
 const KG_TO_LB = 2.20462262;
 const KW_TO_HP = 1.34102209;
-
-/** Power-to-weight thresholds, W/kg: below LOW is a modest car, above HIGH a strong one. */
-export const POWER_LOW_WPKG = 60;
-export const POWER_HIGH_WPKG = 110;
-
-/** Agility by body style before mass and power adjust it: how happy the car is in tight, twisty roads. */
-const BASE_AGILITY: Record<VehicleClass, number> = {
-  sports: 0.9,
-  compact: 0.75,
-  wagon: 0.6,
-  midsize: 0.55,
-  'suv-small': 0.5,
-  large: 0.4,
-  minivan: 0.25,
-  'suv-large': 0.2,
-  pickup: 0.15,
-  van: 0.1,
-};
 
 const CLASS_LABEL: Record<VehicleClass, string> = {
   sports: 'sports-car',
@@ -41,6 +25,16 @@ const CLASS_LABEL: Record<VehicleClass, string> = {
 };
 
 export interface CarTraits {
+  /** The car this was derived from (feature wording asks it what the owner confirmed). */
+  vehicle: VehicleProfile;
+  /** How precisely car-specific numbers may be quoted (tier 0-1: ranges; 2-3: exact). */
+  confidence: VehicleConfidence;
+  /** Weight for text: "3,400 lb" when exact, "3,000-3,800 lb" otherwise. */
+  weightText: string;
+  /** Power for text: "181 hp" when exact, "160-200 hp" otherwise. */
+  hpText: string;
+  /** Power-to-weight number for text, without the unit: "53" when exact, "45-60" otherwise. */
+  hpPer1000LbText: string;
   /** Short name for text, e.g. "Mazda MX-5 Miata". */
   displayName: string;
   /** Model only, for "your MX-5 Miata". */
@@ -72,6 +66,8 @@ export interface CarTraits {
   gears?: number;
   powertrain: Powertrain;
   isEv: boolean;
+  /** Motors alone drive the wheels (EV, fuel cell, extended-range EV): EV driving technique, no gears. */
+  motorDriven: boolean;
   isHybrid: boolean;
   regen: boolean;
   forcedInduction: boolean;
@@ -81,59 +77,58 @@ export interface CarTraits {
   offRoadCapable: boolean;
 }
 
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
-
+/** The shared vehicle traits (vehicleData/traits.ts) plus the names and US units the drive cards print. */
 export function carTraits(v: VehicleProfile): CarTraits {
-  const massKg = Number.isFinite(v.massKg) && v.massKg > 0 ? v.massKg : 1500;
-  const peakPowerKw = Number.isFinite(v.peakPowerKw) && v.peakPowerKw > 0 ? v.peakPowerKw : 80;
-  const wPerKg = (peakPowerKw * 1000) / massKg;
-  const powerClass: PowerClass = wPerKg < POWER_LOW_WPKG ? 'low' : wPerKg > POWER_HIGH_WPKG ? 'high' : 'mid';
-
-  let agility = BASE_AGILITY[v.vehicleClass] ?? 0.5;
-  if (massKg < 1200) agility += 0.1;
-  else if (massKg > 2300) agility -= 0.2;
-  else if (massKg > 1800) agility -= 0.1;
-  if (powerClass === 'high') agility += 0.05;
-  else if (powerClass === 'low') agility -= 0.05;
-  agility = clamp(agility, 0, 1);
-
-  const bigClass = v.vehicleClass === 'pickup' || v.vehicleClass === 'suv-large' || v.vehicleClass === 'van';
-  const longBody = bigClass || v.vehicleClass === 'minivan';
-  const massLb = massKg * KG_TO_LB;
-  const hp = peakPowerKw * KW_TO_HP;
-  const isEv = v.powertrain === 'electric';
+  const t = vehicleTraits(v);
+  const massLb = t.massKg * KG_TO_LB;
+  const hp = t.peakPowerKw * KW_TO_HP;
   const evRange = v.epa?.evRangeMi;
-
+  const confidence = vehicleConfidence(v);
+  const exact = confidence.numbers === 'exact';
+  const hpPer1000Lb = Math.round(hp / (massLb / 1000));
+  const per1000 = approxRange(hpPer1000Lb, confidence, 5, 10);
+  const massLbRounded = Math.round(massLb / 100) * 100;
   return {
+    vehicle: v,
+    confidence,
+    weightText: exact ? `${formatInt(massLbRounded)} lb` : approxWeightLb(t.massKg, confidence),
+    hpText: exact ? `${formatInt(Math.round(hp))} hp` : approxPower(hp, 'hp', confidence),
+    hpPer1000LbText: per1000 ? `${per1000.lo}-${per1000.hi}` : String(hpPer1000Lb),
     displayName: `${v.selection.make} ${v.selection.model}`.trim() || v.label,
     model: v.selection.model.trim() || v.label,
-    massKg,
-    massLbRounded: Math.round(massLb / 100) * 100,
-    peakPowerKw,
+    massKg: t.massKg,
+    massLbRounded,
+    peakPowerKw: t.peakPowerKw,
     hp: Math.round(hp),
-    wPerKg,
-    hpPer1000Lb: Math.round(hp / (massLb / 1000)),
-    powerClass,
-    agility,
-    lowAgility: agility < 0.3,
-    heavy: massKg >= 2000 || bigClass,
-    longBody,
+    wPerKg: t.wPerKg,
+    hpPer1000Lb,
+    powerClass: t.powerClass,
+    agility: t.agility,
+    lowAgility: t.agility < 0.3,
+    heavy: t.heavy,
+    longBody: t.longBody,
     vehicleClass: v.vehicleClass,
     classLabel: CLASS_LABEL[v.vehicleClass] ?? 'passenger',
     drivetrain: v.drivetrain,
-    allWheel: v.drivetrain === 'awd' || v.drivetrain === '4wd',
+    allWheel: t.allWheel,
     transmission: v.transmission,
     gears: v.gears && v.gears > 0 ? v.gears : undefined,
     powertrain: v.powertrain,
-    isEv,
-    isHybrid: v.powertrain === 'hybrid' || v.powertrain === 'plugin-hybrid',
-    regen: v.regenCapable,
-    forcedInduction: v.forcedInduction,
-    evRangeMi: isEv && typeof evRange === 'number' && Number.isFinite(evRange) && evRange > 0 ? evRange : undefined,
-    offRoadCapable:
-      (v.drivetrain === 'awd' || v.drivetrain === '4wd') &&
-      (v.vehicleClass === 'pickup' || v.vehicleClass === 'suv-small' || v.vehicleClass === 'suv-large'),
+    isEv: t.batteryElectric,
+    motorDriven: t.electric,
+    isHybrid: t.hybrid,
+    regen: t.regen,
+    forcedInduction: t.forcedInduction,
+    evRangeMi: t.batteryElectric && typeof evRange === 'number' && Number.isFinite(evRange) && evRange > 0 ? evRange : undefined,
+    offRoadCapable: t.offRoadCapable,
   };
+}
+
+/** "a 3,400-lb F-150" when weight is exact, "an F-150 of about 3,000-3,800 lb" when it is a range. */
+export function weightedModel(car: CarTraits): string {
+  return car.confidence.numbers === 'exact'
+    ? `a ${formatInt(car.massLbRounded)}-lb ${car.model}`
+    : `${withArticle(car.model)} of about ${car.weightText}`;
 }
 
 /** 1 -> "1st", 2 -> "2nd", 6 -> "6th". */

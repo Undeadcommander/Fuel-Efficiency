@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { CIVIC_2020, MODEL3_2022 } from '../../shared/fixtures/vehicles';
 import { L_PER_GALLON } from '../../shared/units';
-import { smallDurationText, smallFuelText } from './planFormat';
+import { buildManualProfile } from '../../engine/vehicleProfile';
+import { costBandText, fuelBandText, smallDurationText, smallFuelText } from './planFormat';
 
 describe('smallDurationText', () => {
   it('returns "0 min" for zero, negative values, and NaN', () => {
@@ -76,5 +77,31 @@ describe('smallFuelText', () => {
       expect(smallFuelText(MODEL3_2022, 0.05, true)).toBe('<0.1 kWh');
       expect(smallFuelText(MODEL3_2022, 0.1, true)).toBe('0.1 kWh');
     });
+  });
+});
+
+describe('fuel and cost bands', () => {
+  const tuned = buildManualProfile({
+    year: 2019, make: 'Novus', model: 'Zephyr', powertrain: 'gas', transmission: 'automatic', drivetrain: 'fwd', vehicleClass: 'midsize',
+    cityMpg: 24, highwayMpg: 33, curbWeightLb: 3400, horsepower: 190,
+  });
+  const est = { liters: 5 * L_PER_GALLON, mpg: 30, costUsd: 4.45, co2Kg: 10 }; // 5 gal
+
+  it('uses a +/-8% band at tier 1 and a single value at tier 2', () => {
+    expect(fuelBandText(CIVIC_2020, est)).toBe('4.6-5.4 gal');
+    expect(costBandText(CIVIC_2020, 4.45)).toBe('$4.09-$4.81');
+    expect(fuelBandText(tuned, est)).toBe('5.00 gal');
+    expect(costBandText(tuned, 4.45)).toBe('$4.45');
+  });
+
+  it('adds decimals for small amounts so the two ends stay different', () => {
+    expect(fuelBandText(CIVIC_2020, { liters: 0.5 * L_PER_GALLON, mpg: 30, costUsd: 1, co2Kg: 1 })).toBe('0.46-0.54 gal');
+    expect(costBandText(CIVIC_2020, 0.05)).toBe('~$0.05');
+  });
+
+  it('bands kWh for an EV and falls back to single values with no car', () => {
+    expect(fuelBandText(MODEL3_2022, { kWh: 10, mpg: 120, costUsd: 1.5, co2Kg: 3 })).toBe('9.2-10.8 kWh');
+    expect(fuelBandText(undefined, est)).toBe('5.00 gal');
+    expect(costBandText(undefined, 4.45)).toBe('$4.45');
   });
 });

@@ -3,12 +3,14 @@ import type { VinDecodeResult } from '../../shared/api';
 import type { Drivetrain, Powertrain, TransmissionKind, VehicleClass, VehicleProfile } from '../../shared/types';
 import type { ManualVehicleInput } from '../../engine/vehicleProfile';
 import { FUELS, per100kmToRating } from '../../engine/vehicleData/fuels';
+import { isMotorDriven } from '../../shared/powertrain';
 
 export const POWERTRAIN_LABEL: Record<Powertrain, string> = {
   gas: 'Gasoline',
   diesel: 'Diesel',
   hybrid: 'Hybrid',
   'plugin-hybrid': 'Plug-in hybrid',
+  'extended-range-ev': 'Extended-range EV',
   electric: 'Electric',
   'flex-fuel': 'Flex-fuel (E85)',
   cng: 'Natural gas (CNG)',
@@ -72,6 +74,7 @@ export function manualFromVin(d: VinDecodeResult): Partial<ManualVehicleInput> {
   const elec = (d.electrificationLevel ?? '').toLowerCase();
   let powertrain: Powertrain = 'gas';
   if (elec.includes('bev') || fuel === 'electric') powertrain = 'electric';
+  else if (/\berev\b|extended.range|range.extend/.test(elec)) powertrain = 'extended-range-ev';
   else if (elec.includes('phev') || elec.includes('plug-in')) powertrain = 'plugin-hybrid';
   else if (elec.includes('fcev') || fuel.includes('hydrogen')) powertrain = 'hydrogen';
   else if (elec.includes('hev') && !elec.includes('mild')) powertrain = 'hybrid';
@@ -99,7 +102,7 @@ export function manualFromVin(d: VinDecodeResult): Partial<ManualVehicleInput> {
 
   const style = (d.transmissionStyle ?? '').toLowerCase();
   let transmission: TransmissionKind = 'automatic';
-  if (isElectricDrive(powertrain)) transmission = 'single-speed';
+  if (isMotorDriven(powertrain)) transmission = 'single-speed';
   else if (/cvt|continuously/.test(style)) transmission = 'cvt';
   else if (/dual|dct|automated manual/.test(style)) transmission = 'dct';
   else if (/manual|standard/.test(style)) transmission = 'manual';

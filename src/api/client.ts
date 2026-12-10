@@ -21,6 +21,7 @@ import {
   type WireRouteCandidate,
   type WireRouteResponse,
 } from '../shared/compactRoute';
+import { vehicleForRequest } from '../shared/vehicleRequest';
 import type {
   DriveDiscoveryRequest,
   DriveDiscoveryResponse,
@@ -242,7 +243,8 @@ export const api = {
     const query = qs({ compact: 1, priority: opts?.priority === 'background' ? 'background' : undefined });
     const raw = await request<WireDriveDiscoveryResponse>(`/api/drives/discover?${query}`, {
       method: 'POST',
-      body: JSON.stringify(body),
+      // Owner tuning, the fuel-log correction and the VIN stay on the device.
+      body: JSON.stringify({ ...body, vehicle: body.vehicle && vehicleForRequest(body.vehicle) }),
       signal,
       timeoutMs: 60_000,
     });

@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "catalog": "tsx scripts/build-vehicle-catalog.ts",
+    "catalog:refit": "tsx scripts/build-vehicle-catalog.ts --refit-only",
     "worker:dev": "wrangler dev",
     "worker:deploy": "wrangler deploy"
   },

@@ -91,8 +91,8 @@ export function roadFactors(drive: SpiritedDrive, m: RoadMetrics, car: CarTraits
       'fun',
       cornerPts,
       cornerPts >= 0
-        ? `At about ${formatInt(car.massLbRounded)} lb with ${formatInt(car.hp)} hp (${car.hpPer1000Lb} hp per 1,000 lb), your ${car.displayName} is nimble enough to enjoy the many tight corners.`
-        : `Weighing about ${formatInt(car.massLbRounded)} lb with a big ${car.classLabel} body, ${withArticle(car.model)} is a handful through this many tight corners.`,
+        ? `At about ${car.weightText} with ${car.hpText} (${car.hpPer1000LbText} hp per 1,000 lb), your ${car.displayName} is nimble enough to enjoy the many tight corners.`
+        : `Weighing about ${car.weightText} with a big ${car.classLabel} body, ${withArticle(car.model)} is a handful through this many tight corners.`,
     );
   }
 
@@ -104,7 +104,7 @@ export function roadFactors(drive: SpiritedDrive, m: RoadMetrics, car: CarTraits
       'fun',
       m.sweepN * (4 + (lowPower ? 5 : 0)),
       lowPower
-        ? `A flowing road rewards momentum, which is where a modest ${car.hpPer1000Lb} hp per 1,000 lb ${car.model} shines.`
+        ? `A flowing road rewards momentum, which is where a modest ${car.hpPer1000LbText} hp per 1,000 lb ${car.model} shines.`
         : `Wide, flowing bends (${pct(c.sweeperShare)} sweepers) suit almost any car, including your ${car.model}.`,
     );
   }
@@ -117,14 +117,14 @@ export function roadFactors(drive: SpiritedDrive, m: RoadMetrics, car: CarTraits
         'climb',
         'fun',
         5 * m.climbN,
-        `Strong power-to-weight (${car.hpPer1000Lb} hp per 1,000 lb) makes the ${climbFt} ft of climbing easy work.`,
+        `Strong power-to-weight (${car.hpPer1000LbText} hp per 1,000 lb) makes the ${climbFt} ft of climbing easy work.`,
       );
     } else if (car.powerClass === 'low') {
       add(
         'climb',
         'fun',
         -8 * m.climbN * m.gradeN,
-        `Modest power-to-weight (${car.hpPer1000Lb} hp per 1,000 lb) means the ${climbFt} ft of climbing, up to ${Math.round(m.gradePct)}%, will feel slow.`,
+        `Modest power-to-weight (${car.hpPer1000LbText} hp per 1,000 lb) means the ${climbFt} ft of climbing, up to ${Math.round(m.gradePct)}%, will feel slow.`,
       );
     }
   }
@@ -136,7 +136,7 @@ export function roadFactors(drive: SpiritedDrive, m: RoadMetrics, car: CarTraits
         'descent',
         'practical',
         -8 * m.descentSeverity,
-        `At about ${formatInt(car.massLbRounded)} lb, the long descent (up to ${Math.round(m.gradePct)}%) puts a lot of heat into the brakes.`,
+        `At about ${car.weightText}, the long descent (up to ${Math.round(m.gradePct)}%) puts a lot of heat into the brakes.`,
       );
     } else if (car.regen) {
       add(

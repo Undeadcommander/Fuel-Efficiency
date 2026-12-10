@@ -1,0 +1,22 @@
+/* Confidence line and upgrade prompt on the selected car (workstream A). Tokens from src/styles/tokens.css only. */
+
+.vp-confidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.vp-confidence .badge {
+  white-space: normal;
+  text-align: left;
+}
+.vp-upgrade {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.vp-upgrade > .subtle {
+  flex: 1 1 220px;
+  min-width: 0;
+}

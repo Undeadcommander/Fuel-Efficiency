@@ -78,7 +78,8 @@ export interface ShapeInput {
 export function modelKindFor(powertrain: Powertrain): ModelKind {
   if (powertrain === 'electric') return 'ev';
   if (powertrain === 'hydrogen') return 'fuelcell';
-  if (powertrain === 'hybrid' || powertrain === 'plugin-hybrid') return 'hybrid';
+  // An extended-range EV on its range extender is a series hybrid, and EPA rates it like a plug-in hybrid.
+  if (powertrain === 'hybrid' || powertrain === 'plugin-hybrid' || powertrain === 'extended-range-ev') return 'hybrid';
   return 'ice';
 }
 
@@ -133,7 +134,7 @@ export function buildShape(input: ShapeInput): EnergyShape {
     manual: 1500,
     'single-speed': 0,
   };
-  const phev = input.powertrain === 'plugin-hybrid';
+  const phev = input.powertrain === 'plugin-hybrid' || input.powertrain === 'extended-range-ev';
   const base: EnergyShape = {
     kind,
     fuelKind: input.fuelKind,

@@ -19,6 +19,7 @@ import { unknownControlSpans, validControls, type UnknownSpan } from './cues/fea
 import { kindAt, type RouteGrid } from './cues/sampling';
 import { getPhysicsModel, stoppedFuel } from './physics';
 import { placeFromDescription } from './cues/text';
+import { fuelBand, rangeText, vehicleConfidence } from './vehicleData/confidence';
 import { analyzeRoute, type RouteAnalysis } from './routePlan';
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -297,7 +298,11 @@ export function scoreRoutes(
     const meaningful = electric ? 0.05 : 0.01;
     if (r !== fastest && diffVsFastest >= meaningful) reasons.push(`Saves ${unit(diffVsFastest)} vs fastest`);
     else if (r !== fastest && diffVsFastest <= -meaningful) reasons.push(`Uses ${unit(diffVsFastest)} more than the fastest route`);
-    if (r === mostEfficient && rows.length > 1) reasons.push(`Least ${electric ? 'energy' : 'fuel'} for your car: ${unit(r.qty)}`);
+    if (r === mostEfficient && rows.length > 1) {
+      const band = fuelBand(r.qty, vehicleConfidence(vehicle));
+      const amount = band ? `${rangeText(band.lo, band.hi, electric ? 1 : 2)} ${electric ? 'kWh' : 'gal'}` : unit(r.qty);
+      reasons.push(`Least ${electric ? 'energy' : 'fuel'} for your car: ${amount}`);
+    }
     // Traffic
     if (r.route.trafficDelayS >= 60) {
       const worst = [...r.route.traffic].sort((a, b) => b.delaySeconds - a.delaySeconds)[0];

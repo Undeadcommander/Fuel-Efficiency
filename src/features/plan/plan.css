@@ -236,7 +236,8 @@
 }
 .route-stats .stat-value {
   font-weight: 650;
-  white-space: nowrap;
+  /* Estimate bands ("0.46-0.54 gal") can outgrow a third of a 360px card: wrap rather than overflow. */
+  overflow-wrap: break-word;
 }
 .route-stats .subtle {
   font-size: 0.78rem;

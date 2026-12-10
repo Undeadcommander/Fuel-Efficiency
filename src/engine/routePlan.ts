@@ -385,7 +385,7 @@ function buildSummary(
   const coastCues = cues.filter((c) => c.kind === 'coast').length;
   if (zones > 0)
     out.push(
-      `${coastCues || zones} ${electric ? 'glide' : 'coast'} zone${(coastCues || zones) === 1 ? '' : 's'}: ${metersToMiles(coastM).toFixed(1)} mi ${electric ? 'at zero power' : vehicle.powertrain === 'hybrid' || vehicle.powertrain === 'plugin-hybrid' ? 'with the engine off' : 'on fuel cut-off'}.`,
+      `${coastCues || zones} ${electric ? 'glide' : 'coast'} zone${(coastCues || zones) === 1 ? '' : 's'}: ${metersToMiles(coastM).toFixed(1)} mi ${electric || vehicle.powertrain === 'extended-range-ev' ? 'at zero power' : vehicle.powertrain === 'hybrid' || vehicle.powertrain === 'plugin-hybrid' ? 'with the engine off' : 'on fuel cut-off'}.`,
     );
 
   if (a.controls) {

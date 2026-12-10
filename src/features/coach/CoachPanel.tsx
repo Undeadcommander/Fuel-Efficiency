@@ -4,6 +4,7 @@
  */
 import { useId, useMemo, useState } from 'react';
 import { buildCoachReport, compareLevels, CRUISE_BAND_LIMIT_MPH, estimateStyle } from '../../engine/coach';
+import { approxSeconds, bandText, ratingWord, vehicleConfidence } from '../../engine/vehicleData/confidence';
 import { HYDROGEN_USD_PER_KG } from '../../engine/vehicleData/fuels';
 import type { CoachCategory, CoachTip } from '../../shared/types';
 import { useAppStore } from '../../state/store';
@@ -67,6 +68,8 @@ export function CoachPanel() {
   }
 
   const unit = rows[0].ratingUnit;
+  const conf = vehicleConfidence(vehicle);
+  const zeroTo45 = zeroTo45S ?? rows[0].zeroTo45S;
 
   return (
     <section className="card cp" aria-labelledby="cp-headline">
@@ -75,22 +78,28 @@ export function CoachPanel() {
         <h2 id="cp-headline" className="cp-headline">
           {report.headline}
         </h2>
+        {report.confidenceLabel && (
+          <p className="subtle cp-confidence">
+            {report.confidenceLabel}
+            {report.tier !== undefined && report.tier <= 1 ? '. Numbers are estimates; ranges show the likely spread.' : ''}
+          </p>
+        )}
         <p className="cp-overview">{report.overview}</p>
       </div>
 
       <div className="cp-kpis">
         <div className="kpi">
           <span className="kpi-label">Expected city</span>
-          <span className="kpi-value">{report.expectedMpg.city}</span>
+          <span className="kpi-value">{bandText(report.expectedMpg.city, conf)}</span>
           <span className="kpi-sub">
-            {unit} · EPA {vehicle.ratedCityMpg}
+            {unit} · {ratingWord(vehicle)} {vehicle.ratedCityMpg}
           </span>
         </div>
         <div className="kpi">
           <span className="kpi-label">Expected highway</span>
-          <span className="kpi-value">{report.expectedMpg.highway}</span>
+          <span className="kpi-value">{bandText(report.expectedMpg.highway, conf)}</span>
           <span className="kpi-sub">
-            {unit} · EPA {vehicle.ratedHighwayMpg}
+            {unit} · {ratingWord(vehicle)} {vehicle.ratedHighwayMpg}
           </span>
         </div>
         <div className="kpi">
@@ -102,7 +111,7 @@ export function CoachPanel() {
         </div>
         <div className="kpi">
           <span className="kpi-label">0-45 mph</span>
-          <span className="kpi-value">{(zeroTo45S ?? rows[0].zeroTo45S).toFixed(1)} s</span>
+          <span className="kpi-value">{conf.numbers === 'exact' ? zeroTo45.toFixed(1) : approxSeconds(zeroTo45, conf)} s</span>
           <span className="kpi-sub">at this level</span>
         </div>
       </div>

@@ -5,7 +5,8 @@
  */
 import { styleDynamics } from '../../shared/style';
 import type { CoachCategory, CoachTip, DrivingStyle, SpiritedDrive } from '../../shared/types';
-import { formatInt, ordinal, withArticle, type CarTraits } from './carTraits';
+import { ifFeature } from '../vehicleData/confidence';
+import { ordinal, withArticle, type CarTraits } from './carTraits';
 import type { RoadMetrics } from './fitModel';
 
 interface Candidate {
@@ -30,7 +31,7 @@ function tip(
 
 function gearTip(driveId: string, m: RoadMetrics, car: CarTraits, charTight: boolean, charFlowing: boolean): Candidate | undefined {
   const n = car.gears;
-  if (car.isEv || car.transmission === 'single-speed') return undefined;
+  if (car.motorDriven || car.transmission === 'single-speed') return undefined;
   if (car.transmission === 'manual') {
     const parts: string[] = [];
     if (charTight) parts.push('2nd gear for hairpins and tight bends');
@@ -53,8 +54,20 @@ function gearTip(driveId: string, m: RoadMetrics, car: CarTraits, charTight: boo
       driveId,
       'gears',
       'shifting',
-      'Use S, L or B mode on hills and bends',
-      `A CVT drones and can hesitate on a twisty road in its normal mode. Use S (sport) in the bends and L or B on the descents (whichever your ${car.model} has) to hold a steady, ready engine speed and get engine braking.`,
+      ifFeature(
+        car.vehicle,
+        'sport-mode',
+        'Use S, L or B mode on hills and bends',
+        'Use S, L or B on hills and bends, if your CVT has them',
+        'Keep a light, steady pedal on hills and bends',
+      ),
+      ifFeature(
+        car.vehicle,
+        'sport-mode',
+        `A CVT drones and can hesitate on a twisty road in its normal mode. Use S (sport) in the bends and L or B on the descents (whichever your ${car.model} has) to hold a steady, ready engine speed and get engine braking.`,
+        `A CVT drones and can hesitate on a twisty road in its normal mode. If your ${car.model} has S (sport), L or B positions, use S in the bends and L or B on the descents to hold a steady, ready engine speed and get engine braking.`,
+        `A CVT drones and can hesitate on a twisty road. Keep a light, steady pedal through the bends so it holds a ready engine speed instead of flaring, and brake early and gently on the descents.`,
+      ),
       'medium',
       charTight || charFlowing ? 3 : 5,
     );
@@ -66,8 +79,20 @@ function gearTip(driveId: string, m: RoadMetrics, car: CarTraits, charTight: boo
     driveId,
     'gears',
     'shifting',
-    'Take manual or sport mode in the hills',
-    `Switch your ${gearWord} to manual or sport mode${ofN} and hold a middle gear through the bends, so it doesn't hunt between ratios. On the descents drop one or two gears so the engine helps the brakes.`,
+    ifFeature(
+      car.vehicle,
+      'paddle-shift',
+      'Take manual or sport mode in the hills',
+      'Use a manual or sport mode in the hills, if you have one',
+      'Keep a steady pedal in the hills',
+    ),
+    ifFeature(
+      car.vehicle,
+      'paddle-shift',
+      `Switch your ${gearWord} to manual or sport mode${ofN} and hold a middle gear through the bends, so it doesn't hunt between ratios. On the descents drop one or two gears so the engine helps the brakes.`,
+      `If your ${gearWord} has a manual or sport mode${ofN}, switch to it and hold a middle gear through the bends, so it doesn't hunt between ratios. On the descents drop one or two gears so the engine helps the brakes.`,
+      `Keep a steady pedal through the bends so your ${gearWord}${ofN} doesn't hunt between ratios, and ease off early before the descents so it can drop a gear and let the engine help the brakes.`,
+    ),
     'medium',
     charTight || charFlowing ? 3 : 5,
   );
@@ -112,13 +137,19 @@ function cornerTip(driveId: string, m: RoadMetrics, car: CarTraits, style: Drivi
 function descentTip(driveId: string, m: RoadMetrics, car: CarTraits): Candidate | undefined {
   if (!m.hasDescent) return undefined;
   const grade = Math.round(m.gradePct);
-  if (car.isEv) {
+  if (car.motorDriven) {
     return tip(
       driveId,
       'regen',
       'ev',
       'Use strong regen on the descent',
-      `Set regeneration to its strongest (one-pedal) setting before the downhill (up to ${grade}%), then slow with the throttle instead of the brake. You get energy back, the brake pads stay cool, and speed stays steady within the limit.`,
+      `${ifFeature(
+        car.vehicle,
+        'one-pedal',
+        'Set regeneration to its strongest (one-pedal) setting',
+        'If your car has a one-pedal or strongest-regen setting, select it',
+        ifFeature(car.vehicle, 'regen-levels', 'Set regeneration to its strongest level', 'Lift off early', 'Lift off early'),
+      )} before the downhill (up to ${grade}%), then slow with the throttle instead of the brake. You get energy back, the brake pads stay cool, and speed stays steady within the limit.`,
       'high',
       2,
     );
@@ -138,19 +169,30 @@ function descentTip(driveId: string, m: RoadMetrics, car: CarTraits): Candidate 
   if (car.transmission === 'manual') {
     how = `Drop to ${car.heavy ? '2nd or 3rd' : '3rd'} before the steep part and let the engine hold your speed, then brake in short, firm squeezes rather than dragging the pedal.`;
   } else if (car.transmission === 'cvt') {
-    how = 'Select L (or B) before the steep part so the engine holds your speed, then brake in short, firm squeezes rather than dragging the pedal.';
+    how = ifFeature(
+      car.vehicle,
+      'regen-levels',
+      'Select L (or B) before the steep part so the engine holds your speed, then brake in short, firm squeezes rather than dragging the pedal.',
+      'If your CVT has an L or B position, select it before the steep part so the engine holds your speed. Either way, brake in short, firm squeezes rather than dragging the pedal.',
+    );
   } else {
-    how = 'Use manual mode to drop a couple of gears before the steep part so the engine holds your speed, then brake in short, firm squeezes rather than dragging the pedal.';
+    how = `${ifFeature(
+      car.vehicle,
+      'paddle-shift',
+      'Use manual mode to drop a couple of gears',
+      'If your automatic has a manual mode or paddles, drop a couple of gears',
+      'Lift off early and let the gearbox drop a gear',
+    )} before the steep part so the engine holds your speed, then brake in short, firm squeezes rather than dragging the pedal.`;
   }
   const heavy = car.heavy
-    ? ` At about ${formatInt(car.massLbRounded)} lb your ${car.model} carries a lot of heat into the brakes, so start early and keep a longer gap.`
+    ? ` At about ${car.weightText} your ${car.model} carries a lot of heat into the brakes, so start early and keep a longer gap.`
     : '';
   return tip(driveId, 'descent', 'braking', 'Let the engine do the braking downhill', `${how}${heavy}`, car.heavy ? 'high' : 'medium', car.heavy ? 1 : 3);
 }
 
 function climbTip(driveId: string, m: RoadMetrics, car: CarTraits): Candidate | undefined {
   if (m.climbN < 0.25) return undefined;
-  if (car.isEv) {
+  if (car.motorDriven) {
     return tip(
       driveId,
       'climb',
@@ -168,7 +210,7 @@ function climbTip(driveId: string, m: RoadMetrics, car: CarTraits): Candidate | 
     'hills',
     low ? 'Do not fight the hill' : 'Use the power band on the climb',
     low
-      ? `With modest power (${car.hpPer1000Lb} hp per 1,000 lb), carry as much speed as is legal into the climb, hold a gear that keeps the engine in its power band, and let speed settle on the steepest parts. Use a pull-out if traffic builds behind you.`
+      ? `With modest power (${car.hpPer1000LbText} hp per 1,000 lb), carry as much speed as is legal into the climb, hold a gear that keeps the engine in its power band, and let speed settle on the steepest parts. Use a pull-out if traffic builds behind you.`
       : `Build a little speed before the climb (within the posted limit), hold a gear that keeps the engine pulling without lugging, and stay smooth on the throttle up to the crest.`,
     low ? 'high' : 'low',
     low ? 2 : 5,
@@ -189,7 +231,7 @@ function momentumTip(driveId: string, m: RoadMetrics, car: CarTraits): Candidate
 }
 
 function evTorqueTip(driveId: string, car: CarTraits): Candidate | undefined {
-  if (!car.isEv) return undefined;
+  if (!car.motorDriven) return undefined;
   return tip(
     driveId,
     'torque',
@@ -270,7 +312,7 @@ export function buildCautions(drive: SpiritedDrive, m: RoadMetrics, car: CarTrai
 
   if (car.heavy && !car.regen && m.steepDescent) {
     out.push(
-      `Long descent (up to ${Math.round(m.gradePct)}%) in a vehicle of about ${formatInt(car.massLbRounded)} lb: use a low gear for engine braking and brake early to avoid overheated brakes.`,
+      `Long descent (up to ${Math.round(m.gradePct)}%) in a vehicle of about ${car.weightText}: use a low gear for engine braking and brake early to avoid overheated brakes.`,
     );
   }
 

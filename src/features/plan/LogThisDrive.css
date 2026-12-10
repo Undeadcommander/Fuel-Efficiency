@@ -1,0 +1,27 @@
+/* "Log this drive" under the plan KPIs. Tokens only. */
+.log-drive {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
+}
+.log-drive > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.log-drive > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+.log-drive[open] > summary {
+  margin-bottom: var(--space-3);
+}
+.log-drive-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+.log-drive-error {
+  font-size: 0.8125rem;
+  color: var(--danger);
+}

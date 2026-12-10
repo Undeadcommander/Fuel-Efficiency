@@ -1,0 +1,64 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SAMPLE_TWISTY_DRIVE } from '../../shared/fixtures/drives';
+import { F150_2019, MODEL3_2022 } from '../../shared/fixtures/vehicles';
+import type { DriveFit, VehicleProfile } from '../../shared/types';
+import { buildManualProfile } from '../../engine/vehicleProfile';
+
+vi.mock('../map/OpenInMaps', () => ({ OpenInMaps: () => null }));
+const { DriveCard } = await import('./DriveCard');
+
+const FIT: DriveFit = {
+  driveId: SAMPLE_TWISTY_DRIVE.id,
+  fitScore: 80,
+  rank: 1,
+  verdict: 'Verdict',
+  reasons: [],
+  tips: [],
+  cautions: [],
+  fuel: { liters: 3.785, kWh: undefined, mpg: 20, costUsd: 3.4, co2Kg: 9 },
+  timeS: 3600,
+};
+
+function renderCard(vehicle: VehicleProfile, fit: DriveFit = FIT) {
+  render(
+    <DriveCard drive={SAMPLE_TWISTY_DRIVE} fit={fit} rank={1} vehicle={vehicle} selected={false} planning={false} planDisabled={false} onShowOnMap={() => {}} onPlan={() => {}} />,
+  );
+  return within(screen.getByText('Est. fuel').closest('.kpi') as HTMLElement);
+}
+
+afterEach(cleanup);
+
+describe('DriveCard fuel estimate', () => {
+  it('shows a low-high band for fuel and cost at tier 1', () => {
+    const kpi = renderCard(F150_2019);
+    expect(kpi.getByText(/^0\.9\d?-1\.\d+ gal$/)).toBeDefined();
+    expect(kpi.getByText('$3.13-$3.67')).toBeDefined();
+  });
+
+  it('shows a band in kWh for an EV at tier 1', () => {
+    const kpi = renderCard(MODEL3_2022, { ...FIT, fuel: { kWh: 10, mpg: 120, costUsd: 1.7, co2Kg: 4 } });
+    expect(kpi.getByText(/^9\.\d-1\d\.\d kWh$/)).toBeDefined();
+    expect(kpi.getByText(/^\$1\.\d\d-\$1\.\d\d$/)).toBeDefined();
+  });
+
+  it('shows one value at tier 2', () => {
+    const specified = buildManualProfile({
+      year: 2019,
+      make: 'Ford',
+      model: 'F-150',
+      powertrain: 'gas',
+      transmission: 'automatic',
+      drivetrain: '4wd',
+      vehicleClass: 'pickup',
+      cityMpg: 19,
+      highwayMpg: 24,
+      curbWeightLb: 4400,
+      horsepower: 325,
+    });
+    const kpi = renderCard(specified);
+    expect(kpi.getByText('1.00 gal')).toBeDefined();
+    expect(kpi.getByText('$3.40')).toBeDefined();
+  });
+});

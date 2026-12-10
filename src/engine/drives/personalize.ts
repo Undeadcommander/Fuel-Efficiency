@@ -20,13 +20,12 @@ import {
   CO2_KG_PER_KWH_GRID,
   KWH_PER_GGE,
   L_PER_GALLON,
-  formatGallons,
-  formatKwh,
-  formatUsd,
   metersToMiles,
 } from '../../shared/units';
 import { scoreRoutes } from '../routeScoring';
-import { carTraits, formatInt, withArticle, type CarTraits } from './carTraits';
+import { bandText } from '../vehicleData/confidence';
+import { fuelSummaryBandText } from './fuelBandText';
+import { carTraits, weightedModel, withArticle, type CarTraits } from './carTraits';
 import { preferenceFactors, type DrivePreferences } from './preferences';
 import { buildCautions, buildTips } from './driveTips';
 import { roadFactors, roadMetrics, softCap, sumFactors, type Factor, type RoadMetrics } from './fitModel';
@@ -170,16 +169,12 @@ function estimateEnergy(
   return { fuel: { ...stored.fuel }, timeS: stored.timeS };
 }
 
-function fuelText(fuel: FuelEstimate): string {
-  const parts: string[] = [];
-  if (fuel.kWh !== undefined && fuel.kWh > 0) parts.push(formatKwh(fuel.kWh));
-  if (fuel.liters !== undefined && fuel.liters > 0) parts.push(formatGallons(fuel.liters));
-  parts.push(formatUsd(fuel.costUsd));
-  return parts.join(', ');
+function fuelText(fuel: FuelEstimate, car: CarTraits): string {
+  return fuelSummaryBandText(fuel, car.confidence);
 }
 
 function mpgText(fuel: FuelEstimate, car: CarTraits): string {
-  return `${Math.round(fuel.mpg)} ${car.isEv ? 'MPGe' : 'MPG'}`;
+  return `${bandText(fuel.mpg, car.confidence)} ${car.isEv ? 'MPGe' : 'MPG'}`;
 }
 
 type RoadKind = 'technical' | 'flowing' | 'open' | 'mixed';
@@ -210,7 +205,7 @@ function makeVerdict(
         const lead = m.climbN >= 0.4 ? 'Big climbs and hairpins are' : 'Tight bends and hairpins are';
         const alt =
           best.drive.id !== e.drive.id && best.fit - e.fit >= 5 ? `; the ${best.drive.name} suits it better` : '';
-        return `${lead} a handful in a ${formatInt(car.massLbRounded)}-lb ${model}${alt}.`;
+        return `${lead} a handful in ${weightedModel(car)}${alt}.`;
       }
       if (car.agility >= 0.6) return `Tight and technical: right in your ${model}'s wheelhouse.`;
       return `Tight and twisty: a rewarding challenge for your ${model} if you keep it smooth.`;
@@ -230,7 +225,7 @@ function fallbackReasons(e: Evaluated, car: CarTraits): string[] {
   const c = e.drive.character;
   return [
     `About ${(c.cornersPerKm * 1.609).toFixed(1)} corners per mile, ${pct(c.tightCornerShare)} of them tight and ${pct(c.sweeperShare)} flowing sweepers.`,
-    `Your ${car.displayName}: about ${car.hp} hp and ${formatInt(car.massLbRounded)} lb (${car.hpPer1000Lb} hp per 1,000 lb), ${car.drivetrain.toUpperCase()}, ${car.transmission === 'single-speed' ? 'single-speed' : car.transmission}.`,
+    `Your ${car.displayName}: about ${car.hpText} and ${car.weightText} (${car.hpPer1000LbText} hp per 1,000 lb), ${car.drivetrain.toUpperCase()}, ${car.transmission === 'single-speed' ? 'single-speed' : car.transmission}.`,
   ];
 }
 
@@ -243,10 +238,10 @@ function makeReasons(e: Evaluated, car: CarTraits, funW: number, energyW: number
   if (Math.abs(energyPts) >= 1) {
     const best = e.fuel.mpg >= maxMpg - 1e-9;
     const text = best
-      ? `The most economical of these drives for your ${car.model}: about ${mpgText(e.fuel, car)} (${fuelText(e.fuel)}).`
+      ? `The most economical of these drives for your ${car.model}: about ${mpgText(e.fuel, car)} (${fuelText(e.fuel, car)}).`
       : !(e.fuel.mpg > 0)
         ? `Its energy use could not be estimated for your ${car.model}.`
-        : `Uses about ${Math.round((maxMpg / e.fuel.mpg - 1) * 100)}% more energy per mile than the most economical option (about ${mpgText(e.fuel, car)}, ${fuelText(e.fuel)}).`;
+        : `Uses about ${Math.round((maxMpg / e.fuel.mpg - 1) * 100)}% more energy per mile than the most economical option (about ${mpgText(e.fuel, car)}, ${fuelText(e.fuel, car)}).`;
     shown.push({ pts: energyPts, text });
   }
   shown.sort((a, b) => Math.abs(b.pts) - Math.abs(a.pts));

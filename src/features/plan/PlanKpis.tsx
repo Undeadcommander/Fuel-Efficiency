@@ -3,7 +3,8 @@ import { isLight } from '../../shared/signals';
 import type { DrivePlan, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatUsd } from '../../shared/units';
 import { useAppStore } from '../../state/store';
-import { clockTime, isElectricVehicle, mpgText, savedQuantity, smallDurationText, smallFuelText } from './planFormat';
+import { LogThisDrive } from './LogThisDrive';
+import { clockTime, costBandText, isElectricVehicle, mpgBandText, savedQuantity, smallDurationText, smallFuelText } from './planFormat';
 
 export function PlanKpis({
   plan,
@@ -51,14 +52,14 @@ export function PlanKpis({
       <div className="plan-kpis">
         <div className="kpi">
           <span className="kpi-label">{electric ? 'Your MPGe' : 'Your MPG'}</span>
-          <span className="kpi-value">{mpgText(vehicle, plan.estimate.mpg)}</span>
+          <span className="kpi-value">{mpgBandText(vehicle, plan.estimate.mpg)}</span>
           <span className="kpi-sub">vs {Math.round(plan.baselineEstimate.mpg)} for a typical driver</span>
         </div>
         <div className="kpi">
           <span className="kpi-label">{saved.value >= 0 ? 'You save' : 'Extra cost'}</span>
           <span className="kpi-value">{formatUsd(Math.abs(usd))}</span>
           <span className="kpi-sub">
-            {saved.text} {saved.value >= 0 ? 'less' : 'more'} {electric ? 'energy' : 'fuel'} · trip {formatUsd(plan.estimate.costUsd)}
+            {saved.text} {saved.value >= 0 ? 'less' : 'more'} {electric ? 'energy' : 'fuel'} · trip {costBandText(vehicle, plan.estimate.costUsd)}
           </span>
         </div>
         <div className="kpi">
@@ -107,6 +108,7 @@ export function PlanKpis({
       {smartDefaults && hasEstimatedLights && (
         <p className="muted plan-controls-note">Light timings estimated per intersection</p>
       )}
+      {vehicle && <LogThisDrive key={`${vehicle.id}|${plan.routeId}|${plan.profile.length}`} plan={plan} vehicle={vehicle} />}
     </div>
   );
 }

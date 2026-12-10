@@ -191,8 +191,8 @@ describe('SpiritedDrives', () => {
     expect(cards.map((c) => within(c).getByRole('heading', { level: 3 }).textContent)).toEqual(BEST_FIRST.map((d) => d.name).map((n) => expect.stringContaining(n)));
     BEST_FIRST.forEach((d, i) => expect(within(cards[i]).getByText(`Verdict for ${d.name}`)).toBeInTheDocument());
     expect(within(cards[0]).getByText('90 fit')).toBeInTheDocument();
-    expect(within(cards[0]).getByText('0.53 gal')).toBeInTheDocument();
-    expect(within(cards[0]).getByText('$7.50')).toBeInTheDocument();
+    expect(within(cards[0]).getByText('0.49-0.57 gal')).toBeInTheDocument();
+    expect(within(cards[0]).getByText('$6.90-$8.10')).toBeInTheDocument();
     expect(within(cards[0]).getByText('1 h')).toBeInTheDocument();
     expect(within(cards[0]).getByText('Mind the long descent')).toBeInTheDocument();
     expect(within(cards[0]).getByText(/How to drive it in your/)).toBeInTheDocument();

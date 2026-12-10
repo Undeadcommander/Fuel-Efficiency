@@ -7,6 +7,7 @@ import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey, stopChance, stopWaitS } fr
 import type { CueKind, DrivingCue, Maneuver, RouteCandidate, SignalSettings, TrafficControl, TrafficControlKind, TrafficSeverity } from '../../shared/types';
 import { mphToMs } from '../../shared/units';
 import { coastDistanceM, coastSpeedAfter, stoppedFuel } from '../physics';
+import { ifFeature } from '../vehicleData/confidence';
 import { controlKey, siteExpectation, siteStopChance, siteWaitS, type ControlStopDelta } from './controls';
 import { CONTROL_MERGE_RADIUS_M, validControls, type ControlSite, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './features';
 import { M_ACCEL, M_BRAKE, M_COAST, M_CRUISE, modeRuns, type SpeedPlan } from './profile';
@@ -24,7 +25,7 @@ import {
   ordinal,
   pct,
   placeFromDescription,
-  rpmText,
+  rpmIn,
   streetOf,
   type CueContext,
 } from './text';
@@ -101,6 +102,7 @@ interface PrecomputedCueState {
   base: SpeedPlan;
   controlDeltas: ControlStopDelta[] | undefined;
   ctxKind: CueContext['kind'];
+  ctxTier: CueContext['conf']['tier'];
   ctxVehicle: CueContext['vehicle'];
   ctxModel: CueContext['model'];
   ctxFun: boolean;
@@ -963,7 +965,7 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
             : 'Hold a steady, light pedal up the climb and accept losing a couple of mph rather than pressing harder.',
         );
         if (ctx.kind === 'ice' && ctx.vehicle.transmission !== 'manual') parts.push('Press gently so the gearbox doesn’t kick down.');
-        if (ctx.kind === 'ice' && ctx.vehicle.transmission === 'manual') parts.push(`Downshift only if revs fall below ~${rpmText(ctx.model.minCruiseRpm)}.`);
+        if (ctx.kind === 'ice' && ctx.vehicle.transmission === 'manual') parts.push(`Downshift only if revs fall below ${rpmIn(ctx, ctx.model.minCruiseRpm, true)}.`);
         if (ctx.kind === 'ev') parts.push('Keep the power meter steady rather than chasing speed.');
         if (ctx.kind === 'hybrid') parts.push('The engine will run; keep the meter out of the Power zone.');
       } else {
@@ -973,8 +975,14 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
           ctx.kind !== 'ice'
             ? ''
             : g && ctx.vehicle.transmission === 'manual'
-              ? `: ${ordinal(g.gear)} gear keeps ~${rpmText(g.rpm)} for response`
-              : ': let the gearbox hold a lower gear (Sport mode) for response';
+              ? `: ${ordinal(g.gear)} gear keeps ${rpmIn(ctx, g.rpm, true)} for response`
+              : ifFeature(
+                  ctx.vehicle,
+                  'sport-mode',
+                  ': let the gearbox hold a lower gear (Sport mode) for response',
+                  ': let the gearbox hold a lower gear (Sport mode, if your car has one) for response',
+                  ': a steady pedal keeps the gearbox in a lower gear for response',
+                );
         const hold = Math.min(lim, vClimb);
         target = hold;
         parts.push(`Hold ${mph(hold)} mph up the climb${gearTip}. Ease off before the crest and let the car roll over it.`);
@@ -1028,7 +1036,14 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
         ? 'Road closure reported: expect a detour or a long wait. Slow early and follow signs.'
         : `Lift off early and roll into the queue. Leave a 3-4 s gap so you can creep at a steady ~${crawlMph ?? 10} mph instead of stop-and-go: smoother, safer, and easier on fuel and brakes.`;
     if (ctx.kind === 'hybrid') detail += ' A light pedal keeps you in EV mode at crawling speeds.';
-    if (ctx.kind === 'ev') detail += ' Slow traffic is where EVs shine; one-pedal regen handles the small slow-downs.';
+    if (ctx.kind === 'ev')
+      detail += ` Slow traffic is where EVs shine; ${ifFeature(
+        ctx.vehicle,
+        'one-pedal',
+        'one-pedal regen handles the small slow-downs.',
+        'if your car has one-pedal mode, it handles the small slow-downs.',
+        'lifting early lets regen handle the small slow-downs.',
+      )}`;
     if (ctx.kind === 'ice' && ctx.vehicle.transmission === 'manual') detail += ' Stay in 1st/2nd and use the gap instead of the clutch.';
     detail += ` Adds about ${delayMin} min.`;
     push('traffic', lift, title, detail, {
@@ -1071,9 +1086,23 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
       if (ctx.kind === 'ev') how = 'Use regen to set your entry speed, then feed in torque smoothly from the apex.';
       else if (ctx.vehicle.transmission === 'manual') {
         const g = gearAt(ctx, Math.min(maxLim, v[tw.startIdx]));
-        how = `Hold ${g ? (g.gear > 3 ? '3rd/4th' : '2nd/3rd') : 'a lower gear'} to keep ~${rpmText(Math.min(ctx.model.redlineRpm * 0.65, 4500))} for instant response; rev-match your downshifts.`;
-      } else if (ctx.vehicle.transmission === 'cvt') how = 'Use Sport or manual mode so the CVT holds revs between bends.';
-      else how = 'Manual mode or the paddles: hold a gear between bends so the car is ready to pull.';
+        how = `Hold ${g ? (g.gear > 3 ? '3rd/4th' : '2nd/3rd') : 'a lower gear'} to keep ${rpmIn(ctx, Math.min(ctx.model.redlineRpm * 0.65, 4500), true)} for instant response; rev-match your downshifts.`;
+      } else if (ctx.vehicle.transmission === 'cvt')
+        how = ifFeature(
+          ctx.vehicle,
+          'sport-mode',
+          'Use Sport or manual mode so the CVT holds revs between bends.',
+          'If your car has Sport or manual mode, use it so the CVT holds revs between bends.',
+          'Keep a steady, light pedal between bends so the CVT holds its revs.',
+        );
+      else
+        how = ifFeature(
+          ctx.vehicle,
+          'paddle-shift',
+          'Manual mode or the paddles: hold a gear between bends so the car is ready to pull.',
+          'If your car has manual mode or paddles, hold a gear between bends so the car is ready to pull.',
+          'Keep a light pedal between bends so the gearbox holds a gear and is ready to pull.',
+        );
       push(
         'fun',
         tw.startIdx,
@@ -1095,6 +1124,7 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
     base,
     controlDeltas: inp.controlDeltas,
     ctxKind: ctx.kind,
+    ctxTier: ctx.conf.tier,
     ctxVehicle: ctx.vehicle,
     ctxModel: ctx.model,
     ctxFun: ctx.fun,
@@ -1125,6 +1155,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     pre.base !== base ||
     pre.controlDeltas !== inp.controlDeltas ||
     pre.ctxKind !== ctx.kind ||
+    pre.ctxTier !== ctx.conf.tier ||
     pre.ctxVehicle !== ctx.vehicle ||
     pre.ctxModel !== ctx.model ||
     pre.ctxFun !== ctx.fun ||
@@ -1499,7 +1530,7 @@ function climbGear(ctx: CueContext, v: number): { gear: number; rpm: number } | 
 function stopDetail(ctx: CueContext, st: PlannedStop): string {
   const parts: string[] = ['Turns like this often need a stop: slow early and be ready to stop.'];
   if (ctx.kind === 'hybrid') parts.push('If you wait, the engine shuts off; pull away on battery.');
-  else if (ctx.kind === 'ev') parts.push('If you wait, hold the car on the brake (or Auto Hold); waiting costs almost nothing.');
+  else if (ctx.kind === 'ev') parts.push('If you wait, hold the car on the brake (or Auto Hold, if your car has it); waiting costs almost nothing.');
   else if (ctx.vehicle.startStop) parts.push('If you wait, auto start-stop cuts the engine; keep the brake held.');
   else parts.push('If you wait, idle without revving.');
   if (st.dwellS > 0 && ctx.fun) parts.push('When it’s clear, pull away briskly but smoothly: no wheelspin, no racing the car beside you.');
@@ -1514,7 +1545,7 @@ function controlStopDetail(ctx: CueContext, st: PlannedStop): string {
 
   if (st.control?.kind === 'all-way-stop') parts.push('Take turns in order of arrival.');
   if (ctx.kind === 'hybrid') parts.push('The engine shuts off at the line.');
-  else if (ctx.kind === 'ev') parts.push('Hold on the brake (or Auto Hold); waiting uses almost nothing.');
+  else if (ctx.kind === 'ev') parts.push('Hold on the brake (or Auto Hold, if your car has it); waiting uses almost nothing.');
   else if (ctx.vehicle.startStop) parts.push('Auto start-stop cuts the engine while you stop; keep the brake held.');
   else parts.push('Come to a complete stop without revving.');
   const driveMode = ctx.kind === 'hybrid' ? ' on battery' : '';

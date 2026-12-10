@@ -1,21 +1,39 @@
 /** The chosen car: EPA ratings, powertrain badges, and how we modeled it. */
-import { useMemo } from 'react';
+import { useId, useMemo } from 'react';
 import { estimateStyle } from '../../engine/coach';
+import { EXACT, type UpgradeAction, approxPower, approxRpmBand, approxSeconds, approxWeightLb, ratingSource, vehicleConfidence } from '../../engine/vehicleData/confidence';
+import { isMotorDriven, isPlugInGasElectric } from '../../shared/powertrain';
 import type { VehicleProfile } from '../../shared/types';
 import { msToMph } from '../../shared/units';
 import { CLASS_LABEL, DRIVETRAIN_LABEL, POWERTRAIN_LABEL, SOURCE_LABEL, TRANSMISSION_LABEL, ratingUnit, steadyRatingAt } from './vehicleUi';
+import './SelectedVehicle.css';
 
 const lb = (kg: number) => `${(Math.round(kg / 0.45359237 / 10) * 10).toLocaleString('en-US')} lb`;
 const SPEEDS = [30, 45, 55, 65, 75];
+/** The owner typed it in (or the fuel log learned it): show it as given, never as a range. */
+const confirmed = (source: string | undefined) => source === 'owner' || source === 'learned';
 
-export function SelectedVehicle({ vehicle, onClear }: { vehicle: VehicleProfile; onClear: () => void }) {
+export function SelectedVehicle({
+  vehicle,
+  onClear,
+  onUpgrade,
+}: {
+  vehicle: VehicleProfile;
+  onClear: () => void;
+  /** Called when the owner taps the upgrade prompt. Without it the prompt is shown as text only. */
+  onUpgrade?: (id: UpgradeAction['id']) => void;
+}) {
+  const conf = useMemo(() => vehicleConfidence(vehicle), [vehicle]);
+  const upgrade = conf.upgrade;
+  const upgradeDetailId = useId();
   const unit = ratingUnit(vehicle);
   const epa = vehicle.epa;
-  const estimated = !epa && vehicle.assumptions.some((a) => a.startsWith('Ratings:'));
+  const source = ratingSource(vehicle);
+  const ratingLabel = source === 'epa' ? 'EPA' : source === 'owner' ? 'Your' : 'Est.';
   const flatOut = useMemo(() => estimateStyle(vehicle, 100).maxZeroTo45S, [vehicle]);
   const steady = useMemo(() => SPEEDS.map((mph) => ({ mph, rating: steadyRatingAt(vehicle, mph) })), [vehicle]);
   const electricish = vehicle.powertrain === 'electric' || vehicle.powertrain === 'hydrogen';
-  const greenish = electricish || vehicle.powertrain === 'hybrid' || vehicle.powertrain === 'plugin-hybrid';
+  const greenish = electricish || vehicle.powertrain === 'hybrid' || isPlugInGasElectric(vehicle.powertrain);
   const gears =
     vehicle.transmission === 'single-speed' || !vehicle.gears ? '' : `${vehicle.gears}-speed `;
 
@@ -45,38 +63,59 @@ export function SelectedVehicle({ vehicle, onClear }: { vehicle: VehicleProfile;
         <span className="badge">{CLASS_LABEL[vehicle.vehicleClass]}</span>
         {vehicle.forcedInduction && <span className="badge fun">{epa?.supercharged ? 'Supercharged' : 'Turbo'}</span>}
         {vehicle.regenCapable && <span className="badge info">Regenerative braking</span>}
-        {vehicle.startStop && !electricish && <span className="badge">Auto start-stop</span>}
+        {vehicle.startStop && !isMotorDriven(vehicle.powertrain) && <span className="badge">Auto start-stop</span>}
       </div>
+
+      <div className="vp-confidence">
+        <span className={`badge ${conf.tier >= 2 ? 'eco' : 'info'}`}>{conf.label}</span>
+        {conf.numbers !== 'exact' && <span className="subtle">Numbers for your car are estimates, shown as ranges.</span>}
+      </div>
+      {upgrade && (
+        <div className="vp-upgrade">
+          {onUpgrade ? (
+            <button type="button" className="btn sm" aria-describedby={upgradeDetailId} onClick={() => onUpgrade(upgrade.id)}>
+              {upgrade.label}
+            </button>
+          ) : (
+            <strong>{upgrade.label}</strong>
+          )}
+          <span id={upgradeDetailId} className="subtle">
+            {upgrade.detail}
+          </span>
+        </div>
+      )}
 
       <div className="vp-kpis">
         <div className="kpi">
-          <span className="kpi-label">{estimated ? 'Est. city' : 'EPA city'}</span>
+          <span className="kpi-label">{ratingLabel} city</span>
           <span className="kpi-value">{vehicle.ratedCityMpg}</span>
           <span className="kpi-sub">{unit}</span>
         </div>
         <div className="kpi">
-          <span className="kpi-label">{estimated ? 'Est. highway' : 'EPA highway'}</span>
+          <span className="kpi-label">{ratingLabel} highway</span>
           <span className="kpi-value">{vehicle.ratedHighwayMpg}</span>
           <span className="kpi-sub">{unit}</span>
         </div>
         <div className="kpi">
-          <span className="kpi-label">{estimated ? 'Est. combined' : 'EPA combined'}</span>
+          <span className="kpi-label">{ratingLabel} combined</span>
           <span className="kpi-value">{vehicle.ratedCombinedMpg}</span>
           <span className="kpi-sub">{unit}</span>
         </div>
         <div className="kpi">
           <span className="kpi-label">0-45 mph</span>
-          <span className="kpi-value">{flatOut.toFixed(1)} s</span>
+          <span className="kpi-value">{approxSeconds(flatOut, conf)} s</span>
           <span className="kpi-sub">flat out (est.)</span>
         </div>
       </div>
 
-      {vehicle.powertrain === 'plugin-hybrid' && epa && (epa.evRangeMi || epa.electricMpge) && (
+      {isPlugInGasElectric(vehicle.powertrain) && epa && (epa.evRangeMi || epa.electricMpge) && (
         <p className="muted">
           On battery: {epa.evRangeMi ? `${epa.evRangeMi} mi electric range` : ''}
           {epa.evRangeMi && epa.electricMpge ? ', ' : ''}
-          {epa.electricMpge ? `${epa.electricMpge.combined} MPGe` : ''}. The ratings above are for hybrid driving once the
-          battery is used.
+          {epa.electricMpge ? `${epa.electricMpge.combined} MPGe` : ''}.{' '}
+          {vehicle.powertrain === 'extended-range-ev'
+            ? 'The ratings above are for driving on the range extender once the battery is used.'
+            : 'The ratings above are for hybrid driving once the battery is used.'}
         </p>
       )}
       {vehicle.powertrain === 'electric' && epa?.evRangeMi && (
@@ -84,7 +123,7 @@ export function SelectedVehicle({ vehicle, onClear }: { vehicle: VehicleProfile;
           EPA range {epa.evRangeMi} mi{epa.kwhPer100Mi ? ` · ${epa.kwhPer100Mi.toFixed(0)} kWh per 100 mi` : ''}.
         </p>
       )}
-      {estimated && (
+      {source === 'estimated' && (
         <div className="alert info">These ratings are physics estimates. Add your real MPG under "Enter manually" for sharper advice.</div>
       )}
 
@@ -94,11 +133,11 @@ export function SelectedVehicle({ vehicle, onClear }: { vehicle: VehicleProfile;
           <dl className="vp-specs">
             <div>
               <dt>Weight (with driver)</dt>
-              <dd>{lb(vehicle.massKg)}</dd>
+              <dd>{conf.numbers === 'exact' || confirmed(vehicle.provenance?.massKg) ? lb(vehicle.massKg) : approxWeightLb(vehicle.massKg, conf)}</dd>
             </div>
             <div>
               <dt>Peak power</dt>
-              <dd>{Math.round(vehicle.peakPowerKw / 0.7457)} hp</dd>
+              <dd>{approxPower(vehicle.peakPowerKw / 0.7457, 'hp', confirmed(vehicle.provenance?.peakPowerKw) ? EXACT : conf)}</dd>
             </div>
             <div>
               <dt>Drag</dt>
@@ -124,7 +163,9 @@ export function SelectedVehicle({ vehicle, onClear }: { vehicle: VehicleProfile;
               <div>
                 <dt>Efficient engine speed</dt>
                 <dd>
-                  {vehicle.efficientRpm.min.toLocaleString('en-US')}-{vehicle.efficientRpm.max.toLocaleString('en-US')} rpm
+                  {conf.numbers === 'exact'
+                    ? `${vehicle.efficientRpm.min.toLocaleString('en-US')}-${vehicle.efficientRpm.max.toLocaleString('en-US')} rpm`
+                    : approxRpmBand(vehicle.efficientRpm.min, vehicle.efficientRpm.max, conf)}
                 </dd>
               </div>
             )}

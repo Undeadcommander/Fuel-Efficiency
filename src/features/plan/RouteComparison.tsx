@@ -3,8 +3,8 @@ import type { KeyboardEvent } from 'react';
 import { unknownControlSpans, validControls } from '../../engine/cues/features';
 import { isLight } from '../../shared/signals';
 import type { ScoredRoute, TrafficControl, VehicleProfile } from '../../shared/types';
-import { formatDuration, formatMiles, formatUsd } from '../../shared/units';
-import { fuelText, mpgText } from './planFormat';
+import { formatDuration, formatMiles } from '../../shared/units';
+import { costBandText, fuelBandText, mpgBandText } from './planFormat';
 
 export interface RouteComparisonProps {
   scored: ScoredRoute[];
@@ -86,9 +86,9 @@ export function RouteComparison({ scored, selectedRouteId, vehicle, onSelect }: 
                 <span className="subtle">distance</span>
               </span>
               <span>
-                <span className="stat-value">{fuelText(vehicle, s.fuel)}</span>
+                <span className="stat-value">{fuelBandText(vehicle, s.fuel)}</span>
                 <span className="subtle">
-                  {formatUsd(s.fuel.costUsd)} · {mpgText(vehicle, s.fuel.mpg)}
+                  {costBandText(vehicle, s.fuel.costUsd)} · {mpgBandText(vehicle, s.fuel.mpg)}
                 </span>
               </span>
             </div>

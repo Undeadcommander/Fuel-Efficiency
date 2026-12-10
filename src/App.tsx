@@ -1,6 +1,7 @@
 /** App shell: header, stepper, step content, setup sidebar. PARENT-OWNED. */
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { getHealth } from './api/client';
+import { ratingWord } from './engine/vehicleData/confidence';
 import { CoachPanel } from './features/coach/CoachPanel';
 import { StyleSelector } from './features/coach/StyleSelector';
 import { prewarmLocation } from './features/route/useLocationGate';
@@ -8,8 +9,16 @@ import { VehiclePicker } from './features/vehicle/VehiclePicker';
 import { prefetchMenus } from './features/vehicle/vehicleApi';
 import { DrivePlanView, RoutePlanner, SpiritedDrives, prefetchScreens } from './lazyScreens';
 import type { HealthResponse } from './shared/api';
+import { isPlugInGasElectric } from './shared/powertrain';
 import { levelForExhilaration } from './shared/style';
+import type { VehicleProfile } from './shared/types';
 import { isPlanStale, TRAFFIC_REFRESH_MS, useAppStore, type Step } from './state/store';
+
+/** "EPA", "Rated" or "Est." in front of the car's MPG ratings. */
+const ratingWordTitle = (v: VehicleProfile) => {
+  const w = ratingWord(v);
+  return w.charAt(0).toUpperCase() + w.slice(1);
+};
 
 const STEPS: Array<{ id: Step; label: string; hint: string }> = [
   { id: 'vehicle', label: 'Your car', hint: 'Any year, make & model' },
@@ -399,7 +408,7 @@ function SetupSidebar() {
         <strong>{vehicle ? vehicle.label : 'No car selected'}</strong>
         {vehicle && (
           <span className="subtle">
-            EPA {vehicle.ratedCityMpg}/{vehicle.ratedHighwayMpg}/{vehicle.ratedCombinedMpg} {electric ? 'MPGe' : 'MPG'}{' '}
+            {ratingWordTitle(vehicle)} {vehicle.ratedCityMpg}/{vehicle.ratedHighwayMpg}/{vehicle.ratedCombinedMpg} {electric ? 'MPGe' : 'MPG'}{' '}
             city/hwy/comb
           </span>
         )}
@@ -432,7 +441,7 @@ function SetupSidebar() {
             />
           </label>
         )}
-        {(electric || vehicle?.powertrain === 'plugin-hybrid') && (
+        {(electric || (vehicle && isPlugInGasElectric(vehicle.powertrain))) && (
           <label className="field">
             <span className="label">Electricity ($/kWh)</span>
             <PriceInput value={prices.electricityUsdPerKwh} onCommit={(v) => setPrices({ electricityUsdPerKwh: v })} />

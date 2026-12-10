@@ -1,6 +1,7 @@
 /** WORKSTREAM C: display helpers for plan numbers (US units, gal vs kWh). */
+import { bandText, costBand, fuelBand, rangeText, vehicleConfidence } from '../../engine/vehicleData/confidence';
 import type { FuelEstimate, VehicleProfile } from '../../shared/types';
-import { formatDuration, formatGallons, formatKwh, formatMpg, litersToGallons, metersToMiles } from '../../shared/units';
+import { formatDuration, formatGallons, formatKwh, formatMpg, formatUsd, litersToGallons, metersToMiles } from '../../shared/units';
 
 export const isElectricVehicle = (v: VehicleProfile | undefined) => v?.fuel.unit === 'kWh' || v?.fuel.kind === 'electricity';
 
@@ -10,8 +11,33 @@ export function fuelText(vehicle: VehicleProfile | undefined, est: FuelEstimate)
   return formatGallons(est.liters ?? 0);
 }
 
+/**
+ * Fuel or energy for a trip. A single value ("1.18 gal") for tiers 2-3 and unknown cars, a low-high band
+ * ("1.1-1.3 gal") while the car's weight and power are estimates (tiers 0-1).
+ */
+export function fuelBandText(vehicle: VehicleProfile | undefined, est: FuelEstimate): string {
+  const exact = fuelText(vehicle, est);
+  if (!vehicle) return exact;
+  const electric = isElectricVehicle(vehicle);
+  const value = electric ? (est.kWh ?? 0) : litersToGallons(est.liters ?? 0);
+  const band = fuelBand(value, vehicleConfidence(vehicle));
+  if (!band) return exact;
+  return `${rangeText(band.lo, band.hi, band.hi >= 1 ? 1 : 2)} ${electric ? 'kWh' : 'gal'}`;
+}
+
+/** A trip cost: "$4.45", or "$4.10-$4.80" while the car's numbers are estimates (tiers 0-1). */
+export function costBandText(vehicle: VehicleProfile | undefined, usd: number): string {
+  return vehicle ? costBand(usd, vehicleConfidence(vehicle)) : formatUsd(usd);
+}
+
 export function mpgText(vehicle: VehicleProfile | undefined, mpg: number): string {
   return formatMpg(mpg, isElectricVehicle(vehicle));
+}
+
+/** A trip's MPG: "34 MPG", or "31-37 MPG" while the car's numbers are estimates (tiers 0-1). */
+export function mpgBandText(vehicle: VehicleProfile | undefined, mpg: number): string {
+  if (!vehicle) return mpgText(vehicle, mpg);
+  return `${bandText(mpg, vehicleConfidence(vehicle))} ${isElectricVehicle(vehicle) ? 'MPGe' : 'MPG'}`;
 }
 
 /** Difference baseline − plan in display units ("0.24 gal" / "1.1 kWh"), positive = saved. */

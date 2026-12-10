@@ -6,11 +6,16 @@
  *
  * This step never fails the build: on any problem it writes an index with no years (so the app uses the live API
  * for everything), prints a GitHub Actions warning and exits 0.
+ *
+ * After the catalog is written it also refits the per-class fleet trends (src/engine/vehicleData/classTrends.ts, see
+ * scripts/lib/classRefit.ts). A refit problem is logged and leaves the existing file alone; it never fails the build.
+ * `--refit-only [--out <dir>]` (npm run catalog:refit) refits from an existing catalog directory without downloading.
  */
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { VEHICLE_CATALOG_VERSION, type VehicleCatalogIndex } from '../src/shared/vehicleCatalog';
 import { buildCatalog, parseCsv, unzipSingleFile, validateRows } from '../server/lib/vehicleCatalog';
+import { type RefitRecord, readCatalogRecords, writeClassTrends } from './lib/classRefit';
 
 const SOURCE_URL = 'https://www.fueleconomy.gov/feg/epadata/vehicles.csv.zip';
 const USER_AGENT = 'ThrottleCoach/1.0 (fuel-economy coaching app)';
@@ -57,8 +62,22 @@ async function resetDir(dir: string): Promise<void> {
   }
 }
 
+/** Refit the class trends; any failure is logged and the existing generated file stays as it is. */
+async function refit(records: () => Promise<RefitRecord[]> | RefitRecord[]): Promise<void> {
+  try {
+    const { written, rows } = await writeClassTrends(await records());
+    console.log(`Class trends: ${written ? 'updated' : 'unchanged'} (${rows} class-years) in src/engine/vehicleData/classTrends.ts`);
+  } catch (err) {
+    console.log(`::warning::Class trends refit skipped, keeping the existing file: ${describe(err).replace(/\r?\n/g, ' ')}`);
+  }
+}
+
 async function main(): Promise<void> {
   const out = path.resolve(arg('out') ?? 'public/vehicles/v1');
+  if (process.argv.includes('--refit-only')) {
+    await refit(() => readCatalogRecords(out));
+    return;
+  }
   const nowArg = arg('now');
   const now = nowArg ? new Date(nowArg) : new Date();
   if (Number.isNaN(now.getTime())) throw new Error(`invalid --now value: ${nowArg}`);
@@ -100,6 +119,7 @@ async function main(): Promise<void> {
       `Vehicle catalog: ${years.length} years, ${stats.mapped} rows (${stats.skipped} skipped), ` +
         `${(total / 1024 / 1024).toFixed(1)} MB written to ${out} in ${seconds}s (settled through ${index.settledThrough})`,
     );
+    await refit(() => years.flatMap((y) => Object.values(y.records)));
   } catch (err) {
     const reason = describe(err).replace(/\r?\n/g, ' ');
     console.log(`::warning::Vehicle catalog: ${reason}`);

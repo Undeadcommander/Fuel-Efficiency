@@ -5,6 +5,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { compareLevels, estimateStyle } from '../../engine/coach';
+import { approxSeconds, bandText, costBand, vehicleConfidence } from '../../engine/vehicleData/confidence';
 import { costPer100Mi } from '../../engine/vehicleData/fuels';
 import { EFFICIENCY_LEVELS, levelForExhilaration } from '../../shared/style';
 import { formatUsd } from '../../shared/units';
@@ -36,6 +37,7 @@ export function StyleSelector() {
   const rows = useMemo(() => (vehicle ? compareLevels(vehicle, prices) : undefined), [vehicle, prices]);
   const now = useMemo(() => (vehicle ? estimateStyle(vehicle, draft, prices) : undefined), [vehicle, draft, prices]);
   const hyper = rows?.[0];
+  const conf = vehicle ? vehicleConfidence(vehicle) : undefined;
 
   const sliderId = useId();
   const groupLabelId = useId();
@@ -133,8 +135,8 @@ export function StyleSelector() {
         <div className="ss-readout" aria-live="polite">
           <Readout
             label={`Expected ${now.ratingUnit}`}
-            value={String(now.expectedMpg.combined)}
-            sub={`${now.expectedMpg.city} city · ${now.expectedMpg.highway} hwy`}
+            value={conf ? bandText(now.expectedMpg.combined, conf) : String(now.expectedMpg.combined)}
+            sub={conf ? `${bandText(now.expectedMpg.city, conf)} city · ${bandText(now.expectedMpg.highway, conf)} hwy` : `${now.expectedMpg.city} city · ${now.expectedMpg.highway} hwy`}
             delta={
               draft === 0
                 ? 'Best possible'
@@ -144,15 +146,15 @@ export function StyleSelector() {
           />
           <Readout
             label="Cost per 100 mi"
-            value={formatUsd(now.costPer100Mi)}
+            value={conf ? costBand(now.costPer100Mi, conf) : formatUsd(now.costPer100Mi)}
             sub={`At the EPA rating: ${formatUsd(costPer100Mi(vehicle.ratedCombinedMpg, vehicle.fuel.kind, prices))}`}
             delta={draft === 0 ? 'Lowest cost' : `+${formatUsd(Math.max(0, now.costPer100Mi - hyper.costPer100Mi))} vs Hypermiler`}
             tone={draft === 0 ? 'eco' : 'neutral'}
           />
           <Readout
             label="0-45 mph"
-            value={`${now.zeroTo45S.toFixed(1)} s`}
-            sub={`Flat out: ${now.maxZeroTo45S.toFixed(1)} s`}
+            value={conf && conf.numbers !== 'exact' ? `${approxSeconds(now.zeroTo45S, conf)} s` : `${now.zeroTo45S.toFixed(1)} s`}
+            sub={`Flat out: ${conf && conf.numbers !== 'exact' ? approxSeconds(now.maxZeroTo45S, conf) : now.maxZeroTo45S.toFixed(1)} s`}
             delta={
               Math.abs(hyper.zeroTo45S - now.zeroTo45S) < 0.3
                 ? 'Fuel-optimal launch'
