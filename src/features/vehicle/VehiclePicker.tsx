@@ -141,13 +141,6 @@ export function VehiclePicker() {
         {vehicle && justPicked && <p className="sr-only">Selected {vehicle.label}.</p>}
       </div>
 
-      {vehicle && (
-        <div className="stack">
-          <TuneMyCar vehicle={vehicle} openRequest={tuneRequest} />
-          <FuelLog vehicle={vehicle} openRequest={logRequest} />
-        </div>
-      )}
-
       <section ref={changeRef} className="card" aria-labelledby={`${tabsId}-title`}>
         <div className="stack gap-xs">
           <h2 id={`${tabsId}-title`}>{vehicle ? 'Change car' : 'Your car'}</h2>
@@ -185,6 +178,13 @@ export function VehiclePicker() {
           {mode === 'manual' && <ManualEntry key={manualKey} prefill={manualPrefill} onPick={pick} />}
         </div>
       </section>
+
+      {vehicle && (
+        <div className="stack">
+          <TuneMyCar vehicle={vehicle} openRequest={tuneRequest} />
+          <FuelLog vehicle={vehicle} openRequest={logRequest} />
+        </div>
+      )}
     </div>
   );
 }

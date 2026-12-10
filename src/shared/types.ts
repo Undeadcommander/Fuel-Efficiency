@@ -263,8 +263,6 @@ export interface OwnerTuning {
   /** Manual gear selection: paddles or a +/- gate (automatics, DCTs, CVTs with steps). */
   manualShift?: boolean;
   adaptiveCruise?: boolean;
-  /** Eco-coasting ("sailing"): the car decouples the engine when you lift off. */
-  ecoCoasting?: boolean;
   /** Plug-ins: a battery hold/save mode. */
   chargeHold?: boolean;
   /** Holds the car at a stop without the brake pedal. */

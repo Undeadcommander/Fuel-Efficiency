@@ -366,8 +366,7 @@ export type CarFeature =
   | 'eco-mode' // an Eco drive mode
   | 'sport-mode' // a Sport / Power drive mode (or a CVT's S position)
   | 'auto-hold' // brake hold at a stop
-  | 'adaptive-cruise'
-  | 'eco-coasting'; // engine-decoupled "sailing" mode
+  | 'adaptive-cruise';
 
 /** The owner's answer about a feature from "Tune for my car": true, false, or undefined when not answered. */
 export function featureAnswer(v: VehicleProfile, f: CarFeature): boolean | undefined {
@@ -390,8 +389,6 @@ export function featureAnswer(v: VehicleProfile, f: CarFeature): boolean | undef
       return t.autoHold;
     case 'adaptive-cruise':
       return t.adaptiveCruise;
-    case 'eco-coasting':
-      return t.ecoCoasting;
   }
 }
 

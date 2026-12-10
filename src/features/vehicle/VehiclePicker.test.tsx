@@ -287,7 +287,11 @@ describe('VehiclePicker: upgrade prompt', () => {
     useAppStore.getState().setVehicle(buildVehicleProfile(camry));
     render(<VehiclePicker />);
     expect(screen.getByText('Based on EPA ratings; weight and power estimated')).toBeInTheDocument();
+    const changeSection = screen.getByRole('region', { name: 'Change car' });
     const panel = screen.getByText('Tune for my car', { selector: '.owner-panel-title' }).closest('details')!;
+    const logPanel = screen.getByText('Fuel log', { selector: '.owner-panel-title' }).closest('details')!;
+    expect(changeSection.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(changeSection.compareDocumentPosition(logPanel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel).not.toHaveAttribute('open');
     fireEvent.click(screen.getByRole('button', { name: 'Tune for my car' }));
     await waitFor(() => expect(panel).toHaveAttribute('open'));

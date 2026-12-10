@@ -91,3 +91,77 @@
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+.tm-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+}
+.tm-label-row > label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.tm-source {
+  font-size: 0.75rem;
+  padding: 1px 8px;
+}
+
+.tm-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+.tm-input-row > .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tm-input-locked {
+  background: var(--surface-2);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.tm-override-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.tm-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: var(--scrim);
+}
+.tm-dialog {
+  width: min(100%, 440px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.tm-dialog-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.tm-dialog-body {
+  color: var(--text-2);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+.tm-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}

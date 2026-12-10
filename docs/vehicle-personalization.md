@@ -42,7 +42,7 @@ what the app recommends: every cue stays at or under the posted limit.
 | 1. Free data | `provenance` on `VehicleProfile`; VIN horsepower feeds EPA profiles; one shared `vehicleTraits` behind the coach, style model and drives | Done |
 | 2. Data-driven detection | Sporty / true 4WD / SUV decided from data (power-to-weight, class, vPIC), nameplate regexes kept as overrides; powertrain families incl. a new extended-range EV `Powertrain` | Done |
 | 3. Tiers and standard playbook | Tier computation; archetypes; range and conditional wording in coach, cues and drive tips; tier label and one upgrade prompt on the vehicle card | Done |
-| 4. Owner input and learning | "Tune for my car" panel (weight, hp, regen, drive modes, ACC, eco-coasting, tires); fill-up and trip log correction; class tables refit at catalog build | Done |
+| 4. Owner input and learning | "Tune for my car" panel (weight, hp, regen, drive modes, ACC, tires); fill-up and trip log correction; class tables refit at catalog build | Done |
 
 ## Phase 1 notes (for later phases)
 
@@ -97,8 +97,7 @@ what the app recommends: every cue stays at or under the posted limit.
   feet. Road facts (limits, grades, route distances) and comparisons between two plans or levels stay exact.
 - MPG labels follow `ratingSource(v)`/`ratingWord(v)`: "EPA" only for EPA ratings (also when matched from a VIN),
   "rated"/"Your" for owner-entered, "est." for estimates.
-- Driver-selectable features (one-pedal, regen levels, hold mode, paddles, drive modes, Auto Hold, ACC,
-  eco-coasting) are worded with `ifFeature(v, feature, direct, conditional)`. `featureConfirmed` always returns
+- Driver-selectable features (one-pedal, regen levels, hold mode, paddles, drive modes, Auto Hold, ACC) are worded with `ifFeature(v, feature, direct, conditional)`. `featureConfirmed` always returns
   false until the phase 4 panel stores the owner's answers, so every tier currently gets the conditional wording.
 - Upgrade prompts: manual tier 0 → "Add your MPG"; manual tier 1 → "Add weight and horsepower" (or "Add the curb
   weight" when power is known); EPA gas/diesel listing without a VIN → "Add your VIN" (doesn't raise the tier, since
@@ -128,8 +127,8 @@ what the app recommends: every cue stays at or under the posted limit.
 - Features: `featureAnswer` reads the tuning (`true`/`false`/not answered); `ifFeature(v, f, direct, conditional,
   absent?)` gives direct wording when confirmed and, where a call site provides it, plain wording without the
   feature when the owner said the car doesn't have it. Eco and Sport are separate features (`eco-mode`,
-  `sport-mode`): one answer never implies the other. Not yet read by any advice: Auto Hold, adaptive cruise and
-  eco-coasting (asked, stored and counted toward tier 2; tips can use them later).
+  `sport-mode`): one answer never implies the other. Not yet read by any advice: Auto Hold and adaptive cruise
+  (asked, stored and counted toward tier 2; tips can use them later).
 - Real-world factor (`VehicleProfile.realWorldFactor`, 0.85-1.15): fitted from at least 3 usable log entries as total
   expected fuel over total used (entries more than 2x off the estimate are left out), else from the tires (winter
   0.96, all-terrain 0.93). It scales `constantSpeedConsumption` (plans, route scoring and drives follow) and the coach's
@@ -141,7 +140,7 @@ what the app recommends: every cue stays at or under the posted limit.
 - Privacy: `vehicleForRequest` (`src/shared/vehicleRequest.ts`) strips the tuning, the correction, the build input,
   the EPA record and the VIN from every vehicle sent to the API (routes and drive discovery). The fuel log is never
   sent. If the browser won't store data, answers and entries are kept for the visit and the UI says so.
-- UI: "Tune for my car" and "Fuel log" panels under the car card (`src/features/vehicle/TuneMyCar.tsx`,
+- UI: "Tune for my car" and "Fuel log" panels below the Change car section (`src/features/vehicle/TuneMyCar.tsx`,
   `FuelLog.tsx`), opened and focused by the card's upgrade prompt; "Log this drive" under the plan KPIs
   (`src/features/plan/LogThisDrive.tsx`).
 - B4 class refit: `npm run catalog` now also refits the class tables from the EPA catalog

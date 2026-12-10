@@ -162,11 +162,22 @@ describe('tuneVehicle', () => {
     expect(back.constantSpeedConsumption[2].per100km).toBeCloseTo(CIVIC_2020.constantSpeedConsumption[2].per100km, 9);
   });
 
-  it('gives the estimates for the panel’s placeholders', () => {
+  it('gives the estimates and provenance sources for the panel’s placeholders', () => {
     const e = estimatesFor(tuneVehicle(epaCar(), { curbWeightLb: 2500 }));
     expect(e.curbWeightLb).toBe(estimatesFor(epaCar()).curbWeightLb); // from the untuned car
     expect(e.curbWeightLb % 10).toBe(0);
     expect(e.horsepower).toBeGreaterThan(80);
+    expect(e.weightSource).toBe('estimate');
+    expect(e.powerSource).toBe('estimate');
+
+    const ev = estimatesFor(buildVehicleProfile(record('ev-sedan')));
+    expect(ev.weightSource).toBe('estimate');
+    expect(ev.powerSource).toBe('epa');
+
+    const vinCar = buildVehicleProfile(record('gas-midsize-8at'), { horsepower: 203, displacementL: 2.5 });
+    const vinEst = estimatesFor(tuneVehicle(vinCar, { horsepower: 250 }));
+    expect(vinEst.powerSource).toBe('vin');
+    expect(vinEst.horsepower).toBe(203);
   });
 });
 

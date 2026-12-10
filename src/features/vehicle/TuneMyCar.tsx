@@ -4,8 +4,8 @@
  * the car on screen. Blank / "Not sure" means not answered, and only typed numbers count as the owner's.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { canRetune, carKey, estimatesFor } from '../../engine/vehicleData/tuning';
-import { isMotorDriven, isPlugInGasElectric } from '../../shared/powertrain';
+import { type SpecSource, canRetune, carKey, estimatesFor } from '../../engine/vehicleData/tuning';
+import { isPlugInGasElectric } from '../../shared/powertrain';
 import type { OwnerTuning, VehicleProfile } from '../../shared/types';
 import { unsavedNote, useOwnerData } from '../../state/ownerData';
 import './TuneMyCar.css';
@@ -14,7 +14,7 @@ const WEIGHT_RANGE = [800, 26_000] as const;
 const POWER_RANGE = [20, 2_500] as const;
 
 type Tri = '' | 'yes' | 'no';
-type BoolKey = 'ecoMode' | 'sportMode' | 'manualShift' | 'adaptiveCruise' | 'ecoCoasting' | 'chargeHold' | 'autoHold';
+type BoolKey = 'ecoMode' | 'sportMode' | 'manualShift' | 'adaptiveCruise' | 'chargeHold' | 'autoHold';
 
 const REGEN_OPTIONS: Array<[string, string]> = [
   ['', 'Not sure'],
@@ -33,6 +33,38 @@ const toTri = (b: boolean | undefined): Tri => (b === undefined ? '' : b ? 'yes'
 const fromTri = (t: Tri): boolean | undefined => (t === '' ? undefined : t === 'yes');
 const num = (n: number | undefined) => (n === undefined ? '' : String(n));
 const fmt = (n: number) => n.toLocaleString('en-US');
+const isDatabaseSource = (s: SpecSource): s is 'epa' | 'vin' => s === 'epa' || s === 'vin';
+
+function databaseName(s: 'epa' | 'vin'): string {
+  return s === 'vin' ? 'NHTSA VIN database' : 'EPA database (fueleconomy.gov)';
+}
+
+function sourceBadge(source: SpecSource, hasOverride: boolean): { text: string; tone: string } {
+  if (hasOverride) return { text: 'Your override', tone: 'eco' };
+  if (source === 'vin') return { text: 'From VIN database', tone: 'info' };
+  if (source === 'epa') return { text: 'From EPA database', tone: 'info' };
+  if (source === 'owner') return { text: 'Your entry', tone: 'eco' };
+  return { text: 'Estimated', tone: '' };
+}
+
+function specHelper(kind: 'weight' | 'power', value: number, source: SpecSource, hasOverride: boolean): string {
+  const formatted = kind === 'weight' ? `${fmt(value)} lb` : `${fmt(value)} hp`;
+  const tip =
+    kind === 'weight'
+      ? 'Door-jamb sticker or owner’s manual, without driver.'
+      : 'Peak system power for hybrids and EVs.';
+  if (isDatabaseSource(source)) {
+    const db = databaseName(source);
+    if (hasOverride) return `Overriding the ${formatted} value from the ${db}. Leave blank and save to use it again.`;
+    return `Pulled from the ${db} (${formatted}).`;
+  }
+  if (source === 'owner') {
+    return hasOverride ? `Overriding your ${formatted} manual entry. ${tip}` : `Entered manually: ${formatted}. ${tip}`;
+  }
+  return `Estimated at ${formatted} (not in our vehicle databases). ${tip}`;
+}
+
+type ConfirmField = 'weight' | 'power';
 
 /** Parses what was typed. Blank is "not answered"; anything else must be a number in range. */
 function parseField(text: string, [lo, hi]: readonly [number, number], unit: string): { value?: number; error?: string } {
@@ -66,8 +98,11 @@ export function TuneMyCar({ vehicle, openRequest = 0 }: Props) {
         const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
         el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
       }
-      // A saved car that can't be rebuilt has the weight field disabled: start at the first question instead.
-      const first = firstRef.current && !firstRef.current.disabled ? firstRef.current : el?.querySelector<HTMLElement>('select');
+      // A saved car that can't be rebuilt has the weight field disabled; a database-locked field is readOnly: start at the first editable control.
+      const first =
+        firstRef.current && !firstRef.current.disabled && !firstRef.current.readOnly
+          ? firstRef.current
+          : el?.querySelector<HTMLElement>('input:not(:disabled):not([readonly]), select');
       first?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(id);
@@ -89,10 +124,25 @@ export function TuneMyCar({ vehicle, openRequest = 0 }: Props) {
 function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId: string; firstRef: React.RefObject<HTMLInputElement | null> }) {
   const stored = useOwnerData((s) => s.tuning[carId]);
   const saveTuning = useOwnerData((s) => s.saveTuning);
-  const ids = { weight: useId(), power: useId(), weightErr: useId(), powerErr: useId() };
+  const ids = {
+    weight: useId(),
+    power: useId(),
+    weightErr: useId(),
+    powerErr: useId(),
+    dialogTitle: useId(),
+    dialogBody: useId(),
+  };
+  const powerRef = useRef<HTMLInputElement>(null);
+  const keepBtnRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const [weight, setWeight] = useState(num(stored?.curbWeightLb));
   const [power, setPower] = useState(num(stored?.horsepower));
+  const [unlocked, setUnlocked] = useState<{ weight: boolean; power: boolean }>({
+    weight: stored?.curbWeightLb !== undefined,
+    power: stored?.horsepower !== undefined,
+  });
+  const [confirmField, setConfirmField] = useState<ConfirmField | null>(null);
   const [regen, setRegen] = useState<string>(stored?.regen ?? '');
   const [tires, setTires] = useState<string>(stored?.tires ?? '');
   const [flags, setFlags] = useState<Record<BoolKey, Tri>>({
@@ -100,7 +150,6 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
     sportMode: toTri(stored?.sportMode),
     manualShift: toTri(stored?.manualShift),
     adaptiveCruise: toTri(stored?.adaptiveCruise),
-    ecoCoasting: toTri(stored?.ecoCoasting),
     chargeHold: toTri(stored?.chargeHold),
     autoHold: toTri(stored?.autoHold),
   });
@@ -109,8 +158,44 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
 
   const retune = canRetune(vehicle);
   const estimate = useMemo(() => estimatesFor(vehicle), [vehicle]);
-  const motor = isMotorDriven(vehicle.powertrain);
   const showManualShift = vehicle.transmission !== 'manual' && vehicle.transmission !== 'single-speed';
+  const weightLocked = retune && isDatabaseSource(estimate.weightSource) && !unlocked.weight;
+  const powerLocked = retune && isDatabaseSource(estimate.powerSource) && !unlocked.power;
+
+  useEffect(() => {
+    if (!confirmField) return;
+    keepBtnRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setConfirmField(null);
+        returnFocusRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmField]);
+
+  const askUnlock = (field: ConfirmField, trigger?: HTMLElement | null) => {
+    returnFocusRef.current = trigger ?? (document.activeElement as HTMLElement | null);
+    setConfirmField(field);
+  };
+
+  const cancelUnlock = () => {
+    setConfirmField(null);
+    returnFocusRef.current?.focus();
+  };
+
+  const confirmUnlock = () => {
+    const field = confirmField;
+    if (!field) return;
+    setUnlocked((u) => ({ ...u, [field]: true }));
+    setConfirmField(null);
+    requestAnimationFrame(() => {
+      const target = field === 'weight' ? firstRef.current : powerRef.current;
+      target?.focus();
+    });
+  };
 
   const setFlag = (k: BoolKey, v: Tri) => {
     setFlags((f) => ({ ...f, [k]: v }));
@@ -119,14 +204,16 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
 
   const save = (e: React.FormEvent) => {
     e.preventDefault();
-    const w = retune ? parseField(weight, WEIGHT_RANGE, 'lb') : { value: stored?.curbWeightLb };
-    const p = retune ? parseField(power, POWER_RANGE, 'hp') : { value: stored?.horsepower };
+    const w = retune && !weightLocked ? parseField(weight, WEIGHT_RANGE, 'lb') : { value: weightLocked ? undefined : stored?.curbWeightLb };
+    const p = retune && !powerLocked ? parseField(power, POWER_RANGE, 'hp') : { value: powerLocked ? undefined : stored?.horsepower };
     if (w.error || p.error) {
       setErrors({ weight: w.error, power: p.error });
       setMessage('');
       return;
     }
     setErrors({});
+    if (w.value === undefined && isDatabaseSource(estimate.weightSource)) setUnlocked((u) => ({ ...u, weight: false }));
+    if (p.value === undefined && isDatabaseSource(estimate.powerSource)) setUnlocked((u) => ({ ...u, power: false }));
     const answers: OwnerTuning = {
       curbWeightLb: w.value,
       horsepower: p.value,
@@ -142,9 +229,11 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
     saveTuning(carId, undefined);
     setWeight('');
     setPower('');
+    setUnlocked({ weight: false, power: false });
+    setConfirmField(null);
     setRegen('');
     setTires('');
-    setFlags({ ecoMode: '', sportMode: '', manualShift: '', adaptiveCruise: '', ecoCoasting: '', chargeHold: '', autoHold: '' });
+    setFlags({ ecoMode: '', sportMode: '', manualShift: '', adaptiveCruise: '', chargeHold: '', autoHold: '' });
     setErrors({});
     setMessage('Answers cleared.');
   };
@@ -162,24 +251,52 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
         {!retune && <p className="subtle">Weight and horsepower can’t be applied to this saved car. Pick it again to use them.</p>}
         <div className="grid-2 tm-numbers">
           <div className="field">
-            <label htmlFor={ids.weight}>Curb weight (lb)</label>
-            <input
-              ref={firstRef}
-              id={ids.weight}
-              className="input"
-              inputMode="numeric"
-              autoComplete="off"
-              disabled={!retune}
-              placeholder={fmt(estimate.curbWeightLb)}
-              value={weight}
-              aria-invalid={errors.weight ? true : undefined}
-              aria-describedby={errors.weight ? ids.weightErr : undefined}
-              onChange={(e) => {
-                setWeight(e.target.value);
-                setMessage('');
-              }}
-            />
-            <span className="subtle">Estimate: {fmt(estimate.curbWeightLb)} lb. Door-jamb sticker or owner’s manual, without driver.</span>
+            <div className="tm-label-row">
+              <label htmlFor={ids.weight}>Curb weight (lb)</label>
+              <SourcePill source={estimate.weightSource} hasOverride={stored?.curbWeightLb !== undefined} />
+            </div>
+            <div className="tm-input-row">
+              <input
+                ref={firstRef}
+                id={ids.weight}
+                className={`input ${weightLocked ? 'tm-input-locked' : ''}`}
+                inputMode="numeric"
+                autoComplete="off"
+                disabled={!retune}
+                readOnly={weightLocked}
+                placeholder={fmt(estimate.curbWeightLb)}
+                value={weightLocked ? fmt(estimate.curbWeightLb) : weight}
+                aria-invalid={errors.weight ? true : undefined}
+                aria-describedby={errors.weight ? ids.weightErr : undefined}
+                onClick={weightLocked ? (e) => askUnlock('weight', e.currentTarget) : undefined}
+                onKeyDown={
+                  weightLocked
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Backspace' || (e.key.length === 1 && !e.ctrlKey && !e.metaKey)) {
+                          e.preventDefault();
+                          askUnlock('weight', e.currentTarget);
+                        }
+                      }
+                    : undefined
+                }
+                onChange={(e) => {
+                  if (weightLocked) return;
+                  setWeight(e.target.value);
+                  setMessage('');
+                }}
+              />
+              {weightLocked && (
+                <button
+                  type="button"
+                  className="btn sm tm-override-btn"
+                  aria-label="Override curb weight from database"
+                  onClick={(e) => askUnlock('weight', e.currentTarget)}
+                >
+                  Override…
+                </button>
+              )}
+            </div>
+            <span className="subtle">{specHelper('weight', estimate.curbWeightLb, estimate.weightSource, stored?.curbWeightLb !== undefined)}</span>
             {errors.weight && (
               <span id={ids.weightErr} className="tm-error">
                 {errors.weight}
@@ -187,23 +304,52 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
             )}
           </div>
           <div className="field">
-            <label htmlFor={ids.power}>Horsepower (hp)</label>
-            <input
-              id={ids.power}
-              className="input"
-              inputMode="numeric"
-              autoComplete="off"
-              disabled={!retune}
-              placeholder={fmt(estimate.horsepower)}
-              value={power}
-              aria-invalid={errors.power ? true : undefined}
-              aria-describedby={errors.power ? ids.powerErr : undefined}
-              onChange={(e) => {
-                setPower(e.target.value);
-                setMessage('');
-              }}
-            />
-            <span className="subtle">Estimate: {fmt(estimate.horsepower)} hp. Peak system power for hybrids and EVs.</span>
+            <div className="tm-label-row">
+              <label htmlFor={ids.power}>Horsepower (hp)</label>
+              <SourcePill source={estimate.powerSource} hasOverride={stored?.horsepower !== undefined} />
+            </div>
+            <div className="tm-input-row">
+              <input
+                ref={powerRef}
+                id={ids.power}
+                className={`input ${powerLocked ? 'tm-input-locked' : ''}`}
+                inputMode="numeric"
+                autoComplete="off"
+                disabled={!retune}
+                readOnly={powerLocked}
+                placeholder={fmt(estimate.horsepower)}
+                value={powerLocked ? fmt(estimate.horsepower) : power}
+                aria-invalid={errors.power ? true : undefined}
+                aria-describedby={errors.power ? ids.powerErr : undefined}
+                onClick={powerLocked ? (e) => askUnlock('power', e.currentTarget) : undefined}
+                onKeyDown={
+                  powerLocked
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Backspace' || (e.key.length === 1 && !e.ctrlKey && !e.metaKey)) {
+                          e.preventDefault();
+                          askUnlock('power', e.currentTarget);
+                        }
+                      }
+                    : undefined
+                }
+                onChange={(e) => {
+                  if (powerLocked) return;
+                  setPower(e.target.value);
+                  setMessage('');
+                }}
+              />
+              {powerLocked && (
+                <button
+                  type="button"
+                  className="btn sm tm-override-btn"
+                  aria-label="Override horsepower from database"
+                  onClick={(e) => askUnlock('power', e.currentTarget)}
+                >
+                  Override…
+                </button>
+              )}
+            </div>
+            <span className="subtle">{specHelper('power', estimate.horsepower, estimate.powerSource, stored?.horsepower !== undefined)}</span>
             {errors.power && (
               <span id={ids.powerErr} className="tm-error">
                 {errors.power}
@@ -231,7 +377,6 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
           {tri('sportMode', 'Sport drive mode')}
           {showManualShift && tri('manualShift', 'Manual gear selection', 'Paddles or a +/- gate')}
           {tri('adaptiveCruise', 'Adaptive cruise control')}
-          {!motor && tri('ecoCoasting', 'Eco-coasting (“sailing”)', 'The engine disconnects when you lift off')}
           {isPlugInGasElectric(vehicle.powertrain) && tri('chargeHold', 'Battery hold or save mode')}
           {tri('autoHold', 'Auto Hold', 'Holds the car at a stop without the brake pedal')}
         </div>
@@ -264,8 +409,48 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
       <p className="subtle">
         Your answers raise how closely the advice fits your car and turn “If your car has…” tips into direct instructions. They stay on this device.
       </p>
+
+      {confirmField && (() => {
+        const isWeight = confirmField === 'weight';
+        const src = isWeight ? estimate.weightSource : estimate.powerSource;
+        if (!isDatabaseSource(src)) return null;
+        const db = databaseName(src);
+        const value = isWeight ? `${fmt(estimate.curbWeightLb)} lb` : `${fmt(estimate.horsepower)} hp`;
+        return (
+          <div
+            className="tm-dialog-backdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) cancelUnlock();
+            }}
+          >
+            <div className="tm-dialog" role="dialog" aria-modal="true" aria-labelledby={ids.dialogTitle} aria-describedby={ids.dialogBody}>
+              <h3 id={ids.dialogTitle} className="tm-dialog-title">
+                {isWeight ? 'Override database curb weight?' : 'Override database horsepower?'}
+              </h3>
+              <p id={ids.dialogBody} className="tm-dialog-body">
+                {isWeight
+                  ? `This curb weight (${value}) was pulled directly from the ${db} for your vehicle, so it’s usually already accurate. You only need to change it if your car has been modified or you have a verified scale weight.`
+                  : `This horsepower rating (${value}) was pulled directly from the ${db} for your vehicle, so it’s usually already accurate. You only need to change it if your car has been modified or the record doesn’t match your trim.`}
+              </p>
+              <div className="tm-dialog-actions">
+                <button type="button" className="btn" onClick={confirmUnlock}>
+                  Edit anyway
+                </button>
+                <button ref={keepBtnRef} type="button" className="btn primary" onClick={cancelUnlock}>
+                  Keep database value
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </form>
   );
+}
+
+function SourcePill({ source, hasOverride }: { source: SpecSource; hasOverride: boolean }) {
+  const { text, tone } = sourceBadge(source, hasOverride);
+  return <span className={`badge ${tone} tm-source`.trim()}>{text}</span>;
 }
 
 function SelectField({ label, value, options, onChange }: { label: string; value: string; options: Array<[string, string]>; onChange: (v: string) => void }) {

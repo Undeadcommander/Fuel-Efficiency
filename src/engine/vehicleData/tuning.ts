@@ -8,7 +8,7 @@
  * - The real-world factor scales the consumption curve (every engine fits to it): fitted from the fuel log once
  *   there are enough entries, otherwise from the tires. It is bounded to +/-15%.
  */
-import type { FuelLogEntry, OwnerTuning, VehicleProfile, VehicleProvenance } from '../../shared/types';
+import type { FuelLogEntry, OwnerTuning, ProvenanceSource, VehicleProfile, VehicleProvenance } from '../../shared/types';
 import { KWH_PER_GGE } from '../../shared/units';
 import { buildManualProfile, buildVehicleProfile } from '../vehicleProfile';
 import { DRIVER_KG } from './classTables';
@@ -45,7 +45,7 @@ export function hasAnswers(t: OwnerTuning | undefined): t is OwnerTuning {
 }
 
 /** Feature answers only (not weight, horsepower or tires). */
-const FEATURE_KEYS = ['regen', 'ecoMode', 'sportMode', 'manualShift', 'adaptiveCruise', 'ecoCoasting', 'chargeHold', 'autoHold'] as const;
+const FEATURE_KEYS = ['regen', 'ecoMode', 'sportMode', 'manualShift', 'adaptiveCruise', 'chargeHold', 'autoHold'] as const;
 export const answeredFeatures = (t: OwnerTuning | undefined) => FEATURE_KEYS.some((k) => t?.[k] !== undefined);
 
 /**
@@ -99,10 +99,37 @@ export function baseProfile(v: VehicleProfile): VehicleProfile {
   };
 }
 
-/** What the estimates are, for the panel's placeholders: curb weight (no driver) and horsepower. */
-export function estimatesFor(v: VehicleProfile): { curbWeightLb: number; horsepower: number } {
+/** Where a car's baseline weight or horsepower came from before any "Tune for my car" override. */
+export type SpecSource = 'epa' | 'vin' | 'owner' | 'estimate';
+
+function specSource(p: ProvenanceSource | undefined): SpecSource {
+  return p === 'epa' || p === 'vin' || p === 'owner' ? p : 'estimate';
+}
+
+/** Baseline curb weight (no driver), horsepower and where each figure came from, for the Tune panel. */
+export function estimatesFor(v: VehicleProfile): {
+  curbWeightLb: number;
+  horsepower: number;
+  weightSource: SpecSource;
+  powerSource: SpecSource;
+} {
   const b = baseProfile(v);
-  return { curbWeightLb: Math.round(((b.massKg - DRIVER_KG) * LB_PER_KG) / 10) * 10, horsepower: Math.round(b.peakPowerKw / 0.7457) };
+  const weightSource = specSource(b.provenance?.massKg);
+  const powerSource = specSource(b.provenance?.peakPowerKw);
+  // Prefer exact stored source figures when available so lb↔kg / hp↔kW rounding doesn't drift by 1.
+  const exactWeight = weightSource === 'owner' ? b.buildInput?.manual?.curbWeightLb : undefined;
+  const exactPower =
+    powerSource === 'vin'
+      ? b.buildInput?.vin?.horsepower
+      : powerSource === 'owner'
+        ? b.buildInput?.manual?.horsepower
+        : undefined;
+  return {
+    curbWeightLb: finite(exactWeight) ? Math.round(exactWeight) : Math.round(((b.massKg - DRIVER_KG) * LB_PER_KG) / 10) * 10,
+    horsepower: finite(exactPower) ? Math.round(exactPower) : Math.round(b.peakPowerKw / 0.7457),
+    weightSource,
+    powerSource,
+  };
 }
 
 function rebuild(v: VehicleProfile, t: OwnerTuning | undefined): VehicleProfile {
@@ -176,7 +203,7 @@ export function cleanTuning(t: OwnerTuning | undefined): OwnerTuning | undefined
   if (finite(t.horsepower) && t.horsepower >= 20 && t.horsepower <= 2_500) out.horsepower = Math.round(t.horsepower);
   if (t.regen === 'none' || t.regen === 'fixed' || t.regen === 'levels' || t.regen === 'one-pedal') out.regen = t.regen;
   if (t.tires === 'stock' || t.tires === 'winter' || t.tires === 'all-terrain') out.tires = t.tires;
-  for (const k of ['ecoMode', 'sportMode', 'manualShift', 'adaptiveCruise', 'ecoCoasting', 'chargeHold', 'autoHold'] as const) {
+  for (const k of ['ecoMode', 'sportMode', 'manualShift', 'adaptiveCruise', 'chargeHold', 'autoHold'] as const) {
     if (typeof t[k] === 'boolean') out[k] = t[k];
   }
   return hasAnswers(out) ? out : undefined;

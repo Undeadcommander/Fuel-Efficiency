@@ -17,6 +17,7 @@
   --space-6: 32px;
   --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.06), 0 1px 3px rgb(15 23 42 / 0.08);
   --shadow-md: 0 4px 12px rgb(15 23 42 / 0.08), 0 2px 4px rgb(15 23 42 / 0.06);
+  --scrim: rgb(15 23 42 / 0.45);
 
   /* Surfaces & text */
   --bg: #f4f6f5;
@@ -93,6 +94,7 @@
     --focus: #6ea8fe;
     --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
     --shadow-md: 0 6px 16px rgb(0 0 0 / 0.45);
+    --scrim: rgb(0 0 0 / 0.65);
 
     --eco: #2dd4bf;
     --eco-strong: #5eead4;
@@ -137,6 +139,7 @@
   --focus: #6ea8fe;
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
   --shadow-md: 0 6px 16px rgb(0 0 0 / 0.45);
+  --scrim: rgb(0 0 0 / 0.65);
   --eco: #2dd4bf;
   --eco-strong: #5eead4;
   --eco-soft: #0f3a35;
