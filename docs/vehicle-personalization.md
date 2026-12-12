@@ -131,7 +131,8 @@ what the app recommends: every cue stays at or under the posted limit.
   (asked, stored and counted toward tier 2; tips can use them later).
 - Real-world factor (`VehicleProfile.realWorldFactor`, 0.85-1.15): fitted from at least 3 usable log entries as total
   expected fuel over total used (entries more than 2x off the estimate are left out), else from the tires (winter
-  0.96, all-terrain 0.93). It scales `constantSpeedConsumption` (plans, route scoring and drives follow) and the coach's
+  0.96, all-terrain 0.93; all-season and performance stay at 1, and those choices only inform the spirited-drive
+  risk score's grip model). It scales `constantSpeedConsumption` (plans, route scoring and drives follow) and the coach's
   expected MPG (`styleModel` applies it, since its ratios cancel a uniform curve scale). Each entry stores its
   baseline so the fit never feeds on itself: a fill-up uses the combined rating (a tank is mixed driving; the style
   slider is what the owner aims for, not how the tank was driven), a "Log this drive" entry uses the plan's estimate

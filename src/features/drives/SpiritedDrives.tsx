@@ -3,7 +3,7 @@
  * how well each suits the user's specific car at their current style. Discovery state lives in drivesStore;
  * personalization is re-run locally (useMemo) whenever the car, style, prices or signal settings change.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { filterByPreferences, type HiddenReason } from '../../engine/drives/preferences';
 import { personalizeDrives } from '../../engine/drives/personalize';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
@@ -23,7 +23,15 @@ import { highlightCues, orderByFit, REMOTE_START_THRESHOLD_M } from './driveForm
 import { useDrivesStore, variantForAllowPopulated, type DriveCenter } from './drivesStore';
 import { PreferencesPanel } from './PreferencesPanel';
 import { usePreferencesStore } from './preferencesStore';
+import { adaptTips } from '../../engine/drives/safety/conditionTips';
+import { riskSegments } from '../../engine/drives/safety/segments';
+import { ConditionsPanel } from './conditions/ConditionsPanel';
+import { conditionsKey, useConditionsStore } from './conditions/conditionsStore';
+import { SafetyWeights, useSafetyWeights } from './conditions/SafetyWeights';
+import { useSafetyStore } from './conditions/safetyStore';
+import { useDriveRisks } from './conditions/useDriveRisks';
 import './drives.css';
+import './conditions/conditions.css';
 
 const sameBounds = (a?: GeoBounds, b?: GeoBounds) =>
   !a || !b
@@ -136,7 +144,45 @@ export function SpiritedDrives() {
   );
   const hiddenCount = showAll ? 0 : filtered.hidden.length;
   const visibleDrives = useMemo(() => (showAll && activeResponse ? activeResponse.drives : filtered.shown), [showAll, activeResponse, filtered]);
-  const ordered = useMemo(() => orderByFit(visibleDrives, fits), [visibleDrives, fits]);
+  const byFit = useMemo(() => orderByFit(visibleDrives, fits), [visibleDrives, fits]);
+
+  // Conditions (weather, alerts, traffic) for every drive in the result set, and each drive's risk timeline.
+  const safetyWeights = useSafetyWeights();
+  const hideHighRisk = useSafetyStore((s) => s.hideHighRisk);
+  const [showHighRisk, setShowHighRisk] = useState(false);
+  const conditions = useConditionsStore();
+  const allDrives = useMemo(() => activeResponse?.drives ?? [], [activeResponse]);
+  const risks = useDriveRisks(allDrives, fits, vehicle, style, safetyWeights);
+  // A layout effect: whatever is already at hand (the area's weather, discovery's incidents) is in the store before the
+  // first paint, so the cards show their risk with the drives instead of a frame later.
+  useLayoutEffect(() => {
+    if (!activeResponse?.drives.length) return;
+    const reload = () => {
+      // load() is a no-op while the cached conditions are fresh (10 min), so this only refetches stale data. A tab in
+      // the background doesn't refetch (each check costs TomTom calls); it catches up when it is shown again.
+      if (document.visibilityState === 'hidden') return;
+      useConditionsStore
+        .getState()
+        .load(conditionsKey(activeResponse.fetchedAt, activeResponse.drives), activeResponse.area, activeResponse.drives, false, activeResponse.conditions);
+    };
+    reload();
+    const id = window.setInterval(reload, 60_000);
+    document.addEventListener('visibilitychange', reload);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', reload);
+    };
+  }, [activeResponse]);
+  useEffect(() => setShowHighRisk(false), [activeResponse]);
+  const highRiskIds = useMemo(
+    () => new Set([...risks.byDrive.values()].filter((v) => v.timeline[0]?.band === 'high').map((v) => v.driveId)),
+    [risks],
+  );
+  const hiddenHighRisk = hideHighRisk && !showHighRisk ? byFit.filter((o) => highRiskIds.has(o.drive.id)).length : 0;
+  const ordered = useMemo(
+    () => (hideHighRisk && !showHighRisk ? byFit.filter((o) => !highRiskIds.has(o.drive.id)) : byFit),
+    [byFit, hideHighRisk, showHighRisk, highRiskIds],
+  );
   const hiddenSummary = useMemo(() => {
     const counts = new Map<HiddenReason, number>();
     for (const h of filtered.hidden) counts.set(h.reason, (counts.get(h.reason) ?? 0) + 1);
@@ -149,6 +195,14 @@ export function SpiritedDrives() {
     [ordered, selectedDriveId],
   );
   const cues = useMemo(() => (selectedDrive ? highlightCues(selectedDrive) : []), [selectedDrive]);
+  const selectedView = selectedDrive ? risks.byDrive.get(selectedDrive.id) : undefined;
+  const hazards = useMemo(
+    () =>
+      selectedDrive && selectedView?.timeline[0] && risks.car
+        ? riskSegments(selectedDrive, selectedView.timeline[0], risks.car, selectedView.timeS, conditions.weather.data, conditions.traffic.data, risks.now)
+        : [],
+    [selectedDrive, selectedView, risks, conditions.weather.data, conditions.traffic.data],
+  );
   const routes = useMemo(() => ordered.map((o) => o.drive.route), [ordered]);
 
   // A new car or a new result set must not keep a card selected that no longer exists.
@@ -312,6 +366,7 @@ export function SpiritedDrives() {
             onFind={find}
           />
           <PreferencesPanel />
+          <SafetyWeights />
         </div>
 
         <div className="sd-map" ref={mapRef}>
@@ -321,6 +376,7 @@ export function SpiritedDrives() {
             selectedRouteId={selectedDrive?.route.id}
             onSelectRoute={onSelectRoute}
             cues={cues}
+            hazards={hazards}
             area={area}
             onMapClick={loading || drawing ? undefined : (p) => placeCenter(p, 'Dropped pin', true)}
             onAreaDraw={drawing && !loading ? drawArea : undefined}
@@ -420,6 +476,19 @@ export function SpiritedDrives() {
                         : 'Try moving the center toward hillier, more rural roads.'}
                   </p>
                 </div>
+              ) : ordered.length === 0 && hiddenHighRisk > 0 ? (
+                <div className="card stack sd-empty">
+                  <strong>Every drive here is high risk right now</strong>
+                  <p className="subtle">
+                    {hiddenHighRisk} {hiddenHighRisk === 1 ? 'drive is' : 'drives are'} hidden by "Hide high-risk drives". Show them to see why and when it
+                    gets safer.
+                  </p>
+                  <div className="row gap-sm">
+                    <button type="button" className="btn sm" onClick={() => setShowHighRisk(true)}>
+                      Show them
+                    </button>
+                  </div>
+                </div>
               ) : ordered.length === 0 ? (
                 <div className="card stack sd-empty">
                   <strong>No drives match your preferences</strong>
@@ -446,6 +515,31 @@ export function SpiritedDrives() {
                     </p>
                   )}
                   {elevationMissing && <p className="subtle">Elevation unavailable for some drives, so hills can't be compared.</p>}
+                  {!stale && (
+                    <ConditionsPanel
+                      drive={selectedDrive}
+                      view={selectedView}
+                      now={risks.now}
+                      timeZone={risks.timeZone}
+                      weather={conditions.weather}
+                      alerts={conditions.alerts}
+                      traffic={conditions.traffic}
+                      onRefresh={() =>
+                        activeResponse &&
+                        conditions.load(conditionsKey(activeResponse.fetchedAt, activeResponse.drives), activeResponse.area, activeResponse.drives, true)
+                      }
+                    />
+                  )}
+                  {hiddenHighRisk > 0 && (
+                    <p className="subtle sd-filter-line">
+                      <span>
+                        {hiddenHighRisk} high-risk {hiddenHighRisk === 1 ? 'drive' : 'drives'} hidden
+                      </span>
+                      <button type="button" className="btn sm ghost" onClick={() => setShowHighRisk(true)}>
+                        Show
+                      </button>
+                    </p>
+                  )}
                   <p className="subtle sd-source">
                     {ordered.length} {ordered.length === 1 ? 'drive' : 'drives'}, best fit for your {vehicle.selection.model} first.{' '}
                     {DATA_SOURCE_NOTE[activeResponse.dataSource]}
@@ -460,6 +554,14 @@ export function SpiritedDrives() {
                         vehicle={vehicle}
                         origin={driveOrigin}
                         selected={drive.id === selectedDrive?.id}
+                        risk={stale ? undefined : risks.byDrive.get(drive.id)}
+                        now={risks.now}
+                        timeZone={risks.timeZone}
+                        tips={
+                          fit && risks.car && risks.tires
+                            ? adaptTips(fit.tips, drive.id, stale ? undefined : risks.byDrive.get(drive.id)?.timeline[0], risks.car, risks.tires)
+                            : undefined
+                        }
                         planning={planningId === drive.id}
                         planDisabled={planningId !== undefined}
                         onShowOnMap={() => showOnMap(drive.id)}

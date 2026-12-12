@@ -20,9 +20,9 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { clientIp } from './rateLimit';
 
-export type TomTomApi = 'routing' | 'search' | 'tiles';
+export type TomTomApi = 'routing' | 'search' | 'traffic' | 'tiles';
 
-/** TomTom free tier: 2,500 non-tile transactions (routing + search) per day. Override with TOMTOM_DAILY_CALL_BUDGET. */
+/** TomTom free tier: 2,500 non-tile transactions (routing + search + traffic incidents) per day. Override with TOMTOM_DAILY_CALL_BUDGET. */
 export const DEFAULT_DAILY_CALL_BUDGET = 2500;
 export const MAX_CLIENTS = 5000;
 const OTHER = 'other';
@@ -31,6 +31,8 @@ const UNKNOWN = 'unknown';
 interface ClientCounts {
   routing: number;
   search: number;
+  /** Traffic Incident Details calls (spirited-drive conditions). */
+  traffic: number;
   tiles: number;
 }
 
@@ -74,10 +76,10 @@ function utcDay(t: number): string {
 }
 
 function freshDay(day: string): DayState {
-  return { day, totals: { routing: 0, search: 0, tiles: 0 }, clients: new Map(), tileClients: new Map() };
+  return { day, totals: { routing: 0, search: 0, traffic: 0, tiles: 0 }, clients: new Map(), tileClients: new Map() };
 }
 
-const nonTile = (c: ClientCounts) => c.routing + c.search;
+const nonTile = (c: ClientCounts) => c.routing + c.search + c.traffic;
 
 export function dailyCallBudget(): number {
   const n = Number(process.env.TOMTOM_DAILY_CALL_BUDGET);
@@ -129,7 +131,7 @@ export function recordTomTomCall(api: TomTomApi): void {
     return;
   }
   if (!s.clients.has(user) && s.clients.size >= MAX_CLIENTS) user = OTHER;
-  const c = s.clients.get(user) ?? { routing: 0, search: 0, tiles: 0 };
+  const c = s.clients.get(user) ?? { routing: 0, search: 0, traffic: 0, tiles: 0 };
   c[api] += 1;
   s.clients.set(user, c);
   const budget = dailyCallBudget();
@@ -148,7 +150,7 @@ export function tomtomUsageSummary(top = 20): TomTomUsageSummary {
   const merged = new Map<string, ClientCounts>();
   for (const [user, c] of s.clients) merged.set(user, { ...c, tiles: s.tileClients.get(user) ?? 0 });
   for (const [user, tiles] of s.tileClients) {
-    if (!merged.has(user)) merged.set(user, { routing: 0, search: 0, tiles });
+    if (!merged.has(user)) merged.set(user, { routing: 0, search: 0, traffic: 0, tiles });
   }
   const users = [...merged.entries()].map(([user, c]) => ({ user, calls: nonTile(c), ...c }));
   users.sort((a, b) => b.calls - a.calls || b.tiles - a.tiles);

@@ -57,3 +57,13 @@ export const formatKwh = (kWh: number) => `${kWh.toFixed(1)} kWh`;
 export const formatUsd = (usd: number) =>
   usd.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 });
 export const formatMpg = (mpg: number, electric = false) => `${Math.round(mpg)} ${electric ? 'MPGe' : 'MPG'}`;
+
+// Weather (added by parent: drive safety scoring)
+export const cToF = (c: number) => (c * 9) / 5 + 32;
+export const formatTempF = (c: number) => `${Math.round(cToF(c))}°F`;
+export const mmToInches = (mm: number) => mm / 25.4;
+/** Rain amount in inches: "0.3 in", "<0.1 in" for traces. */
+export const formatRainIn = (mm: number) => (mmToInches(mm) < 0.05 ? '<0.1 in' : `${mmToInches(mm).toFixed(1)} in`);
+/** Snow depth in inches (snowfall in cm): "2 in", "<1 in". */
+export const formatSnowIn = (cm: number) => (cm / 2.54 < 1 ? '<1 in' : `${Math.round(cm / 2.54)} in`);
+export const kmhToMph = (kmh: number) => kmh / 1.609344;

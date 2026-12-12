@@ -141,6 +141,17 @@
   stroke: var(--warn);
   background: var(--warn);
 }
+/* Risky stretches of a spirited drive (dashed, above traffic). */
+.rm .rm-hazard {
+  stroke-opacity: 1;
+  fill: none;
+}
+.rm .rm-hazard--danger {
+  stroke: var(--danger);
+}
+.rm .rm-hazard--caution {
+  stroke: var(--warn);
+}
 
 /* ---------- Markers ---------- */
 .rm .rm-icon {
@@ -469,6 +480,12 @@
 }
 .rm-sw--guide {
   background: repeating-linear-gradient(90deg, var(--fun) 0 6px, transparent 6px 10px);
+}
+.rm-sw--hazard.rm-hazard--danger {
+  background: repeating-linear-gradient(90deg, var(--danger) 0 6px, transparent 6px 10px);
+}
+.rm-sw--hazard.rm-hazard--caution {
+  background: repeating-linear-gradient(90deg, var(--warn) 0 6px, transparent 6px 10px);
 }
 .rm-note {
   position: absolute;

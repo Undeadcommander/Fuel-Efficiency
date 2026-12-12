@@ -25,6 +25,8 @@ const REGEN_OPTIONS: Array<[string, string]> = [
 ];
 const TIRE_OPTIONS: Array<[string, string]> = [
   ['', 'Not sure / stock tires'],
+  ['all-season', 'All-season tires'],
+  ['performance', 'Performance (summer) tires'],
   ['winter', 'Winter tires'],
   ['all-terrain', 'All-terrain tires'],
 ];
@@ -393,6 +395,10 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
             setMessage('');
           }}
         />
+        <p className="subtle">
+          Tires matter more than anything else for grip. Spirited-drive risk scores use this to judge cold, wet and snowy roads; stock tires
+          are assumed to be performance tires on sports cars and all-season on everything else.
+        </p>
       </fieldset>
 
       <div className="row wrap gap-sm">

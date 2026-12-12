@@ -3,7 +3,10 @@ import { costBandText, fuelAmountBandText } from '../../engine/drives/fuelBandTe
 import { vehicleConfidence } from '../../engine/vehicleData/confidence';
 import { isElectricVehicle } from '../plan/planFormat';
 import { formatDuration, formatMiles, metersToFeet } from '../../shared/units';
-import type { DriveFit, LatLng, SpiritedDrive, VehicleProfile } from '../../shared/types';
+import type { CoachTip, DriveFit, LatLng, SpiritedDrive, VehicleProfile } from '../../shared/types';
+import { conditionsAdverse } from '../../engine/drives/safety/conditionTips';
+import { DriveRiskSection, RiskBadge } from './conditions/DriveRisk';
+import type { DriveRiskView } from './conditions/useDriveRisks';
 import { OpenInMaps } from '../map/OpenInMaps';
 import { characterChips, fitBadgeClass, HIGHLIGHT_LABEL, remoteStartLabel } from './driveFormat';
 
@@ -20,15 +23,39 @@ export interface DriveCardProps {
   planDisabled: boolean;
   onShowOnMap: () => void;
   onPlan: () => void;
+  /** Risk timeline for this drive (spirited-drive safety scoring); absent while conditions load or are stale. */
+  risk?: DriveRiskView;
+  now?: number;
+  timeZone?: string;
+  /** Tips adapted to today's conditions (defaults to fit.tips). */
+  tips?: CoachTip[];
 }
 
-export function DriveCard({ drive, fit, rank, vehicle, origin, selected, planning, planDisabled, onShowOnMap, onPlan }: DriveCardProps) {
+export function DriveCard({
+  drive,
+  fit,
+  rank,
+  vehicle,
+  origin,
+  selected,
+  planning,
+  planDisabled,
+  onShowOnMap,
+  onPlan,
+  risk,
+  now,
+  timeZone,
+  tips: adaptedTips,
+}: DriveCardProps) {
   const c = drive.character;
   const chips = characterChips(c);
   const car = `${vehicle.selection.make} ${vehicle.selection.model}`;
   const titleId = `sd-drive-${drive.id}`;
   const startNote = remoteStartLabel(drive, origin);
   const conf = vehicleConfidence(vehicle);
+  const riskNow = risk?.timeline[0];
+  const tips = adaptedTips ?? fit?.tips ?? [];
+  const forConditions = Boolean(riskNow && conditionsAdverse(riskNow));
 
   return (
     <article className={`card sd-card stack ${selected ? 'is-selected' : ''}`} aria-labelledby={titleId} aria-current={selected ? 'true' : undefined}>
@@ -42,6 +69,7 @@ export function DriveCard({ drive, fit, rank, vehicle, origin, selected, plannin
         </h3>
         <span className="row gap-xs wrap">
           {fit && <span className={`badge ${fitBadgeClass(fit.fitScore)}`}>{Math.round(fit.fitScore)} fit</span>}
+          {riskNow && <RiskBadge risk={riskNow} />}
           <span className="chip">{drive.shape === 'loop' ? 'Loop' : 'Out and back'}</span>
         </span>
       </div>
@@ -49,6 +77,8 @@ export function DriveCard({ drive, fit, rank, vehicle, origin, selected, plannin
       {startNote && <p className="subtle sd-start-note">{startNote}</p>}
 
       {fit && <p className="sd-verdict">{fit.verdict}</p>}
+
+      {risk && now !== undefined && <DriveRiskSection view={risk} now={now} timeZone={timeZone} />}
 
       <dl className="sd-kpis">
         <div className="kpi">
@@ -120,13 +150,14 @@ export function DriveCard({ drive, fit, rank, vehicle, origin, selected, plannin
         </div>
       )}
 
-      {fit && fit.tips.length > 0 && (
+      {fit && tips.length > 0 && (
         <details className="sd-tips">
           <summary>
-            How to drive it in your {car} ({fit.tips.length})
+            How to drive it in your {car}
+            {forConditions ? " in today's conditions" : ''} ({tips.length})
           </summary>
           <ul className="sd-tip-list">
-            {fit.tips.map((t) => (
+            {tips.map((t) => (
               <li key={t.id} className="sd-tip">
                 <div className="row between wrap gap-sm">
                   <strong>{t.title}</strong>

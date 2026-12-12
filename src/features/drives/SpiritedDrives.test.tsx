@@ -11,6 +11,9 @@ import { useAppStore } from '../../state/store';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
 import { usePreferencesStore } from './preferencesStore';
+import { resetConditionsCache } from './conditions/conditionsStore';
+import { useSafetyStore } from './conditions/safetyStore';
+import { syntheticWeather } from '../../engine/drives/safety/testUtils';
 
 // The Leaflet map is replaced by buttons that "click" known points; its props are captured for assertions.
 interface MapProps {
@@ -69,7 +72,15 @@ vi.mock('../../engine/drives/personalize', () => ({
   ),
 }));
 
+// Weather comes from the browser (Open-Meteo, NWS): no network in tests. Empty data = "weather unknown".
+vi.mock('./conditions/weatherApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./conditions/weatherApi')>()),
+  fetchWeather: vi.fn(async () => ({ locations: [], models: [] })),
+  fetchAlerts: vi.fn(async () => ({ points: [], byPoint: [] })),
+}));
+
 const { SpiritedDrives } = await import('./SpiritedDrives');
+const weatherApi = await import('./conditions/weatherApi');
 
 // personalizeDrives (mock) ranks the response in reverse: open road, sweepers, twisty.
 const BEST_FIRST = [SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE];
@@ -108,6 +119,18 @@ beforeEach(() => {
     planDrive: vi.fn(async () => true),
   });
   discover = vi.spyOn(api, 'discoverDrives').mockResolvedValue(SAMPLE_DRIVE_RESPONSE);
+  resetConditionsCache();
+  useSafetyStore.getState().setHideHighRisk(false);
+  vi.mocked(weatherApi.fetchWeather).mockImplementation(async () => ({ locations: [], models: [] }));
+  vi.spyOn(api, 'driveConditions').mockResolvedValue({
+    trafficSource: 'simulated',
+    fetchedAt: new Date().toISOString(),
+    hourStart: new Date().toISOString(),
+    busyness: {},
+    traffic: [],
+    incidents: [],
+    warnings: [],
+  });
 });
 afterEach(() => {
   cleanup();
@@ -755,5 +778,44 @@ describe('SpiritedDrives', () => {
       await new Promise((r) => setTimeout(r, 20));
       expect(discover.mock.calls.length).toBe(callsBeforeCancel);
     });
+  });
+
+  it('scores each drive for the conditions and can hide the high-risk ones', async () => {
+    vi.mocked(weatherApi.fetchWeather).mockImplementation(async () =>
+      syntheticWeather(SAMPLE_DRIVE_CENTER, Date.now() - 48 * 3_600_000, 100, () => ({ condition: 'thunder', precipMm: 5 })),
+    );
+    await search();
+    expect(await screen.findByText(/Right now: Not advised/)).toBeInTheDocument();
+    expect(screen.getAllByText(/^Risk \d+ · High$/).length).toBe(3);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Hide high-risk drives' }));
+    expect(await screen.findByText(/Every drive here is high risk right now/)).toBeInTheDocument();
+    expect(screen.queryAllByRole('article')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Show them' }));
+    expect(await screen.findAllByRole('article')).toHaveLength(3);
+    // Tips lead with today's conditions.
+    expect(screen.getAllByText(/in today's conditions/).length).toBeGreaterThan(0);
+  });
+
+  it('loads the weather with the search and, when the drives bring their incidents, asks only for the live delay', async () => {
+    let answer: (r: typeof SAMPLE_DRIVE_RESPONSE) => void = () => {};
+    discover.mockImplementation(() => new Promise((r) => (answer = r)));
+    vi.mocked(weatherApi.fetchWeather).mockImplementation(async () =>
+      syntheticWeather(SAMPLE_DRIVE_CENTER, Date.now() - 48 * 3_600_000, 100, () => ({ condition: 'thunder', precipMm: 5 })),
+    );
+    render(<SpiritedDrives />);
+    chooseCenter();
+    fireEvent.click(findButton());
+    // The forecast is on its way before the drives are found.
+    expect(weatherApi.fetchWeather).toHaveBeenCalledTimes(1);
+    expect(weatherApi.fetchAlerts).toHaveBeenCalledTimes(1);
+
+    const hourStart = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000).toISOString();
+    answer({
+      ...SAMPLE_DRIVE_RESPONSE,
+      conditions: { trafficSource: 'tomtom-live', fetchedAt: new Date().toISOString(), hourStart, busyness: {}, traffic: [], incidents: [], warnings: [], pendingLive: true },
+    });
+    expect((await screen.findAllByText(/^Risk \d+ · High$/)).length).toBe(3);
+    expect(weatherApi.fetchWeather).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.driveConditions).mock.calls.at(-1)![0]).toMatchObject({ liveOnly: true });
   });
 });

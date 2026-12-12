@@ -106,7 +106,22 @@ export interface RouteMapProps {
   onAreaDraw?: (bounds: GeoBounds) => void;
   /** In draw mode, Escape clears any preview and calls this. */
   onAreaDrawCancel?: () => void;
+  /**
+   * Risky stretches of the selected route (spirited-drive safety scoring), drawn as a dashed overlay with a tooltip.
+   * Same distance axis as the route's points.
+   */
+  hazards?: RouteHazard[]; // added by D (spirited-drive safety scoring)
 }
+
+export interface RouteHazard {
+  id: string;
+  startDistanceM: number;
+  endDistanceM: number;
+  severity: 'caution' | 'danger';
+  label: string;
+}
+
+const EMPTY_HAZARDS: RouteHazard[] = [];
 
 const EMPTY_ROUTES: RouteCandidate[] = [];
 const EMPTY_CUES: DrivingCue[] = [];
@@ -264,6 +279,7 @@ function RouteMapImpl({
   area,
   onAreaDraw,
   onAreaDrawCancel,
+  hazards = EMPTY_HAZARDS,
 }: RouteMapProps) {
   const storeSignals = useAppStore((s) => s.signals);
   const storeSetOverride = useAppStore((s) => s.setSignalOverride);
@@ -425,7 +441,7 @@ function RouteMapImpl({
           )}
         </Pane>
         <Pane name="rm-sel" style={{ zIndex: 420 }}>
-          {selected && <SelectedRoute key={selected.id} route={selected} />}
+          {selected && <SelectedRoute key={selected.id} route={selected} hazards={hazards} />}
         </Pane>
 
         <ViewportProvider>
@@ -492,6 +508,16 @@ function RouteMapImpl({
             {guidePath && guidePath.length > 1 && (
               <li>
                 <span className="rm-sw rm-sw--guide" aria-hidden /> Your imported path
+              </li>
+            )}
+            {hazards.some((h) => h.severity === 'danger') && (
+              <li>
+                <span className="rm-sw rm-sw--hazard rm-hazard--danger" aria-hidden /> Risky stretch
+              </li>
+            )}
+            {hazards.some((h) => h.severity === 'caution') && (
+              <li>
+                <span className="rm-sw rm-sw--hazard rm-hazard--caution" aria-hidden /> Take care here
               </li>
             )}
             {severities.map((s) => (
@@ -562,13 +588,17 @@ function AltRoute({ route, onSelect }: { route: RouteCandidate; onSelect?: (id: 
   );
 }
 
-function SelectedRoute({ route }: { route: RouteCandidate }) {
+function SelectedRoute({ route, hazards }: { route: RouteCandidate; hazards: RouteHazard[] }) {
   // Slices come from the thinned points too, so no overlay exceeds the display cap on a long route.
   const thin = useMemo(() => thinForDisplay(route.points), [route.points]);
   const positions = useMemo(() => thin.map(toLL), [thin]);
   const traffic = useMemo(
     () => route.traffic.map((t) => ({ t, line: sliceRoute(thin, t.startDistanceM, t.endDistanceM).map(toLL) })),
     [thin, route.traffic],
+  );
+  const hazardLines = useMemo(
+    () => hazards.map((h) => ({ h, line: sliceRoute(thin, h.startDistanceM, h.endDistanceM).map(toLL) })),
+    [thin, hazards],
   );
   return (
     <>
@@ -586,6 +616,13 @@ function SelectedRoute({ route }: { route: RouteCandidate }) {
               {t.delaySeconds >= 30 && !t.description?.includes(' min') ? ` · +${formatDuration(t.delaySeconds)}` : ''}
               {t.averageSpeedMs ? ` · ~${formatMph(t.averageSpeedMs)}` : ''}
             </Tooltip>
+          </Polyline>
+        ) : null,
+      )}
+      {hazardLines.map(({ h, line }) =>
+        line.length > 1 ? (
+          <Polyline key={h.id} positions={line} {...{ className: `rm-hazard rm-hazard--${h.severity}`, weight: 4, lineCap: 'butt', dashArray: '6 6' }}>
+            <Tooltip sticky>{h.label}</Tooltip>
           </Polyline>
         ) : null,
       )}

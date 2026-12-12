@@ -108,6 +108,16 @@ describe('TuneMyCar', () => {
     expect(screen.getByText('Answers cleared.')).toBeInTheDocument();
   });
 
+  it('offers all-season and performance (summer) tires', () => {
+    show();
+    const key = carKey(current());
+    fireEvent.change(screen.getByLabelText('Tires on the car now'), { target: { value: 'performance' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(useOwnerData.getState().tuning[key]).toMatchObject({ tires: 'performance' });
+    expect(current().tuning?.tires).toBe('performance');
+    expect(screen.getByRole('option', { name: 'All-season tires' })).toBeInTheDocument();
+  });
+
   it('fills the form from stored answers when the car is shown', () => {
     const v = epa('gas-compact-cvt');
     useOwnerData.getState().saveTuning(carKey(v), { curbWeightLb: 3000, sportMode: false });

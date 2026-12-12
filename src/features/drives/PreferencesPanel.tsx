@@ -47,7 +47,7 @@ export function Tip({ text, children }: { text: string; children: (tipId: string
   );
 }
 
-interface SegOption<T extends string> {
+export interface SegOption<T extends string> {
   value: T;
   label: string;
   tip: string;
@@ -60,7 +60,7 @@ interface SegProps<T extends string> {
   onChange: (v: T) => void;
 }
 
-function Seg<T extends string>({ legend, value, options, onChange }: SegProps<T>) {
+export function Seg<T extends string>({ legend, value, options, onChange }: SegProps<T>) {
   const uid = useId();
   return (
     <fieldset className="sd-fieldset stack gap-xs">

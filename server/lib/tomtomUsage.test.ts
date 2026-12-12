@@ -48,9 +48,10 @@ describe('tomtomUsage', () => {
       calls: 3,
       routing: 3,
       search: 0,
+      traffic: 0,
       tiles: 0,
     });
-    expect(summary.totals).toEqual({ routing: 4, search: 1, tiles: 0 });
+    expect(summary.totals).toEqual({ routing: 4, search: 1, traffic: 0, tiles: 0 });
     expect(summary.avgUserCalls).toBe(2.5);
     expect(summary.budget).toBe(2500);
     expect(summary.budgetUsedPct).toBe(0.2);
@@ -68,6 +69,7 @@ describe('tomtomUsage', () => {
       calls: 0,
       routing: 0,
       search: 0,
+      traffic: 0,
       tiles: 1,
     });
 
@@ -85,7 +87,7 @@ describe('tomtomUsage', () => {
 
     summary = tomtomUsageSummary();
     expect(summary.callsToday).toBe(2);
-    expect(summary.totals).toEqual({ routing: 1, search: 1, tiles: 1 });
+    expect(summary.totals).toEqual({ routing: 1, search: 1, traffic: 0, tiles: 1 });
   });
 
   it('resets counts on UTC day rollover', () => {
@@ -136,7 +138,7 @@ describe('tomtomUsage', () => {
     expect(summary.activeUsers).toBe(1);
     expect(summary.callsToday).toBe(1);
     expect(summary.totals.tiles).toBe(MAX_CLIENTS + 20);
-    expect(summary.callsPerUser[0]).toEqual({ user: 'router-1', calls: 1, routing: 1, search: 0, tiles: 0 });
+    expect(summary.callsPerUser[0]).toEqual({ user: 'router-1', calls: 1, routing: 1, search: 0, traffic: 0, tiles: 0 });
   });
 
   it('attributes calls outside any request context to unknown', () => {

@@ -1,0 +1,65 @@
+/**
+ * Safety weights (how much each risk category counts) and the "hide high-risk drives" toggle, persisted per device.
+ * The base split follows the drive preset (preferencesStore.basePresetId); choosing a preset resets the steps to
+ * Normal (preferencesStore.setPreset calls resetImportance). Storage failures never break the app.
+ */
+import { create } from 'zustand';
+import {
+  DEFAULT_IMPORTANCE,
+  sanitizeImportance,
+  type Importance,
+  type SafetyCategory,
+  type SafetyImportance,
+} from '../../../engine/drives/safety/weights';
+
+export const SAFETY_STORAGE_KEY = 'throttle-coach.driveSafety.v1';
+
+interface Persisted {
+  importance: SafetyImportance;
+  hideHighRisk: boolean;
+}
+
+interface SafetyState extends Persisted {
+  setImportance: (category: SafetyCategory, level: Importance) => void;
+  resetImportance: () => void;
+  setHideHighRisk: (hide: boolean) => void;
+}
+
+function load(): Persisted {
+  const fallback: Persisted = { importance: { ...DEFAULT_IMPORTANCE }, hideHighRisk: false };
+  try {
+    const raw = window.localStorage.getItem(SAFETY_STORAGE_KEY);
+    if (!raw) return fallback;
+    const obj = JSON.parse(raw) as Partial<Record<keyof Persisted, unknown>> | null;
+    return { importance: sanitizeImportance(obj?.importance), hideHighRisk: obj?.hideHighRisk === true };
+  } catch {
+    return fallback;
+  }
+}
+
+function save(s: Persisted): void {
+  try {
+    window.localStorage.setItem(SAFETY_STORAGE_KEY, JSON.stringify({ importance: s.importance, hideHighRisk: s.hideHighRisk }));
+  } catch {
+    /* storage unavailable or full: keep working in memory */
+  }
+}
+
+export const useSafetyStore = create<SafetyState>()((set, get) => ({
+  ...load(),
+  setImportance: (category, level) => {
+    const next = { importance: { ...get().importance, [category]: level }, hideHighRisk: get().hideHighRisk };
+    set(next);
+    save(next);
+  },
+  resetImportance: () => {
+    const next = { importance: { ...DEFAULT_IMPORTANCE }, hideHighRisk: get().hideHighRisk };
+    set(next);
+    save(next);
+  },
+  setHideHighRisk: (hide) => {
+    const next = { importance: get().importance, hideHighRisk: hide };
+    set(next);
+    save(next);
+  },
+}));

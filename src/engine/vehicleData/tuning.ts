@@ -18,8 +18,25 @@ export const MIN_LOG_ENTRIES = 3;
 /** The fitted correction never moves MPG by more than this share. */
 export const MAX_CORRECTION = 0.15;
 export { KWH_PER_GGE };
-/** MPG multiplier for tires that aren't the ones the car was rated on. */
-export const TIRE_FACTOR: Record<NonNullable<OwnerTuning['tires']>, number> = { stock: 1, winter: 0.96, 'all-terrain': 0.93 };
+/**
+ * MPG multiplier for tires that aren't the ones the car was rated on. All-season and performance (summer) tires stay
+ * at 1: the difference is small and varies by tire, so no precise-looking correction is made for them.
+ */
+export const TIRE_FACTOR: Record<NonNullable<OwnerTuning['tires']>, number> = {
+  stock: 1,
+  'all-season': 1,
+  performance: 1,
+  winter: 0.96,
+  'all-terrain': 0.93,
+};
+const TIRE_NAME: Record<NonNullable<OwnerTuning['tires']>, string> = {
+  stock: 'stock',
+  'all-season': 'all-season',
+  performance: 'performance (summer)',
+  winter: 'winter',
+  'all-terrain': 'all-terrain',
+};
+const isTireChoice = (x: unknown): x is NonNullable<OwnerTuning['tires']> => typeof x === 'string' && Object.hasOwn(TIRE_FACTOR, x);
 
 const LB_PER_KG = 1 / 0.45359237;
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
@@ -60,7 +77,7 @@ export function canRetune(v: VehicleProfile): boolean {
 }
 
 /** Notes `tuneVehicle` adds to `assumptions`, so a profile that can't be rebuilt can drop them again. */
-const TUNING_NOTE = /^(Real world: your fuel log|Tires: (winter|all-terrain) tires roll harder|Your weight and horsepower could not be applied)/;
+const TUNING_NOTE = /^(Real world: your fuel log|Tires: [a-z() -]+ tires roll harder|Your weight and horsepower could not be applied)/;
 
 /** The model as rated: the real-world factor divided back out of the consumption curve. */
 export function withoutRealWorld(v: VehicleProfile): VehicleProfile {
@@ -202,7 +219,7 @@ export function cleanTuning(t: OwnerTuning | undefined): OwnerTuning | undefined
   if (finite(t.curbWeightLb) && t.curbWeightLb >= 800 && t.curbWeightLb <= 26_000) out.curbWeightLb = Math.round(t.curbWeightLb);
   if (finite(t.horsepower) && t.horsepower >= 20 && t.horsepower <= 2_500) out.horsepower = Math.round(t.horsepower);
   if (t.regen === 'none' || t.regen === 'fixed' || t.regen === 'levels' || t.regen === 'one-pedal') out.regen = t.regen;
-  if (t.tires === 'stock' || t.tires === 'winter' || t.tires === 'all-terrain') out.tires = t.tires;
+  if (isTireChoice(t.tires)) out.tires = t.tires;
   for (const k of ['ecoMode', 'sportMode', 'manualShift', 'adaptiveCruise', 'chargeHold', 'autoHold'] as const) {
     if (typeof t[k] === 'boolean') out[k] = t[k];
   }
@@ -239,7 +256,7 @@ export function tuneVehicle(v: VehicleProfile, tuning?: OwnerTuning, log?: reado
         ? pct === 0
           ? `Real world: your fuel log (${fit.used} entries) matches the ratings, so the estimates stand as they are.`
           : `Real world: your fuel log (${fit.used} entries) shows about ${pct}% ${factor > 1 ? 'better' : 'worse'} mileage than the ratings predict, so every estimate is adjusted to match${capped}.`
-        : `Tires: ${t?.tires === 'winter' ? 'winter' : 'all-terrain'} tires roll harder than the ones the car was rated on, costing about ${pct}% in mileage.`,
+        : `Tires: ${t?.tires ? TIRE_NAME[t.tires] : 'these'} tires roll harder than the ones the car was rated on, costing about ${pct}% in mileage.`,
     );
   }
   if (specs && !canRetune(v)) notes.push('Your weight and horsepower could not be applied to this saved car; pick it again to use them.');

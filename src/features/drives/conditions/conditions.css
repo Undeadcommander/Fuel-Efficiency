@@ -1,0 +1,260 @@
+/* Spirited-drive conditions & risk. Tokens + global utilities only. */
+
+/* Category colors: shared by the weight bar, its legend and the breakdown table. */
+.sd-cat--weather {
+  --cat: var(--info);
+}
+.sd-cat--traffic {
+  --cat: var(--cue-traffic);
+}
+.sd-cat--light {
+  --cat: var(--balance);
+}
+.sd-cat--road {
+  --cat: var(--fun);
+}
+
+/* Safety weights panel: set apart like the preferences above it. */
+.sd-safety {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.sd-wbar {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.sd-wbar-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  flex-basis: 0;
+  padding: 0 var(--space-1);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--text);
+  background: color-mix(in srgb, var(--cat) 22%, var(--surface));
+  border-top: 4px solid var(--cat);
+  transition: flex-grow 0.2s ease;
+}
+.sd-wbar-seg + .sd-wbar-seg {
+  border-left: 1px solid var(--surface);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-wbar-seg {
+    transition: none;
+  }
+}
+.sd-wlegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+  color: var(--text-2);
+}
+.sd-wlegend li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.sd-wswatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: var(--space-1);
+  border-radius: 2px;
+  background: var(--cat);
+  flex: none;
+}
+/* Five importance steps on one row, even at 360 px. */
+.sd-wrow .sd-seg {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  width: 100%;
+  max-width: 26rem;
+}
+.sd-wrow .sd-seg-opt {
+  justify-content: center;
+  padding: 0 var(--space-1);
+}
+.sd-wrow .sd-helper {
+  margin-top: var(--space-1);
+}
+.sd-tires {
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.sd-tires p {
+  margin: 0;
+}
+
+/* Conditions panel */
+.sd-conditions {
+  border-color: var(--border);
+}
+.sd-now p,
+.sd-now ul {
+  margin: 0;
+}
+.sd-now-line {
+  font-size: 1rem;
+}
+.sd-best {
+  margin: 0;
+}
+
+/* 48 h strip: one cell per start time, colored by band. */
+.sd-strip {
+  display: flex;
+  gap: 1px;
+  width: 100%;
+  min-width: 0;
+}
+.sd-strip-cell {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--band);
+  cursor: pointer;
+}
+.sd-strip-cell.is-newday {
+  margin-left: 3px;
+}
+.sd-strip-cell.has-override {
+  background-image: repeating-linear-gradient(45deg, transparent 0 3px, color-mix(in srgb, var(--text) 35%, transparent) 3px 5px);
+}
+.sd-strip-cell.is-picked {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+  position: relative;
+  z-index: 1;
+}
+.sd-strip-cell:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  position: relative;
+  z-index: 2;
+}
+.sd-band--low {
+  --band: var(--ok);
+}
+.sd-band--moderate {
+  --band: var(--warn);
+}
+.sd-band--elevated {
+  --band: var(--fun);
+}
+.sd-band--high {
+  --band: var(--danger);
+}
+.sd-strip-axis {
+  position: relative;
+  height: 1.1em;
+  font-size: 0.75rem;
+  container-type: inline-size;
+}
+@container (max-width: 420px) {
+  .sd-strip-axis .is-minor {
+    display: none;
+  }
+}
+.sd-strip-axis span {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+}
+.sd-strip-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+}
+.sd-strip-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.sd-strip-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--band);
+}
+.sd-picked {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.sd-picked p {
+  margin: 0;
+}
+
+/* Risk on a drive card */
+.sd-risk-line {
+  margin: 0;
+}
+.sd-risk-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.sd-risk-table th,
+.sd-risk-table td {
+  padding: var(--space-1) var(--space-2);
+  text-align: right;
+  border-bottom: 1px solid var(--border);
+}
+.sd-risk-table th:first-child {
+  text-align: left;
+  font-weight: 600;
+}
+.sd-risk-table thead th {
+  font-size: 0.75rem;
+  color: var(--text-3);
+  font-weight: 600;
+}
+.sd-risk-table tfoot th,
+.sd-risk-table tfoot td {
+  border-bottom: 0;
+  font-weight: 700;
+}
+.sd-risk-table tfoot td {
+  text-align: left;
+}
+.sd-risk-table tbody td {
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .sd-risk-table th,
+  .sd-risk-table td {
+    padding: var(--space-1);
+  }
+}
+.sd-risk-table tr.is-missing td {
+  color: var(--text-3);
+}
+.sd-risk h5,
+.sd-picked h5,
+.sd-conditions h5 {
+  margin: 0;
+}

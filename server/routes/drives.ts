@@ -1,14 +1,25 @@
 /**
  * Spirited-drive discovery (WORKSTREAM D, server).
- * POST /api/drives/discover  body DriveDiscoveryRequest -> DriveDiscoveryResponse
+ * POST /api/drives/discover    body DriveDiscoveryRequest  -> DriveDiscoveryResponse
+ * POST /api/drives/conditions  body DriveConditionsRequest -> DriveConditionsResponse (live traffic + busyness model)
  */
 import { Router, type Request, type Response } from 'express';
 import { compactDriveDiscoveryResponse } from '../../src/shared/compactRoute';
-import { DRIVE_RADIUS_LIMITS_M, type ApiError } from '../../src/shared/api';
+import { DRIVE_RADIUS_LIMITS_M, MAX_CONDITIONS_DRIVES, MAX_CONDITIONS_PATH_POINTS, type ApiError } from '../../src/shared/api';
 import { boxAreaStart, driveAreaFromBounds, isValidBounds } from '../../src/shared/geo';
 import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
-import type { DriveArea, DriveDiscoveryRequest, DrivingStyle, GeoBounds, VehicleProfile } from '../../src/shared/types';
+import type {
+  DriveArea,
+  DriveConditionsDrive,
+  DriveConditionsRequest,
+  DriveDiscoveryRequest,
+  DrivingStyle,
+  GeoBounds,
+  LatLng,
+  VehicleProfile,
+} from '../../src/shared/types';
+import { driveConditions, startDiscoveryConditions } from '../lib/driveConditions';
 import { clampRadiusM, discoverDrives, type ValidDriveRequest } from '../lib/driveDiscovery';
 import { UpstreamError } from '../lib/routingShared';
 import { parseLatLng, vehicleProblem } from './routing';
@@ -111,12 +122,17 @@ drivesRouter.post('/discover', async (req: Request, res: Response) => {
   if (!v.ok) return sendError(res, v.status, v.code, v.error);
   const priority = req.query.priority === 'background' ? 'background' : 'foreground';
   const signal = clientAbort(res);
+  // The area's traffic incidents are looked up while the loops are searched, so the drives arrive with them.
+  const conditionsJob = startDiscoveryConditions(v.value.area, signal);
   try {
-    const response = await discoverDrives({ ...v.value, priority }, signal);
-    if (signal.aborted || res.headersSent) return;
+    const found = await discoverDrives({ ...v.value, priority }, signal);
+    if (signal.aborted || res.headersSent) return conditionsJob.cancel();
+    const conditions = conditionsJob.finish(found.drives);
+    const response = conditions ? { ...found, conditions } : found;
     const compact = req.query.compact === '1' || req.header('x-compact-points') === '1';
     res.set('Cache-Control', 'no-store').json(compact ? compactDriveDiscoveryResponse(response) : response);
   } catch (err) {
+    conditionsJob.cancel();
     if (res.headersSent || signal.aborted) return;
     const busy = err instanceof UpstreamError && (err.status === 429 || err.status === 503);
     console.error('[drives] failed:', err instanceof Error ? err.message : 'unknown error');
@@ -128,5 +144,69 @@ drivesRouter.post('/discover', async (req: Request, res: Response) => {
         ? 'The routing service is busy right now. Please try again in a minute.'
         : "Couldn't reach the routing service to find drives. Please try again.",
     );
+  }
+});
+
+type ConditionsValidation =
+  | { ok: true; value: DriveConditionsDrive[]; liveOnly: boolean }
+  | { ok: false; status: number; code: string; error: string };
+
+const finiteNonNeg = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+const share = (v: unknown): number => {
+  const n = finiteNonNeg(v);
+  return n === undefined ? 0 : Math.min(1, n);
+};
+
+export function validateConditionsRequest(body: unknown): ConditionsValidation {
+  const fail = (error: string, code = 'BAD_REQUEST'): ConditionsValidation => ({ ok: false, status: 400, code, error });
+  if (!body || typeof body !== 'object') return fail('Send a JSON conditions request.');
+  const raw = (body as Partial<DriveConditionsRequest>).drives;
+  if (!Array.isArray(raw) || raw.length === 0) return fail('Send at least one drive to check.');
+  if (raw.length > MAX_CONDITIONS_DRIVES) return fail(`Check at most ${MAX_CONDITIONS_DRIVES} drives at a time.`);
+  const drives: DriveConditionsDrive[] = [];
+  const ids = new Set<string>();
+  for (const d of raw as unknown[]) {
+    if (!d || typeof d !== 'object') return fail('Each drive needs an id and a path.');
+    const o = d as Partial<DriveConditionsDrive>;
+    const id = typeof o.id === 'string' ? o.id.trim().slice(0, 80) : '';
+    if (!id || ids.has(id)) return fail('Each drive needs a unique id.');
+    ids.add(id);
+    if (!Array.isArray(o.path) || o.path.length < 2) return fail('Each drive needs a path of at least 2 points.');
+    if (o.path.length > MAX_CONDITIONS_PATH_POINTS) return fail(`A drive path may have at most ${MAX_CONDITIONS_PATH_POINTS} points.`);
+    const path: LatLng[] = [];
+    for (const p of o.path) {
+      const ll = parseLatLng(p);
+      if (!ll) return fail('A drive path has an invalid point.');
+      path.push(ll);
+    }
+    // Like discovery, the start must be in the US. A loop's path may still graze the border (border roads), which
+    // must not cost every drive its traffic check.
+    if (!isInUnitedStates(path[0])) {
+      return fail('A drive starts outside the United States. Conditions are available only inside the US.', 'OUTSIDE_US');
+    }
+    drives.push({
+      id,
+      path,
+      lengthM: finiteNonNeg(o.lengthM) ?? 0,
+      travelTimeS: finiteNonNeg(o.travelTimeS) ?? 0,
+      motorwayShare: share(o.motorwayShare),
+      urbanShare: share(o.urbanShare),
+    });
+  }
+  return { ok: true, value: drives, liveOnly: (body as Partial<DriveConditionsRequest>).liveOnly === true };
+}
+
+drivesRouter.post('/conditions', async (req: Request, res: Response) => {
+  const v = validateConditionsRequest(req.body);
+  if (!v.ok) return sendError(res, v.status, v.code, v.error);
+  const signal = clientAbort(res);
+  try {
+    const response = await driveConditions(v.value, signal, Date.now(), { liveOnly: v.liveOnly });
+    if (signal.aborted || res.headersSent) return;
+    res.set('Cache-Control', 'no-store').json(response);
+  } catch (err) {
+    if (res.headersSent || signal.aborted) return;
+    console.error('[conditions] failed:', err instanceof Error ? err.message : 'unknown error');
+    sendError(res, 502, 'UPSTREAM_FAILED', "Couldn't check traffic for these drives. Please try again.");
   }
 });

@@ -67,7 +67,14 @@ export function createApp() {
   app.use('/api/vehicles', rateLimit('vehicle lookup', { perMinute: 300, burst: 100 }));
   app.use('/api/export-stops', rateLimit('maps export check', { perMinute: 20, burst: 10 }));
   // One spirited-drive search plans the active preference plus a background prefetch of the complementary preference.
-  app.use('/api/drives', rateLimit('drive discovery', { perMinute: 12, burst: 8 }));
+  // A conditions check costs 1-4 traffic-incident calls plus one routing call per drive and at most 3 fallback routings
+  // (up to 15 TomTom calls; a liveOnly check after discovery skips the incident calls); the client caches it for 10
+  // minutes, so its own small bucket only stops runaway clients. Discovery itself adds 1-4 incident calls.
+  const discoveryLimiter = rateLimit('drive discovery', { perMinute: 12, burst: 8 });
+  const conditionsLimiter = rateLimit('drive conditions', { perMinute: 6, burst: 4 });
+  app.use('/api/drives', (req, res, next) =>
+    (req.path === '/conditions' || req.path === '/conditions/' ? conditionsLimiter : discoveryLimiter)(req, res, next),
+  );
 
   app.use('/api/vehicles', vehiclesRouter);
   app.use('/api/drives', drivesRouter);

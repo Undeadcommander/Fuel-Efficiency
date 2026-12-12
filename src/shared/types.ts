@@ -267,7 +267,11 @@ export interface OwnerTuning {
   chargeHold?: boolean;
   /** Holds the car at a stop without the brake pedal. */
   autoHold?: boolean;
-  tires?: 'stock' | 'winter' | 'all-terrain';
+  /**
+   * Tires on the car now. 'stock' (or unset) = the tires it came with; the others are the owner's own choice.
+   * 'all-season' and 'performance' added by D (spirited-drive safety scoring).
+   */
+  tires?: 'stock' | 'all-season' | 'performance' | 'winter' | 'all-terrain';
 }
 
 /** One fill-up or trip-computer reading in the owner's fuel log (personalization phase 4). */
@@ -836,6 +840,11 @@ export interface DriveDiscoveryResponse {
   dataSource: 'tomtom' | 'osm';
   fetchedAt: string;
   warnings: string[];
+  /**
+   * Traffic conditions for these drives (incidents looked up while the loops were searched, and busyness), so the
+   * risk score shows with the drives. Absent when the lookup wasn't ready in time; the client then loads them.
+   */
+  conditions?: DriveConditionsResponse; // added by D (instant conditions)
 }
 
 /** How well one drive suits the user's specific car and style (client-side engine output). */
@@ -857,4 +866,85 @@ export interface DriveFit {
   fuel: FuelEstimate;
   /** Expected drive time, s. */
   timeS: number;
+}
+
+// ----- Spirited-drive conditions (added by parent: drive safety scoring) -----
+
+/** What a TomTom traffic incident is about (TomTom iconCategory, normalized). */
+export type IncidentCategory =
+  | 'accident'
+  | 'fog'
+  | 'dangerous'
+  | 'rain'
+  | 'ice'
+  | 'jam'
+  | 'lane-closed'
+  | 'road-closed'
+  | 'roadworks'
+  | 'wind'
+  | 'flooding'
+  | 'broken-down'
+  | 'other';
+
+/** One live traffic incident near the drives (TomTom Incident Details). */
+export interface AreaIncident extends LatLng {
+  id: string;
+  category: IncidentCategory;
+  /** Plain-English description, e.g. "Accident on CA-9 between A and B". */
+  description: string;
+  road?: string;
+  /** Delay the incident causes, s, when known. */
+  delayS?: number;
+  magnitude: 'unknown' | 'minor' | 'moderate' | 'major' | 'closure';
+  /** The drives this incident sits on (near and running along the path, not just crossing it), with the distance along each, m. */
+  onDrives: Array<{ driveId: string; distanceM: number }>;
+}
+
+/** One drive sent for a conditions check. `path` is the drive's geometry, thinned by the client. */
+export interface DriveConditionsDrive {
+  id: string;
+  path: LatLng[];
+  lengthM: number;
+  travelTimeS: number;
+  /** Shares of the length (RoadCharacter), used for the time-of-day busyness model. */
+  motorwayShare: number;
+  urbanShare: number;
+}
+
+export interface DriveConditionsRequest {
+  drives: DriveConditionsDrive[];
+  /** Only the live delay on each drive: skip the incident lookup (the client has incidents from discovery). */
+  liveOnly?: boolean;
+}
+
+/** Live traffic on one drive right now. */
+export interface DriveTrafficNow {
+  driveId: string;
+  /** Live travel time and its delay over free flow, s (TomTom only). */
+  liveTravelTimeS?: number;
+  liveDelayS?: number;
+  /** Share 0..1 of the length inside slow/queuing/stationary traffic sections (TomTom only). */
+  congestedShare?: number;
+  /** A closed stretch on the drive right now. */
+  closed: boolean;
+  /** Short description of the worst traffic section, when any. */
+  worst?: string;
+}
+
+export interface DriveConditionsResponse {
+  /** 'tomtom-live' = live incidents and flow; 'simulated' = no TomTom key or TomTom unavailable (model only). */
+  trafficSource: 'tomtom-live' | 'simulated';
+  fetchedAt: string;
+  /** Top of the current UTC hour (ISO). `busyness[driveId][i]` is for the hour starting `i` hours after it. */
+  hourStart: string;
+  /** Per drive, BUSYNESS_HOURS values 0..1: expected traffic on that drive's roads by hour (time-of-day model). */
+  busyness: Record<string, number[]>;
+  traffic: DriveTrafficNow[];
+  incidents: AreaIncident[];
+  warnings: string[];
+  /**
+   * True on the conditions that come with a discovery response: incidents and busyness are in, but the live delay on
+   * each drive still has to be checked (POST /api/drives/conditions with `liveOnly`).
+   */
+  pendingLive?: boolean;
 }

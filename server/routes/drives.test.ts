@@ -10,7 +10,7 @@ import { destination, haversineM } from '../../src/shared/geo';
 import type { DriveDiscoveryResponse, LatLng } from '../../src/shared/types';
 import { resetDriveDiscoveryState } from '../lib/driveDiscovery';
 import { resetElevationState } from '../lib/elevation';
-import { validateDriveRequest } from './drives';
+import { validateConditionsRequest, validateDriveRequest } from './drives';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
 
 const realFetch = globalThis.fetch;
@@ -240,6 +240,10 @@ describe('POST /api/drives/discover', () => {
     }
     expect(body.warnings.join(' ')).toMatch(/OpenStreetMap/);
     expect(calls.some((u) => u.pathname.includes('/route/v1/driving/'))).toBe(true);
+    // The drives arrive with their traffic conditions: here the time-of-day model (no key), nothing left to check.
+    expect(body.conditions).toMatchObject({ trafficSource: 'simulated', incidents: [] });
+    expect(Object.keys(body.conditions!.busyness)).toEqual(body.drives.map((d) => d.id));
+    expect(body.conditions!.pendingLive).toBeUndefined();
   });
 
   it('serves a repeat OpenStreetMap search from cache, separated by startAtCenter', async () => {
@@ -284,5 +288,62 @@ describe('POST /api/drives/discover', () => {
     const res = await post({ area: AREA });
     expect(res.status).toBe(502);
     expect(await res.json()).toMatchObject({ code: 'UPSTREAM_FAILED' });
+  });
+});
+
+describe('POST /api/drives/conditions', () => {
+  const path = (from: LatLng = SAMPLE_DRIVE_CENTER) => [from, destination(from, 90, 2000), destination(from, 135, 2500), from];
+  const drive = (id: string, extra: Record<string, unknown> = {}) => ({ id, path: path(), lengthM: 6000, travelTimeS: 600, motorwayShare: 0, urbanShare: 0.2, ...extra });
+  const postConditions = (body: unknown, ip = `10.3.0.${++clientN}`) =>
+    realFetch(`${base}/api/drives/conditions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': ip },
+      body: JSON.stringify(body),
+    });
+
+  it('validates the drives', () => {
+    expect(validateConditionsRequest(null)).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+    expect(validateConditionsRequest({ drives: [] })).toMatchObject({ ok: false });
+    expect(validateConditionsRequest({ drives: [drive('a'), drive('a')] })).toMatchObject({ ok: false });
+    expect(validateConditionsRequest({ drives: [drive('a', { path: [SAMPLE_DRIVE_CENTER] })] })).toMatchObject({ ok: false });
+    expect(validateConditionsRequest({ drives: [drive('a', { path: [{ lat: 'x', lng: 1 }, SAMPLE_DRIVE_CENTER] })] })).toMatchObject({ ok: false });
+    expect(validateConditionsRequest({ drives: Array.from({ length: 9 }, (_, i) => drive(`d${i}`)) })).toMatchObject({ ok: false });
+    expect(validateConditionsRequest({ drives: [drive('a', { path: path({ lat: 43.65, lng: -79.38 }) })] })).toMatchObject({ ok: false, code: 'OUTSIDE_US' });
+    // A US loop that grazes the border is fine (only the start must be in the US).
+    const grazing = [SAMPLE_DRIVE_CENTER, { lat: 43.65, lng: -79.38 }, SAMPLE_DRIVE_CENTER];
+    expect(validateConditionsRequest({ drives: [drive('a', { path: grazing })] })).toMatchObject({ ok: true });
+    const ok = validateConditionsRequest({ drives: [drive('a', { motorwayShare: 7, urbanShare: -1, lengthM: 'x' })] });
+    expect(ok).toMatchObject({ ok: true, liveOnly: false, value: [{ id: 'a', motorwayShare: 1, urbanShare: 0, lengthM: 0 }] });
+    expect(validateConditionsRequest({ drives: [drive('a')], liveOnly: true })).toMatchObject({ ok: true, liveOnly: true });
+    expect(validateConditionsRequest({ drives: [drive('a')], liveOnly: 'yes' })).toMatchObject({ ok: true, liveOnly: false });
+  });
+
+  it('answers 200 with modeled traffic and no upstream calls without a TomTom key', async () => {
+    const res = await postConditions({ drives: [drive('a'), drive('b')] });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { trafficSource: string; busyness: Record<string, number[]>; warnings: string[] };
+    expect(body.trafficSource).toBe('simulated');
+    expect(Object.keys(body.busyness)).toEqual(['a', 'b']);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('answers 400 with the ApiError shape for a bad body', async () => {
+    const res = await postConditions({ drives: 'nope' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: 'BAD_REQUEST', error: expect.any(String) });
+  });
+
+  it('has its own rate-limit bucket, separate from discovery', async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) statuses.push((await postConditions({ drives: [drive('a')] }, '10.4.0.1')).status);
+    expect(statuses.slice(0, 4).every((s) => s === 200)).toBe(true);
+    expect(statuses.at(-1)).toBe(429);
+    // The same client can still search for drives.
+    const res = await realFetch(`${base}/api/drives/discover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '10.4.0.1' },
+      body: JSON.stringify({}),
+    });
+    expect(res.status).toBe(400);
   });
 });

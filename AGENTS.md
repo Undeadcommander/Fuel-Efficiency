@@ -73,6 +73,28 @@ SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea
      "Plan this drive" → store.planDrive(drive): exact path as fixedPath → route step → drive plan
 ```
 
+Spirited-drive conditions & risk (`src/features/drives/conditions/`, engine in `src/engine/drives/safety/`):
+
+```
+No added latency: nothing that can start earlier waits for the drives.
+  weather: Open-Meteo from the BROWSER (multi-model gfs/ecmwf/icon, past 48 h + next 50 h; CSP allows it), points
+           from the search AREA (areaWeather.ts, 10 min cache), started by drivesStore.search alongside discovery
+  alerts:  api.weather.gov from the browser, same area cache
+  traffic: /discover starts TomTom incident details over the area with the loop search (traffic API, not the routing
+           pacer; one lookup per area per 2 min, shared with the variant prefetch) and returns them + busyness as
+           DriveDiscoveryResponse.conditions (pendingLive) when ready in time;
+           then POST /api/drives/conditions {liveOnly} adds the live fixed-path delay per drive (9-stop fallback on
+           CANNOT_RESTORE_BASEROUTE). Without seed conditions (late lookup, old result, Refresh) the endpoint does both.
+           Discovery's thrilling routes carry no live traffic, so the per-drive check is still needed. Keyless = simulated.
+conditionsStore (per discover response, 10 min cache) holds the three sources, seeded in a layout effect so the cards
+  paint with their risk.
+useDriveRisks → rawRiskTimeline (now + each hour, 48 h) per drive: Weather/Traffic/Light/Road & car 0-100 each, then
+  weighRisk by preset × user importance (safetyStore; a weight change only re-weighs); severe hazards (ice, thunder,
+  fog, closure, flooding, NWS driving warning) force High. Risk is display-only: it never changes the fun/fit ranking
+  ("Hide high-risk" filter only).
+  Tires: owner setting, else class-typical (sports → summer, everything else incl. trucks → all-season), always labeled.
+```
+
 Vehicle personalization (in progress): read `docs/vehicle-personalization.md` before changing how a car's profile,
 traits or advice are built. It is the repo copy of the design doc (https://claude.ai/artifact/8xDzhXPQ84VoJnpcaPFBrd,
 readable with the Claude Docs `read` tool) and records the owner's decisions and phase status. Key rules: every

@@ -9,6 +9,7 @@ import {
   type DrivePreferences,
   type DrivePresetId,
 } from '../../engine/drives/preferences';
+import { useSafetyStore } from './conditions/safetyStore';
 
 export const DRIVE_PREFS_STORAGE_KEY = 'throttle-coach.drivePrefs.v1';
 
@@ -69,6 +70,8 @@ export const usePreferencesStore = create<PreferencesState>()((set, get) => ({
     const next: PersistedPrefs = { presetId: id, prefs: presetPrefs(id), basePresetId: id };
     set(next);
     save(next);
+    // A preset also loads its own safety weights (each preset's base split, all steps back to Normal).
+    useSafetyStore.getState().resetImportance();
   },
   update: (partial) => {
     const prefs = { ...get().prefs, ...partial };

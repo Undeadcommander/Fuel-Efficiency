@@ -850,6 +850,52 @@ export async function tomtomReverse(p: LatLng, signal?: AbortSignal): Promise<{ 
 }
 
 // ---------------------------------------------------------------------------
+// Traffic incidents (spirited-drive conditions)
+// ---------------------------------------------------------------------------
+
+/** Raw TomTom Incident Details v5 feature (only the fields we ask for). */
+export interface TomTomIncident {
+  type?: string;
+  geometry?: { type?: string; coordinates?: unknown };
+  properties?: {
+    id?: string;
+    iconCategory?: number | string;
+    magnitudeOfDelay?: number | string;
+    events?: Array<{ description?: string; code?: number; iconCategory?: number | string }>;
+    from?: string;
+    to?: string;
+    delay?: number;
+    roadNumbers?: string[];
+  };
+}
+
+/** TomTom's incident bbox may cover at most 10,000 km². */
+export const INCIDENT_BBOX_MAX_KM2 = 10_000;
+const INCIDENT_FIELDS =
+  '{incidents{type,geometry{type,coordinates},properties{id,iconCategory,magnitudeOfDelay,events{description,code,iconCategory},from,to,delay,roadNumbers}}}';
+const INCIDENT_TIMEOUT_MS = 10_000;
+
+/** Live (present) incidents inside a [west, south, east, north] box. One TomTom traffic call. */
+export async function tomtomIncidentDetails(bbox: [number, number, number, number], signal?: AbortSignal): Promise<TomTomIncident[]> {
+  const key = tomtomKey();
+  if (!key) throw new TomTomUnavailableError('TomTom is not configured');
+  const params = new URLSearchParams({
+    key,
+    bbox: bbox.map((v) => v.toFixed(5)).join(','),
+    fields: INCIDENT_FIELDS,
+    language: 'en-US',
+    timeValidityFilter: 'present',
+  });
+  recordTomTomCall('traffic');
+  const body = await fetchJson<{ incidents?: TomTomIncident[] }>(`${HOST}/traffic/services/5/incidentDetails?${params}`, {
+    provider: 'TomTom traffic incidents',
+    timeoutMs: INCIDENT_TIMEOUT_MS,
+    signal,
+  });
+  return Array.isArray(body.incidents) ? body.incidents : [];
+}
+
+// ---------------------------------------------------------------------------
 // Tiles
 // ---------------------------------------------------------------------------
 

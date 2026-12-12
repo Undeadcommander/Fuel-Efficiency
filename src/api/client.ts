@@ -23,6 +23,8 @@ import {
 } from '../shared/compactRoute';
 import { vehicleForRequest } from '../shared/vehicleRequest';
 import type {
+  DriveConditionsRequest,
+  DriveConditionsResponse,
   DriveDiscoveryRequest,
   DriveDiscoveryResponse,
   EpaVehicleRecord,
@@ -250,6 +252,15 @@ export const api = {
     });
     return expandDriveDiscoveryResponse(raw);
   },
+
+  /** Live traffic, incidents and the hourly busyness model for the drives shown (spirited-drive risk score). */
+  driveConditions: (body: DriveConditionsRequest, signal?: AbortSignal): Promise<DriveConditionsResponse> =>
+    request<DriveConditionsResponse>('/api/drives/conditions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+      timeoutMs: 45_000,
+    }),
 };
 
 let healthRequest: Promise<HealthResponse> | undefined;

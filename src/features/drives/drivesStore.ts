@@ -12,6 +12,7 @@ import {
   putCachedDiscovery,
 } from './discoveryCache';
 import { usePreferencesStore } from './preferencesStore';
+import { prefetchAreaWeather } from './conditions/areaWeather';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { milesToMeters } from '../../shared/units';
 import type { DriveDiscoveryRequest, DriveDiscoveryResponse, DrivingStyle, GeoBounds, LatLng, VehicleProfile } from '../../shared/types';
@@ -268,6 +269,9 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       avoidPopulated: primaryAvoidPopulated,
       startAtCenter: reqStartAtCenter,
     };
+    // The area's weather and alerts load alongside the search (they don't depend on the drives), so the risk score
+    // can show with the results.
+    prefetchAreaWeather(primaryReq.area);
     // A repeat of an earlier search renders at once: no loading state, no network call. (Earlier results stay on
     // screen while a new search loads, so a miss never blanks the list either; the view dims them.)
     const cachedPrimary = cacheGet([primaryReq]);

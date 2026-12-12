@@ -128,6 +128,18 @@ describe('tuneVehicle', () => {
     expect(text).toMatch(/Use one-pedal or strong regen/);
   });
 
+  it('keeps mileage as rated on all-season or performance tires, but remembers the choice', () => {
+    const v = epaCar();
+    for (const tires of ['all-season', 'performance'] as const) {
+      const t = tuneVehicle(v, { tires });
+      expect(t.tuning?.tires).toBe(tires);
+      expect(t.realWorldFactor ?? 1).toBe(1);
+      expect(combined(t)).toBeCloseTo(combined(v), 9);
+      expect(t.assumptions.join(' ')).not.toMatch(/roll harder/);
+    }
+    expect(cleanTuning({ tires: 'racing-slicks' as never })).toBeUndefined();
+  });
+
   it('lowers mileage a little on winter or all-terrain tires', () => {
     const v = epaCar();
     const winter = tuneVehicle(v, { tires: 'winter' });
