@@ -74,7 +74,7 @@ export function SafetyWeights() {
         <span id={`${uid}-title`} className="eyebrow">
           Safety weights
         </span>
-        <span className={`badge ${custom ? 'info' : 'ok'}`}>{custom ? 'Custom' : `From ${presetLabel} preset`}</span>
+        <span className={`badge ${custom ? 'info' : 'ok'}`}>{custom ? 'Adjusted' : `From ${presetLabel} preset`}</span>
         {custom && (
           <button type="button" className="btn sm ghost" onClick={resetImportance}>
             Reset to {presetLabel}

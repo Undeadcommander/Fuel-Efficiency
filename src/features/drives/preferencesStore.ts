@@ -9,17 +9,31 @@ import {
   type DrivePreferences,
   type DrivePresetId,
 } from '../../engine/drives/preferences';
+import { sanitizeImportance, type SafetyImportance } from '../../engine/drives/safety/weights';
 import { useSafetyStore } from './conditions/safetyStore';
 
 export const DRIVE_PREFS_STORAGE_KEY = 'throttle-coach.drivePrefs.v1';
 
 export type PresetSelection = DrivePresetId | 'custom';
 
+/**
+ * The driver's own setup, kept apart from the presets so switching to a preset and back never loses it. It changes
+ * only when the driver presses "Save as Custom" (saveCustom).
+ */
+export interface CustomSetup {
+  prefs: DrivePreferences;
+  /** The preset the setup started from: it sets the safety weights' base split. */
+  basePresetId: DrivePresetId;
+  importance: SafetyImportance;
+}
+
 interface PersistedPrefs {
   presetId: PresetSelection;
   prefs: DrivePreferences;
   /** Last preset picked (or matched); what "Reset to preset" returns to. */
   basePresetId: DrivePresetId;
+  /** The saved Custom setup; null until the driver first saves one. */
+  custom: CustomSetup | null;
 }
 
 interface PreferencesState extends PersistedPrefs {
@@ -27,6 +41,10 @@ interface PreferencesState extends PersistedPrefs {
   update: (partial: Partial<DrivePreferences>) => void;
   /** Back to the preset the prefs started from (the matching one, else the last chosen, else the default). */
   resetToPreset: () => void;
+  /** Load the saved Custom setup (preferences and safety weights). No-op when nothing is saved yet. */
+  applyCustom: () => void;
+  /** Save the current preferences and safety weights as the Custom setup, replacing any saved one. */
+  saveCustom: () => void;
 }
 
 const presetPrefs = (id: DrivePresetId): DrivePreferences => ({
@@ -37,18 +55,41 @@ export function detectPreset(prefs: DrivePreferences): PresetSelection {
   return DRIVE_PRESETS.find((p) => matchesPreset(prefs, p.id))?.id ?? 'custom';
 }
 
+const findPreset = (id: unknown): DrivePresetId | undefined => DRIVE_PRESETS.find((p) => p.id === id)?.id;
+
+function loadCustom(raw: unknown): CustomSetup | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as { prefs?: unknown; basePresetId?: unknown; importance?: unknown };
+  if (!obj.prefs || typeof obj.prefs !== 'object') return null;
+  return {
+    prefs: sanitizePreferences(obj.prefs),
+    basePresetId: findPreset(obj.basePresetId) ?? DEFAULT_DRIVE_PRESET,
+    importance: sanitizeImportance(obj.importance),
+  };
+}
+
+const currentImportance = (): SafetyImportance => ({ ...useSafetyStore.getState().importance });
+
 function load(): PersistedPrefs {
-  const fallback: PersistedPrefs = { presetId: DEFAULT_DRIVE_PRESET, prefs: presetPrefs(DEFAULT_DRIVE_PRESET), basePresetId: DEFAULT_DRIVE_PRESET };
+  const fallback: PersistedPrefs = {
+    presetId: DEFAULT_DRIVE_PRESET,
+    prefs: presetPrefs(DEFAULT_DRIVE_PRESET),
+    basePresetId: DEFAULT_DRIVE_PRESET,
+    custom: null,
+  };
   try {
     const raw = window.localStorage.getItem(DRIVE_PREFS_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed: unknown = JSON.parse(raw);
-    const obj = (parsed && typeof parsed === 'object' ? parsed : {}) as { basePresetId?: unknown; prefs?: unknown };
+    const obj = (parsed && typeof parsed === 'object' ? parsed : {}) as { basePresetId?: unknown; prefs?: unknown; custom?: unknown };
     const prefs = sanitizePreferences(obj.prefs);
     // The label always follows the values (presets may change between releases); the base preset is only a memory.
     const presetId = detectPreset(prefs);
-    const base = DRIVE_PRESETS.find((p) => p.id === obj.basePresetId)?.id;
-    return { presetId, prefs, basePresetId: presetId === 'custom' ? (base ?? DEFAULT_DRIVE_PRESET) : presetId };
+    const base = findPreset(obj.basePresetId);
+    const basePresetId = presetId === 'custom' ? (base ?? DEFAULT_DRIVE_PRESET) : presetId;
+    // Saves from before the Custom slot existed: an off-preset set of values (the driver's own) becomes Custom.
+    const custom = loadCustom(obj.custom) ?? (presetId === 'custom' ? { prefs, basePresetId, importance: currentImportance() } : null);
+    return { presetId, prefs, basePresetId, custom };
   } catch {
     return fallback;
   }
@@ -56,34 +97,64 @@ function load(): PersistedPrefs {
 
 function save(s: PersistedPrefs): void {
   try {
-    window.localStorage.setItem(DRIVE_PREFS_STORAGE_KEY, JSON.stringify({ presetId: s.presetId, prefs: s.prefs, basePresetId: s.basePresetId }));
+    window.localStorage.setItem(
+      DRIVE_PREFS_STORAGE_KEY,
+      JSON.stringify({ presetId: s.presetId, prefs: s.prefs, basePresetId: s.basePresetId, custom: s.custom }),
+    );
   } catch {
     /* storage unavailable or full: keep working in memory */
   }
 }
 
+const persisted = (s: PersistedPrefs): PersistedPrefs => ({
+  presetId: s.presetId,
+  prefs: s.prefs,
+  basePresetId: s.basePresetId,
+  custom: s.custom,
+});
+
 const initialPrefs = load();
 
-export const usePreferencesStore = create<PreferencesState>()((set, get) => ({
-  ...initialPrefs,
-  setPreset: (id) => {
-    const next: PersistedPrefs = { presetId: id, prefs: presetPrefs(id), basePresetId: id };
+export const usePreferencesStore = create<PreferencesState>()((set, get) => {
+  const commit = (next: PersistedPrefs) => {
     set(next);
     save(next);
-    // A preset also loads its own safety weights (each preset's base split, all steps back to Normal).
-    useSafetyStore.getState().resetImportance();
-  },
-  update: (partial) => {
-    const prefs = { ...get().prefs, ...partial };
-    const presetId = detectPreset(prefs);
-    const next: PersistedPrefs = { presetId, prefs, basePresetId: presetId === 'custom' ? get().basePresetId : presetId };
-    set(next);
-    save(next);
-  },
-  resetToPreset: () => {
-    const id = get().basePresetId;
-    const next: PersistedPrefs = { presetId: id, prefs: presetPrefs(id), basePresetId: id };
-    set(next);
-    save(next);
-  },
-}));
+  };
+  return {
+    ...initialPrefs,
+    setPreset: (id) => {
+      commit({ presetId: id, prefs: presetPrefs(id), basePresetId: id, custom: get().custom });
+      // A preset also loads its own safety weights (each preset's base split, all steps back to Normal).
+      useSafetyStore.getState().resetImportance();
+    },
+    update: (partial) => {
+      const prefs = { ...get().prefs, ...partial };
+      const presetId = detectPreset(prefs);
+      const basePresetId = presetId === 'custom' ? get().basePresetId : presetId;
+      commit({ presetId, prefs, basePresetId, custom: get().custom });
+    },
+    resetToPreset: () => {
+      const id = get().basePresetId;
+      commit({ presetId: id, prefs: presetPrefs(id), basePresetId: id, custom: get().custom });
+    },
+    applyCustom: () => {
+      const custom = get().custom;
+      if (!custom) return;
+      commit({ presetId: detectPreset(custom.prefs), prefs: { ...custom.prefs }, basePresetId: custom.basePresetId, custom });
+      useSafetyStore.getState().replaceImportance(custom.importance);
+    },
+    saveCustom: () => {
+      const s = get();
+      commit({ ...persisted(s), custom: { prefs: { ...s.prefs }, basePresetId: s.basePresetId, importance: currentImportance() } });
+    },
+  };
+});
+
+const samePrefs = (a: DrivePreferences, b: DrivePreferences): boolean =>
+  (Object.keys(a) as Array<keyof DrivePreferences>).every((k) => a[k] === b[k]);
+
+/** True when the current preferences and safety weights are exactly the saved Custom setup. */
+export function isOnCustom(custom: CustomSetup | null, prefs: DrivePreferences, importance: SafetyImportance): boolean {
+  if (!custom || !samePrefs(custom.prefs, prefs)) return false;
+  return (Object.keys(custom.importance) as Array<keyof SafetyImportance>).every((k) => custom.importance[k] === importance[k]);
+}

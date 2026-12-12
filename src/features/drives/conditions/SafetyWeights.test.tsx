@@ -39,7 +39,7 @@ describe('SafetyWeights', () => {
     render(<SafetyWeights />);
     const weather = screen.getByRole('group', { name: /Weather · 35%/ });
     fireEvent.click(within(weather).getByRole('radio', { name: 'Top' }));
-    expect(screen.getByText('Custom')).toBeInTheDocument();
+    expect(screen.getByText('Adjusted')).toBeInTheDocument();
     expect(bar().getAttribute('aria-label')).toMatch(/Weather 56%/);
     expect(JSON.parse(window.localStorage.getItem(SAFETY_STORAGE_KEY)!).importance.weather).toBe(4);
     fireEvent.click(screen.getByRole('button', { name: 'Reset to Balanced' }));

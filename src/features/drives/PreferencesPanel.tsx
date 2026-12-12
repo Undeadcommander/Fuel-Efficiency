@@ -10,7 +10,9 @@ import {
   type HillsPref,
   type RoadCharacterPref,
 } from '../../engine/drives/preferences';
-import { usePreferencesStore } from './preferencesStore';
+import { isDefaultImportance } from '../../engine/drives/safety/weights';
+import { useSafetyStore } from './conditions/safetyStore';
+import { isOnCustom, usePreferencesStore } from './preferencesStore';
 
 export function formatMinutes(min: number, edge: 'min' | 'max'): string {
   if (edge === 'min' && min <= DRIVE_MINUTES_LIMITS.min) return 'No minimum';
@@ -111,8 +113,16 @@ export function PreferencesPanel() {
   const presetId = usePreferencesStore((s) => s.presetId);
   const prefs = usePreferencesStore((s) => s.prefs);
   const basePresetId = usePreferencesStore((s) => s.basePresetId);
+  const custom = usePreferencesStore((s) => s.custom);
+  const importance = useSafetyStore((s) => s.importance);
+  const hasCustom = custom !== null;
+  const onCustom = isOnCustom(custom, prefs, importance);
+  // A preset untouched (its values and Normal safety weights) needs no saving; anything else that isn't the saved
+  // Custom setup is unsaved.
+  const plainPreset = presetId !== 'custom' && isDefaultImportance(importance);
+  const unsaved = !onCustom && !plainPreset;
   const basePresetLabel = DRIVE_PRESETS.find((p) => p.id === basePresetId)?.label ?? 'Balanced';
-  const { setPreset, update, resetToPreset } = usePreferencesStore.getState();
+  const { setPreset, update, resetToPreset, applyCustom, saveCustom } = usePreferencesStore.getState();
   const set = (p: Partial<DrivePreferences>) => update(p);
   const { min, max, step } = DRIVE_MINUTES_LIMITS;
 
@@ -120,7 +130,6 @@ export function PreferencesPanel() {
     <section className="sd-prefs stack gap-sm" aria-label="Drive preferences">
       <div className="row gap-sm sd-prefs-head">
         <span className="eyebrow">Preferences</span>
-        {presetId === 'custom' && <span className="badge info">Customized</span>}
       </div>
 
       <div className="sd-presets" role="group" aria-label="Preset">
@@ -129,8 +138,8 @@ export function PreferencesPanel() {
             {(tipId) => (
               <button
                 type="button"
-                className={`chip sd-preset ${presetId === p.id ? 'is-on' : ''}`}
-                aria-pressed={presetId === p.id}
+                className={`chip sd-preset ${presetId === p.id && !onCustom ? 'is-on' : ''}`}
+                aria-pressed={presetId === p.id && !onCustom}
                 aria-describedby={tipId}
                 onClick={() => setPreset(p.id)}
               >
@@ -139,7 +148,61 @@ export function PreferencesPanel() {
             )}
           </Tip>
         ))}
+        <Tip
+          text={
+            hasCustom
+              ? unsaved
+                ? 'Your saved setup, including safety weights. Choosing it discards the unsaved changes.'
+                : 'Your saved setup, including safety weights. It stays saved when you switch presets.'
+              : 'Change settings in Fine-tune, then press Save as Custom to keep your own setup.'
+          }
+        >
+          {(tipId) => (
+            <button
+              type="button"
+              className={`chip sd-preset sd-preset--custom ${onCustom ? 'is-on' : ''}`}
+              aria-pressed={onCustom}
+              aria-describedby={tipId}
+              onClick={() => {
+                if (hasCustom) applyCustom();
+                else setFineTuneOpen(true);
+              }}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                <path
+                  d="M2 4h7M12 4h2M2 8h2M7 8h7M2 12h8M13 12h1"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                />
+                <circle cx="10.5" cy="4" r="1.5" stroke="currentColor" strokeWidth="1.5" />
+                <circle cx="5.5" cy="8" r="1.5" stroke="currentColor" strokeWidth="1.5" />
+                <circle cx="11.5" cy="12" r="1.5" stroke="currentColor" strokeWidth="1.5" />
+              </svg>
+              Custom
+            </button>
+          )}
+        </Tip>
       </div>
+
+      {unsaved && (
+        <div className="row gap-sm wrap sd-custom-save">
+          <span className="badge info">Unsaved changes</span>
+          <Tip
+            text={
+              hasCustom
+                ? 'Replaces your saved Custom setup with these preferences and safety weights.'
+                : 'Keeps these preferences and safety weights as your Custom setup, so you can come back to them.'
+            }
+          >
+            {(tipId) => (
+              <button type="button" className="btn sm primary" aria-describedby={tipId} onClick={saveCustom}>
+                Save as Custom
+              </button>
+            )}
+          </Tip>
+        </div>
+      )}
 
       <div className="sd-finetune">
         <button
@@ -243,7 +306,7 @@ export function PreferencesPanel() {
           </div>
 
           <div>
-            <Tip text={`Puts every setting back to the ${basePresetLabel} preset.`}>
+            <Tip text={`Puts every setting back to the ${basePresetLabel} preset. A saved Custom setup is kept.`}>
               {(tipId) => (
                 <button type="button" className="btn sm" aria-describedby={tipId} onClick={resetToPreset}>
                   Reset to preset

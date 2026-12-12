@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../api/client';
 import { DRIVE_PRESETS } from '../../engine/drives/preferences';
@@ -8,6 +8,7 @@ import { MX5_2020 } from '../../shared/fixtures/vehicles';
 import type { DriveDiscoveryResponse, DriveFit, LatLng, SpiritedDrive } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 import { setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
+import { useSafetyStore } from './conditions/safetyStore';
 import { DRIVE_PREFS_STORAGE_KEY, usePreferencesStore } from './preferencesStore';
 
 vi.mock('../map/RouteMap', () => ({
@@ -67,6 +68,7 @@ beforeEach(() => {
   useDrivesStore.getState().reset();
   setBackgroundPrefetchDelayMs(0);
   usePreferencesStore.getState().setPreset('balanced');
+  usePreferencesStore.setState({ custom: null });
   useAppStore.setState({ vehicle: MX5_2020, setStep: vi.fn(), planDrive: vi.fn(async () => true) });
   vi.spyOn(api, 'discoverDrives').mockResolvedValue(SAMPLE_DRIVE_RESPONSE);
 });
@@ -91,22 +93,101 @@ describe('PreferencesPanel', () => {
     expect(screen.queryByRole('radio', { name: 'Flowing sweepers' })).toBeNull();
   });
 
-  it('selects presets, flips to Customized on a change, and resets', () => {
+  it('selects presets, shows unsaved changes on an edit, and resets', () => {
     render(<SpiritedDrives />);
     const twisties = screen.getByRole('button', { name: /twisties/i });
+    const custom = screen.getByRole('button', { name: 'Custom' });
     fireEvent.click(twisties);
     expect(twisties).toHaveAttribute('aria-pressed', 'true');
     expect(usePreferencesStore.getState().prefs).toEqual(DRIVE_PRESETS.find((p) => p.id === 'twisties')!.prefs);
-    expect(screen.queryByText('Customized')).toBeNull();
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
 
     fineTune();
     fireEvent.click(screen.getByRole('radio', { name: 'Flowing sweepers' }));
-    expect(screen.getByText('Customized')).toBeInTheDocument();
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    expect(custom).toHaveAttribute('aria-pressed', 'false');
+    expect(twisties).toHaveAttribute('aria-pressed', 'false');
     expect(usePreferencesStore.getState().prefs.roadCharacter).toBe('flowing');
+    // Editing alone never saves.
+    expect(usePreferencesStore.getState().custom).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset to preset' }));
-    expect(screen.queryByText('Customized')).toBeNull();
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
     expect(screen.getByRole('radio', { name: 'Tight & technical' })).toBeChecked();
+  });
+
+  it('saves Custom only on Save as Custom and keeps it, safety weights included, across preset switches', () => {
+    render(<SpiritedDrives />);
+    const custom = screen.getByRole('button', { name: 'Custom' });
+    expect(screen.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
+    fineTune();
+    fireEvent.click(screen.getByRole('radio', { name: 'Flat' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Flowing sweepers' }));
+    act(() => useSafetyStore.getState().setImportance('weather', 4));
+    const mine = { ...usePreferencesStore.getState().prefs };
+    expect(mine).toMatchObject({ hills: 'flat', roadCharacter: 'flowing' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Custom' }));
+    expect(custom).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
+
+    // Further edits leave the saved setup alone until saved again.
+    fireEvent.click(screen.getByRole('radio', { name: 'Mountain' }));
+    expect(custom).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    expect(usePreferencesStore.getState().custom?.prefs).toEqual(mine);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Easy cruiser' }));
+    expect(usePreferencesStore.getState().prefs).toEqual(DRIVE_PRESETS.find((p) => p.id === 'easy')!.prefs);
+    expect(useSafetyStore.getState().importance.weather).toBe(2);
+    expect(custom).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+
+    fireEvent.click(custom);
+    expect(usePreferencesStore.getState().prefs).toEqual(mine);
+    expect(usePreferencesStore.getState().basePresetId).toBe('twisties');
+    expect(useSafetyStore.getState().importance.weather).toBe(4);
+    expect(custom).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('radio', { name: 'Flat' })).toBeChecked();
+
+    // Reset to preset leaves the saved setup alone.
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to preset' }));
+    expect(usePreferencesStore.getState().custom?.prefs).toEqual(mine);
+  });
+
+  it('offers to save tweaked safety weights on a preset', () => {
+    render(<SpiritedDrives />);
+    expect(screen.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
+    act(() => useSafetyStore.getState().setImportance('traffic', 0));
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Custom' }));
+    expect(usePreferencesStore.getState().custom).toMatchObject({ basePresetId: 'balanced', importance: { traffic: 0 } });
+    // Both the preset values and the saved setup match: only Custom is shown as selected.
+    expect(screen.getByRole('button', { name: 'Custom' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Balanced' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('opens Fine-tune from Custom before a custom setup exists', () => {
+    render(<SpiritedDrives />);
+    expect(usePreferencesStore.getState().custom).toBeNull();
+    const custom = screen.getByRole('button', { name: 'Custom' });
+    expect(custom).toHaveAccessibleDescription(/press Save as Custom/);
+    fireEvent.click(custom);
+    expect(screen.getByRole('button', { name: 'Fine-tune' })).toHaveAttribute('aria-expanded', 'true');
+    expect(usePreferencesStore.getState().presetId).toBe('balanced');
+  });
+
+  it('saves the Custom setup and restores it after a reload', async () => {
+    usePreferencesStore.getState().update({ hills: 'mountain', roadCharacter: 'flowing' });
+    usePreferencesStore.getState().saveCustom();
+    usePreferencesStore.getState().setPreset('easy');
+    vi.resetModules();
+    const fresh = await import('./preferencesStore');
+    expect(fresh.usePreferencesStore.getState().presetId).toBe('easy');
+    fresh.usePreferencesStore.getState().applyCustom();
+    expect(fresh.usePreferencesStore.getState().prefs).toMatchObject({ hills: 'mountain', roadCharacter: 'flowing' });
+    expect(fresh.usePreferencesStore.getState().presetId).toBe('custom');
   });
 
   it('keeps minimum at or below maximum', () => {

@@ -22,6 +22,8 @@ interface Persisted {
 interface SafetyState extends Persisted {
   setImportance: (category: SafetyCategory, level: Importance) => void;
   resetImportance: () => void;
+  /** Replace every step at once (restoring the saved Custom setup). */
+  replaceImportance: (importance: SafetyImportance) => void;
   setHideHighRisk: (hide: boolean) => void;
 }
 
@@ -54,6 +56,11 @@ export const useSafetyStore = create<SafetyState>()((set, get) => ({
   },
   resetImportance: () => {
     const next = { importance: { ...DEFAULT_IMPORTANCE }, hideHighRisk: get().hideHighRisk };
+    set(next);
+    save(next);
+  },
+  replaceImportance: (importance) => {
+    const next = { importance: sanitizeImportance(importance), hideHighRisk: get().hideHighRisk };
     set(next);
     save(next);
   },

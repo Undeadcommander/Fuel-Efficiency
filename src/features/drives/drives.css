@@ -312,6 +312,18 @@
   min-height: 44px;
   cursor: pointer;
 }
+.sd-preset--custom {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-style: dashed;
+}
+.sd-preset--custom.is-on {
+  border-style: solid;
+}
+.sd-custom-save {
+  align-items: center;
+}
 .sd-preset.is-on {
   background: var(--fun-soft);
   border-color: var(--fun);
