@@ -10,6 +10,7 @@ import { DriveRiskSection, RiskBadge } from './conditions/DriveRisk';
 import type { DriveRiskView } from './conditions/useDriveRisks';
 import { OpenInMaps } from '../map/OpenInMaps';
 import { characterChips, fitBadgeClass, HIGHLIGHT_LABEL, remoteStartLabel } from './driveFormat';
+import { MyDriveActions } from './saved/MyDriveActions';
 
 const IMPACT_BADGE: Record<'high' | 'medium' | 'low', string> = { high: 'fun', medium: 'info', low: 'ok' };
 
@@ -93,6 +94,12 @@ export const DriveCard = memo(function DriveCard({
       {startNote && <p className="subtle sd-start-note">{startNote}</p>}
 
       {fit && <p className="sd-verdict">{fit.verdict}</p>}
+
+      {fit?.taste && (
+        <p className={`sd-taste ${fit.taste.points < 0 ? 'down' : ''}`}>
+          <strong>Your taste {fit.taste.points >= 0 ? '+' : '−'}{Math.abs(Math.round(fit.taste.points))}:</strong> {fit.taste.text}
+        </p>
+      )}
 
       {risk && now !== undefined && <DriveRiskSection view={risk} now={now} timeZone={timeZone} />}
 
@@ -206,6 +213,7 @@ export const DriveCard = memo(function DriveCard({
             'Plan this drive'
           )}
         </button>
+        <MyDriveActions drive={drive} />
       </div>
       <OpenInMaps route={drive.route} name={drive.name} size="sm" autoCheck={false} />
     </article>

@@ -16,13 +16,19 @@
     // intentionally rejected).
     "ALLOWED_ORIGINS": "https://throttle-coach.pages.dev,http://localhost:5173,http://localhost:4173",
     // Self-contained AWS Mapzen Terrarium DEM elevation tiles (falls back to Open-Meteo -> OpenTopoData).
-    "ELEVATION_PROVIDER": "terrarium"
+    "ELEVATION_PROVIDER": "terrarium",
+    // Google sign-in (public value; OAuth client in Google Cloud project throttle-coach-517814).
+    "GOOGLE_CLIENT_ID": "653904405530-vlu9vtt5blf9l3igpd1hruo45u4kbiri.apps.googleusercontent.com"
     // Optional overrides:
     // "TOMTOM_QPS_LIMIT": "4",
     // "VALHALLA_BASE_URL": "https://valhalla1.openstreetmap.de"
   },
   // Persistent cache for fueleconomy.gov menus/records (free KV; the Cache API does nothing on *.workers.dev).
   "kv_namespaces": [{ "binding": "VEHICLE_CACHE", "id": "0ed05bc1a8ab49e1b90c16981e28e0de" }],
+  // Accounts (Google sign-in + synced settings, saved drives). Schema: migrations/*.sql, applied by `npm run worker:deploy`.
+  "d1_databases": [
+    { "binding": "USER_DB", "database_name": "throttle-coach-users", "database_id": "43f0de50-d8df-4e88-b4ae-6286a2aa966f", "migrations_dir": "migrations" }
+  ],
   // Optional Cloudflare R2 buckets. R2 is not enabled on this account (it must be turned on in the dashboard first);
   // uncomment after `wrangler r2 bucket create ...`:
   // "r2_buckets": [

@@ -866,6 +866,8 @@ export interface DriveFit {
   fuel: FuelEstimate;
   /** Expected drive time, s. */
   timeS: number;
+  /** What the driver's own ratings say about this drive (a capped part of fitScore), when they have rated enough. */
+  taste?: { points: number; text: string }; // added by parent (Spirited drives V2: ratings)
 }
 
 // ----- Spirited-drive conditions (added by parent: drive safety scoring) -----

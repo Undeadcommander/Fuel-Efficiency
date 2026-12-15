@@ -2,6 +2,8 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { getHealth } from './api/client';
 import { ratingWord } from './engine/vehicleData/confidence';
+import { AccountMenu } from './features/account/AccountMenu';
+import { RatePlannedDrive } from './features/drives/saved/RatePlannedDrive';
 import { CoachPanel } from './features/coach/CoachPanel';
 import { StyleSelector } from './features/coach/StyleSelector';
 import { prewarmLocation } from './features/route/useLocationGate';
@@ -139,7 +141,10 @@ export function App() {
             <div className="brand-tag">Drive your car smarter, as efficient or as fun as you like</div>
           </div>
         </div>
-        <TrafficSourceChip health={health} />
+        <div className="app-header-end">
+          <TrafficSourceChip health={health} />
+          <AccountMenu />
+        </div>
       </header>
 
       <nav className="stepper" aria-label="Steps">
@@ -196,7 +201,12 @@ export function App() {
           {(step === 'route' || step === 'plan' || step === 'drives') && (
             <Suspense fallback={<ScreenSkeleton />}>
               {step === 'route' && <RoutePlanner />}
-              {step === 'plan' && <DrivePlanView />}
+              {step === 'plan' && (
+                <>
+                  <RatePlannedDrive />
+                  <DrivePlanView />
+                </>
+              )}
               {step === 'drives' && <SpiritedDrives />}
             </Suspense>
           )}
@@ -215,7 +225,8 @@ export function App() {
 
       <footer className="app-footer subtle">
         Advice stays within posted speed limits and traffic law. Road and traffic conditions change, so always drive
-        to the conditions in front of you. Vehicle data: fueleconomy.gov. Routing &amp; traffic: TomTom when configured.
+        to the conditions in front of you. Vehicle data: fueleconomy.gov. Routing &amp; traffic: TomTom when configured.{' '}
+        <a href={`${import.meta.env.BASE_URL}privacy.html`}>Privacy</a>
       </footer>
     </div>
   );

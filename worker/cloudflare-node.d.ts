@@ -17,6 +17,7 @@ interface WorkerEnv {
   CONTROLS_BUCKET?: R2BucketLike;
   CACHE_BUCKET?: R2BucketLike;
   VEHICLE_CACHE?: KvNamespaceLike;
+  USER_DB?: import('../server/lib/userDb').D1Like;
   [key: string]: unknown;
 }
 interface ExportedHandler {

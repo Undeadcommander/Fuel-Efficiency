@@ -10,3 +10,4 @@ playwright-report/
 .dev.vars
 .wrangler/
 public/vehicles/
+.data/

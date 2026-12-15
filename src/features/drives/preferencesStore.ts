@@ -45,6 +45,8 @@ interface PreferencesState extends PersistedPrefs {
   applyCustom: () => void;
   /** Save the current preferences and safety weights as the Custom setup, replacing any saved one. */
   saveCustom: () => void;
+  /** Replace everything with a synced copy from the account (checked like a device save). */
+  replaceAll: (raw: unknown) => void;
 }
 
 const presetPrefs = (id: DrivePresetId): DrivePreferences => ({
@@ -70,28 +72,35 @@ function loadCustom(raw: unknown): CustomSetup | null {
 
 const currentImportance = (): SafetyImportance => ({ ...useSafetyStore.getState().importance });
 
-function load(): PersistedPrefs {
-  const fallback: PersistedPrefs = {
+function fallbackPrefs(): PersistedPrefs {
+  return {
     presetId: DEFAULT_DRIVE_PRESET,
     prefs: presetPrefs(DEFAULT_DRIVE_PRESET),
     basePresetId: DEFAULT_DRIVE_PRESET,
     custom: null,
   };
+}
+
+/** Checks a saved copy (this device's or one synced from the account). Never throws. */
+function parsePersisted(parsed: unknown): PersistedPrefs {
+  if (!parsed || typeof parsed !== 'object') return fallbackPrefs();
+  const obj = parsed as { basePresetId?: unknown; prefs?: unknown; custom?: unknown };
+  const prefs = sanitizePreferences(obj.prefs);
+  // The label always follows the values (presets may change between releases); the base preset is only a memory.
+  const presetId = detectPreset(prefs);
+  const base = findPreset(obj.basePresetId);
+  const basePresetId = presetId === 'custom' ? (base ?? DEFAULT_DRIVE_PRESET) : presetId;
+  // Saves from before the Custom slot existed: an off-preset set of values (the driver's own) becomes Custom.
+  const custom = loadCustom(obj.custom) ?? (presetId === 'custom' ? { prefs, basePresetId, importance: currentImportance() } : null);
+  return { presetId, prefs, basePresetId, custom };
+}
+
+function load(): PersistedPrefs {
   try {
     const raw = window.localStorage.getItem(DRIVE_PREFS_STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed: unknown = JSON.parse(raw);
-    const obj = (parsed && typeof parsed === 'object' ? parsed : {}) as { basePresetId?: unknown; prefs?: unknown; custom?: unknown };
-    const prefs = sanitizePreferences(obj.prefs);
-    // The label always follows the values (presets may change between releases); the base preset is only a memory.
-    const presetId = detectPreset(prefs);
-    const base = findPreset(obj.basePresetId);
-    const basePresetId = presetId === 'custom' ? (base ?? DEFAULT_DRIVE_PRESET) : presetId;
-    // Saves from before the Custom slot existed: an off-preset set of values (the driver's own) becomes Custom.
-    const custom = loadCustom(obj.custom) ?? (presetId === 'custom' ? { prefs, basePresetId, importance: currentImportance() } : null);
-    return { presetId, prefs, basePresetId, custom };
+    return raw ? parsePersisted(JSON.parse(raw)) : fallbackPrefs();
   } catch {
-    return fallback;
+    return fallbackPrefs();
   }
 }
 
@@ -147,6 +156,7 @@ export const usePreferencesStore = create<PreferencesState>()((set, get) => {
       const s = get();
       commit({ ...persisted(s), custom: { prefs: { ...s.prefs }, basePresetId: s.basePresetId, importance: currentImportance() } });
     },
+    replaceAll: (raw) => commit(parsePersisted(raw)),
   };
 });
 
@@ -158,3 +168,6 @@ export function isOnCustom(custom: CustomSetup | null, prefs: DrivePreferences, 
   if (!custom || !samePrefs(custom.prefs, prefs)) return false;
   return (Object.keys(custom.importance) as Array<keyof SafetyImportance>).every((k) => custom.importance[k] === importance[k]);
 }
+
+/** What syncs with an account: exactly what this device saves. */
+export const savedDrivePrefs = (): PersistedPrefs => persisted(usePreferencesStore.getState());

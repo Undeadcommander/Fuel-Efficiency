@@ -1,0 +1,117 @@
+/* Account: header sign-in, account menu, sign-in dialog and notices. */
+.account {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.account-menu {
+  position: relative;
+}
+.account-trigger {
+  gap: var(--space-2);
+  padding: 0 var(--space-3) 0 var(--space-1);
+  border-radius: 999px;
+}
+.account-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--eco);
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+.account-trigger-name {
+  max-width: 10ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + var(--space-2));
+  width: min(320px, calc(100vw - 2 * var(--space-4)));
+  z-index: 1300; /* above Leaflet and the drives drawers */
+  box-shadow: var(--shadow-md);
+}
+.account-name {
+  font-weight: 650;
+}
+.account-email {
+  overflow-wrap: anywhere;
+}
+.account-sync {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-2);
+}
+.account-sync.warn {
+  color: var(--warn);
+}
+.account-actions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.account-delete {
+  color: var(--danger);
+}
+.account-confirm p {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.account-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+  background: var(--scrim);
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+}
+.account-dialog {
+  width: min(420px, 100%);
+  max-height: calc(100vh - 2 * var(--space-4));
+  overflow: auto;
+  box-shadow: var(--shadow-md);
+}
+.account-dialog h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+.account-dialog h2:focus {
+  outline: none;
+}
+.account-dialog p {
+  margin: 0;
+}
+.account-google {
+  min-height: 44px;
+  display: flex;
+  justify-content: center;
+}
+.account-fineprint {
+  font-size: 0.8rem;
+}
+.account-dialog-actions {
+  justify-content: flex-end;
+}
+.account-notice {
+  position: fixed;
+  left: 50%;
+  bottom: var(--space-4);
+  transform: translateX(-50%);
+  z-index: 1350;
+  width: min(480px, calc(100vw - 2 * var(--space-4)));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  box-shadow: var(--shadow-md);
+}
+.account-notice .btn {
+  min-height: 28px;
+  padding: 0 var(--space-2);
+}

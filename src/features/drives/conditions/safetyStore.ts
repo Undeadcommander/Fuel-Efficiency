@@ -25,17 +25,22 @@ interface SafetyState extends Persisted {
   /** Replace every step at once (restoring the saved Custom setup). */
   replaceImportance: (importance: SafetyImportance) => void;
   setHideHighRisk: (hide: boolean) => void;
+  /** Replace everything with a synced copy from the account. */
+  replaceAll: (raw: unknown) => void;
+}
+
+/** Checks a saved copy (this device's or one synced from the account). Never throws. */
+function parsePersisted(raw: unknown): Persisted {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof Persisted, unknown>>;
+  return { importance: sanitizeImportance(obj.importance), hideHighRisk: obj.hideHighRisk === true };
 }
 
 function load(): Persisted {
-  const fallback: Persisted = { importance: { ...DEFAULT_IMPORTANCE }, hideHighRisk: false };
   try {
     const raw = window.localStorage.getItem(SAFETY_STORAGE_KEY);
-    if (!raw) return fallback;
-    const obj = JSON.parse(raw) as Partial<Record<keyof Persisted, unknown>> | null;
-    return { importance: sanitizeImportance(obj?.importance), hideHighRisk: obj?.hideHighRisk === true };
+    return parsePersisted(raw ? JSON.parse(raw) : undefined);
   } catch {
-    return fallback;
+    return parsePersisted(undefined);
   }
 }
 
@@ -69,4 +74,15 @@ export const useSafetyStore = create<SafetyState>()((set, get) => ({
     set(next);
     save(next);
   },
+  replaceAll: (raw) => {
+    const next = parsePersisted(raw);
+    set(next);
+    save(next);
+  },
 }));
+
+/** What syncs with an account: exactly what this device saves. */
+export function savedSafety(): Persisted {
+  const s = useSafetyStore.getState();
+  return { importance: s.importance, hideHighRisk: s.hideHighRisk };
+}

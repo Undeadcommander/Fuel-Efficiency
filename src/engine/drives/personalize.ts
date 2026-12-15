@@ -26,6 +26,8 @@ import { scoreRoutes } from '../routeScoring';
 import { bandText } from '../vehicleData/confidence';
 import { fuelSummaryBandText } from './fuelBandText';
 import { carTraits, weightedModel, withArticle, type CarTraits } from './carTraits';
+import { driveKey } from '../../shared/myDrive';
+import { tasteFactor, type TasteModel } from './taste';
 import { preferenceFactors, type DrivePreferences } from './preferences';
 import { buildCautions, buildTips } from './driveTips';
 import { roadFactors, roadMetrics, softCap, sumFactors, type Factor, type RoadMetrics } from './fitModel';
@@ -38,6 +40,8 @@ interface Evaluated {
   index: number;
   metrics: RoadMetrics;
   factors: Factor[];
+  /** The "Your taste" factor (also in factors), shown on its own on the card. */
+  tasteF?: Factor;
   fuel: FuelEstimate;
   timeS: number;
   energyScore: number;
@@ -230,7 +234,8 @@ function fallbackReasons(e: Evaluated, car: CarTraits): string[] {
 }
 
 function makeReasons(e: Evaluated, car: CarTraits, funW: number, energyW: number, maxMpg: number): string[] {
-  const shown: Array<{ pts: number; text: string }> = e.factors.map((f) => ({
+  // The taste factor has its own line on the card (DriveFit.taste), so it is not repeated here.
+  const shown: Array<{ pts: number; text: string }> = e.factors.filter((f) => f.key !== 'taste').map((f) => ({
     pts: f.kind === 'fun' ? f.points * funW : f.points,
     text: f.text,
   }));
@@ -261,6 +266,8 @@ export function personalizeDrives(
   prices: Prices,
   signals: SignalSettings = DEFAULT_SIGNAL_SETTINGS,
   prefs?: DrivePreferences,
+  /** The driver's taste learned from their ratings (Spirited drives V2); undefined = no ratings or learning off. */
+  taste?: TasteModel,
 ): DriveFit[] {
   if (drives.length === 0) return [];
   const car = carTraits(vehicle);
@@ -272,7 +279,9 @@ export function personalizeDrives(
   const rows = drives.map((drive, index) => {
     const metrics = roadMetrics(drive);
     const { fuel, timeS } = estimateEnergy(drive, vehicle, style, prices, signals, energyKey);
-    return { drive, index, metrics, factors: [...roadFactors(drive, metrics, car), ...(prefs ? preferenceFactors(drive, metrics, prefs) : [])], fuel, timeS };
+    const tasteF = tasteFactor(drive, taste, taste ? driveKey(drive) : undefined);
+    const factors = [...roadFactors(drive, metrics, car), ...(prefs ? preferenceFactors(drive, metrics, prefs) : []), ...(tasteF ? [tasteF] : [])];
+    return { drive, index, metrics, factors, tasteF, fuel, timeS };
   });
 
   // Economy: half against the car's own rating, half against the best of these drives.
@@ -306,5 +315,6 @@ export function personalizeDrives(
     cautions: buildCautions(e.drive, e.metrics, car),
     fuel: e.fuel,
     timeS: e.timeS,
+    ...(e.tasteF ? { taste: { points: Math.round(e.tasteF.points * 10) / 10, text: e.tasteF.text } } : {}),
   }));
 }

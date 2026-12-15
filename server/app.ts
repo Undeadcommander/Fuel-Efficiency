@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { ApiError, HealthResponse } from '../src/shared/api';
 import { rateLimit } from './lib/rateLimit';
 import { tomtomUsageContext, tomtomUsageSummary } from './lib/tomtomUsage';
+import { accountRouter, authRouter } from './routes/account';
 import { drivesRouter } from './routes/drives';
 import { routingRouter } from './routes/routing';
 import { vehiclesRouter } from './routes/vehicles';
@@ -23,8 +24,9 @@ export function createApp() {
     if (origin && allowed.includes(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, X-Compact-Points');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      // Authorization carries the account session (a bearer token, never a cookie: see routes/account.ts).
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, X-Compact-Points, Authorization');
       res.setHeader('Access-Control-Max-Age', '86400');
     }
     if (req.method === 'OPTIONS') return res.status(origin && allowed.includes(origin) ? 204 : 403).end();
@@ -76,6 +78,12 @@ export function createApp() {
     (req.path === '/conditions' || req.path === '/conditions/' ? conditionsLimiter : discoveryLimiter)(req, res, next),
   );
 
+  // Accounts: sign-in is a Google key check plus 2-3 database writes; settings sync is debounced client-side.
+  app.use('/api/auth', rateLimit('sign-in', { perMinute: 20, burst: 10 }));
+  app.use('/api/account', rateLimit('account sync', { perMinute: 120, burst: 60 }));
+
+  app.use('/api/auth', authRouter);
+  app.use('/api/account', accountRouter);
   app.use('/api/vehicles', vehiclesRouter);
   app.use('/api/drives', drivesRouter);
   app.use('/api', routingRouter);

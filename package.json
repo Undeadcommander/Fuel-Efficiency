@@ -14,7 +14,7 @@
     "catalog": "tsx scripts/build-vehicle-catalog.ts",
     "catalog:refit": "tsx scripts/build-vehicle-catalog.ts --refit-only",
     "worker:dev": "wrangler dev",
-    "worker:deploy": "wrangler deploy"
+    "worker:deploy": "wrangler d1 migrations apply USER_DB --remote && wrangler deploy"
   },
   "repository": {
     "type": "git",

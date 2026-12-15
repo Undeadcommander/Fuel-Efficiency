@@ -1187,3 +1187,27 @@ function refreshOwnerData(): void {
 }
 useOwnerData.subscribe(refreshOwnerData);
 refreshOwnerData();
+
+/** The app settings that sync with an account: exactly the fields saved on this device. */
+export function savedAppSettings(): Pick<AppState, 'vehicle' | 'style' | 'prices' | 'signals' | 'trafficAutoRefresh'> {
+  const s = useAppStore.getState();
+  return { vehicle: s.vehicle, style: s.style, prices: s.prices, signals: s.signals, trafficAutoRefresh: s.trafficAutoRefresh };
+}
+
+/**
+ * Applies a synced copy of the saved settings, checked exactly like a device save (a bad copy never breaks the
+ * app; a missing car keeps this device's). Only what differs is set, through the normal actions, so plans re-score.
+ */
+export function applySavedAppSettings(raw: unknown): void {
+  const cur = useAppStore.getState();
+  const next = mergePersisted(raw, cur);
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  if (next.vehicle && !same(next.vehicle, cur.vehicle)) cur.setVehicle(next.vehicle);
+  if (!same(next.style, cur.style)) cur.setStyle(next.style);
+  if (!same(next.prices, cur.prices)) cur.setPrices(next.prices);
+  if (!same(next.signals, cur.signals)) {
+    useAppStore.setState({ signals: next.signals });
+    useAppStore.getState().restyle();
+  }
+  if (next.trafficAutoRefresh !== cur.trafficAutoRefresh) cur.setTrafficAutoRefresh(next.trafficAutoRefresh);
+}

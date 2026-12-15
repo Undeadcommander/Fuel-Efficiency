@@ -11,9 +11,11 @@
 # - style-src 'self' (no 'unsafe-inline'): React's style prop and Leaflet set styles through CSSOM
 #   (element.style.*), which CSP does not restrict. Only style="" in HTML strings or setAttribute('style') and
 #   <style> tags would need it, so keep map/divIcon HTML strings free of inline style attributes.
+# - accounts.google.com/gsi/: "Sign in with Google" (script, its button iframe, its stylesheet and its calls), loaded
+#   only when the sign-in dialog opens. https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid#content_security_policy
 
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob: https://throttle-coach-api.dosely-push-worker.workers.dev https://tile.openstreetmap.org; connect-src 'self' https://throttle-coach-api.dosely-push-worker.workers.dev https://api.open-meteo.com https://api.weather.gov; frame-ancestors 'none'; base-uri 'none'; object-src 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; worker-src 'self'; style-src 'self' https://accounts.google.com/gsi/style; img-src 'self' data: blob: https://throttle-coach-api.dosely-push-worker.workers.dev https://tile.openstreetmap.org; connect-src 'self' https://throttle-coach-api.dosely-push-worker.workers.dev https://api.open-meteo.com https://api.weather.gov https://accounts.google.com/gsi/; frame-ancestors 'none'; base-uri 'none'; object-src 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
 

@@ -10,6 +10,7 @@ import type {
   LatLng,
   RouteRequest,
   RouteResponse,
+  SpiritedDrive,
   TrafficSource,
 } from './types';
 
@@ -154,3 +155,103 @@ export const BUSYNESS_HOURS = 49;
 /** The server rejects more drives than this, or a path with more points than MAX_CONDITIONS_PATH_POINTS. */
 export const MAX_CONDITIONS_DRIVES = 8;
 export const MAX_CONDITIONS_PATH_POINTS = 400;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Accounts (Spirited drives V2): Google sign-in, sessions and synced settings.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** GET /api/auth/config. Accounts are off (null client id) when the server has no Google client id or no database. */
+export interface AuthConfigResponse {
+  googleClientId: string | null;
+  /** Local development only: a "Sign in as test user" login that skips Google (never on the Worker). */
+  devLogin: boolean;
+}
+
+export interface AccountUser {
+  id: string;
+  email: string;
+  name?: string;
+}
+
+/** POST /api/auth/google {credential} (and POST /api/auth/dev {email} in local development). */
+export interface SignInResponse {
+  /** Opaque bearer token for `Authorization: Bearer <token>`. */
+  token: string;
+  /** Epoch ms. The server extends a session that is used again within its last half. */
+  expiresAt: number;
+  user: AccountUser;
+}
+
+/** The kinds of personal settings that sync with an account (one JSON document each). */
+export const SETTINGS_KINDS = ['app', 'owner', 'drivePrefs', 'driveSafety'] as const;
+export type SettingsKind = (typeof SETTINGS_KINDS)[number];
+
+export interface SettingsDoc {
+  kind: SettingsKind;
+  /** The store's own saved shape; the app re-checks it on load exactly like a localStorage save. */
+  data: unknown;
+  /** Epoch ms of the change on the device that made it. */
+  updatedAt: number;
+}
+
+/** GET /api/account/settings. */
+export interface SettingsResponse {
+  settings: SettingsDoc[];
+}
+
+/** PUT /api/account/settings/:kind {data, updatedAt}. */
+export interface PutSettingsResponse {
+  /** False when the account already holds a newer copy: `doc` is that copy, for the device to adopt. */
+  applied: boolean;
+  doc: SettingsDoc;
+}
+
+/** Largest settings document the server stores, bytes of JSON. */
+export const MAX_SETTINGS_BYTES = 256 * 1024;
+
+// ----- Saved & driven drives (Spirited drives V2, phase 2) -----
+
+/** Quick tags for "I drove it". */
+export const DRIVE_TAGS = ['great-roads', 'scenic', 'too-busy', 'rough-surface', 'police', 'too-many-stops', 'too-much-for-car'] as const;
+export type DriveTag = (typeof DRIVE_TAGS)[number];
+
+export interface DriveRating {
+  /** 1-5 stars. */
+  stars: 1 | 2 | 3 | 4 | 5;
+  tags: DriveTag[];
+  /** When it was rated, epoch ms. */
+  at: number;
+}
+
+/** One drive in a user's account: saved, driven, or both. */
+export interface MyDrive {
+  /** Stable id from the drive's path (driveKey), so the same drive found again matches. */
+  id: string;
+  /** A copy of the drive as found, with its path thinned (enough to plan it again). */
+  drive: SpiritedDrive;
+  saved: boolean;
+  savedAt?: number;
+  /** "I drove it" presses. */
+  drivenCount: number;
+  lastDrivenAt?: number;
+  /** The latest rating. */
+  rating?: DriveRating;
+  /** Epoch ms of the last change, from the device that made it. Last write wins. */
+  updatedAt: number;
+}
+
+/** GET /api/account/drives. */
+export interface MyDrivesResponse {
+  drives: MyDrive[];
+}
+
+/** PUT /api/account/drives/:id {drive: MyDrive}: same last-write-wins answer as settings. */
+export interface PutMyDriveResponse {
+  applied: boolean;
+  drive: MyDrive;
+}
+
+/** Most drives one account keeps (saved or driven). */
+export const MAX_MY_DRIVES = 300;
+/** Largest stored drive, bytes of JSON. */
+export const MAX_MY_DRIVE_BYTES = 256 * 1024;

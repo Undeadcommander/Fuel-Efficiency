@@ -121,20 +121,34 @@ export const useOwnerData = create<OwnerDataState>()(
       }),
       partialize: (s) => ({ tuning: s.tuning, fuelLog: s.fuelLog }),
       // Whatever is stored is checked entry by entry: a bad save never breaks the app.
-      merge: (persisted, current) => {
-        const p = (persisted && typeof persisted === 'object' ? persisted : {}) as Partial<OwnerDataState>;
-        const tuning: Record<string, OwnerTuning> = {};
-        for (const [k, t] of Object.entries(p.tuning && typeof p.tuning === 'object' ? p.tuning : {})) {
-          const clean = cleanTuning(t && typeof t === 'object' ? (t as OwnerTuning) : undefined);
-          if (clean) tuning[k] = clean;
-        }
-        const fuelLog: Record<string, FuelLogEntry[]> = {};
-        for (const [k, list] of Object.entries(p.fuelLog && typeof p.fuelLog === 'object' ? p.fuelLog : {})) {
-          const ok = Array.isArray(list) ? list.filter(isFuelLogEntry).slice(0, MAX_LOG_ENTRIES) : [];
-          if (ok.length) fuelLog[k] = ok;
-        }
-        return { ...current, tuning, fuelLog };
-      },
+      merge: (persisted, current) => ({ ...current, ...sanitizeOwnerData(persisted) }),
     },
   ),
 );
+
+/** Checks stored or synced owner data entry by entry: a bad save never breaks the app. */
+export function sanitizeOwnerData(raw: unknown): Pick<OwnerDataState, 'tuning' | 'fuelLog'> {
+  const p = (raw && typeof raw === 'object' ? raw : {}) as Partial<OwnerDataState>;
+  const tuning: Record<string, OwnerTuning> = {};
+  for (const [k, t] of Object.entries(p.tuning && typeof p.tuning === 'object' ? p.tuning : {})) {
+    const clean = cleanTuning(t && typeof t === 'object' ? (t as OwnerTuning) : undefined);
+    if (clean) tuning[k] = clean;
+  }
+  const fuelLog: Record<string, FuelLogEntry[]> = {};
+  for (const [k, list] of Object.entries(p.fuelLog && typeof p.fuelLog === 'object' ? p.fuelLog : {})) {
+    const ok = Array.isArray(list) ? list.filter(isFuelLogEntry).slice(0, MAX_LOG_ENTRIES) : [];
+    if (ok.length) fuelLog[k] = ok;
+  }
+  return { tuning, fuelLog };
+}
+
+/** What syncs with an account (the same fields saved on this device). */
+export const savedOwnerData = (): Pick<OwnerDataState, 'tuning' | 'fuelLog'> => {
+  const s = useOwnerData.getState();
+  return { tuning: s.tuning, fuelLog: s.fuelLog };
+};
+
+/** Replaces the owner data with a synced copy (checked like a device save). */
+export function applySavedOwnerData(raw: unknown): void {
+  useOwnerData.setState(sanitizeOwnerData(raw));
+}

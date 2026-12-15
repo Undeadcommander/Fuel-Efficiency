@@ -26,6 +26,10 @@ import { DriveCard } from './DriveCard';
 import { highlightCues, orderByFit, REMOTE_START_THRESHOLD_M } from './driveFormat';
 import { useDrivesStore, variantForAllowPopulated, type DriveCenter } from './drivesStore';
 import { DrivesToolbar, type AreaSummary } from './DrivesToolbar';
+import { MyDrivesPanel } from './saved/MyDrivesPanel';
+import { useMyDrives } from './saved/myDrivesStore';
+import { driveKey } from '../../shared/myDrive';
+import { useTasteModel } from './saved/useTaste';
 import { MapIcon, MobileMapOverlay, type MapOverlayState } from './MobileMapView';
 import { useDrivesUi } from './drivesUiStore';
 import { PreferencesDrawer } from './PreferencesDrawer';
@@ -176,9 +180,11 @@ export function SpiritedDrives() {
     if (p) placeCenter(p, 'Current location', false);
   };
 
+  // The driver's ratings ("Your taste", Spirited drives V2): a capped practical factor, never the fun/fuel weight.
+  const taste = useTasteModel();
   const fits = useMemo(
-    () => (vehicle && activeResponse ? personalizeDrives(activeResponse.drives, vehicle, style, prices, signals, prefs) : []),
-    [vehicle, activeResponse, style, prices, signals, prefs],
+    () => (vehicle && activeResponse ? personalizeDrives(activeResponse.drives, vehicle, style, prices, signals, prefs, taste) : []),
+    [vehicle, activeResponse, style, prices, signals, prefs, taste],
   );
   const filtered = useMemo(
     () => (activeResponse ? filterByPreferences(activeResponse.drives, fits, prefs) : { shown: [], hidden: [] }),
@@ -298,9 +304,11 @@ export function SpiritedDrives() {
     [select, revealMap],
   );
   const plan = useCallback(
-    async (drive: SpiritedDrive) => {
+    async (drive: SpiritedDrive, myId?: string) => {
       abortPrefetch();
       setPlanningId(drive.id);
+      // Lets the plan screen offer "I drove it" for this drive (myId: a stored copy's own id).
+      useMyDrives.setState({ lastPlanned: { drive, id: myId ?? driveKey(drive) } });
       try {
         await planDrive(drive);
       } finally {
@@ -574,6 +582,7 @@ export function SpiritedDrives() {
         </div>
 
         <div className="sd-results stack">
+          <MyDrivesPanel taste={taste} onPlan={plan} planningId={planningId} />
           {/* Announce only the outcome of a search, not the whole card list. */}
           <p className="sr-only" role="status">
             {!loading && activeResponse

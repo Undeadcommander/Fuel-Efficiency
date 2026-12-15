@@ -5,6 +5,7 @@
  * Vars: ALLOWED_ORIGINS, ELEVATION_PROVIDER, optional VALHALLA_BASE_URL, TOMTOM_QPS_LIMIT.
  * Optional R2 bindings: CONTROLS_BUCKET (static US OSM traffic-control tiles), CACHE_BUCKET (edge cache).
  * KV binding: VEHICLE_CACHE (persistent fueleconomy.gov menu/record cache).
+ * D1 binding: USER_DB (accounts; schema in migrations/, applied by `npm run worker:deploy`). Var: GOOGLE_CLIENT_ID.
  */
 import { httpServerHandler } from 'cloudflare:node';
 import { waitUntil } from 'cloudflare:workers';
@@ -13,6 +14,7 @@ import { setEdgeCacheStore } from '../server/lib/edgeCache';
 import { setVehicleCacheStore } from '../server/lib/fueleconomy';
 import { setKeepAlive } from '../server/lib/keepAlive';
 import { setControlsTileReader } from '../server/lib/r2Controls';
+import { d1Db, setUserDb } from '../server/lib/userDb';
 
 // Background cache warming and trailing provider calls must outlive the response they started in.
 setKeepAlive((promise) => waitUntil(promise));
@@ -24,6 +26,7 @@ const handler = httpServerHandler({ port: 8080 });
 let boundControlsBucket: R2BucketLike | undefined;
 let boundCacheBucket: R2BucketLike | undefined;
 let boundVehicleKv: KvNamespaceLike | undefined;
+let boundUserDb: unknown;
 
 /** KV requires expirationTtl >= 60 s. */
 const KV_MIN_TTL_S = 60;
@@ -31,6 +34,10 @@ const KV_MIN_TTL_S = 60;
 /** Wires optional R2/KV bindings once per isolate (never calls setters repeatedly on hot requests). */
 function bindEdgeEnv(env: WorkerEnv | undefined): void {
   if (!env) return;
+  if (env.USER_DB && env.USER_DB !== boundUserDb) {
+    boundUserDb = env.USER_DB;
+    setUserDb(d1Db(env.USER_DB));
+  }
   if (env.VEHICLE_CACHE && env.VEHICLE_CACHE !== boundVehicleKv) {
     const kv = env.VEHICLE_CACHE;
     boundVehicleKv = kv;
