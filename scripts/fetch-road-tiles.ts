@@ -75,6 +75,15 @@ async function unpackBundle(gz: Uint8Array, outDir: string): Promise<number> {
 
 async function main(): Promise<void> {
   const out = path.resolve(arg('out') ?? `public/road-tiles/v${ROAD_TILES_VERSION}`);
+  if (process.argv.includes('--if-cf-pages')) {
+    if (process.env.CF_PAGES !== '1') return;
+    try {
+      const existing = await readdir(out);
+      if (existing.some((f) => f.endsWith('.json'))) return;
+    } catch {
+      /* directory not unpacked yet: proceed to download */
+    }
+  }
   const input = arg('input');
   const url = arg('url') ?? process.env.ROAD_TILES_URL ?? DEFAULT_URL;
   const expectedSha = (arg('sha256') ?? process.env.ROAD_TILES_SHA256)?.trim().toLowerCase();
