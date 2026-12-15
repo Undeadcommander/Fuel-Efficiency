@@ -22,7 +22,12 @@ async function call<T>(path: string, token: string, init: RequestInit = {}): Pro
 
 export const myDrivesApi = {
   list: (token: string) => call<MyDrivesResponse>('/api/account/drives', token),
-  put: (token: string, drive: MyDrive) =>
-    call<PutMyDriveResponse>(`/api/account/drives/${drive.id}`, token, { method: 'PUT', body: JSON.stringify({ drive }) }),
-  remove: (token: string, id: string) => call<void>(`/api/account/drives/${id}`, token, { method: 'DELETE' }),
+  /** `base`: updatedAt of the copy this change was made from, null for a new drive (see PutMyDriveResponse). */
+  put: (token: string, drive: MyDrive, base: number | null) =>
+    call<PutMyDriveResponse>(`/api/account/drives/${drive.id}`, token, { method: 'PUT', body: JSON.stringify({ drive, base }) }),
+  /** With `base`, removed only if still that version; otherwise answers with the current copy. Undefined = removed. */
+  remove: (token: string, id: string, base?: number) =>
+    call<PutMyDriveResponse | undefined>(`/api/account/drives/${id}${base === undefined ? '' : `?base=${base}`}`, token, {
+      method: 'DELETE',
+    }),
 };

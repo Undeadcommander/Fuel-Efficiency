@@ -9,8 +9,8 @@
  *   GET    /api/account/settings       → SettingsResponse (Bearer)
  *   PUT    /api/account/settings/:kind {data, updatedAt} → PutSettingsResponse (Bearer)
  *   GET    /api/account/drives         → MyDrivesResponse (Bearer)
- *   PUT    /api/account/drives/:id {drive} → PutMyDriveResponse (Bearer; last write wins)
- *   DELETE /api/account/drives/:id     → 204 (Bearer)
+ *   PUT    /api/account/drives/:id {drive, base} → PutMyDriveResponse (Bearer; compare-and-set on base)
+ *   DELETE /api/account/drives/:id[?base=N] → 204, or 200 PutMyDriveResponse when base no longer matches (Bearer)
  * Sessions are opaque bearer tokens, not cookies: the frontend (pages.dev) and the Worker (workers.dev) are different
  * sites, and browsers like Brave and Safari block third-party cookies.
  */
@@ -187,7 +187,12 @@ accountRouter.get('/drives', async (_req, res) => {
 
 accountRouter.put('/drives/:id', async (req, res) => {
   const { db, user } = authed(res);
-  const raw = (req.body as { drive?: unknown } | undefined)?.drive;
+  const body = req.body as { drive?: unknown; base?: unknown } | undefined;
+  const raw = body?.drive;
+  const base = body?.base;
+  if (base !== null && !(typeof base === 'number' && Number.isSafeInteger(base) && base >= 0)) {
+    return fail(res, 400, 'BAD_REQUEST', 'That drive can’t be saved.');
+  }
   if (new TextEncoder().encode(JSON.stringify(raw ?? null)).length > MAX_MY_DRIVE_BYTES) return fail(res, 413, 'TOO_LARGE', 'This drive is too large to save.');
   const drive = sanitizeMyDrive(raw);
   if (!drive || drive.id !== req.params.id) return fail(res, 400, 'BAD_REQUEST', 'That drive can’t be saved.');
@@ -195,12 +200,19 @@ accountRouter.put('/drives/:id', async (req, res) => {
   if (!existing && (await countMyDrives(db, user.id)) >= MAX_MY_DRIVES) {
     return fail(res, 409, 'TOO_MANY', `You can keep up to ${MAX_MY_DRIVES} drives. Remove some you no longer need first.`);
   }
-  res.json((await putMyDrive(db, user.id, drive, Date.now())) satisfies PutMyDriveResponse);
+  res.json((await putMyDrive(db, user.id, drive, base, Date.now())) satisfies PutMyDriveResponse);
 });
 
 accountRouter.delete('/drives/:id', async (req, res) => {
   const { db, user } = authed(res);
   if (!MY_DRIVE_ID.test(req.params.id)) return fail(res, 400, 'BAD_REQUEST', 'Unknown drive.');
-  await deleteMyDrive(db, user.id, req.params.id);
-  res.status(204).end();
+  const q = req.query.base;
+  let base: number | undefined;
+  if (q !== undefined) {
+    base = typeof q === 'string' && /^\d{1,16}$/.test(q) ? Number(q) : NaN;
+    if (!Number.isSafeInteger(base)) return fail(res, 400, 'BAD_REQUEST', 'Unknown drive.');
+  }
+  const r = await deleteMyDrive(db, user.id, req.params.id, base);
+  if (r.applied) res.status(204).end();
+  else res.json(r satisfies PutMyDriveResponse);
 });

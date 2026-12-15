@@ -5,7 +5,7 @@
  */
 import { create } from 'zustand';
 import { ApiRequestError } from '../../../api/client';
-import type { DriveRating, DriveTag, MyDrive } from '../../../shared/api';
+import type { DriveRating, DriveTag, MyDrive, PutMyDriveResponse } from '../../../shared/api';
 import { driveKey, MY_DRIVE_MAX_POINTS, sanitizeMyDrive } from '../../../shared/myDrive';
 import type { RoutePoint, SpiritedDrive } from '../../../shared/types';
 import { isSignedOutError } from '../../account/accountApi';
@@ -116,27 +116,52 @@ export const useMyDrives = create<MyDrivesState>()((set, get) => {
     persist();
   };
 
-  /** Apply locally now, then on the server; undo on failure. */
-  async function commit(id: string, next: MyDrive | undefined, failMessage: string): Promise<void> {
+  /**
+   * A change, as what it does to a drive's current copy (undefined: not stored; returning undefined removes it).
+   * Applied here at once, then on the server against the copy it was made from. If another device (or a list still
+   * loading at sign-in) means the server has a different copy, the same change is redone on that copy, so a Save
+   * never wipes a rating made elsewhere. Undone, with a message, if the server refuses.
+   */
+  async function commit(id: string, change: (cur: MyDrive | undefined) => MyDrive | undefined, failMessage: string): Promise<void> {
     const s = session();
     if (!s) return;
-    const before = get().drives[id];
+    const before: MyDrive | undefined = get().drives[id];
+    let base: MyDrive | undefined = before;
+    let next = change(base);
     setDrive(next, id);
     set({ error: undefined });
     try {
-      if (next) {
-        const r = await myDrivesApi.put(s.token, next);
-        if (!r.applied) setDrive(sanitizeMyDrive(r.drive), id);
-      } else await myDrivesApi.remove(s.token, id);
+      for (let attempt = 0; ; attempt++) {
+        const r: PutMyDriveResponse | undefined = next
+          ? await myDrivesApi.put(s.token, next, base?.updatedAt ?? null)
+          : base
+            ? await myDrivesApi.remove(s.token, id, base.updatedAt)
+            : { applied: true };
+        if (session()?.user.id !== s.user.id) return;
+        if (!r || r.applied) {
+          const stored = r?.drive ? sanitizeMyDrive(r.drive) : undefined;
+          // Keep the server's copy (its version is the base of the next change) unless something newer is here.
+          if (get().drives[id] === next) setDrive(next ? (stored ?? next) : undefined, id);
+          return;
+        }
+        if (attempt >= 2) throw new Error('drive kept changing');
+        base = r.drive ? sanitizeMyDrive(r.drive) : undefined;
+        const redo = change(base);
+        if (get().drives[id] === next) setDrive(redo, id);
+        next = redo;
+      }
     } catch (err) {
       if (isSignedOutError(err)) {
         useSessionStore.getState().expire();
         return;
       }
-      setDrive(before, id);
+      if (get().drives[id] === next) setDrive(before, id);
       set({ error: errorText(err, failMessage) });
     }
   }
+
+  /** A change's time: now, but always after the copy it changes, so versions only move forward. */
+  const stamp = (cur: MyDrive | undefined) => Math.max(Date.now(), (cur?.updatedAt ?? 0) + 1);
 
   const userId0 = session()?.user.id;
   return {
@@ -170,33 +195,62 @@ export const useMyDrives = create<MyDrivesState>()((set, get) => {
       }
     },
     toggleSave: async (drive, id = driveKey(drive)) => {
-      const cur = get().drives[id];
-      const now = Date.now();
-      if (cur?.saved) {
-        const next: MyDrive | undefined = cur.drivenCount > 0 ? { ...cur, saved: false, savedAt: undefined, updatedAt: now } : undefined;
-        if (next) delete next.savedAt;
-        await commit(id, next, 'Couldn’t remove this drive from your saved drives. Please try again.');
+      const save = !get().drives[id]?.saved;
+      if (save) {
+        await commit(
+          id,
+          (cur) => {
+            const now = stamp(cur);
+            return cur
+              ? { ...cur, saved: true, savedAt: cur.savedAt ?? now, updatedAt: now }
+              : { id, drive: snapshotDrive(drive), saved: true, savedAt: now, drivenCount: 0, updatedAt: now };
+          },
+          'Couldn’t save this drive. Please try again.',
+        );
       } else {
-        const next: MyDrive = cur
-          ? { ...cur, saved: true, savedAt: now, updatedAt: now }
-          : { id, drive: snapshotDrive(drive), saved: true, savedAt: now, drivenCount: 0, updatedAt: now };
-        await commit(id, next, 'Couldn’t save this drive. Please try again.');
+        await commit(
+          id,
+          (cur) => {
+            // Unsaving keeps a drive you've driven (its history and rating); one you only saved goes.
+            if (!cur || cur.drivenCount === 0) return undefined;
+            const next: MyDrive = { ...cur, saved: false, updatedAt: stamp(cur) };
+            delete next.savedAt;
+            return next;
+          },
+          'Couldn’t remove this drive from your saved drives. Please try again.',
+        );
       }
     },
     markDriven: async (drive, r, id = driveKey(drive)) => {
-      const cur = get().drives[id];
-      const now = Date.now();
-      const base: MyDrive = cur ?? { id, drive: snapshotDrive(drive), saved: false, drivenCount: 0, updatedAt: now };
-      const next: MyDrive = {
-        ...base,
-        drivenCount: base.drivenCount + 1,
-        lastDrivenAt: now,
-        rating: { stars: r.stars, tags: [...new Set(r.tags)], at: now },
-        updatedAt: now,
-      };
-      await commit(id, next, 'Couldn’t save your rating. Please try again.');
+      const rating = { stars: r.stars, tags: [...new Set(r.tags)] };
+      await commit(
+        id,
+        (cur) => {
+          const now = stamp(cur);
+          const base: MyDrive = cur ?? { id, drive: snapshotDrive(drive), saved: false, drivenCount: 0, updatedAt: now };
+          return { ...base, drivenCount: base.drivenCount + 1, lastDrivenAt: now, rating: { ...rating, at: now }, updatedAt: now };
+        },
+        'Couldn’t save your rating. Please try again.',
+      );
     },
-    remove: async (id) => commit(id, undefined, 'Couldn’t remove this drive. Please try again.'),
+    remove: async (id) => {
+      const s = session();
+      if (!s) return;
+      // Removing is final whatever changed elsewhere, so no version check.
+      const before = get().drives[id];
+      setDrive(undefined, id);
+      set({ error: undefined });
+      try {
+        await myDrivesApi.remove(s.token, id);
+      } catch (err) {
+        if (isSignedOutError(err)) {
+          useSessionStore.getState().expire();
+          return;
+        }
+        if (!get().drives[id]) setDrive(before, id);
+        set({ error: errorText(err, 'Couldn’t remove this drive. Please try again.') });
+      }
+    },
     setLearning: (learning) => {
       set({ learning });
       saveSettings();

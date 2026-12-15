@@ -231,21 +231,66 @@ describe('saved & driven drives', () => {
     updatedAt: 1_000,
     ...over,
   });
-  const putDrive = (token: string, d: unknown, id = (d as MyDrive).id) =>
-    call(`/api/account/drives/${id}`, { method: 'PUT', token, body: JSON.stringify({ drive: d }) });
+  const putDrive = (token: string, d: unknown, id = (d as MyDrive).id, base: unknown = null) =>
+    call(`/api/account/drives/${id}`, { method: 'PUT', token, body: JSON.stringify({ drive: d, base }) });
+  const putJson = async (token: string, d: MyDrive, base: number | null) =>
+    (await (await putDrive(token, d, d.id, base)).json()) as PutMyDriveResponse;
 
-  it('saves, lists, updates (last write wins) and deletes a drive', async () => {
+  it('saves, lists, updates (compare-and-set) and deletes a drive', async () => {
     const { token } = await signIn();
-    expect(((await (await putDrive(token, myDrive())).json()) as PutMyDriveResponse).applied).toBe(true);
+    expect((await putJson(token, myDrive(), null)).applied).toBe(true);
     const rated = myDrive({ drivenCount: 1, lastDrivenAt: 2_000, rating: { stars: 5, tags: ['great-roads'], at: 2_000 }, updatedAt: 2_000 });
-    expect(((await (await putDrive(token, rated)).json()) as PutMyDriveResponse).applied).toBe(true);
-    const stale = (await (await putDrive(token, myDrive({ updatedAt: 1_500 }))).json()) as PutMyDriveResponse;
-    expect(stale.applied).toBe(false);
-    expect(stale.drive.rating?.stars).toBe(5);
+    const r = await putJson(token, rated, 1_000);
+    expect(r).toMatchObject({ applied: true, drive: { updatedAt: 2_000 } });
     const list = (await (await call('/api/account/drives', { token })).json()) as MyDrivesResponse;
     expect(list.drives.map((d) => [d.id, d.drivenCount])).toEqual([['d_twisty01', 1]]);
     expect((await call('/api/account/drives/d_twisty01', { method: 'DELETE', token })).status).toBe(204);
     expect(((await (await call('/api/account/drives', { token })).json()) as MyDrivesResponse).drives).toEqual([]);
+  });
+
+  it('never overwrites a copy the change was not made from, and returns the current one', async () => {
+    const { token } = await signIn();
+    const rated = myDrive({ saved: false, drivenCount: 1, rating: { stars: 4, tags: [], at: 2_000 }, updatedAt: 2_000 });
+    expect((await putJson(token, rated, null)).applied).toBe(true);
+    // A device that had not loaded the list yet (e.g. Save right after sign-in) thinks the drive is new.
+    const blind = await putJson(token, myDrive({ updatedAt: 9_000 }), null);
+    expect(blind.applied).toBe(false);
+    expect(blind.drive?.rating?.stars).toBe(4);
+    // A device holding an older copy, even with a later clock.
+    const stale = await putJson(token, myDrive({ updatedAt: 9_000 }), 1_000);
+    expect(stale.applied).toBe(false);
+    expect(stale.drive?.drivenCount).toBe(1);
+    // Redone on the current copy, it applies.
+    expect((await putJson(token, { ...rated, saved: true, savedAt: 9_000, updatedAt: 9_000 }, 2_000)).applied).toBe(true);
+    // A copy removed elsewhere: no current copy comes back.
+    await call('/api/account/drives/d_twisty01', { method: 'DELETE', token });
+    expect(await putJson(token, myDrive({ updatedAt: 10_000 }), 9_000)).toEqual({ applied: false });
+  });
+
+  it('keeps versions moving forward even when a device clock is behind', async () => {
+    const { token } = await signIn();
+    await putJson(token, myDrive({ updatedAt: 5_000 }), null);
+    const r = await putJson(token, myDrive({ updatedAt: 10 }), 5_000);
+    expect(r).toMatchObject({ applied: true, drive: { updatedAt: 5_001 } });
+  });
+
+  it('removes with ?base only when the copy is unchanged', async () => {
+    const { token } = await signIn();
+    await putJson(token, myDrive({ updatedAt: 3_000 }), null);
+    const stale = await call('/api/account/drives/d_twisty01?base=1000', { method: 'DELETE', token });
+    expect(stale.status).toBe(200);
+    expect(((await stale.json()) as PutMyDriveResponse).drive?.updatedAt).toBe(3_000);
+    expect((await call('/api/account/drives/d_twisty01?base=x', { method: 'DELETE', token })).status).toBe(400);
+    expect((await call('/api/account/drives/d_twisty01?base=3000', { method: 'DELETE', token })).status).toBe(204);
+    expect((await call('/api/account/drives/d_twisty01?base=3000', { method: 'DELETE', token })).status).toBe(204);
+  });
+
+  it('requires a valid base', async () => {
+    const { token } = await signIn();
+    const noBase = await call('/api/account/drives/d_twisty01', { method: 'PUT', token, body: JSON.stringify({ drive: myDrive() }) });
+    expect(noBase.status).toBe(400);
+    expect((await putDrive(token, myDrive(), 'd_twisty01', '5')).status).toBe(400);
+    expect((await putDrive(token, myDrive(), 'd_twisty01', -1)).status).toBe(400);
   });
 
   it('rejects malformed drives, an id mismatch and a record that is neither saved nor driven', async () => {
@@ -261,7 +306,7 @@ describe('saved & driven drives', () => {
     const raw = { ...myDrive({ drivenCount: 1, rating: { stars: 4, tags: ['scenic', 'evil' as never], at: 5 } }), admin: true };
     const r = (await (await putDrive(token, raw)).json()) as PutMyDriveResponse;
     expect(r.drive).not.toHaveProperty('admin');
-    expect(r.drive.rating?.tags).toEqual(['scenic']);
+    expect(r.drive?.rating?.tags).toEqual(['scenic']);
   });
 
   it(`caps an account at ${MAX_MY_DRIVES} drives`, async () => {

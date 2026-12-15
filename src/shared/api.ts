@@ -236,7 +236,7 @@ export interface MyDrive {
   lastDrivenAt?: number;
   /** The latest rating. */
   rating?: DriveRating;
-  /** Epoch ms of the last change, from the device that made it. Last write wins. */
+  /** Epoch ms of the last change; also the version a change is based on (PUT base). */
   updatedAt: number;
 }
 
@@ -245,10 +245,14 @@ export interface MyDrivesResponse {
   drives: MyDrive[];
 }
 
-/** PUT /api/account/drives/:id {drive: MyDrive}: same last-write-wins answer as settings. */
+/**
+ * PUT /api/account/drives/:id {drive: MyDrive, base: number | null}, where base is the updatedAt of the copy the
+ * change was made from (null: a new drive). Applied only if that is still the stored copy; otherwise `drive` is the
+ * current copy (absent if it was removed) to redo the change on. Also DELETE ?base=N when the copy changed meanwhile.
+ */
 export interface PutMyDriveResponse {
   applied: boolean;
-  drive: MyDrive;
+  drive?: MyDrive;
 }
 
 /** Most drives one account keeps (saved or driven). */

@@ -155,21 +155,57 @@ export async function countMyDrives(db: SqlDb, userId: string): Promise<number> 
   return (await db.first<{ n: number }>('SELECT COUNT(*) AS n FROM my_drives WHERE user_id = ?', [userId]))?.n ?? 0;
 }
 
-/** Last write wins, like settings. `drive` is already validated; its updatedAt is clamped to the server clock. */
-export async function putMyDrive(db: SqlDb, userId: string, drive: MyDrive, now: number): Promise<{ applied: boolean; drive: MyDrive }> {
-  const stored: MyDrive = drive.updatedAt > now + MAX_CLOCK_AHEAD_MS ? { ...drive, updatedAt: now } : drive;
-  const r = await db.run(
-    `INSERT INTO my_drives (user_id, id, data, updated_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT (user_id, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
-     WHERE excluded.updated_at >= my_drives.updated_at`,
-    [userId, stored.id, JSON.stringify(stored), stored.updatedAt],
-  );
+/**
+ * Compare-and-set: the change applies only if the stored copy is still the one it was made from (`base` is that
+ * copy's updatedAt, or null for "this drive is new"). Otherwise nothing changes and the answer carries the current
+ * copy (none if it was removed) so the device can redo the change on it. Two devices can then never undo each
+ * other's rating or save. `drive` is already validated; its updatedAt is clamped to the server clock and kept above
+ * `base`, so every applied change moves the version forward.
+ */
+export async function putMyDrive(
+  db: SqlDb,
+  userId: string,
+  drive: MyDrive,
+  base: number | null,
+  now: number,
+): Promise<{ applied: boolean; drive?: MyDrive }> {
+  const updatedAt = Math.max(Math.min(drive.updatedAt, now + MAX_CLOCK_AHEAD_MS), (base ?? 0) + 1);
+  const stored: MyDrive = { ...drive, updatedAt };
+  const json = JSON.stringify(stored);
+  const r =
+    base === null
+      ? await db.run(
+          `INSERT INTO my_drives (user_id, id, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, id) DO NOTHING`,
+          [userId, stored.id, json, updatedAt],
+        )
+      : await db.run('UPDATE my_drives SET data = ?, updated_at = ? WHERE user_id = ? AND id = ? AND updated_at = ?', [
+          json,
+          updatedAt,
+          userId,
+          stored.id,
+          base,
+        ]);
   if (r.changes > 0) return { applied: true, drive: stored };
-  const cur = await db.first<{ data: string }>('SELECT data FROM my_drives WHERE user_id = ? AND id = ?', [userId, stored.id]);
-  if (!cur) throw new Error('drive row vanished');
-  return { applied: false, drive: JSON.parse(cur.data) as MyDrive };
+  return { applied: false, drive: await getMyDrive(db, userId, stored.id) };
 }
 
-export async function deleteMyDrive(db: SqlDb, userId: string, id: string): Promise<void> {
-  await db.run('DELETE FROM my_drives WHERE user_id = ? AND id = ?', [userId, id]);
+export async function getMyDrive(db: SqlDb, userId: string, id: string): Promise<MyDrive | undefined> {
+  const row = await db.first<{ data: string }>('SELECT data FROM my_drives WHERE user_id = ? AND id = ?', [userId, id]);
+  return row ? (JSON.parse(row.data) as MyDrive) : undefined;
+}
+
+/** Removes the drive; with `base`, only if it is still that version (else returns the current copy, unchanged). */
+export async function deleteMyDrive(
+  db: SqlDb,
+  userId: string,
+  id: string,
+  base?: number,
+): Promise<{ applied: boolean; drive?: MyDrive }> {
+  const r =
+    base === undefined
+      ? await db.run('DELETE FROM my_drives WHERE user_id = ? AND id = ?', [userId, id])
+      : await db.run('DELETE FROM my_drives WHERE user_id = ? AND id = ? AND updated_at = ?', [userId, id, base]);
+  if (r.changes > 0 || base === undefined) return { applied: true };
+  const cur = await getMyDrive(db, userId, id);
+  return cur ? { applied: false, drive: cur } : { applied: true };
 }
