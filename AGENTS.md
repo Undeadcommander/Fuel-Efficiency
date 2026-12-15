@@ -69,7 +69,11 @@ SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea
              (avoidPopulated: loops through towns are dropped; a built-up area returns the quietest loops + a warning)
      client: personalizeDrives(drives, vehicle, style, prices, signals, prefs) → DriveFit[] (car-specific fit, tips,
              cautions, fuel; preferences add bounded practical factors, never the fun/fuel weight)
-             → filterByPreferences (drive time, out-and-back) → shown cards. Presets + Fine-tune panel persist per device.
+             → filterByPreferences (drive time, out-and-back) → shown cards. Presets + preferences persist per device.
+     UI: a sticky bar (area summary + Edit area, preset chips, Preferences button) stays on screen; road preferences and
+         safety weights live in PreferencesDrawer (side drawer on desktop, bottom sheet ≤860px with "Show N drives").
+         The area form folds into the bar after a search. ≤860px: list view / full-map view (MobileMapView mini card).
+         The selected card holds the Conditions panel; the app's setup sidebar is hidden on this step.
      "Plan this drive" → store.planDrive(drive): exact path as fixedPath → route step → drive plan
 ```
 

@@ -64,15 +64,25 @@ export function useDriveRisks(
   const alertsFailed = alerts.status === 'error' && !alerts.data;
   const trafficData = traffic.data;
 
+  // Only each drive's time comes from the fits. A preference edit (a slider tick) builds new fits with the same times,
+  // often in a new order: keying on the times alone, sorted by drive, keeps it from re-evaluating every timeline.
+  const timesKey = useMemo(
+    () =>
+      JSON.stringify(
+        fits.map((f): [string, number] => [f.driveId, f.timeS]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      ),
+    [fits],
+  );
+
   // Evaluating the conditions is the expensive part; the weights only combine the result, so changing a weight
   // re-weighs the timelines without re-evaluating them.
   const evaluated = useMemo(() => {
     if (!vehicle || !started) return undefined;
     const car = carTraits(vehicle);
     const tires = tireAssumption(vehicle);
-    const fitById = new Map(fits.map((f) => [f.driveId, f] as const));
+    const timeById = new Map<string, number>(JSON.parse(timesKey) as Array<[string, number]>);
     const raw = drives.map((drive) => {
-      const timeS = fitById.get(drive.id)?.timeS ?? drive.route.travelTimeS;
+      const timeS = timeById.get(drive.id) ?? drive.route.travelTimeS;
       const cond: RiskConditions = {
         weather: weatherData,
         alerts: alertsFailed ? undefined : (alertsForDrive(alertsData, drive) ?? (alertsData ? [] : undefined)),
@@ -84,7 +94,7 @@ export function useDriveRisks(
       return { driveId: drive.id, timeS, timeline: rawRiskTimeline(subject, cond) };
     });
     return { raw, car, tires };
-  }, [drives, fits, vehicle, style.exhilaration, weatherData, alertsData, alertsFailed, trafficData, now, started, weatherLoading]);
+  }, [drives, timesKey, vehicle, style.exhilaration, weatherData, alertsData, alertsFailed, trafficData, now, started, weatherLoading]);
 
   return useMemo(() => {
     const byDrive = new Map<string, DriveRiskView>();

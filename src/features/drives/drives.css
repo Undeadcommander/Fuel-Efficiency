@@ -1,18 +1,125 @@
 /* Spirited drives (WORKSTREAM D). Tokens + global utilities only. */
 .sd {
-  --sd-map-h: clamp(300px, 55vh, 560px);
+  --sd-pad: var(--space-5);
+  --sd-bar-h: 0px; /* measured from the sticky bar */
+  --sd-map-h: clamp(320px, calc(100vh - var(--sd-bar-h) - 96px), 760px);
+  position: relative;
+}
+.card.sd {
+  padding: var(--sd-pad);
 }
 .sd-intro .btn {
   vertical-align: baseline;
 }
+
+/* ---------- Sticky bar: area summary, preset chips, Preferences ---------- */
+.sd-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1050; /* above Leaflet panes and controls */
+  margin-inline: calc(-1 * var(--sd-pad));
+  padding: var(--space-2) var(--sd-pad);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  background: var(--surface);
+  border-block: 1px solid var(--border);
+}
+.sd-bar-area {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.sd-bar-pin {
+  flex: none;
+  color: var(--fun);
+}
+.sd-bar-place {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sd-bar-edit {
+  flex: none;
+}
+.sd-bar-prefs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.sd-bar-chips {
+  position: relative; /* contains the chips' hidden descriptions, which would otherwise widen the page */
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* Room for focus rings inside the scrolling row, and a fade where chips run off the edge. */
+  padding: 3px;
+  margin: -3px;
+  mask-image: linear-gradient(to right, var(--text) calc(100% - 28px), transparent);
+}
+.sd-bar-chips::-webkit-scrollbar {
+  display: none;
+}
+.sd-presets.sd-presets--bar {
+  flex-wrap: nowrap;
+  padding-right: 28px; /* the last chip can scroll clear of the fade */
+}
+.sd-preset-slot {
+  display: inline-flex;
+  flex: none;
+}
+.sd-presets--bar .sd-preset {
+  min-height: 36px;
+}
+.sd-prefs-btn {
+  flex: none;
+  gap: var(--space-2);
+  min-height: 36px;
+}
+.sd-prefs-btn[aria-expanded='true'] {
+  background: var(--surface-2);
+  border-color: var(--text-2);
+}
+.sd-prefs-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--fun);
+  color: var(--surface);
+  font-size: 0.75rem;
+  font-weight: 750;
+}
+@media (pointer: coarse) {
+  .sd-presets--bar .sd-preset,
+  .sd-prefs-btn,
+  .sd-bar-edit {
+    min-height: 44px;
+  }
+}
+
+/* ---------- Layout: list + sticky map ---------- */
 .sd-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 1.25fr);
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 1.15fr);
   grid-template-areas:
     'form map'
     'results map';
+  grid-template-rows: auto 1fr;
   gap: var(--space-5);
   align-items: start;
+}
+.sd-layout:not(:has(> .sd-form-area)) {
+  grid-template-areas: 'results map';
+  grid-template-rows: auto;
 }
 .sd-form-area {
   grid-area: form;
@@ -21,11 +128,16 @@
 .sd-map {
   grid-area: map;
   position: sticky;
-  top: var(--space-4);
+  top: calc(var(--sd-bar-h) + var(--space-3));
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
+}
+.sd-form-area,
+.sd-map,
+.sd-card {
+  scroll-margin-top: calc(var(--sd-bar-h) + var(--space-3));
 }
 .sd-map-hint {
   margin: 0;
@@ -140,7 +252,6 @@
 }
 .sd-card {
   border-left: 3px solid var(--border);
-  scroll-margin-top: var(--space-4);
 }
 .sd-card.is-selected {
   border-left-color: var(--fun);
@@ -236,30 +347,13 @@
   font-size: 0.8125rem;
 }
 
-@media (max-width: 860px) {
-  .sd-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      'form'
-      'map'
-      'results';
-  }
-  .sd-map {
-    position: static;
-  }
-}
 @media (max-width: 480px) {
   .sd-seg-opt {
     padding: 0 var(--space-2);
   }
 }
 
-/* Preferences panel: set apart from the area picker's Find button above it */
-.sd-prefs {
-  margin-top: var(--space-5);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--border);
-}
+/* Section heads inside the drawer (Safety weights) */
 .sd-prefs-head {
   align-items: center;
 }
@@ -333,28 +427,10 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
-.sd-finetune-btn[aria-expanded='true'] {
-  background: var(--surface-2);
-  border-color: var(--text-2);
-}
-.sd-finetune-chevron {
-  transition: transform 0.15s;
-}
-.sd-finetune-btn[aria-expanded='true'] .sd-finetune-chevron {
-  transform: rotate(180deg);
-}
-@media (prefers-reduced-motion: reduce) {
-  .sd-finetune-chevron {
-    transition: none;
-  }
-}
-.sd-finetune-body {
-  padding-top: var(--space-3);
-}
-.sd-finetune .sd-seg-opt {
+.sd-roads .sd-seg-opt {
   min-height: 44px;
 }
-.sd-finetune .toggle {
+.sd-roads .toggle {
   min-height: 44px;
   align-items: center;
 }
@@ -363,15 +439,14 @@
   justify-content: space-between;
   gap: var(--space-2);
 }
-.sd-finetune input[type='range'] {
+.sd-roads input[type='range'] {
   width: 100%;
   min-height: 44px;
 }
 .sd-helper {
   margin: 0;
 }
-.sd-prefs .btn.sm,
-.sd-populated .btn.sm,
+.sd-drawer .btn.sm,
 .sd-empty .btn.sm,
 .sd-filter-line .btn.sm {
   min-height: 44px;
@@ -381,4 +456,320 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+
+/* ---------- Conditions inside the selected card ---------- */
+.sd-cond > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: var(--space-2) 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.sd-cond > summary::before {
+  content: '';
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: var(--space-2);
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+.sd-cond[open] > summary::before {
+  transform: rotate(45deg);
+}
+.sd-cond > summary::-webkit-details-marker {
+  display: none;
+}
+.sd-cond > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.sd-cond-body .sd-conditions {
+  box-shadow: none;
+  background: var(--surface-2);
+  padding: var(--space-4);
+}
+
+/* ---------- Preferences drawer (side panel) / bottom sheet ---------- */
+.sd-drawer {
+  position: fixed;
+  z-index: 1200;
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  max-height: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+}
+.sd-drawer:not([open]) {
+  display: none;
+}
+.sd-drawer.is-side {
+  inset: 0 0 0 auto;
+  width: min(420px, 100vw);
+  height: 100dvh;
+  border-width: 0 0 0 1px;
+  animation: sd-slide-in 0.2s ease-out;
+}
+.sd-drawer.is-sheet {
+  inset: auto 0 0 0;
+  width: 100%;
+  max-height: 88dvh;
+  border-width: 1px 0 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  animation: sd-slide-up 0.22s ease-out;
+}
+.sd-drawer::backdrop {
+  background: var(--scrim);
+}
+@keyframes sd-slide-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes sd-slide-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-drawer.is-side,
+  .sd-drawer.is-sheet {
+    animation: none;
+  }
+  .sd-cond > summary::before {
+    transition: none;
+  }
+}
+.sd-drawer-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.sd-drawer.is-sheet .sd-drawer-inner {
+  max-height: 88dvh;
+}
+.sd-drawer-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+.is-sheet .sd-drawer-head {
+  padding-top: var(--space-4);
+}
+.sd-drawer-grip {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 40px;
+  height: 4px;
+  margin-left: -20px;
+  border-radius: 999px;
+  background: var(--border);
+}
+.sd-drawer-title {
+  flex: 1;
+  margin: 0;
+  font-size: 1.125rem;
+}
+.sd-drawer-head .btn.icon {
+  width: 44px;
+  min-height: 44px;
+}
+.sd-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+}
+.sd-drawer-foot {
+  padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+/* Tooltips at the top of the scrolling body open downward, so the body's edge never clips them. */
+.sd-presets--drawer .sd-hint-text {
+  bottom: auto;
+  top: 100%;
+  padding-bottom: 0;
+  padding-top: 6px;
+}
+.sd-drawer .sd-safety {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.sd-tabs {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.sd-tab {
+  flex: 1;
+  min-height: 40px;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 3px);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sd-tab.is-on {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.sd-tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ---------- Phones: list view / map view ---------- */
+.sd-view-toggle {
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border-radius: 999px;
+  border-color: transparent;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: var(--shadow-md);
+}
+.sd-view-toggle:hover {
+  background: var(--text-2);
+}
+.sd-view-fab {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+  z-index: 1040;
+  transform: translateX(-50%);
+}
+.sd-view-fab:active {
+  transform: translateX(-50%) translateY(1px);
+}
+.sd-map-overlay {
+  position: absolute;
+  left: var(--space-3);
+  right: var(--space-3);
+  bottom: 28px; /* clear of the map attribution */
+  z-index: 1001;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+.sd-map-overlay > * {
+  pointer-events: auto;
+}
+.sd-mini {
+  width: 100%;
+  max-width: 520px;
+  padding: var(--space-3);
+  gap: var(--space-2);
+  box-shadow: var(--shadow-md);
+}
+.sd-mini-row {
+  align-items: center;
+  flex-wrap: nowrap;
+}
+.sd-mini-text {
+  margin: 0;
+}
+.sd-mini-head {
+  min-width: 0;
+}
+.sd-mini-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-weight: 650;
+  min-width: 0;
+}
+.sd-mini-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sd-mini-meta {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.sd-mini .btn {
+  min-height: 44px;
+}
+.sd-mini .btn.icon {
+  width: 44px;
+  font-size: 1.25rem;
+}
+
+@media (max-width: 860px) {
+  .sd {
+    --sd-map-h: clamp(260px, 50vh, 420px);
+  }
+  .sd-layout,
+  .sd-layout:not(:has(> .sd-form-area)) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'form'
+      'map'
+      'results';
+    grid-template-rows: auto;
+    gap: var(--space-4);
+  }
+  .sd-map {
+    position: static;
+  }
+  /*
+   * List view: the map stays laid out but off screen and out of reach, at exactly its map-view size (the section's
+   * padding box, full height under the bar), so switching views never resizes Leaflet or refetches tiles.
+   */
+  .sd[data-view] {
+    --sd-map-h: calc(100dvh - var(--sd-bar-h) - var(--space-3));
+  }
+  .sd[data-view='list'] .sd-map {
+    position: absolute;
+    top: 0;
+    left: -10000px;
+    width: 100%;
+    visibility: hidden;
+  }
+  .sd[data-view='list'] .sd-results {
+    padding-bottom: 72px; /* the floating Map button never covers the last card */
+  }
+  /* Map view: the map fills the screen under the sticky bar. */
+  .sd[data-view='map'] .sd-form-area,
+  .sd[data-view='map'] .sd-results {
+    display: none;
+  }
+  .sd[data-view='map'] .sd-map {
+    position: relative;
+    margin-inline: calc(-1 * var(--sd-pad));
+    scroll-margin-top: var(--sd-bar-h);
+  }
+}
+@media (max-width: 480px) {
+  .sd {
+    --sd-pad: var(--space-4);
+  }
+}
+@media (max-width: 420px) {
+  .sd-prefs-label {
+    display: none;
+  }
 }

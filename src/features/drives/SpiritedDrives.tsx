@@ -2,8 +2,12 @@
  * "Spirited drives" section (WORKSTREAM D, UI): pick an area (center + radius), find fun driving loops there and see
  * how well each suits the user's specific car at their current style. Discovery state lives in drivesStore;
  * personalization is re-run locally (useMemo) whenever the car, style, prices or signal settings change.
+ *
+ * Layout: a sticky bar (searched area + Edit area, preset chips, Preferences button) stays on screen; preferences and
+ * safety weights live in the Preferences drawer (a bottom sheet on phones). After a search the area form collapses
+ * into the bar, so the drives come first. On phones the results switch between a list view and a full map view.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { filterByPreferences, type HiddenReason } from '../../engine/drives/preferences';
 import { personalizeDrives } from '../../engine/drives/personalize';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
@@ -17,17 +21,22 @@ import { RouteMap } from '../map/RouteMap';
 import { prefersReducedMotion } from '../map/mapEnv';
 import { reverseGeocode } from '../route/geocodeApi';
 import { useLocationGate } from '../route/useLocationGate';
-import { AreaPicker, OUTSIDE_US_MESSAGE } from './AreaPicker';
+import { AreaPicker, boundsSizeLabel, OUTSIDE_US_MESSAGE } from './AreaPicker';
 import { DriveCard } from './DriveCard';
 import { highlightCues, orderByFit, REMOTE_START_THRESHOLD_M } from './driveFormat';
 import { useDrivesStore, variantForAllowPopulated, type DriveCenter } from './drivesStore';
-import { PreferencesPanel } from './PreferencesPanel';
+import { DrivesToolbar, type AreaSummary } from './DrivesToolbar';
+import { MapIcon, MobileMapOverlay, type MapOverlayState } from './MobileMapView';
+import { useDrivesUi } from './drivesUiStore';
+import { PreferencesDrawer } from './PreferencesDrawer';
 import { usePreferencesStore } from './preferencesStore';
+import { useFrozenWhile, useSameItems } from './renderStability';
+import { useIsNarrow } from './useIsNarrow';
 import { adaptTips } from '../../engine/drives/safety/conditionTips';
 import { riskSegments } from '../../engine/drives/safety/segments';
 import { ConditionsPanel } from './conditions/ConditionsPanel';
 import { conditionsKey, useConditionsStore } from './conditions/conditionsStore';
-import { SafetyWeights, useSafetyWeights } from './conditions/SafetyWeights';
+import { useSafetyWeights } from './conditions/SafetyWeights';
 import { useSafetyStore } from './conditions/safetyStore';
 import { useDriveRisks } from './conditions/useDriveRisks';
 import './drives.css';
@@ -104,6 +113,39 @@ export function SpiritedDrives() {
   const [planningId, setPlanningId] = useState<string>();
   const [locating, setLocating] = useState(false);
   const mapRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  const prefsButtonRef = useRef<HTMLButtonElement>(null);
+  const formId = useId();
+  const narrow = useIsNarrow();
+  /** The area form opened again with Edit area (it is always open before the first search). */
+  const [areaOpen, setAreaOpen] = useState(false);
+  /** Phones only, once there are results: the drive list or the full-height map. */
+  const [mobileView, setMobileView] = useState<'list' | 'map'>('list');
+  /** A card to bring into view once the list is showing again (Details on the map view's mini card). */
+  const pendingScrollId = useRef<string | undefined>(undefined);
+  // The drawer doesn't stay open across a visit to another step.
+  useEffect(() => () => useDrivesUi.getState().reset(), []);
+
+  /**
+   * The sticky bar's height, for the map's sticky offset and scroll margins (--sd-bar-h on the section). Written only
+   * when it changes: a width-only resize doesn't restyle the whole section.
+   */
+  const measureBar = useCallback((el: HTMLDivElement | null) => {
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const section = el.closest<HTMLElement>('.sd');
+    let last = -1;
+    const write = (h: number) => {
+      const px = Math.round(h);
+      if (px === last) return;
+      last = px;
+      section?.style.setProperty('--sd-bar-h', `${px}px`);
+    };
+    write(el.offsetHeight); // before first paint, so the map doesn't start at the wrong height
+    const ro = new ResizeObserver((entries) => write(entries[0]?.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const { location, locate } = useLocationGate({
     onAutoLocated: (p) => {
@@ -203,7 +245,8 @@ export function SpiritedDrives() {
         : [],
     [selectedDrive, selectedView, risks, conditions.weather.data, conditions.traffic.data],
   );
-  const routes = useMemo(() => ordered.map((o) => o.drive.route), [ordered]);
+  // A preference tick re-sorts `ordered` into a new array: the map only redraws when the routes themselves change.
+  const routes = useSameItems(useMemo(() => ordered.map((o) => o.drive.route), [ordered]));
 
   // A new car or a new result set must not keep a card selected that no longer exists.
   useEffect(() => {
@@ -225,6 +268,70 @@ export function SpiritedDrives() {
       !sameBounds(searched!.bounds, bounds) ||
       (searchedStartAtCenter !== undefined && searchedStartAtCenter !== Boolean(!bounds && startAtCenter)) ||
       (searchedAvoidUnpaved !== undefined && searchedAvoidUnpaved !== avoidUnpaved));
+  // A new result set folds the area form back into the bar.
+  useEffect(() => setAreaOpen(false), [baseResponse]);
+
+  // Details on the mini card: back to the list, then bring that drive's card into view.
+  useEffect(() => {
+    const id = pendingScrollId.current;
+    if (!id || mobileView !== 'list') return;
+    pendingScrollId.current = undefined;
+    const card = sectionRef.current?.querySelector<HTMLElement>(`[data-drive-id="${CSS.escape(id)}"]`);
+    card?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+  }, [mobileView]);
+
+  // Stable handlers and per-drive props, so the memoized RouteMap and DriveCards skip renders caused by page chrome
+  // (Edit area, the list/map switch) and by other cards.
+  const hasResults = Boolean(baseResponse);
+  const revealMap = useCallback(() => {
+    const mapView = narrow && hasResults;
+    if (mapView) setMobileView('map');
+    requestAnimationFrame(() =>
+      mapRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: mapView ? 'start' : 'nearest' }),
+    );
+  }, [narrow, hasResults]);
+  const showOnMap = useCallback(
+    (id: string) => {
+      select(id);
+      revealMap();
+    },
+    [select, revealMap],
+  );
+  const plan = useCallback(
+    async (drive: SpiritedDrive) => {
+      abortPrefetch();
+      setPlanningId(drive.id);
+      try {
+        await planDrive(drive);
+      } finally {
+        setPlanningId(undefined);
+      }
+    },
+    [abortPrefetch, planDrive],
+  );
+  /** A box was dragged on the map: store it and search it straight away (when it is inside the US). */
+  const drawArea = useCallback(
+    (raw: GeoBounds) => {
+      setDrawnBounds(raw);
+      const c = useDrivesStore.getState().center;
+      if (vehicle && c && isInUnitedStates(c)) void search(vehicle, style);
+    },
+    [setDrawnBounds, search, vehicle, style],
+  );
+  const onMapClick = useCallback((p: LatLng) => placeCenter(p, 'Dropped pin', true), [placeCenter]);
+  const initialCenter = useMemo(
+    () => center ?? (location.position && isInUnitedStates(location.position) ? location.position : undefined),
+    [center, location.position],
+  );
+  const tipsById = useMemo(() => {
+    const out = new Map<string, ReturnType<typeof adaptTips>>();
+    if (!risks.car || !risks.tires) return out;
+    for (const { drive, fit } of ordered) {
+      if (fit) out.set(drive.id, adaptTips(fit.tips, drive.id, stale ? undefined : risks.byDrive.get(drive.id)?.timeline[0], risks.car, risks.tires));
+    }
+    return out;
+  }, [ordered, risks, stale]);
+
   const waitingForPrefetch =
     !loading && !stale && !activeResponse && status === 'ready' && prefetchStatus === 'loading' && prefetchTarget === desiredVariant;
   const prefetchFailedForView =
@@ -269,12 +376,23 @@ export function SpiritedDrives() {
     [remoteStartDrive, center],
   );
 
+  // Looks the drive up in the whole response (the map only shows listed drives), so the handler keeps its identity
+  // through preference edits and the memoized map does not re-render for them.
   const onSelectRoute = useCallback(
     (routeId: string) => {
-      const hit = ordered.find((o) => o.drive.route.id === routeId);
-      if (hit) select(hit.drive.id);
+      const hit = allDrives.find((d) => d.route.id === routeId);
+      if (hit) select(hit.id);
     },
-    [ordered, select],
+    [allDrives, select],
+  );
+
+  // On phones the list view keeps the map mounted but hidden: it keeps the last data it showed (no redraws, re-fits or
+  // tile loads behind the list) and catches up once, when the map view opens.
+  const mapHidden = narrow && hasResults && mobileView === 'list';
+  const selectedRouteId = selectedDrive?.route.id;
+  const mapData = useFrozenWhile(
+    mapHidden,
+    useMemo(() => ({ waypoints, routes, selectedRouteId, cues, hazards, area }), [waypoints, routes, selectedRouteId, cues, hazards, area]),
   );
 
   if (!vehicle) {
@@ -298,40 +416,84 @@ export function SpiritedDrives() {
 
   const find = () => void search(vehicle, style);
 
-  /** A box was dragged on the map: store it and search it straight away (when it is inside the US). */
-  const drawArea = (raw: GeoBounds) => {
-    setDrawnBounds(raw);
-    const c = useDrivesStore.getState().center;
-    if (c && isInUnitedStates(c)) void search(vehicle, style);
-  };
+  const view = narrow && hasResults ? mobileView : undefined;
 
-  /** On phones the map sits below the form: bring it into view so the drag has somewhere to happen. */
+  /** On phones the map sits below the form (or behind the list): bring it into view so the drag can happen. */
   const beginDrawing = () => {
     startDrawing();
-    mapRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+    revealMap();
   };
 
-  const showOnMap = (id: string) => {
-    select(id);
-    mapRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
-  };
+  const showList = () => setMobileView('list');
 
-  const plan = async (drive: SpiritedDrive) => {
-    abortPrefetch();
-    setPlanningId(drive.id);
-    try {
-      await planDrive(drive);
-    } finally {
-      setPlanningId(undefined);
-    }
+  // The area form: always open before the first search, and while the area has unsearched changes.
+  const formForced = !hasResults || stale || drawing || outside;
+  const formOpen = formForced || areaOpen;
+  const openArea = () => {
+    setAreaOpen(true);
+    setMobileView('list');
+    requestAnimationFrame(() => formRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' }));
   };
+  const areaSummary: AreaSummary | undefined =
+    hasResults && center ? { place: center.label, detail: bounds ? boundsSizeLabel(bounds) : `${radiusMi} mi radius` } : undefined;
+
 
   const maxPreset = DRIVE_RADIUS_PRESETS_MI[DRIVE_RADIUS_PRESETS_MI.length - 1];
   const canGrow = bounds ? radiusM < DRIVE_RADIUS_LIMITS_M.max - 100 : radiusMi < maxPreset;
 
+  const conditionsPanel = activeResponse ? (
+    <ConditionsPanel
+      drive={selectedDrive}
+      view={selectedView}
+      now={risks.now}
+      timeZone={risks.timeZone}
+      weather={conditions.weather}
+      alerts={conditions.alerts}
+      traffic={conditions.traffic}
+      onRefresh={() =>
+        conditions.load(conditionsKey(activeResponse.fetchedAt, activeResponse.drives), activeResponse.area, activeResponse.drives, true)
+      }
+    />
+  ) : undefined;
+
+  const shownCount = activeResponse ? ordered.length : undefined;
+  const selectedIndex = selectedDrive ? ordered.findIndex((o) => o.drive.id === selectedDrive.id) : -1;
+  const step = (by: number) => {
+    if (ordered.length === 0) return;
+    const i = (Math.max(0, selectedIndex) + by + ordered.length) % ordered.length;
+    select(ordered[i].drive.id);
+  };
+  const overlay: MapOverlayState = drawing
+    ? { kind: 'drawing', onCancel: cancelDrawing }
+    : loading
+      ? { kind: 'loading', text: 'Scouting roads…', onCancel: cancel }
+      : stale
+        ? { kind: 'stale', canFind, onFind: find, onEditArea: openArea }
+        : waitingForPrefetch
+          ? { kind: 'loading', text: prefs.allowPopulated ? 'Loading drives including populated areas…' : 'Loading quieter roads…' }
+          : selectedDrive && selectedIndex >= 0
+            ? {
+                kind: 'drive',
+                drive: selectedDrive,
+                fit: ordered[selectedIndex].fit,
+                risk: risks.byDrive.get(selectedDrive.id),
+                rank: selectedIndex + 1,
+                total: ordered.length,
+                planning: planningId === selectedDrive.id,
+                planDisabled: planningId !== undefined,
+                onPrev: () => step(-1),
+                onNext: () => step(1),
+                onDetails: () => {
+                  pendingScrollId.current = selectedDrive.id;
+                  setMobileView('list');
+                },
+                onPlan: () => void plan(selectedDrive),
+              }
+            : { kind: 'empty' };
+
   return (
-    <section className="card sd stack" aria-labelledby="sd-title">
-      <div className="stack gap-xs">
+    <section ref={sectionRef} className="card sd stack" aria-labelledby="sd-title" data-view={view}>
+      <div className="stack gap-xs sd-head">
         <h2 id="sd-title">Spirited drives</h2>
         <p className="subtle sd-intro">
           Find fun roads near a place, ranked for your {carName} at your current style: <strong>{levelById(style.levelId).name}</strong>.{' '}
@@ -341,47 +503,56 @@ export function SpiritedDrives() {
         </p>
       </div>
 
+      <DrivesToolbar
+        ref={measureBar}
+        area={areaSummary}
+        areaOpen={hasResults && !formForced ? areaOpen : undefined}
+        areaFormId={formId}
+        onToggleArea={() => (areaOpen ? setAreaOpen(false) : openArea())}
+        prefsButtonRef={prefsButtonRef}
+      />
+
       <div className="sd-layout">
-        <div className="sd-form-area">
-          <AreaPicker
-            center={center}
-            bounds={bounds}
-            drawing={drawing}
-            centerError={outside ? OUTSIDE_US_MESSAGE : undefined}
-            radiusMi={radiusMi}
-            avoidUnpaved={avoidUnpaved}
-            startAtCenter={startAtCenter}
-            loading={loading}
-            locating={locating || location.status === 'locating'}
-            locationOff={location.status === 'denied'}
-            canFind={canFind}
-            onCenter={(c: DriveCenter | undefined) => setCenter(c)}
-            onRadius={setRadiusMi}
-            onStartDrawing={beginDrawing}
-            onCancelDrawing={cancelDrawing}
-            onClearBounds={clearBounds}
-            onAvoidUnpaved={setAvoidUnpaved}
-            onStartAtCenter={setStartAtCenter}
-            onLocate={() => void onLocate()}
-            onFind={find}
-          />
-          <PreferencesPanel />
-          <SafetyWeights />
-        </div>
+        {formOpen && (
+          <div className="sd-form-area" id={formId} ref={formRef}>
+            <AreaPicker
+              center={center}
+              bounds={bounds}
+              drawing={drawing}
+              centerError={outside ? OUTSIDE_US_MESSAGE : undefined}
+              radiusMi={radiusMi}
+              avoidUnpaved={avoidUnpaved}
+              startAtCenter={startAtCenter}
+              loading={loading}
+              locating={locating || location.status === 'locating'}
+              locationOff={location.status === 'denied'}
+              canFind={canFind}
+              onCenter={(c: DriveCenter | undefined) => setCenter(c)}
+              onRadius={setRadiusMi}
+              onStartDrawing={beginDrawing}
+              onCancelDrawing={cancelDrawing}
+              onClearBounds={clearBounds}
+              onAvoidUnpaved={setAvoidUnpaved}
+              onStartAtCenter={setStartAtCenter}
+              onLocate={() => void onLocate()}
+              onFind={find}
+            />
+          </div>
+        )}
 
         <div className="sd-map" ref={mapRef}>
           <RouteMap
-            waypoints={waypoints}
-            routes={routes}
-            selectedRouteId={selectedDrive?.route.id}
+            waypoints={mapData.waypoints}
+            routes={mapData.routes}
+            selectedRouteId={mapData.selectedRouteId}
             onSelectRoute={onSelectRoute}
-            cues={cues}
-            hazards={hazards}
-            area={area}
-            onMapClick={loading || drawing ? undefined : (p) => placeCenter(p, 'Dropped pin', true)}
+            cues={mapData.cues}
+            hazards={mapData.hazards}
+            area={mapData.area}
+            onMapClick={loading || drawing ? undefined : onMapClick}
             onAreaDraw={drawing && !loading ? drawArea : undefined}
             onAreaDrawCancel={cancelDrawing}
-            initialCenter={center ?? (location.position && isInUnitedStates(location.position) ? location.position : undefined)}
+            initialCenter={initialCenter}
             height="var(--sd-map-h)"
             ariaLabel={
               drawing
@@ -389,13 +560,17 @@ export function SpiritedDrives() {
                 : 'Spirited drives map. Click to set the center of the search area, or use Draw area on map.'
             }
           />
-          <p className="subtle sd-map-hint">
-            {drawing
-              ? 'Drag on the map to draw the area.'
-              : center
-                ? 'Click the map to move the center of the area, or draw a different area.'
-                : 'Click the map to set the center of the area, or draw an area.'}
-          </p>
+          {view === 'map' ? (
+            <MobileMapOverlay state={overlay} onList={showList} />
+          ) : (
+            <p className="subtle sd-map-hint">
+              {drawing
+                ? 'Drag on the map to draw the area.'
+                : center
+                  ? 'Click the map to move the center of the area, or draw a different area.'
+                  : 'Click the map to set the center of the area, or draw an area.'}
+            </p>
+          )}
         </div>
 
         <div className="sd-results stack">
@@ -515,21 +690,6 @@ export function SpiritedDrives() {
                     </p>
                   )}
                   {elevationMissing && <p className="subtle">Elevation unavailable for some drives, so hills can't be compared.</p>}
-                  {!stale && (
-                    <ConditionsPanel
-                      drive={selectedDrive}
-                      view={selectedView}
-                      now={risks.now}
-                      timeZone={risks.timeZone}
-                      weather={conditions.weather}
-                      alerts={conditions.alerts}
-                      traffic={conditions.traffic}
-                      onRefresh={() =>
-                        activeResponse &&
-                        conditions.load(conditionsKey(activeResponse.fetchedAt, activeResponse.drives), activeResponse.area, activeResponse.drives, true)
-                      }
-                    />
-                  )}
                   {hiddenHighRisk > 0 && (
                     <p className="subtle sd-filter-line">
                       <span>
@@ -557,15 +717,12 @@ export function SpiritedDrives() {
                         risk={stale ? undefined : risks.byDrive.get(drive.id)}
                         now={risks.now}
                         timeZone={risks.timeZone}
-                        tips={
-                          fit && risks.car && risks.tires
-                            ? adaptTips(fit.tips, drive.id, stale ? undefined : risks.byDrive.get(drive.id)?.timeline[0], risks.car, risks.tires)
-                            : undefined
-                        }
+                        tips={tipsById.get(drive.id)}
                         planning={planningId === drive.id}
                         planDisabled={planningId !== undefined}
-                        onShowOnMap={() => showOnMap(drive.id)}
-                        onPlan={() => void plan(drive)}
+                        onShowOnMap={showOnMap}
+                        onPlan={plan}
+                        conditions={drive.id === selectedDrive?.id && !stale ? conditionsPanel : undefined}
                       />
                     ))}
                   </div>
@@ -581,6 +738,18 @@ export function SpiritedDrives() {
           <p className="subtle sd-fineprint">Suggestions follow public roads; always drive within the posted limit and to the conditions.</p>
         </div>
       </div>
+
+      {view === 'list' && (
+        <button type="button" className="btn sd-view-toggle sd-view-fab" onClick={revealMap}>
+          <MapIcon /> Map
+        </button>
+      )}
+
+      <PreferencesDrawer
+        sheet={narrow}
+        shownCount={hasResults ? shownCount : undefined}
+        returnFocusRef={prefsButtonRef}
+      />
     </section>
   );
 }

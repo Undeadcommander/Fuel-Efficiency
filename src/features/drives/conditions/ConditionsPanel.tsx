@@ -74,9 +74,10 @@ export function ConditionsPanel({ drive, view, now, timeZone, weather, alerts, t
     <section className="card stack sd-conditions" aria-labelledby={`${uid}-title`} aria-busy={loading}>
       <div className="row between wrap gap-sm">
         <div className="stack gap-xs">
-          <h3 id={`${uid}-title`} className="sd-card-title">
+          {/* Shown inside the selected drive's card (under its h3), so this is a sub-heading. */}
+          <h4 id={`${uid}-title`} className="sd-card-title">
             Conditions &amp; risk
-          </h3>
+          </h4>
           {drive && <p className="subtle sd-helper">For {drive.name}{view ? `, a ${formatDuration(view.timeS)} drive` : ''}, in your car.</p>}
         </div>
         <div className="row gap-sm wrap">
@@ -142,9 +143,9 @@ export function ConditionsPanel({ drive, view, now, timeZone, weather, alerts, t
 
       {timeline.length > 1 && (
         <div className="stack gap-xs">
-          <h4 className="eyebrow" id={`${uid}-strip`}>
+          <h5 className="eyebrow" id={`${uid}-strip`}>
             Risk by start time (next 48 h)
-          </h4>
+          </h5>
           <div className="sd-strip" role="group" aria-labelledby={`${uid}-strip`}>
             {timeline.map((r, i) => {
               const newDay = i > 0 && localDay(r.startT, timeZone) !== localDay(timeline[i - 1].startT, timeZone);
@@ -212,7 +213,7 @@ export function ConditionsPanel({ drive, view, now, timeZone, weather, alerts, t
 
       {activeAlerts.length > 0 && (
         <div className="stack gap-xs">
-          <h4 className="eyebrow">Weather alerts (National Weather Service)</h4>
+          <h5 className="eyebrow">Weather alerts (National Weather Service)</h5>
           <ul className="sd-list">
             {activeAlerts.map((a) => (
               <li key={a.id}>

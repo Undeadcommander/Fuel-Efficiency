@@ -113,6 +113,9 @@
   gap: var(--space-4);
   align-items: start;
 }
+.app-body.is-wide {
+  grid-template-columns: minmax(0, 1fr);
+}
 .app-main {
   min-width: 0;
 }

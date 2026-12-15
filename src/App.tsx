@@ -175,7 +175,8 @@ export function App() {
         </button>
       </nav>
 
-      <div className="app-body">
+      {/* Spirited drives uses the full width for its list + map; its own sticky bar holds its settings. */}
+      <div className={`app-body ${step === 'drives' ? 'is-wide' : ''}`}>
         <main className="app-main stack-lg" ref={mainRef}>
           {notice && (
             <div className="alert info traffic-notice" role="status">
@@ -209,7 +210,7 @@ export function App() {
             </div>
           )}
         </main>
-        <SetupSidebar />
+        {step !== 'drives' && <SetupSidebar />}
       </div>
 
       <footer className="app-footer subtle">

@@ -1,4 +1,5 @@
 /** One discovered drive with its car-specific fit (WORKSTREAM D). */
+import { memo, useState, type ReactNode } from 'react';
 import { costBandText, fuelAmountBandText } from '../../engine/drives/fuelBandText';
 import { vehicleConfidence } from '../../engine/vehicleData/confidence';
 import { isElectricVehicle } from '../plan/planFormat';
@@ -21,17 +22,23 @@ export interface DriveCardProps {
   selected: boolean;
   planning: boolean;
   planDisabled: boolean;
-  onShowOnMap: () => void;
-  onPlan: () => void;
+  /** Called with this card's drive id: a stable handler lets the memoized card skip other cards' renders. */
+  onShowOnMap: (driveId: string) => void;
+  onPlan: (drive: SpiritedDrive) => void;
   /** Risk timeline for this drive (spirited-drive safety scoring); absent while conditions load or are stale. */
   risk?: DriveRiskView;
   now?: number;
   timeZone?: string;
   /** Tips adapted to today's conditions (defaults to fit.tips). */
   tips?: CoachTip[];
+  /**
+   * The selected drive's full conditions panel, shown in a collapsed "Conditions & best time to go" section. It is
+   * only mounted once the section is opened.
+   */
+  conditions?: ReactNode;
 }
 
-export function DriveCard({
+export const DriveCard = memo(function DriveCard({
   drive,
   fit,
   rank,
@@ -46,6 +53,7 @@ export function DriveCard({
   now,
   timeZone,
   tips: adaptedTips,
+  conditions,
 }: DriveCardProps) {
   const c = drive.character;
   const chips = characterChips(c);
@@ -56,9 +64,17 @@ export function DriveCard({
   const riskNow = risk?.timeline[0];
   const tips = adaptedTips ?? fit?.tips ?? [];
   const forConditions = Boolean(riskNow && conditionsAdverse(riskNow));
+  const [conditionsOpen, setConditionsOpen] = useState(false);
+  // The panel unmounts when another drive is selected and comes back closed: forget it was open.
+  if (!conditions && conditionsOpen) setConditionsOpen(false);
 
   return (
-    <article className={`card sd-card stack ${selected ? 'is-selected' : ''}`} aria-labelledby={titleId} aria-current={selected ? 'true' : undefined}>
+    <article
+      className={`card sd-card stack ${selected ? 'is-selected' : ''}`}
+      aria-labelledby={titleId}
+      aria-current={selected ? 'true' : undefined}
+      data-drive-id={drive.id}
+    >
       <div className="row between wrap gap-sm">
         <h3 id={titleId} className="sd-card-title">
           <span className="sd-rank" aria-hidden>
@@ -79,6 +95,13 @@ export function DriveCard({
       {fit && <p className="sd-verdict">{fit.verdict}</p>}
 
       {risk && now !== undefined && <DriveRiskSection view={risk} now={now} timeZone={timeZone} />}
+
+      {conditions && (
+        <details className="sd-cond" onToggle={(e) => setConditionsOpen(e.currentTarget.open)}>
+          <summary>Conditions &amp; best time to go</summary>
+          <div className="sd-cond-body">{conditionsOpen ? conditions : null}</div>
+        </details>
+      )}
 
       <dl className="sd-kpis">
         <div className="kpi">
@@ -171,10 +194,10 @@ export function DriveCard({
       )}
 
       <div className="row gap-sm wrap">
-        <button type="button" className="btn" aria-pressed={selected} onClick={onShowOnMap} aria-label={`Show ${drive.name} on map`}>
+        <button type="button" className="btn" aria-pressed={selected} onClick={() => onShowOnMap(drive.id)} aria-label={`Show ${drive.name} on map`}>
           Show on map
         </button>
-        <button type="button" className="btn primary" onClick={onPlan} disabled={planDisabled} aria-label={`Plan this drive: ${drive.name}`}>
+        <button type="button" className="btn primary" onClick={() => onPlan(drive)} disabled={planDisabled} aria-label={`Plan this drive: ${drive.name}`}>
           {planning ? (
             <>
               <span className="spinner" aria-hidden /> Planning…
@@ -187,4 +210,4 @@ export function DriveCard({
       <OpenInMaps route={drive.route} name={drive.name} size="sm" autoCheck={false} />
     </article>
   );
-}
+});

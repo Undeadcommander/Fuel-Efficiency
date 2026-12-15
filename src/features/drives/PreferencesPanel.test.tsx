@@ -54,7 +54,12 @@ const { SpiritedDrives } = await import('./SpiritedDrives');
 
 const IDS = SAMPLE_DRIVE_RESPONSE.drives.map((d) => d.id);
 const find = () => screen.getByRole('button', { name: /find spirited drives/i });
-const fineTune = () => fireEvent.click(screen.getByRole('button', { name: 'Fine-tune' }));
+const bar = () => within(screen.getByRole('region', { name: 'Search area and preferences' }));
+/** Opens the Preferences drawer from the sticky bar and returns queries scoped to it. */
+const openPrefs = () => {
+  fireEvent.click(screen.getByRole('button', { name: /^Preferences/ }));
+  return within(screen.getByRole('dialog', { name: 'Preferences' }));
+};
 async function search() {
   render(<SpiritedDrives />);
   fireEvent.click(screen.getByText('map-click'));
@@ -77,10 +82,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('PreferencesPanel', () => {
-  it('toggles the fine-tune panel with an accessible button', () => {
+describe('Preferences (sticky bar + drawer)', () => {
+  it('opens the drawer from the bar and closes it with the close button', () => {
     render(<SpiritedDrives />);
-    const btn = screen.getByRole('button', { name: 'Fine-tune' });
+    const btn = screen.getByRole('button', { name: 'Preferences' });
+    expect(btn).toHaveAttribute('aria-haspopup', 'dialog');
     expect(btn).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('radio', { name: 'Flowing sweepers' })).toBeNull();
 
@@ -88,58 +94,61 @@ describe('PreferencesPanel', () => {
     expect(btn).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByRole('radio', { name: 'Flowing sweepers' })).toBeInTheDocument();
 
-    fireEvent.click(btn);
+    fireEvent.click(screen.getByRole('button', { name: 'Close preferences' }));
     expect(btn).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('radio', { name: 'Flowing sweepers' })).toBeNull();
   });
 
-  it('selects presets, shows unsaved changes on an edit, and resets', () => {
+  it('selects presets from the bar, shows unsaved changes on an edit, and resets', () => {
     render(<SpiritedDrives />);
-    const twisties = screen.getByRole('button', { name: /twisties/i });
-    const custom = screen.getByRole('button', { name: 'Custom' });
+    const twisties = bar().getByRole('button', { name: /twisties/i });
+    const custom = bar().getByRole('button', { name: 'Custom' });
     fireEvent.click(twisties);
     expect(twisties).toHaveAttribute('aria-pressed', 'true');
     expect(usePreferencesStore.getState().prefs).toEqual(DRIVE_PRESETS.find((p) => p.id === 'twisties')!.prefs);
     expect(screen.queryByText('Unsaved changes')).toBeNull();
 
-    fineTune();
-    fireEvent.click(screen.getByRole('radio', { name: 'Flowing sweepers' }));
-    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    const drawer = openPrefs();
+    fireEvent.click(drawer.getByRole('radio', { name: 'Flowing sweepers' }));
+    expect(drawer.getByText('Unsaved changes')).toBeInTheDocument();
     expect(custom).toHaveAttribute('aria-pressed', 'false');
     expect(twisties).toHaveAttribute('aria-pressed', 'false');
     expect(usePreferencesStore.getState().prefs.roadCharacter).toBe('flowing');
+    // The bar counts the settings moved off the preset.
+    expect(screen.getByRole('button', { name: 'Preferences, 1 changed from the preset' })).toBeInTheDocument();
     // Editing alone never saves.
     expect(usePreferencesStore.getState().custom).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reset to preset' }));
+    fireEvent.click(drawer.getByRole('button', { name: 'Reset to preset' }));
     expect(screen.queryByText('Unsaved changes')).toBeNull();
-    expect(screen.getByRole('radio', { name: 'Tight & technical' })).toBeChecked();
+    expect(drawer.getByRole('radio', { name: 'Tight & technical' })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Preferences' })).toBeInTheDocument();
   });
 
   it('saves Custom only on Save as Custom and keeps it, safety weights included, across preset switches', () => {
     render(<SpiritedDrives />);
-    const custom = screen.getByRole('button', { name: 'Custom' });
-    expect(screen.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
-    fineTune();
-    fireEvent.click(screen.getByRole('radio', { name: 'Flat' }));
-    fireEvent.click(screen.getByRole('radio', { name: 'Flowing sweepers' }));
+    const custom = bar().getByRole('button', { name: 'Custom' });
+    fireEvent.click(bar().getByRole('button', { name: 'Twisties' }));
+    const drawer = openPrefs();
+    expect(drawer.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
+    fireEvent.click(drawer.getByRole('radio', { name: 'Flat' }));
+    fireEvent.click(drawer.getByRole('radio', { name: 'Flowing sweepers' }));
     act(() => useSafetyStore.getState().setImportance('weather', 4));
     const mine = { ...usePreferencesStore.getState().prefs };
     expect(mine).toMatchObject({ hills: 'flat', roadCharacter: 'flowing' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save as Custom' }));
+    fireEvent.click(drawer.getByRole('button', { name: 'Save as Custom' }));
     expect(custom).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText('Unsaved changes')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
 
     // Further edits leave the saved setup alone until saved again.
-    fireEvent.click(screen.getByRole('radio', { name: 'Mountain' }));
+    fireEvent.click(drawer.getByRole('radio', { name: 'Mountain' }));
     expect(custom).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    expect(drawer.getByText('Unsaved changes')).toBeInTheDocument();
     expect(usePreferencesStore.getState().custom?.prefs).toEqual(mine);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Easy cruiser' }));
+    fireEvent.click(bar().getByRole('button', { name: 'Easy cruiser' }));
     expect(usePreferencesStore.getState().prefs).toEqual(DRIVE_PRESETS.find((p) => p.id === 'easy')!.prefs);
     expect(useSafetyStore.getState().importance.weather).toBe(2);
     expect(custom).toHaveAttribute('aria-pressed', 'false');
@@ -150,31 +159,33 @@ describe('PreferencesPanel', () => {
     expect(usePreferencesStore.getState().basePresetId).toBe('twisties');
     expect(useSafetyStore.getState().importance.weather).toBe(4);
     expect(custom).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('radio', { name: 'Flat' })).toBeChecked();
+    expect(drawer.getByRole('radio', { name: 'Flat' })).toBeChecked();
 
     // Reset to preset leaves the saved setup alone.
-    fireEvent.click(screen.getByRole('button', { name: 'Reset to preset' }));
+    fireEvent.click(drawer.getByRole('button', { name: 'Reset to preset' }));
     expect(usePreferencesStore.getState().custom?.prefs).toEqual(mine);
   });
 
   it('offers to save tweaked safety weights on a preset', () => {
     render(<SpiritedDrives />);
-    expect(screen.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
+    const drawer = openPrefs();
+    expect(drawer.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
     act(() => useSafetyStore.getState().setImportance('traffic', 0));
-    fireEvent.click(screen.getByRole('button', { name: 'Save as Custom' }));
+    fireEvent.click(drawer.getByRole('button', { name: 'Save as Custom' }));
     expect(usePreferencesStore.getState().custom).toMatchObject({ basePresetId: 'balanced', importance: { traffic: 0 } });
     // Both the preset values and the saved setup match: only Custom is shown as selected.
-    expect(screen.getByRole('button', { name: 'Custom' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'Balanced' })).toHaveAttribute('aria-pressed', 'false');
+    expect(bar().getByRole('button', { name: 'Custom' })).toHaveAttribute('aria-pressed', 'true');
+    expect(bar().getByRole('button', { name: 'Balanced' })).toHaveAttribute('aria-pressed', 'false');
   });
 
-  it('opens Fine-tune from Custom before a custom setup exists', () => {
+  it('opens the Roads tab from Custom before a custom setup exists', () => {
     render(<SpiritedDrives />);
     expect(usePreferencesStore.getState().custom).toBeNull();
-    const custom = screen.getByRole('button', { name: 'Custom' });
+    const custom = bar().getByRole('button', { name: 'Custom' });
     expect(custom).toHaveAccessibleDescription(/press Save as Custom/);
     fireEvent.click(custom);
-    expect(screen.getByRole('button', { name: 'Fine-tune' })).toHaveAttribute('aria-expanded', 'true');
+    const drawer = within(screen.getByRole('dialog', { name: 'Preferences' }));
+    expect(drawer.getByRole('tab', { name: 'Roads' })).toHaveAttribute('aria-selected', 'true');
     expect(usePreferencesStore.getState().presetId).toBe('balanced');
   });
 
@@ -192,7 +203,7 @@ describe('PreferencesPanel', () => {
 
   it('keeps minimum at or below maximum', () => {
     render(<SpiritedDrives />);
-    fineTune();
+    openPrefs();
     fireEvent.change(screen.getByRole('slider', { name: /at most/i }), { target: { value: '60' } });
     fireEvent.change(screen.getByRole('slider', { name: /at least/i }), { target: { value: '120' } });
     const p = usePreferencesStore.getState().prefs;
@@ -240,28 +251,40 @@ describe('PreferencesPanel', () => {
     expect(fresh.usePreferencesStore.getState().presetId).toBe('twisties');
   });
 
-  it('gives presets and fine-tune options tooltips that also describe them, and Escape hides them', () => {
+  it('gives presets and road options descriptions (tooltips in the drawer), and Escape hides a tooltip', () => {
     render(<SpiritedDrives />);
-    fineTune();
-    const twisties = screen.getByRole('button', { name: 'Twisties' });
+    // In the bar's scrolling row the description is a native title plus a hidden description.
+    expect(bar().getByRole('button', { name: 'Twisties' })).toHaveAccessibleDescription('Tight, technical back roads away from town.');
+    const drawer = openPrefs();
+    const twisties = drawer.getByRole('button', { name: 'Twisties' });
     expect(twisties).toHaveAccessibleDescription('Tight, technical back roads away from town.');
-    expect(screen.getByRole('radio', { name: 'Tight & technical' })).toHaveAccessibleDescription(/hairpins and tight corners/);
-    expect(screen.getByRole('radio', { name: 'None' })).toHaveAccessibleDescription('Drives with any highway rank lower.');
-    expect(screen.getByRole('checkbox', { name: 'Allow out-and-back drives' })).toHaveAccessibleDescription(/loops only/);
-    expect(screen.getByRole('button', { name: 'Reset to preset' })).toHaveAccessibleDescription(/Balanced preset/);
+    expect(drawer.getByRole('radio', { name: 'Tight & technical' })).toHaveAccessibleDescription(/hairpins and tight corners/);
+    expect(drawer.getByRole('radio', { name: 'None' })).toHaveAccessibleDescription('Drives with any highway rank lower.');
+    expect(drawer.getByRole('checkbox', { name: 'Allow out-and-back drives' })).toHaveAccessibleDescription(/loops only/);
+    expect(drawer.getByRole('button', { name: 'Reset to preset' })).toHaveAccessibleDescription(/Balanced preset/);
+    // Keyboard focus shows the tooltip: the first Escape hides it and leaves the drawer open, the next closes it.
     const tip = twisties.closest('.sd-hint')!;
+    const dialog = screen.getByRole('dialog', { name: 'Preferences' });
+    twisties.focus();
     fireEvent.keyDown(twisties, { key: 'Escape' });
     expect(tip).toHaveClass('is-dismissed');
+    expect(dialog).toHaveAttribute('open');
     fireEvent.mouseLeave(tip);
     expect(tip).not.toHaveClass('is-dismissed');
+    fireEvent.keyDown(twisties, { key: 'Escape' });
+    fireEvent.keyDown(twisties, { key: 'Escape' });
+    expect(dialog).not.toHaveAttribute('open');
   });
 
-  it('every input has an accessible label', () => {
+  it('every input in both tabs has an accessible label', () => {
     render(<SpiritedDrives />);
-    fineTune();
-    const panel = screen.getByRole('region', { name: 'Drive preferences' });
-    for (const input of within(panel).getAllByRole('radio').concat(within(panel).getAllByRole('checkbox'), within(panel).getAllByRole('slider'))) {
-      expect(input).toHaveAccessibleName();
+    const drawer = openPrefs();
+    for (const tab of ['Roads', 'Safety']) {
+      fireEvent.click(drawer.getByRole('tab', { name: tab }));
+      const panel = drawer.getByRole('tabpanel', { name: tab });
+      for (const input of within(panel).getAllByRole('radio').concat(within(panel).getAllByRole('checkbox'), within(panel).queryAllByRole('slider'))) {
+        expect(input).toHaveAccessibleName();
+      }
     }
   });
 });
@@ -280,7 +303,7 @@ describe('preferences in the search flow', () => {
     expect(discover.mock.calls[1][0].avoidPopulated).toBe(true);
     expect(discover.mock.calls[1][2]).toEqual({ priority: 'background' });
 
-    fineTune();
+    openPrefs();
     expect(screen.queryByText(/Applies on next search/)).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: /moderately populated/i }));
     expect(screen.queryByText(/Search again to apply/)).toBeNull();
