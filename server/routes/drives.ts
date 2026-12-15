@@ -5,8 +5,8 @@
  */
 import { Router, type Request, type Response } from 'express';
 import { compactDriveDiscoveryResponse } from '../../src/shared/compactRoute';
-import { DRIVE_RADIUS_LIMITS_M, MAX_CONDITIONS_DRIVES, MAX_CONDITIONS_PATH_POINTS, type ApiError } from '../../src/shared/api';
-import { boxAreaStart, driveAreaFromBounds, isValidBounds } from '../../src/shared/geo';
+import { DRIVE_RADIUS_LIMITS_M, MAX_CONDITIONS_DRIVES, MAX_CONDITIONS_PATH_POINTS, MAX_DRIVE_SEEDS, type ApiError } from '../../src/shared/api';
+import { boxAreaStart, driveAreaFromBounds, haversineM, inBounds, isValidBounds } from '../../src/shared/geo';
 import { DEFAULT_STYLE, withExhilaration } from '../../src/shared/style';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
 import type {
@@ -14,6 +14,7 @@ import type {
   DriveConditionsDrive,
   DriveConditionsRequest,
   DriveDiscoveryRequest,
+  DriveSeed,
   DrivingStyle,
   GeoBounds,
   LatLng,
@@ -60,6 +61,27 @@ function areaForBox(raw: GeoBounds, label: string | undefined): DriveArea | unde
   return boxAreaStart(driveAreaFromBounds(raw, DRIVE_RADIUS_LIMITS_M, label), isInUnitedStates);
 }
 
+/**
+ * Road-tile seeds that are usable: 2-4 points each, all inside the searched area (a little slack for a circle) and
+ * the US. Anything else is dropped, not refused: seeds only help, and a search without them still works.
+ */
+export function parseSeeds(raw: unknown, area: DriveArea): DriveSeed[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DriveSeed[] = [];
+  for (const s of raw.slice(0, MAX_DRIVE_SEEDS * 2)) {
+    if (out.length >= MAX_DRIVE_SEEDS) break;
+    const pts = (s as Partial<DriveSeed> | null)?.points;
+    if (!Array.isArray(pts) || pts.length < 2 || pts.length > 4) continue;
+    const points = pts.map(parseLatLng);
+    if (!points.every((p): p is LatLng => Boolean(p) && isInUnitedStates(p!))) continue;
+    const inside = (p: LatLng) => (area.bounds ? inBounds(p, area.bounds, 0.02) : haversineM(p, area) <= area.radiusM * 1.05);
+    if (!points.every(inside)) continue;
+    const name = (s as Partial<DriveSeed>).name;
+    out.push({ points: points.map((p) => ({ lat: p.lat, lng: p.lng })), ...(typeof name === 'string' && name.trim() ? { name: name.trim().slice(0, MAX_LABEL) } : {}) });
+  }
+  return out;
+}
+
 export function validateDriveRequest(body: unknown): Validation {
   if (!body || typeof body !== 'object') return bad('Send a JSON drive search.');
   const b = body as Partial<DriveDiscoveryRequest>;
@@ -99,6 +121,7 @@ export function validateDriveRequest(body: unknown): Validation {
       avoidUnpaved: b.avoidUnpaved !== false,
       avoidPopulated: b.avoidPopulated === true,
       startAtCenter: b.startAtCenter === true,
+      seeds: parseSeeds(b.seeds, area),
     },
   };
 }

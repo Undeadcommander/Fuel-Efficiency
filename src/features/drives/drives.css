@@ -773,3 +773,24 @@
     display: none;
   }
 }
+
+/* ---------- Scenic stops & driven overlap (Spirited drives V2) ---------- */
+.sd-scenic {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.sd-scenic-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 0.85rem;
+  color: var(--text-2);
+}
+.sd-driven-note {
+  margin: 0;
+  font-size: 0.82rem;
+}

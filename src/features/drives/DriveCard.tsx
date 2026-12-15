@@ -4,6 +4,8 @@ import { costBandText, fuelAmountBandText } from '../../engine/drives/fuelBandTe
 import { vehicleConfidence } from '../../engine/vehicleData/confidence';
 import { isElectricVehicle } from '../plan/planFormat';
 import { formatDuration, formatMiles, metersToFeet } from '../../shared/units';
+import { SCENIC_KIND_LABEL } from '../../shared/roadTiles';
+import type { NearbyScenicStop } from '../../engine/drives/roadTiles';
 import type { CoachTip, DriveFit, LatLng, SpiritedDrive, VehicleProfile } from '../../shared/types';
 import { conditionsAdverse } from '../../engine/drives/safety/conditionTips';
 import { DriveRiskSection, RiskBadge } from './conditions/DriveRisk';
@@ -37,6 +39,10 @@ export interface DriveCardProps {
    * only mounted once the section is opened.
    */
   conditions?: ReactNode;
+  /** Scenic stops (viewpoints, waterfalls, parks, picnic spots) near this drive from road tiles. */
+  scenicStops?: NearbyScenicStop[];
+  /** Percentage (0–100) of this drive's roads the user has already driven; omitted or 0 hides the note. */
+  drivenOverlapPct?: number;
 }
 
 export const DriveCard = memo(function DriveCard({
@@ -55,6 +61,8 @@ export const DriveCard = memo(function DriveCard({
   timeZone,
   tips: adaptedTips,
   conditions,
+  scenicStops,
+  drivenOverlapPct,
 }: DriveCardProps) {
   const c = drive.character;
   const chips = characterChips(c);
@@ -92,6 +100,10 @@ export const DriveCard = memo(function DriveCard({
       </div>
 
       {startNote && <p className="subtle sd-start-note">{startNote}</p>}
+
+      {drivenOverlapPct !== undefined && drivenOverlapPct > 0 && (
+        <p className="subtle sd-driven-note">{drivenOverlapPct}% roads you&apos;ve driven</p>
+      )}
 
       {fit && <p className="sd-verdict">{fit.verdict}</p>}
 
@@ -155,6 +167,23 @@ export const DriveCard = memo(function DriveCard({
                 <strong>{HIGHLIGHT_LABEL[h.kind]}:</strong> {h.description}
               </li>
             ))}
+          </ul>
+        </div>
+      )}
+
+      {scenicStops && scenicStops.length > 0 && (
+        <div className="stack gap-xs">
+          <h4 className="eyebrow">Scenic stops nearby</h4>
+          <ul className="sd-scenic" aria-label="Scenic stops nearby">
+            {scenicStops.map((s, i) => {
+              const kindLabel = SCENIC_KIND_LABEL[s.kind];
+              return (
+                <li key={`${s.kind}-${s.lat.toFixed(4)}-${s.lng.toFixed(4)}-${i}`} className="sd-scenic-item">
+                  <span className="badge eco">{kindLabel}</span>
+                  <span>{s.name || `at mile ${(s.atDistanceM / 1609.344).toFixed(1)}`}</span>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}

@@ -27,6 +27,8 @@ interface SessionState {
   error?: string;
   /** One-off message after sign-in/out, e.g. which settings came from the account. */
   notice?: string;
+  /** Why the session last became null (lets settings sync keep dirty edits on expiry while forgetting on sign-out). */
+  signOutReason?: 'signout' | 'deleted' | 'expired';
   loadConfig: () => Promise<void>;
   openPanel: (reason?: string) => void;
   closePanel: () => void;
@@ -36,6 +38,8 @@ interface SessionState {
   deleteAccount: () => Promise<boolean>;
   /** The server refused the session: forget it and say so. */
   expire: () => void;
+  /** The server extended the sliding session: persist the new expiry so active users stay signed in past 30 days. */
+  refreshExpiry: (expiresAt: number) => void;
   setNotice: (notice?: string) => void;
 }
 
@@ -71,7 +75,7 @@ export const useSessionStore = create<SessionState>()((set, get) => {
   const signedIn = (r: SignInResponse) => {
     const session: Session = { token: r.token, expiresAt: r.expiresAt, user: r.user };
     saveSession(session);
-    set({ session, busy: false, error: undefined, panelOpen: false, panelReason: undefined });
+    set({ session, busy: false, error: undefined, panelOpen: false, panelReason: undefined, signOutReason: undefined });
   };
   return {
     session: loadSession(),
@@ -110,7 +114,7 @@ export const useSessionStore = create<SessionState>()((set, get) => {
     signOut: async () => {
       const s = get().session;
       saveSession(null);
-      set({ session: null, notice: 'Signed out. Your settings stay on this device.' });
+      set({ session: null, signOutReason: 'signout', notice: 'Signed out. Your settings stay on this device.' });
       if (s) await accountApi.signOut(s.token).catch(() => undefined);
     },
     deleteAccount: async () => {
@@ -124,13 +128,25 @@ export const useSessionStore = create<SessionState>()((set, get) => {
         return false;
       }
       saveSession(null);
-      set({ session: null, busy: false, notice: 'Your account and everything saved in it were deleted. This device keeps its own copy.' });
+      set({
+        session: null,
+        busy: false,
+        signOutReason: 'deleted',
+        notice: 'Your account and everything saved in it were deleted. This device keeps its own copy.',
+      });
       return true;
     },
     expire: () => {
       if (!get().session) return;
       saveSession(null);
-      set({ session: null, notice: 'Your sign-in expired. Sign in again to keep syncing.' });
+      set({ session: null, signOutReason: 'expired', notice: 'Your sign-in expired. Sign in again to keep syncing.' });
+    },
+    refreshExpiry: (expiresAt) => {
+      const s = get().session;
+      if (!s || !Number.isFinite(expiresAt) || expiresAt <= s.expiresAt) return;
+      const next: Session = { ...s, expiresAt };
+      saveSession(next);
+      set({ session: next });
     },
     setNotice: (notice) => set({ notice }),
   };

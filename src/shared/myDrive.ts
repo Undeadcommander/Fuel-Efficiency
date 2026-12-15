@@ -1,16 +1,60 @@
 /**
  * Checks a saved/driven drive (MyDrive) from untrusted places: a request body on the server, the account or device
- * storage in the browser. Rebuilds the record from known fields only. Shared by both sides so they agree.
+ * storage in the browser. Rebuilds the entire record (including the embedded SpiritedDrive) from an allow-list of
+ * known fields only, dropping any arbitrary extra properties. Shared by both sides so they agree.
  */
 import { DRIVE_TAGS, type DriveRating, type DriveTag, type MyDrive } from './api';
-import type { SpiritedDrive } from './types';
+import type {
+  DriveHighlight,
+  DriveHighlightKind,
+  Maneuver,
+  ManeuverType,
+  RoadCharacter,
+  RoadKind,
+  RoadSection,
+  RouteCandidate,
+  RouteFlavor,
+  RoutePoint,
+  SpeedLimitSection,
+  SpiritedDrive,
+} from './types';
 
 /** Saved drives keep at most this many path points (enough to plan the drive again; see thinPath). */
 export const MY_DRIVE_MAX_POINTS = 1_500;
 export const MY_DRIVE_ID = /^d_[a-z0-9]{6,40}$/;
 
-const finite = (x: unknown, lo = -Infinity, hi = Infinity): x is number => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+const MAX_HIGHLIGHTS = 20;
+const MAX_SPEED_LIMITS = 400;
+const MAX_ROAD_SECTIONS = 400;
+const MAX_MANEUVERS = 300;
+
+const ROUTE_FLAVORS = new Set<RouteFlavor>(['eco', 'fastest', 'thrilling', 'shortest', 'fixed']);
+const HIGHLIGHT_KINDS = new Set<DriveHighlightKind>(['twisty', 'sweepers', 'climb', 'descent', 'open-road']);
+const ROAD_KINDS = new Set<RoadKind>(['motorway', 'urban', 'rural', 'tunnel', 'toll', 'unpaved']);
+const MANEUVER_TYPES = new Set<ManeuverType>([
+  'depart',
+  'arrive',
+  'waypoint',
+  'turn-left',
+  'turn-right',
+  'sharp-left',
+  'sharp-right',
+  'keep-left',
+  'keep-right',
+  'merge',
+  'exit',
+  'roundabout',
+  'uturn',
+  'straight',
+  'other',
+]);
+
+const finite = (x: unknown, lo = -Infinity, hi = Infinity): x is number =>
+  typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
 const time = (x: unknown): number | undefined => (finite(x, 1, 8.64e15) ? Math.round(x) : undefined);
+const clampStr = (x: unknown, max: number): string | undefined =>
+  typeof x === 'string' && x.length > 0 ? x.slice(0, max) : undefined;
+const numOr = (x: unknown, fallback: number, lo: number, hi: number): number => (finite(x, lo, hi) ? x : fallback);
 
 function sanitizeRating(raw: unknown): DriveRating | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -21,34 +65,173 @@ function sanitizeRating(raw: unknown): DriveRating | undefined {
   return at ? { stars: r.stars as DriveRating['stars'], tags, at } : undefined;
 }
 
-/** The essentials planning and scoring need; anything else in the copy is the client's own business. */
-function plausibleDrive(d: unknown): d is SpiritedDrive {
-  if (!d || typeof d !== 'object') return false;
+function sanitizeCharacter(raw: unknown): RoadCharacter | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const c = raw as Partial<RoadCharacter>;
+  if (!finite(c.funScore, 0, 100)) return undefined;
+  const out: RoadCharacter = {
+    curvatureDegPerKm: numOr(c.curvatureDegPerKm, 0, 0, 1e5),
+    cornersPerKm: numOr(c.cornersPerKm, 0, 0, 1e3),
+    tightCornerShare: numOr(c.tightCornerShare, 0, 0, 1),
+    sweeperShare: numOr(c.sweeperShare, 0, 0, 1),
+    elevationGainM: numOr(c.elevationGainM, 0, 0, 1e6),
+    elevationRangeM: numOr(c.elevationRangeM, 0, 0, 1e5),
+    maxGradePct: numOr(c.maxGradePct, 0, 0, 100),
+    elevationKnown: c.elevationKnown === true,
+    motorwayShare: numOr(c.motorwayShare, 0, 0, 1),
+    urbanShare: numOr(c.urbanShare, 0, 0, 1),
+    ruralShare: numOr(c.ruralShare, 0, 0, 1),
+    unpavedShare: numOr(c.unpavedShare, 0, 0, 1),
+    flowBandShare: numOr(c.flowBandShare, 0, 0, 1),
+    stopsPer10Km: numOr(c.stopsPer10Km, 0, 0, 1e3),
+    funScore: c.funScore,
+  };
+  if (finite(c.avgLimitMs, 0, 100)) out.avgLimitMs = c.avgLimitMs;
+  if (finite(c.populatedShare, 0, 1)) out.populatedShare = c.populatedShare;
+  return out;
+}
+
+function sanitizeHighlights(raw: unknown): DriveHighlight[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: DriveHighlight[] = [];
+  for (const h of raw.slice(0, MAX_HIGHLIGHTS)) {
+    if (!h || typeof h !== 'object') continue;
+    const o = h as Partial<DriveHighlight>;
+    if (!HIGHLIGHT_KINDS.has(o.kind as DriveHighlightKind)) continue;
+    if (!finite(o.startDistanceM, 0, 2e7) || !finite(o.endDistanceM, 0, 2e7)) continue;
+    if (!finite(o.lat, -90, 90) || !finite(o.lng, -180, 180)) continue;
+    if (typeof o.description !== 'string') continue;
+    const road = clampStr(o.road, 120);
+    out.push({
+      kind: o.kind as DriveHighlightKind,
+      startDistanceM: o.startDistanceM,
+      endDistanceM: o.endDistanceM,
+      lat: o.lat,
+      lng: o.lng,
+      description: o.description.slice(0, 200),
+      ...(road ? { road } : {}),
+    });
+  }
+  return out;
+}
+
+function sanitizeRoute(raw: unknown, fallbackLabel: string): RouteCandidate | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Partial<RouteCandidate>;
+  if (!Array.isArray(r.points) || r.points.length < 2 || r.points.length > MY_DRIVE_MAX_POINTS) return undefined;
+  if (!finite(r.lengthM, 1, 2e7) || !finite(r.travelTimeS, 0, 1e6)) return undefined;
+  const points: RoutePoint[] = [];
+  for (const pt of r.points) {
+    if (!pt || typeof pt !== 'object') return undefined;
+    const p = pt as Partial<RoutePoint>;
+    if (!finite(p.lat, -90, 90) || !finite(p.lng, -180, 180) || !finite(p.distanceM, 0, 2e7)) return undefined;
+    points.push({
+      lat: p.lat,
+      lng: p.lng,
+      distanceM: p.distanceM,
+      ...(finite(p.elevationM, -1000, 10_000) ? { elevationM: p.elevationM } : {}),
+    });
+  }
+  const speedLimits: SpeedLimitSection[] = [];
+  if (Array.isArray(r.speedLimits)) {
+    for (const s of r.speedLimits.slice(0, MAX_SPEED_LIMITS)) {
+      if (!s || typeof s !== 'object') continue;
+      const o = s as Partial<SpeedLimitSection>;
+      if (!finite(o.startDistanceM, 0, 2e7) || !finite(o.endDistanceM, 0, 2e7) || !finite(o.limitMs, 0, 100)) continue;
+      speedLimits.push({
+        startDistanceM: o.startDistanceM,
+        endDistanceM: o.endDistanceM,
+        limitMs: o.limitMs,
+      });
+    }
+  }
+  const roadSections: RoadSection[] = [];
+  if (Array.isArray(r.roadSections)) {
+    for (const s of r.roadSections.slice(0, MAX_ROAD_SECTIONS)) {
+      if (!s || typeof s !== 'object') continue;
+      const o = s as Partial<RoadSection>;
+      if (!ROAD_KINDS.has(o.kind as RoadKind)) continue;
+      if (!finite(o.startDistanceM, 0, 2e7) || !finite(o.endDistanceM, 0, 2e7)) continue;
+      roadSections.push({
+        kind: o.kind as RoadKind,
+        startDistanceM: o.startDistanceM,
+        endDistanceM: o.endDistanceM,
+      });
+    }
+  }
+  const maneuvers: Maneuver[] = [];
+  if (Array.isArray(r.maneuvers)) {
+    for (const m of r.maneuvers.slice(0, MAX_MANEUVERS)) {
+      if (!m || typeof m !== 'object') continue;
+      const o = m as Partial<Maneuver>;
+      if (!finite(o.distanceM, 0, 2e7) || typeof o.instruction !== 'string') continue;
+      const type: ManeuverType = MANEUVER_TYPES.has(o.type as ManeuverType) ? (o.type as ManeuverType) : 'other';
+      const street = clampStr(o.street, 120);
+      maneuvers.push({
+        distanceM: o.distanceM,
+        type,
+        instruction: o.instruction.slice(0, 200),
+        likelyStop: o.likelyStop === true,
+        ...(street ? { street } : {}),
+      });
+    }
+  }
+  const id = clampStr(r.id, 120) ?? 'saved';
+  const flavor: RouteFlavor = ROUTE_FLAVORS.has(r.flavor as RouteFlavor) ? (r.flavor as RouteFlavor) : 'thrilling';
+  const label = clampStr(r.label, 200) ?? fallbackLabel;
+  const noTrafficTravelTimeS = finite(r.noTrafficTravelTimeS, 0, 1e6) ? r.noTrafficTravelTimeS : r.travelTimeS;
+  const departureTime = clampStr(r.departureTime, 40) ?? '';
+  const arrivalTime = clampStr(r.arrivalTime, 40) ?? '';
+  const dataSource: 'tomtom' | 'simulated' = r.dataSource === 'tomtom' ? 'tomtom' : 'simulated';
+  return {
+    id,
+    flavor,
+    label,
+    lengthM: r.lengthM,
+    travelTimeS: r.travelTimeS,
+    noTrafficTravelTimeS,
+    trafficDelayS: 0,
+    departureTime,
+    arrivalTime,
+    points,
+    speedLimits,
+    roadSections,
+    traffic: [],
+    maneuvers,
+    dataSource,
+  };
+}
+
+/** Rebuilds an untrusted SpiritedDrive from an allow-list of fields only. */
+function sanitizeDrive(d: unknown): SpiritedDrive | undefined {
+  if (!d || typeof d !== 'object') return undefined;
   const o = d as Partial<SpiritedDrive>;
-  const pts = o.route?.points;
-  return (
-    typeof o.id === 'string' &&
-    typeof o.name === 'string' &&
-    o.name.length <= 200 &&
-    (o.shape === 'loop' || o.shape === 'out-and-back') &&
-    !!o.route &&
-    Array.isArray(pts) &&
-    pts.length >= 2 &&
-    pts.length <= MY_DRIVE_MAX_POINTS &&
-    pts.every((p) => p && finite(p.lat, -90, 90) && finite(p.lng, -180, 180) && finite(p.distanceM, 0, 2e7)) &&
-    finite(o.route.lengthM, 1, 2e7) &&
-    finite(o.route.travelTimeS, 0, 1e6) &&
-    !!o.character &&
-    typeof o.character === 'object' &&
-    finite(o.character.funScore, 0, 100) &&
-    Array.isArray(o.highlights)
-  );
+  if (typeof o.id !== 'string' || !o.id || o.id.length > 120) return undefined;
+  if (typeof o.name !== 'string' || o.name.length > 200) return undefined;
+  if (o.shape !== 'loop' && o.shape !== 'out-and-back') return undefined;
+  const route = sanitizeRoute(o.route, o.name);
+  const character = sanitizeCharacter(o.character);
+  const highlights = sanitizeHighlights(o.highlights);
+  if (!route || !character || !highlights) return undefined;
+  const startRoad = clampStr(o.startRoad, 120);
+  return {
+    id: o.id,
+    name: o.name,
+    shape: o.shape,
+    route,
+    character,
+    highlights,
+    ...(finite(o.startDistanceM, 0, 2e7) ? { startDistanceM: o.startDistanceM } : {}),
+    ...(startRoad ? { startRoad } : {}),
+  };
 }
 
 export function sanitizeMyDrive(raw: unknown): MyDrive | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Partial<MyDrive>;
-  if (typeof r.id !== 'string' || !MY_DRIVE_ID.test(r.id) || !plausibleDrive(r.drive)) return undefined;
+  if (typeof r.id !== 'string' || !MY_DRIVE_ID.test(r.id)) return undefined;
+  const drive = sanitizeDrive(r.drive);
+  if (!drive) return undefined;
   const updatedAt = time(r.updatedAt);
   const drivenCount = finite(r.drivenCount, 0, 100_000) ? Math.floor(r.drivenCount) : 0;
   const saved = r.saved === true;
@@ -58,7 +241,7 @@ export function sanitizeMyDrive(raw: unknown): MyDrive | undefined {
   const lastDrivenAt = drivenCount > 0 ? time(r.lastDrivenAt) : undefined;
   return {
     id: r.id,
-    drive: r.drive,
+    drive,
     saved,
     ...(savedAt ? { savedAt } : {}),
     drivenCount,

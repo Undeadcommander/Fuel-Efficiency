@@ -24,12 +24,15 @@ import { useLocationGate } from '../route/useLocationGate';
 import { AreaPicker, boundsSizeLabel, OUTSIDE_US_MESSAGE } from './AreaPicker';
 import { DriveCard } from './DriveCard';
 import { highlightCues, orderByFit, REMOTE_START_THRESHOLD_M } from './driveFormat';
+import { findNearbyScenicStops, type NearbyScenicStop } from '../../engine/drives/roadTiles';
+import { useAreaRoadTiles } from './roadTilesClient';
 import { useDrivesStore, variantForAllowPopulated, type DriveCenter } from './drivesStore';
 import { DrivesToolbar, type AreaSummary } from './DrivesToolbar';
 import { MyDrivesPanel } from './saved/MyDrivesPanel';
 import { useMyDrives } from './saved/myDrivesStore';
 import { driveKey } from '../../shared/myDrive';
 import { useTasteModel } from './saved/useTaste';
+import { buildDrivenRoadIndex, drivenOverlapPct, MOSTLY_DRIVEN_THRESHOLD_PCT } from '../../engine/drives/drivenOverlap';
 import { MapIcon, MobileMapOverlay, type MapOverlayState } from './MobileMapView';
 import { useDrivesUi } from './drivesUiStore';
 import { PreferencesDrawer } from './PreferencesDrawer';
@@ -222,14 +225,45 @@ export function SpiritedDrives() {
     };
   }, [activeResponse]);
   useEffect(() => setShowHighRisk(false), [activeResponse]);
+  // Driven-road overlap (Spirited drives V2, Phase 4): coarse ~40 m numeric grid of roads already driven.
+  // Keyed on driven drive ids + route references so saving/unsaving an undriven drive does not rebuild the index.
+  const myDrivesMap = useMyDrives((s) => s.drives);
+  const hideMostlyDriven = useMyDrives((s) => s.hideMostlyDriven);
+  const [showMostlyDriven, setShowMostlyDriven] = useState(false);
+  useEffect(() => setShowMostlyDriven(false), [activeResponse]);
+  const drivenDrives = useSameItems(
+    useMemo(() => Object.values(myDrivesMap).filter((d) => d.drivenCount > 0), [myDrivesMap]),
+  );
+  const drivenIndex = useMemo(() => buildDrivenRoadIndex(drivenDrives), [drivenDrives]);
+  const overlapById = useMemo(() => {
+    const out = new Map<string, number>();
+    if (!drivenIndex.drivenDrives) return out;
+    for (const d of allDrives) {
+      const pct = drivenOverlapPct(d.route.points, drivenIndex);
+      if (pct > 0) out.set(d.id, pct);
+    }
+    return out;
+  }, [allDrives, drivenIndex]);
+
   const highRiskIds = useMemo(
     () => new Set([...risks.byDrive.values()].filter((v) => v.timeline[0]?.band === 'high').map((v) => v.driveId)),
     [risks],
   );
   const hiddenHighRisk = hideHighRisk && !showHighRisk ? byFit.filter((o) => highRiskIds.has(o.drive.id)).length : 0;
-  const ordered = useMemo(
+  const afterRisk = useMemo(
     () => (hideHighRisk && !showHighRisk ? byFit.filter((o) => !highRiskIds.has(o.drive.id)) : byFit),
     [byFit, hideHighRisk, showHighRisk, highRiskIds],
+  );
+  const hiddenMostlyDriven =
+    hideMostlyDriven && !showMostlyDriven
+      ? afterRisk.filter((o) => (overlapById.get(o.drive.id) ?? 0) >= MOSTLY_DRIVEN_THRESHOLD_PCT).length
+      : 0;
+  const ordered = useMemo(
+    () =>
+      hideMostlyDriven && !showMostlyDriven
+        ? afterRisk.filter((o) => (overlapById.get(o.drive.id) ?? 0) < MOSTLY_DRIVEN_THRESHOLD_PCT)
+        : afterRisk,
+    [afterRisk, hideMostlyDriven, showMostlyDriven, overlapById],
   );
   const hiddenSummary = useMemo(() => {
     const counts = new Map<HiddenReason, number>();
@@ -243,6 +277,20 @@ export function SpiritedDrives() {
     [ordered, selectedDriveId],
   );
   const cues = useMemo(() => (selectedDrive ? highlightCues(selectedDrive) : []), [selectedDrive]);
+  const roadTiles = useAreaRoadTiles(activeResponse?.area);
+  const scenicById = useMemo(() => {
+    const out = new Map<string, NearbyScenicStop[]>();
+    if (!roadTiles.length) return out;
+    for (const { drive } of ordered) {
+      const stops = findNearbyScenicStops(drive.route.points, roadTiles);
+      if (stops.length) out.set(drive.id, stops);
+    }
+    return out;
+  }, [ordered, roadTiles]);
+  const selectedScenic = useMemo(
+    () => (selectedDrive ? scenicById.get(selectedDrive.id) ?? [] : []),
+    [selectedDrive, scenicById],
+  );
   const selectedView = selectedDrive ? risks.byDrive.get(selectedDrive.id) : undefined;
   const hazards = useMemo(
     () =>
@@ -400,7 +448,10 @@ export function SpiritedDrives() {
   const selectedRouteId = selectedDrive?.route.id;
   const mapData = useFrozenWhile(
     mapHidden,
-    useMemo(() => ({ waypoints, routes, selectedRouteId, cues, hazards, area }), [waypoints, routes, selectedRouteId, cues, hazards, area]),
+    useMemo(
+      () => ({ waypoints, routes, selectedRouteId, cues, hazards, area, scenicStops: selectedScenic }),
+      [waypoints, routes, selectedRouteId, cues, hazards, area, selectedScenic],
+    ),
   );
 
   if (!vehicle) {
@@ -556,6 +607,7 @@ export function SpiritedDrives() {
             onSelectRoute={onSelectRoute}
             cues={mapData.cues}
             hazards={mapData.hazards}
+            scenicStops={mapData.scenicStops}
             area={mapData.area}
             onMapClick={loading || drawing ? undefined : onMapClick}
             onAreaDraw={drawing && !loading ? drawArea : undefined}
@@ -673,6 +725,18 @@ export function SpiritedDrives() {
                     </button>
                   </div>
                 </div>
+              ) : ordered.length === 0 && hiddenMostlyDriven > 0 ? (
+                <div className="card stack sd-empty">
+                  <strong>You&apos;ve already driven most of these roads</strong>
+                  <p className="subtle">
+                    {hiddenMostlyDriven} {hiddenMostlyDriven === 1 ? 'drive is' : 'drives are'} hidden by &ldquo;Hide mostly-driven drives&rdquo;.
+                  </p>
+                  <div className="row gap-sm">
+                    <button type="button" className="btn sm" onClick={() => setShowMostlyDriven(true)}>
+                      Show them
+                    </button>
+                  </div>
+                </div>
               ) : ordered.length === 0 ? (
                 <div className="card stack sd-empty">
                   <strong>No drives match your preferences</strong>
@@ -709,6 +773,16 @@ export function SpiritedDrives() {
                       </button>
                     </p>
                   )}
+                  {hiddenMostlyDriven > 0 && (
+                    <p className="subtle sd-filter-line">
+                      <span>
+                        {hiddenMostlyDriven} mostly-driven {hiddenMostlyDriven === 1 ? 'drive' : 'drives'} hidden
+                      </span>
+                      <button type="button" className="btn sm ghost" onClick={() => setShowMostlyDriven(true)}>
+                        Show
+                      </button>
+                    </p>
+                  )}
                   <p className="subtle sd-source">
                     {ordered.length} {ordered.length === 1 ? 'drive' : 'drives'}, best fit for your {vehicle.selection.model} first.{' '}
                     {DATA_SOURCE_NOTE[activeResponse.dataSource]}
@@ -732,6 +806,8 @@ export function SpiritedDrives() {
                         onShowOnMap={showOnMap}
                         onPlan={plan}
                         conditions={drive.id === selectedDrive?.id && !stale ? conditionsPanel : undefined}
+                        scenicStops={stale ? undefined : scenicById.get(drive.id)}
+                        drivenOverlapPct={overlapById.get(drive.id)}
                       />
                     ))}
                   </div>

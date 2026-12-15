@@ -8,6 +8,9 @@ import type { DriveDiscoveryRequest, DriveDiscoveryResponse } from '../../shared
 import { BACKGROUND_PREFETCH_DELAY_MS, setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
 import { DISCOVERY_CACHE_TTL_MS, setDiscoveryCacheClock } from './discoveryCache';
 import { usePreferencesStore } from './preferencesStore';
+import { getAreaRoadTiles, resetRoadTilesCache } from './roadTilesClient';
+import { encodeRoadTile, roadTileKey } from '../../shared/roadTiles';
+import { destination } from '../../shared/geo';
 
 const ALL_RES: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: SAMPLE_DRIVE_RESPONSE.drives.slice(0, 2) };
 const QUIET_RES: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: SAMPLE_DRIVE_RESPONSE.drives.slice(2) };
@@ -34,6 +37,7 @@ const setCenter = (lat = SAMPLE_DRIVE_CENTER.lat) => useDrivesStore.getState().s
 beforeEach(() => {
   clock = 5_000_000;
   setDiscoveryCacheClock(() => clock);
+  resetRoadTilesCache();
   useDrivesStore.getState().reset();
   usePreferencesStore.getState().setPreset('balanced'); // allowPopulated: the primary search is the "all" variant
   setBackgroundPrefetchDelayMs(0);
@@ -192,5 +196,38 @@ describe('drivesStore prefetch ordering', () => {
     await p;
     await vi.advanceTimersByTimeAsync(BACKGROUND_PREFETCH_DELAY_MS + 10);
     expect(bgCalls(discover)).toHaveLength(1);
+  });
+});
+
+describe('drivesStore road-tile seeding', () => {
+  it('sends curvy-road seeds when road tiles exist for the search area', async () => {
+    const key = roadTileKey(SAMPLE_DRIVE_CENTER);
+    const tile = encodeRoadTile({
+      stretches: [
+        {
+          name: 'Skyline Blvd',
+          cls: 's',
+          curvature: 1600,
+          lengthM: 6_500,
+          tightPct: 50,
+          unpaved: false,
+          points: Array.from({ length: 7 }, (_, i) => destination(SAMPLE_DRIVE_CENTER, 40, 2_000 + i * 900)),
+        },
+      ],
+      scenic: [],
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).endsWith(`/${key}.json`)) {
+        return new Response(JSON.stringify(tile), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // Tiles prefetch when the area is set; wait for the prefetch to finish before pressing Find.
+    await getAreaRoadTiles({ ...SAMPLE_DRIVE_CENTER, radiusM: 32_187 });
+    await search();
+    const sent = primaryCalls(discover)[0][0];
+    expect(sent.seeds).toHaveLength(1);
+    expect(sent.seeds?.[0].name).toBe('Skyline Blvd');
   });
 });

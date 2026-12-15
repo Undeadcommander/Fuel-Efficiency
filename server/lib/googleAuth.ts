@@ -10,6 +10,8 @@ const ISSUERS = new Set(['accounts.google.com', 'https://accounts.google.com']);
 const SKEW_S = 60;
 /** Key cache lifetime when Google's response has no usable max-age. */
 const DEFAULT_KEYS_TTL_MS = 60 * 60 * 1000;
+/** Minimum time between forced refetches on unknown kid (prevents on-demand upstream fetches). */
+const MIN_REFETCH_INTERVAL_MS = 60 * 1000;
 
 export interface GoogleIdentity {
   sub: string;
@@ -50,20 +52,23 @@ export const googleKeySource: GoogleKeySource = {
 
 // Only settled key data is cached across requests (never a pending promise: a Worker request can't await I/O
 // another request started).
-let cached: { keys: Jwk[]; until: number } | undefined;
+let cached: { keys: Jwk[]; until: number; lastRefetchAt: number } | undefined;
 
 export function resetGoogleKeyCache(): void {
   cached = undefined;
 }
 
 async function keyFor(kid: string, source: GoogleKeySource, now: number): Promise<Jwk | undefined> {
+  let forcedRefetch = false;
   if (cached && cached.until > now) {
     const hit = cached.keys.find((k) => k.kid === kid);
     if (hit) return hit;
+    // Unknown kid: allow one forced refetch for legitimate key rotation, then throttle for 60 s.
+    if (cached.lastRefetchAt > 0 && now - cached.lastRefetchAt < MIN_REFETCH_INTERVAL_MS) return undefined;
+    forcedRefetch = true;
   }
-  // Unknown kid: Google may have rotated keys since the cache filled, so fetch once more.
   const fresh = await source.fetchKeys();
-  cached = { keys: fresh.keys, until: now + Math.max(60_000, fresh.maxAgeMs) };
+  cached = { keys: fresh.keys, until: now + Math.max(60_000, fresh.maxAgeMs), lastRefetchAt: forcedRefetch ? now : 0 };
   return fresh.keys.find((k) => k.kid === kid);
 }
 

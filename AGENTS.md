@@ -18,7 +18,7 @@ tells the user when they are in an unsupported area.
   Without a key the server must fall back to OpenStreetMap routing (OSRM) plus **simulated** traffic, labeled as such.
 - **Deployments:** Pushing to `main` deploys only the frontend, never the API. The frontend is **Cloudflare Pages**
   at https://throttle-coach.pages.dev/ (Git-connected project `throttle-coach`, branch `main`, root `/`). Build
-  command `npm ci && npm run typecheck && npm test && npm run catalog && npm run build`, output `dist`, env
+  command `npm ci && npm run typecheck && npm test && npm run catalog && npm run road-tiles && npm run build`, output `dist`, env
   `NODE_VERSION=22` and `VITE_API_BASE=<Worker URL>`. Security and cache headers (CSP, nosniff, Referrer-Policy,
   Cache-Control) live in `public/_headers`; a new browser-side origin (API, tiles, images) must be added to its CSP.
   GitHub Pages was retired on 2026-12-09; there is no GitHub Actions deploy any more.
@@ -56,10 +56,15 @@ Spirited drives (the ★ entry beside the steps):
 
 ```
 SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea.bounds; avoidPopulated from preferences)
+     browser: prefetches static 0.5° road tiles (/road-tiles/v1/<key>.json, built offline from OSM via
+              scripts/build-road-tiles.ts and unpacked at deploy time by `npm run road-tiles`), picks up to 4
+              spatially distinct curvy stretches as DriveDiscoveryRequest.seeds (0 ms added latency: only already-loaded
+              tiles seed the request; areas without tiles fall back to regular skeletons)
      ──api.discoverDrives──▶ POST /api/drives/discover
-     server: loop skeletons (inside the box when drawn; with avoidPopulated, re-aimed and slid away from towns using
-             the 2020 Census density grid in server/lib/populationGrid.ts) → route (TomTom thrilling, else OSRM)
-             (OSRM: waypoints first moved onto the most through-road-like nearby road; TomTom: 3 loops at a time,
+     server: loop skeletons (seeded loops through req.seeds first, leaving ≥2 regular exploratory slots; inside the box
+             when drawn; with avoidPopulated, re-aimed and slid away from towns using the 2020 Census density grid in
+             server/lib/populationGrid.ts) → route (TomTom thrilling, else OSRM)
+             (OSRM: waypoints first moved onto the most through-road-like nearby road; TomTom: 4 loops at a time,
               loops finish on OSRM if TomTom is rate-limited mid-search)
              → loopDetours: waypoints snapped into neighborhoods/dead ends are moved onto the through road and re-routed;
                loops that still detour are dropped
@@ -67,9 +72,14 @@ SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea
                long/heavy neighborhood use drops the loop, the rest ranks lower
              → elevation → RoadCharacter (+ populatedShare) + highlights → best by funScore
              (avoidPopulated: loops through towns are dropped; a built-up area returns the quietest loops + a warning)
-     client: personalizeDrives(drives, vehicle, style, prices, signals, prefs) → DriveFit[] (car-specific fit, tips,
-             cautions, fuel; preferences add bounded practical factors, never the fun/fuel weight)
-             → filterByPreferences (drive time, out-and-back) → shown cards. Presets + preferences persist per device.
+     client: personalizeDrives(drives, vehicle, style, prices, signals, prefs, taste) → DriveFit[] (car-specific fit,
+             tips, cautions, fuel; preferences and optional "Your taste" add bounded practical factors, never the
+             fun/fuel weight)
+             → filterByPreferences (drive time, out-and-back) → hideHighRisk / hideMostlyDriven filters → shown cards.
+             Scenic stops near each drive (findNearbyScenicStops) show on cards and as markers on RouteMap.
+             Driven overlap (drivenOverlap.ts): ~40 m grid hash of driven paths shows "N% roads you've driven" on cards.
+             Accounts & sync (src/features/account/, server/routes/account.ts, D1 / local node:sqlite): Google Identity
+             Services sign-in, signed 30-day Bearer session tokens, compare-and-set saved/driven drives & settings sync.
      UI: a sticky bar (area summary + Edit area, preset chips, Preferences button) stays on screen; road preferences and
          safety weights live in PreferencesDrawer (side drawer on desktop, bottom sheet ≤860px with "Show N drives").
          The area form folds into the bar after a search. ≤860px: list view / full-map view (MobileMapView mini card).

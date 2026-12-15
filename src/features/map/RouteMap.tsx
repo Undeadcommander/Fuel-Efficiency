@@ -18,6 +18,7 @@ import { Circle, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLay
 import { api } from '../../api/client';
 import { validControls } from '../../engine/cues/features';
 import { boundsFromCorners, isValidBounds } from '../../shared/geo';
+import { SCENIC_KIND_LABEL, type ScenicKind, type ScenicPoint } from '../../shared/roadTiles';
 import { isLight, signalKey } from '../../shared/signals';
 import { formatMph, formatDuration } from '../../shared/units';
 import type {
@@ -111,6 +112,8 @@ export interface RouteMapProps {
    * Same distance axis as the route's points.
    */
   hazards?: RouteHazard[]; // added by D (spirited-drive safety scoring)
+  /** Scenic stops (viewpoints, waterfalls, parks, picnic spots) near the selected drive. */
+  scenicStops?: ScenicPoint[]; // added by D (spirited drives V2: road tiles)
 }
 
 export interface RouteHazard {
@@ -122,6 +125,7 @@ export interface RouteHazard {
 }
 
 const EMPTY_HAZARDS: RouteHazard[] = [];
+const EMPTY_SCENIC: ScenicPoint[] = [];
 
 const EMPTY_ROUTES: RouteCandidate[] = [];
 const EMPTY_CUES: DrivingCue[] = [];
@@ -227,6 +231,26 @@ const cueIcon = (kind: CueKind, active: boolean) =>
     active ? 34 : 26,
   );
 
+function scenicSvg(kind: ScenicKind): string {
+  switch (kind) {
+    case 'viewpoint':
+      return '<svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M2 13 7 6l3.5 4.5L13 7.5 16 13Z" class="rm-svg-scenic-fill"/></svg>';
+    case 'waterfall':
+      return '<svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M9 2.5C6.5 6.5 5 8.8 5 11a4 4 0 0 0 8 0c0-2.2-1.5-4.5-4-8.5Z" class="rm-svg-scenic-fill"/></svg>';
+    case 'park':
+      return '<svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M9 2 4.5 9h2.2L4 13.5h4V16h2v-2.5h4L11.3 9h2.2Z" class="rm-svg-scenic-fill"/></svg>';
+    case 'picnic':
+      return '<svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M3 6h12v1.8h-2.5L14 13h-2l-1-3.5H7L6 13H4l1.5-5.2H3Z" class="rm-svg-scenic-fill"/></svg>';
+  }
+}
+
+const scenicIcon = (kind: ScenicKind) =>
+  divIcon(
+    `scenic-${kind}`,
+    `<span class="rm-scenic rm-scenic--${kind}" aria-hidden="true">${scenicSvg(kind)}</span>`,
+    24,
+  );
+
 function pinIcon(kind: Waypoint['kind'], text: string, outside: boolean): L.DivIcon {
   const safe = text.replace(/[^0-9A-Za-z▶⚑]/g, '');
   return divIcon(
@@ -280,6 +304,7 @@ function RouteMapImpl({
   onAreaDraw,
   onAreaDrawCancel,
   hazards = EMPTY_HAZARDS,
+  scenicStops = EMPTY_SCENIC,
 }: RouteMapProps) {
   const storeSignals = useAppStore((s) => s.signals);
   const storeSetOverride = useAppStore((s) => s.setSignalOverride);
@@ -473,6 +498,33 @@ function RouteMapImpl({
             />
           ))}
           <CueMarkers cues={cues} activeCueId={activeCueId} onCueClick={onCueClick} />
+          {scenicStops.map((stop, i) => {
+            if (!isFiniteLatLng(stop)) return null;
+            const kindLabel = SCENIC_KIND_LABEL[stop.kind];
+            const label = stop.name ? `${stop.name} (${kindLabel})` : kindLabel;
+            return (
+              <Marker
+                key={`scenic-${stop.kind}-${stop.lat.toFixed(5)}-${stop.lng.toFixed(5)}-${i}`}
+                position={[stop.lat, stop.lng]}
+                icon={scenicIcon(stop.kind)}
+                title={label}
+                keyboard={false}
+                zIndexOffset={540}
+              >
+                <Tooltip direction="top" offset={[0, -10]}>
+                  <strong>{stop.name || kindLabel}</strong>
+                  {stop.name ? ` · ${kindLabel}` : ''}
+                </Tooltip>
+                <Popup>
+                  <div className="rm-popup">
+                    <div className="rm-popup-kind">{kindLabel}</div>
+                    <strong>{stop.name || kindLabel}</strong>
+                    <p className="subtle">Scenic stop near this drive</p>
+                  </div>
+                </Popup>
+              </Marker>
+            );
+          })}
         </ViewportProvider>
 
         <FitView routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} />
@@ -491,7 +543,7 @@ function RouteMapImpl({
         </button>
       )}
 
-      {showLegend && (routes.length > 0 || cues.length > 0 || Boolean(guidePath?.length) || controlKinds.length > 0) && (
+      {showLegend && (routes.length > 0 || cues.length > 0 || scenicStops.length > 0 || Boolean(guidePath?.length) || controlKinds.length > 0) && (
         <details className="rm-legend" open={legendOpen} onToggle={(e) => setLegendOpen(e.currentTarget.open)}>
           <summary>Legend</summary>
           <ul>
@@ -542,6 +594,16 @@ function RouteMapImpl({
                 {CUE_NAME[k]}
               </li>
             ))}
+            {scenicStops.length > 0 && (
+              <li>
+                <span className="rm-scenic rm-scenic--viewpoint rm-scenic--legend" aria-hidden>
+                  <svg viewBox="0 0 18 18" width="12" height="12" aria-hidden>
+                    <path d="M2 13 7 6l3.5 4.5L13 7.5 16 13Z" className="rm-svg-scenic-fill" />
+                  </svg>
+                </span>{' '}
+                Scenic stop
+              </li>
+            )}
           </ul>
         </details>
       )}

@@ -77,6 +77,7 @@ export function startAccountSync(): void {
       return s ? { token: s.token, userId: s.user.id } : null;
     },
     onExpired: () => useSessionStore.getState().expire(),
+    onExpiresAt: (expiresAt) => useSessionStore.getState().refreshExpiry(expiresAt),
     onAdopted: (labels) => {
       const l = joinLabels(labels);
       useSessionStore.getState().setNotice(`Loaded ${l} from your account.`);
@@ -91,10 +92,12 @@ export function startAccountSync(): void {
   useSessionStore.subscribe((s) => {
     const next = s.session?.user.id;
     if (next === userId) return;
+    const prev = userId;
     userId = next;
     if (next) void e.sync();
     else {
-      e.forget();
+      // On session expiry, keep the sync record (userId + dirty edits) so signing back in pushes unsynced changes.
+      if (s.signOutReason !== 'expired') e.forget(prev);
       useSyncStatus.setState({ status: 'idle' });
     }
   });

@@ -35,6 +35,8 @@ interface DocMeta {
 }
 interface Meta {
   userId?: string;
+  /** The last user who explicitly signed out on this device (prevents uploading their settings to a different account). */
+  lastUserId?: string;
   docs: Partial<Record<SettingsKind, DocMeta>>;
 }
 
@@ -47,6 +49,8 @@ export interface SettingsSyncOptions {
   session: () => { token: string; userId: string } | null;
   /** The server refused the session. */
   onExpired: () => void;
+  /** The server reported a refreshed session expiry (sliding 30-day window). */
+  onExpiresAt?: (expiresAt: number) => void;
   /** After the first sync of an account on this device: labels of the kinds the account's copy replaced. */
   onAdopted?: (labels: string[]) => void;
   onStatus?: (status: SyncStatus) => void;
@@ -155,9 +159,12 @@ export function createSettingsSync(o: SettingsSyncOptions) {
   }
 
   async function pull(token: string, userId: string) {
-    const { settings } = await o.api.settings(token);
-    const remote = new Map(settings.map((s) => [s.kind, s]));
+    const res = await o.api.settings(token);
+    if (typeof res.expiresAt === 'number') o.onExpiresAt?.(res.expiresAt);
+    const remote = new Map(res.settings.map((s) => [s.kind, s]));
     const first = meta.userId !== userId;
+    const prevOwner = meta.userId ?? meta.lastUserId;
+    const switchedAccount = Boolean(prevOwner && prevOwner !== userId);
     if (first) meta = { userId, docs: {} };
     const adopted: string[] = [];
     for (const k of APPLY_ORDER) {
@@ -167,7 +174,10 @@ export function createSettingsSync(o: SettingsSyncOptions) {
       if (first) {
         if (s) {
           if (adopt(s)) adopted.push(d.label);
-        } else meta.docs[k] = { changedAt: Math.max(1, now()), syncedAt: 0 };
+        } else if (!switchedAccount) {
+          // Only upload this device's existing settings into an empty account when they did not belong to another user.
+          meta.docs[k] = { changedAt: Math.max(1, now()), syncedAt: 0 };
+        }
         continue;
       }
       const m = docMeta(k);
@@ -236,15 +246,19 @@ export function createSettingsSync(o: SettingsSyncOptions) {
       timer = undefined;
       return run('push');
     },
-    /** After sign-out or account deletion: forget which account this device matched. */
-    forget() {
+    /** After sign-out or account deletion: forget synced timestamps, remembering who last owned this device's copy. */
+    forget(previousUserId?: string) {
       if (timer) clearTimeout(timer);
       timer = undefined;
-      meta = { docs: {} };
-      try {
-        storage?.removeItem(SYNC_META_KEY);
-      } catch {
-        /* nothing stored */
+      const last = previousUserId ?? meta.userId ?? meta.lastUserId;
+      meta = last ? { lastUserId: last, docs: {} } : { docs: {} };
+      if (last) saveMeta();
+      else {
+        try {
+          storage?.removeItem(SYNC_META_KEY);
+        } catch {
+          /* nothing stored */
+        }
       }
     },
     /** Test hook. */

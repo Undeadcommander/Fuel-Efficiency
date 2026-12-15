@@ -22,6 +22,8 @@ interface TasteSettings {
   resetAt: number;
   /** Suggestion ids the driver said no to. */
   dismissed: string[];
+  /** Hide drives whose roads mostly overlap drives the user has already driven. */
+  hideMostlyDriven: boolean;
 }
 
 interface MyDrivesState extends TasteSettings {
@@ -40,6 +42,7 @@ interface MyDrivesState extends TasteSettings {
   /** Forget a drive entirely (saved flag, history and rating). */
   remove: (id: string) => Promise<void>;
   setLearning: (on: boolean) => void;
+  setHideMostlyDriven: (on: boolean) => void;
   resetTaste: () => void;
   dismissSuggestion: (id: string) => void;
   clearError: () => void;
@@ -68,6 +71,7 @@ function loadTasteSettings(): TasteSettings {
     learning: o.learning !== false,
     resetAt: typeof o.resetAt === 'number' && Number.isFinite(o.resetAt) ? o.resetAt : 0,
     dismissed: Array.isArray(o.dismissed) ? o.dismissed.filter((x): x is string => typeof x === 'string').slice(0, 50) : [],
+    hideMostlyDriven: o.hideMostlyDriven === true,
   };
 }
 
@@ -105,8 +109,8 @@ export const useMyDrives = create<MyDrivesState>()((set, get) => {
     writeJson(MY_DRIVES_CACHE_KEY, userId ? { userId, drives: Object.values(drives) } : undefined);
   };
   const saveSettings = () => {
-    const { learning, resetAt, dismissed } = get();
-    writeJson(TASTE_SETTINGS_KEY, { learning, resetAt, dismissed });
+    const { learning, resetAt, dismissed, hideMostlyDriven } = get();
+    writeJson(TASTE_SETTINGS_KEY, { learning, resetAt, dismissed, hideMostlyDriven });
   };
   const setDrive = (d: MyDrive | undefined, id: string) => {
     const drives = { ...get().drives };
@@ -253,6 +257,10 @@ export const useMyDrives = create<MyDrivesState>()((set, get) => {
     },
     setLearning: (learning) => {
       set({ learning });
+      saveSettings();
+    },
+    setHideMostlyDriven: (hideMostlyDriven) => {
+      set({ hideMostlyDriven });
       saveSettings();
     },
     resetTaste: () => {

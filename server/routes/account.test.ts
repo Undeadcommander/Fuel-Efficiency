@@ -301,11 +301,27 @@ describe('saved & driven drives', () => {
     expect((await putDrive(token, { ...myDrive(), drive: { name: 'x' } })).status).toBe(400);
   });
 
-  it('drops unknown fields and bad tags', async () => {
+  it('drops unknown fields (including nested drive/point fields) and bad tags', async () => {
     const { token } = await signIn();
-    const raw = { ...myDrive({ drivenCount: 1, rating: { stars: 4, tags: ['scenic', 'evil' as never], at: 5 } }), admin: true };
+    const base = myDrive({ drivenCount: 1, rating: { stars: 4, tags: ['scenic', 'evil' as never], at: 5 } });
+    const raw = {
+      ...base,
+      admin: true,
+      drive: {
+        ...base.drive,
+        injected: 'nope',
+        route: {
+          ...base.drive.route,
+          extraBlob: 'x'.repeat(200),
+          points: base.drive.route.points.map((p) => ({ ...p, secret: 123 })),
+        },
+      },
+    };
     const r = (await (await putDrive(token, raw)).json()) as PutMyDriveResponse;
     expect(r.drive).not.toHaveProperty('admin');
+    expect(r.drive?.drive).not.toHaveProperty('injected');
+    expect(r.drive?.drive.route).not.toHaveProperty('extraBlob');
+    expect(r.drive?.drive.route.points[0]).not.toHaveProperty('secret');
     expect(r.drive?.rating?.tags).toEqual(['scenic']);
   });
 

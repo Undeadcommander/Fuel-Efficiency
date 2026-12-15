@@ -14,8 +14,10 @@ import {
   type RoadCharacterPref,
 } from '../../engine/drives/preferences';
 import { isDefaultImportance } from '../../engine/drives/safety/weights';
+import { MOSTLY_DRIVEN_THRESHOLD_PCT } from '../../engine/drives/drivenOverlap';
 import { useSafetyStore } from './conditions/safetyStore';
 import { isOnCustom, usePreferencesStore } from './preferencesStore';
+import { useMyDrives } from './saved/myDrivesStore';
 
 export function formatMinutes(min: number, edge: 'min' | 'max'): string {
   if (edge === 'min' && min <= DRIVE_MINUTES_LIMITS.min) return 'No minimum';
@@ -254,6 +256,8 @@ export function RoadPreferences() {
   const basePresetId = usePreferencesStore((s) => s.basePresetId);
   const basePresetLabel = DRIVE_PRESETS.find((p) => p.id === basePresetId)?.label ?? 'Balanced';
   const { update, resetToPreset } = usePreferencesStore.getState();
+  const hideMostlyDriven = useMyDrives((s) => s.hideMostlyDriven);
+  const setHideMostlyDriven = useMyDrives((s) => s.setHideMostlyDriven);
   const set = (p: Partial<DrivePreferences>) => update(p);
   const { min, max, step } = DRIVE_MINUTES_LIMITS;
 
@@ -344,6 +348,20 @@ export function RoadPreferences() {
           Off: aims for quieter roads away from towns and suburbs.
         </p>
       </div>
+
+      <Tip text={`Hides drives where ${MOSTLY_DRIVEN_THRESHOLD_PCT}% or more of the route uses roads you've already driven.`}>
+        {(tipId) => (
+          <label className="row gap-sm toggle">
+            <input
+              type="checkbox"
+              checked={hideMostlyDriven}
+              aria-describedby={tipId}
+              onChange={(e) => setHideMostlyDriven(e.target.checked)}
+            />
+            <span>Hide mostly-driven drives</span>
+          </label>
+        )}
+      </Tip>
 
       <div>
         <Tip text={`Puts every setting back to the ${basePresetLabel} preset. A saved Custom setup is kept.`}>

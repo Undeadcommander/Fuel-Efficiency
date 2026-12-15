@@ -829,6 +829,19 @@ export interface DriveDiscoveryRequest {
    * so better or quieter roads away from the user's location can be found).
    */
   startAtCenter?: boolean; // added by D (remote loop starts)
+  /**
+   * Curvy road stretches the browser found in the road tiles (src/shared/roadTiles.ts), best first. Discovery routes
+   * some of its loops along them; the rest are found the usual way. Seeds outside the area are ignored.
+   */
+  seeds?: DriveSeed[]; // added by parent (Spirited drives V2: road tiles)
+}
+
+/** A curvy stretch to build a loop along (see DriveDiscoveryRequest.seeds). */
+export interface DriveSeed {
+  /** 2-4 points on the road, in order along it. */
+  points: LatLng[];
+  /** The road's name. */
+  name?: string;
 }
 
 export interface DriveDiscoveryResponse {

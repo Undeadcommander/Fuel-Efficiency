@@ -13,6 +13,7 @@ import { setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
 import { usePreferencesStore } from './preferencesStore';
 import { resetConditionsCache } from './conditions/conditionsStore';
 import { useSafetyStore } from './conditions/safetyStore';
+import { useMyDrives } from './saved/myDrivesStore';
 import { syntheticWeather } from '../../engine/drives/safety/testUtils';
 
 // The Leaflet map is replaced by buttons that "click" known points; its props are captured for assertions.
@@ -853,6 +854,30 @@ describe('SpiritedDrives', () => {
     expect((await screen.findAllByText(/^Risk \d+ · High$/)).length).toBe(3);
     expect(weatherApi.fetchWeather).toHaveBeenCalledTimes(1);
     expect(vi.mocked(api.driveConditions).mock.calls.at(-1)![0]).toMatchObject({ liveOnly: true });
+  });
+
+  it('shows driven-road overlap and hides mostly-driven drives when toggled', async () => {
+    useMyDrives.setState({
+      drives: {
+        d1: { id: 'd1', drive: SAMPLE_TWISTY_DRIVE, saved: false, drivenCount: 1, updatedAt: 1 },
+      },
+      hideMostlyDriven: false,
+    });
+    await search();
+    expect(screen.getByText("100% roads you've driven")).toBeInTheDocument();
+    const beforeCount = screen.getAllByRole('article').length;
+    expect(beforeCount).toBe(3);
+
+    openPrefs('Roads');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Hide mostly-driven drives' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close preferences' }));
+
+    expect(screen.getByText(/1 mostly-driven drive hidden/)).toBeInTheDocument();
+    expect(screen.getAllByRole('article').length).toBe(beforeCount - 1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(screen.getAllByRole('article').length).toBe(beforeCount);
+    useMyDrives.setState({ drives: {}, hideMostlyDriven: false });
   });
 
   describe('layout: sticky bar, area form and Preferences drawer', () => {

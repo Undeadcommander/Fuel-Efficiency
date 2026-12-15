@@ -114,6 +114,8 @@ export const DRIVE_RADIUS_LIMITS_M = { min: 8_047, max: 96_561 } as const;
 export const DRIVE_RADIUS_PRESETS_MI = [10, 20, 35, 50] as const;
 /** The server returns at most this many drives per search. */
 export const MAX_DRIVES_PER_SEARCH = 6;
+/** Road-tile seeds one search uses (DriveDiscoveryRequest.seeds); the rest of its loops are found the usual way. */
+export const MAX_DRIVE_SEEDS = 4;
 
 // ----- Maps export check (workstream B: server/routes/routing.ts) -------------
 // POST /api/export-stops   body ExportStopsRequestBody -> ExportStopsResponseBody
@@ -197,6 +199,8 @@ export interface SettingsDoc {
 /** GET /api/account/settings. */
 export interface SettingsResponse {
   settings: SettingsDoc[];
+  /** Current session expiry (epoch ms), updated when the server extends a sliding session. */
+  expiresAt?: number;
 }
 
 /** PUT /api/account/settings/:kind {data, updatedAt}. */
@@ -257,5 +261,7 @@ export interface PutMyDriveResponse {
 
 /** Most drives one account keeps (saved or driven). */
 export const MAX_MY_DRIVES = 300;
-/** Largest stored drive, bytes of JSON. */
-export const MAX_MY_DRIVE_BYTES = 256 * 1024;
+/** Largest stored drive, bytes of JSON (a 1,500-point thinned route is ~150 KB). */
+export const MAX_MY_DRIVE_BYTES = 160 * 1024;
+/** Total stored drive JSON per account, bytes. */
+export const MAX_USER_MY_DRIVES_BYTES = 8 * 1024 * 1024;

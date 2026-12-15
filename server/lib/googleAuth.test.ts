@@ -59,12 +59,15 @@ describe('verifyGoogleIdToken', () => {
     for (const t of ['', 'a.b', 'a.b.c.d', 'not a jwt at all', 'x'.repeat(9000)]) await expect(verify(t)).rejects.toThrow();
   });
 
-  it('caches keys, refetching only for an unknown kid', async () => {
+  it('caches keys, refetching once for an unknown kid and throttling repeated unknown kids', async () => {
     const before = g.fetches();
     await verify(await g.sign(googleClaims(NOW)));
     await verify(await g.sign(googleClaims(NOW)));
     expect(g.fetches() - before).toBe(1);
     await expect(verify(await g.sign(googleClaims(NOW), { kid: 'rotated' }))).rejects.toThrow('Unknown signing key');
+    expect(g.fetches() - before).toBe(2);
+    // Repeated unknown kids within the 60 s cooldown do not trigger another upstream fetch.
+    await expect(verify(await g.sign(googleClaims(NOW), { kid: 'bogus-2' }))).rejects.toThrow('Unknown signing key');
     expect(g.fetches() - before).toBe(2);
   });
 });

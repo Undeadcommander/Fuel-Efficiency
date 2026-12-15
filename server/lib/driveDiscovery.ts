@@ -18,10 +18,10 @@
  * 3. Add elevation, describe each loop's roads (RoadCharacter + highlights), drop broken/duplicate/unpaved loops,
  *    and return the best few by funScore. Ranking stays vehicle-independent; the client personalizes it.
  */
-import { DRIVE_RADIUS_LIMITS_M, MAX_DRIVES_PER_SEARCH } from '../../src/shared/api';
-import { destination, haversineM, inBounds, pointAtDistance } from '../../src/shared/geo';
+import { DRIVE_RADIUS_LIMITS_M, MAX_DRIVES_PER_SEARCH, MAX_DRIVE_SEEDS } from '../../src/shared/api';
+import { bearingDeg, destination, haversineM, inBounds, pointAtDistance } from '../../src/shared/geo';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
-import type { DriveArea, DriveDiscoveryResponse, DrivingStyle, GeoBounds, LatLng, RouteCandidate, SpiritedDrive, VehicleProfile } from '../../src/shared/types';
+import type { DriveArea, DriveDiscoveryResponse, DriveSeed, DrivingStyle, GeoBounds, LatLng, RouteCandidate, SpiritedDrive, VehicleProfile } from '../../src/shared/types';
 import { addElevation } from './elevation';
 import { edgeCacheGetJson, edgeCachePutJson } from './edgeCache';
 import { fetchOsrmRoutes, isOsrmNoRoute, normalizeOsrmRoute, pickThroughRoad, type NearestRoad } from './osrm';
@@ -72,6 +72,8 @@ export interface ValidDriveRequest {
   avoidPopulated: boolean;
   /** Require every loop to start and end at `area` (default false: loops may also start elsewhere inside the area). */
   startAtCenter?: boolean;
+  /** Curvy road stretches from the browser's road tiles to build loops along; remaining loops are found the usual way. */
+  seeds?: DriveSeed[];
   /** Scheduling priority for upstream routing calls (foreground cuts ahead of background prefetch). */
   priority?: PacerPriority;
 }
@@ -261,8 +263,70 @@ function offsetLoop(area: DriveArea, heading: number, outer: boolean): LatLng[] 
 }
 
 /**
+ * Turns one curvy-road seed (2–4 ordered points along a winding stretch) into a closed loop skeleton.
+ * - With `startAtCenter`: `[center, ...pts, center]` so the loop leaves from and returns to the search center.
+ * - Otherwise: starts at the stretch end closer to `area`, follows the stretch, and loops back via a lateral return
+ *   waypoint inside the area and the US (picking the quieter side when `avoidPopulated` is set).
+ */
+export function seededLoop(
+  area: DriveArea,
+  seed: DriveSeed,
+  opts: { startAtCenter: boolean; avoidPopulated: boolean; isPopulated: PopulatedTest },
+): LatLng[] | undefined {
+  const raw = seed.points;
+  if (raw.length < 2 || !raw.every(isInUnitedStates)) return undefined;
+  const center = { lat: area.lat, lng: area.lng };
+  const pts = haversineM(center, raw[0]) <= haversineM(center, raw[raw.length - 1]) ? [...raw] : [...raw].reverse();
+  if (opts.avoidPopulated && pts.every(opts.isPopulated)) return undefined;
+
+  if (opts.startAtCenter) {
+    if (!isInUnitedStates(center)) return undefined;
+    const vias = pts.filter((p, i) => (i === 0 || i === pts.length - 1 ? haversineM(center, p) >= 200 : true));
+    if (vias.length < 2) return undefined;
+    return [center, ...vias, center];
+  }
+
+  const p0 = pts[0];
+  const pn = pts[pts.length - 1];
+  const chord = haversineM(p0, pn);
+  if (chord < 300) return undefined;
+  const mid: LatLng = { lat: (p0.lat + pn.lat) / 2, lng: (p0.lng + pn.lng) / 2 };
+  const chordBearing = bearingDeg(p0, pn);
+  const baseOffset = Math.max(MIN_WAYPOINT_REACH_M, Math.min(0.45 * area.radiusM, Math.max(chord * 0.55, 0.22 * area.radiusM)));
+  const insideArea = (p: LatLng) => (area.bounds ? inBounds(p, area.bounds) : haversineM(center, p) <= 0.95 * area.radiusM);
+
+  const candidates: Array<{ r: LatLng; pop: number; dist: number }> = [];
+  for (const side of [-90, 90]) {
+    const b = (chordBearing + side + 360) % 360;
+    for (const scale of [1, 0.65, 0.4]) {
+      const r = destination(mid, b, baseOffset * scale);
+      if (!isInUnitedStates(r) || !insideArea(r)) continue;
+      if (haversineM(r, p0) < MIN_WAYPOINT_REACH_M || haversineM(r, pn) < MIN_WAYPOINT_REACH_M) continue;
+      const pop = opts.avoidPopulated
+        ? 0.4 * populatedShareAround(r, 1500, opts.isPopulated) +
+          0.3 * legPopulatedShare(pn, r, opts.isPopulated) +
+          0.3 * legPopulatedShare(r, p0, opts.isPopulated)
+        : 0;
+      candidates.push({ r, pop, dist: haversineM(center, r) });
+      break;
+    }
+  }
+  if (candidates.length) {
+    candidates.sort((a, b) => (opts.avoidPopulated ? a.pop - b.pop || a.dist - b.dist : a.dist - b.dist));
+    return [p0, ...pts.slice(1), candidates[0].r, p0];
+  }
+  // Coastal or tight-box fallback: loop from the area center if it is clear of both ends, else out-and-back on the road.
+  if (isInUnitedStates(center) && haversineM(center, p0) >= MIN_WAYPOINT_REACH_M && haversineM(center, pn) >= MIN_WAYPOINT_REACH_M) {
+    return [center, ...pts, center];
+  }
+  return chord >= MIN_WAYPOINT_REACH_M ? [p0, ...pts.slice(1), p0] : undefined;
+}
+
+/**
  * Closed loop skeletons across the search area.
- * - With `startAtCenter: true`, every loop begins and ends at `area` (center -> A -> B -> center).
+ * - When road-tile `seeds` are provided, up to MAX_DRIVE_SEEDS loops are built through the curviest stretches, leaving
+ *   at least 2 slots for regular exploratory loops so total routing calls (and latency) never increase.
+ * - With `startAtCenter: true`, every loop begins and ends at `area` (center -> ... -> center).
  * - By default (`startAtCenter: false`), mixes center-anchored loops with offset (remote) loops in outer sectors of the
  *   area so loops do not have to start at the user's location.
  * Skeleton points outside the US are pulled inward; a skeleton that still leaves the US is skipped. Deterministic.
@@ -270,23 +334,38 @@ function offsetLoop(area: DriveArea, heading: number, outer: boolean): LatLng[] 
 export function loopSkeletons(
   area: DriveArea,
   count: number,
-  opts: { avoidPopulated?: boolean; isPopulated?: PopulatedTest; startAtCenter?: boolean } = {},
+  opts: { avoidPopulated?: boolean; isPopulated?: PopulatedTest; startAtCenter?: boolean; seeds?: readonly DriveSeed[] } = {},
 ): LatLng[][] {
   const startAtCenter = opts.startAtCenter === true;
-  if (opts.avoidPopulated) return quietSkeletons(area, count, opts.isPopulated ?? isPopulatedAt, startAtCenter);
-  const base = Number.parseInt(hashString(`${area.lat.toFixed(3)},${area.lng.toFixed(3)}`), 36) % Math.round(360 / Math.max(1, count));
-  const out: LatLng[][] = [];
+  const avoidPopulated = opts.avoidPopulated === true;
+  const isPopulated = opts.isPopulated ?? isPopulatedAt;
+
+  const seeded: LatLng[][] = [];
+  if (opts.seeds?.length && count > 0) {
+    const maxSeeded = Math.min(MAX_DRIVE_SEEDS, count <= 2 ? count : count - 2);
+    for (const seed of opts.seeds) {
+      if (seeded.length >= maxSeeded) break;
+      const sk = seededLoop(area, seed, { startAtCenter, avoidPopulated, isPopulated });
+      if (sk) seeded.push(sk);
+    }
+  }
+  const rem = count - seeded.length;
+  if (rem <= 0) return seeded;
+
+  if (avoidPopulated) return [...seeded, ...quietSkeletons(area, rem, isPopulated, startAtCenter)];
+  const base = Number.parseInt(hashString(`${area.lat.toFixed(3)},${area.lng.toFixed(3)}`), 36) % Math.round(360 / Math.max(1, rem));
+  const out: LatLng[][] = [...seeded];
   if (startAtCenter) {
-    for (let k = 0; k < count; k++) {
-      const heading = base + (k * 360) / count;
+    for (let k = 0; k < rem; k++) {
+      const heading = base + (k * 360) / rem;
       const sk = centerLoop(area, heading, k % 2 === 0);
       if (sk) out.push(sk);
     }
     return out;
   }
 
-  const centerCount = count <= 1 ? count : Math.max(1, Math.floor(count / 3));
-  const offsetCount = count - centerCount;
+  const centerCount = rem <= 1 ? rem : Math.max(1, Math.floor(rem / 3));
+  const offsetCount = rem - centerCount;
   for (let k = 0; k < centerCount; k++) {
     const heading = base + (k * 360) / centerCount;
     const sk = centerLoop(area, heading, k % 2 === 0);
@@ -949,6 +1028,7 @@ async function routeAll(
     avoidPopulated: req.avoidPopulated,
     isPopulated: deps.isPopulated,
     startAtCenter: req.startAtCenter,
+    seeds: req.seeds,
   });
   const concurrency =
     provider === 'tomtom'
@@ -1208,7 +1288,10 @@ export async function discoverDrives(req: ValidDriveRequest, signal: AbortSignal
   // OSRM-only searches are cacheable: same area, same answer for 30 min.
   const b = req.area.bounds;
   const box = b ? `|${[b.south, b.west, b.north, b.east].map((x) => x.toFixed(3)).join(',')}` : '';
-  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${req.avoidPopulated}|${Boolean(req.startAtCenter)}|${discoveryStyle(req).exhilaration}|${req.style.preferences.avoidTolls}${box}`;
+  const seedHash = req.seeds?.length
+    ? `|s:${hashString(req.seeds.map((s) => s.points.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(';')).join('|'))}`
+    : '';
+  const key = `${req.area.lat.toFixed(3)},${req.area.lng.toFixed(3)}|${Math.round(req.area.radiusM / 100)}|${req.avoidUnpaved}|${req.avoidPopulated}|${Boolean(req.startAtCenter)}|${discoveryStyle(req).exhilaration}|${req.style.preferences.avoidTolls}${box}${seedHash}`;
   const edgeKey = `drives:v3:${hashString(key)}`;
   const hit = osrmCache.get(key);
   if (hit) return { ...structuredClone(hit), area: req.area };

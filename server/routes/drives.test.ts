@@ -176,6 +176,33 @@ describe('validateDriveRequest', () => {
     expect(get(v({ startAtCenter: 1 }))).toBe(false);
   });
 
+  it('keeps valid road-tile seeds inside the area and drops malformed, out-of-area or excess seeds', () => {
+    const okSeed = {
+      name: 'Hicks Rd',
+      points: [
+        { lat: AREA.lat + 0.02, lng: AREA.lng + 0.02 },
+        { lat: AREA.lat + 0.04, lng: AREA.lng + 0.04 },
+      ],
+    };
+    const farSeed = {
+      name: 'Too Far',
+      points: [
+        { lat: AREA.lat + 2, lng: AREA.lng },
+        { lat: AREA.lat + 2.1, lng: AREA.lng },
+      ],
+    };
+    const badSeed = { points: [{ lat: AREA.lat, lng: AREA.lng }] };
+    const v = validateDriveRequest({
+      area: AREA,
+      seeds: [okSeed, farSeed, badSeed, okSeed, okSeed, okSeed, okSeed],
+    });
+    expect(v.ok).toBe(true);
+    if (v.ok) {
+      expect(v.value.seeds).toHaveLength(4);
+      expect(v.value.seeds?.[0]).toEqual(okSeed);
+    }
+  });
+
   it('clamps the radius, trims the label, defaults the style and avoids unpaved roads by default', () => {
     const tiny = validateDriveRequest({ area: { ...AREA, radiusM: 10, label: `  ${'x'.repeat(500)}  ` } });
     expect(tiny.ok && tiny.value.area.radiusM).toBe(DRIVE_RADIUS_LIMITS_M.min);

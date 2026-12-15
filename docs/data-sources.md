@@ -13,6 +13,8 @@
 | Time zones | Offline lookup (`@photostructure/tz-lookup`) | none |
 | US boundary (US-only check) | Natural Earth 1:10m, bundled offline | none |
 | Population density (Spirited drives quieter-road filter) | Offline grid built from 2020 US Census block-group centers of population (`scripts/build-population-grid.mjs`) | none |
+| Curvy stretches & scenic stops (Spirited drives V2) | Offline 0.5° tiles built from OpenStreetMap US state extracts (`scripts/build-road-tiles.ts`, ODbL 1.0), unpacked at deploy time from GitHub Releases (`npm run road-tiles`) | none |
+| Accounts, synced settings & saved drives | Google Identity Services (ID token) + Cloudflare D1 (`USER_DB`) in production / Node `node:sqlite` in local dev | `GOOGLE_CLIENT_ID`, `SESSION_SECRET` |
 
 ## Vehicle catalog: static + live
 
@@ -27,3 +29,16 @@
 - If the build can't fetch the dataset it writes an empty index and the app uses the live API for every year.
 - Display names are tidied from EPA's (`src/engine/vehicleData/modelNames.ts`): "3 5-Door 2WD" shows as
   "Mazda3 Hatchback"; the raw EPA name stays the key everywhere.
+
+## Road tiles (Spirited drives V2)
+
+- Built offline from OpenStreetMap US state extracts via `scripts/build-road-tiles.ts` (`extract` per state, then `tiles`
+  to merge border-crossing roads into 0.5° × 0.5° JSON tiles + one `road-tiles-v1.tsv.gz` release bundle). Data ©
+  OpenStreetMap contributors, ODbL 1.0.
+- `npm run road-tiles` (`scripts/fetch-road-tiles.ts`) downloads the `road-tiles-v1` GitHub Release asset and unpacks
+  `public/road-tiles/v1/<key>.json` (gitignored, served statically by Cloudflare Pages with 24 h caching). Like
+  `npm run catalog`, a missing release or download failure logs a warning and exits 0; discovery falls back to standard
+  loop skeletons with no added latency.
+- The browser prefetches tiles for the chosen search area, sends up to 4 spatially distinct curvy stretches as
+  `DriveDiscoveryRequest.seeds`, and shows nearby scenic stops (viewpoints, waterfalls, parks, picnic sites) on cards
+  and the map.

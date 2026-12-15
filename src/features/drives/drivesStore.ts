@@ -13,6 +13,8 @@ import {
 } from './discoveryCache';
 import { usePreferencesStore } from './preferencesStore';
 import { prefetchAreaWeather } from './conditions/areaWeather';
+import { pickSeedsFromTiles } from '../../engine/drives/roadTiles';
+import { peekAreaRoadTiles, prefetchAreaRoadTiles } from './roadTilesClient';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { milesToMeters } from '../../shared/units';
 import type { DriveDiscoveryRequest, DriveDiscoveryResponse, DrivingStyle, GeoBounds, LatLng, VehicleProfile } from '../../shared/types';
@@ -211,6 +213,9 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       drawing: false,
       ...(areaChanged ? idlePrefetchIfLoading(s) : {}),
     }));
+    if (areaChanged && center && isInUnitedStates(center)) {
+      prefetchAreaRoadTiles({ lat: center.lat, lng: center.lng, radiusM: milesToMeters(get().radiusMi), label: center.label });
+    }
   },
   startDrawing: () => set({ drawing: true }),
   cancelDrawing: () => set({ drawing: false }),
@@ -227,6 +232,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       drawing: false,
       ...idlePrefetchIfLoading(s),
     }));
+    if (isInUnitedStates(drawn)) prefetchAreaRoadTiles(drawn);
   },
   clearBounds: () => {
     abortBg();
@@ -235,6 +241,10 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
   setRadiusMi: (radiusMi) => {
     abortBg();
     set((s) => ({ radiusMi, ...idlePrefetchIfLoading(s) }));
+    const c = get().center;
+    if (c && !get().bounds && isInUnitedStates(c)) {
+      prefetchAreaRoadTiles({ lat: c.lat, lng: c.lng, radiusM: milesToMeters(radiusMi), label: c.label });
+    }
   },
   setAvoidUnpaved: (avoidUnpaved) => {
     abortBg();
@@ -269,9 +279,10 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       avoidPopulated: primaryAvoidPopulated,
       startAtCenter: reqStartAtCenter,
     };
-    // The area's weather and alerts load alongside the search (they don't depend on the drives), so the risk score
-    // can show with the results.
+    // The area's weather, alerts and road tiles load alongside the search (they don't depend on the drives), so the
+    // risk score and scenic stops can show with the results.
     prefetchAreaWeather(primaryReq.area);
+    prefetchAreaRoadTiles(primaryReq.area);
     // A repeat of an earlier search renders at once: no loading state, no network call. (Earlier results stay on
     // screen while a new search loads, so a miss never blanks the list either; the view dims them.)
     const cachedPrimary = cacheGet([primaryReq]);
@@ -286,7 +297,12 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       prefetchCancelled: false,
     });
     try {
-      const response = cachedPrimary ?? (await api.discoverDrives(primaryReq, controller.signal));
+      let reqWithSeeds = primaryReq;
+      if (!cachedPrimary) {
+        const seeds = pickSeedsFromTiles(peekAreaRoadTiles(primaryReq.area), primaryReq.area, { avoidUnpaved });
+        if (seeds.length) reqWithSeeds = { ...primaryReq, seeds };
+      }
+      const response = cachedPrimary ?? (await api.discoverDrives(reqWithSeeds, controller.signal));
       if (inflight !== controller || gen !== searchGen) return;
       inflight = undefined;
       if (!cachedPrimary) cachePut([{ ...primaryReq, area: response.area ?? primaryReq.area }, primaryReq], response);
@@ -314,6 +330,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       const otherVariant = variantForAllowPopulated(!otherAvoidPopulated);
       const settledArea = response.area ?? primaryReq.area;
       const activeVariantNow = variantForAllowPopulated(usePreferencesStore.getState().prefs.allowPopulated);
+      const bgSeeds = pickSeedsFromTiles(peekAreaRoadTiles(settledArea), settledArea, { avoidUnpaved });
       const otherReq = (area: DriveDiscoveryRequest['area']): DriveDiscoveryRequest => ({
         area,
         vehicle,
@@ -321,6 +338,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
         avoidUnpaved,
         avoidPopulated: otherAvoidPopulated,
         startAtCenter: reqStartAtCenter,
+        ...(bgSeeds.length ? { seeds: bgSeeds } : {}),
       });
       const otherReqs = [otherReq(settledArea), otherReq(primaryReq.area)];
       if (activeVariantNow === otherVariant) {
@@ -358,7 +376,16 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
     const avoidPopulated = targetVariant === 'quiet';
     const avoidUnpaved = state.searchedAvoidUnpaved ?? state.avoidUnpaved;
     const startAtCenter = state.searchedStartAtCenter ?? (state.bounds ? false : state.startAtCenter);
-    const req: DriveDiscoveryRequest = { area: state.response.area, vehicle, style, avoidUnpaved, avoidPopulated, startAtCenter };
+    const seeds = pickSeedsFromTiles(peekAreaRoadTiles(state.response.area), state.response.area, { avoidUnpaved });
+    const req: DriveDiscoveryRequest = {
+      area: state.response.area,
+      vehicle,
+      style,
+      avoidUnpaved,
+      avoidPopulated,
+      startAtCenter,
+      ...(seeds.length ? { seeds } : {}),
+    };
     await runPrefetch(targetVariant, req, searchGen, 'foreground', set, get);
   },
 

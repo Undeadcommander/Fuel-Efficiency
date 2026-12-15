@@ -1,5 +1,12 @@
 /** Account queries on the user database (server/lib/userDb.ts): users, sessions and synced settings. */
-import type { AccountUser, MyDrive, SettingsDoc, SettingsKind } from '../../src/shared/api';
+import {
+  MAX_MY_DRIVES,
+  MAX_USER_MY_DRIVES_BYTES,
+  type AccountUser,
+  type MyDrive,
+  type SettingsDoc,
+  type SettingsKind,
+} from '../../src/shared/api';
 import type { GoogleIdentity } from './googleAuth';
 import type { SqlDb } from './userDb';
 
@@ -168,25 +175,42 @@ export async function putMyDrive(
   drive: MyDrive,
   base: number | null,
   now: number,
-): Promise<{ applied: boolean; drive?: MyDrive }> {
+  limits: { maxCount?: number; maxBytes?: number } = {},
+): Promise<{ applied: boolean; drive?: MyDrive; limit?: 'count' | 'bytes' }> {
+  const maxCount = limits.maxCount ?? MAX_MY_DRIVES;
+  const maxBytes = limits.maxBytes ?? MAX_USER_MY_DRIVES_BYTES;
   const updatedAt = Math.max(Math.min(drive.updatedAt, now + MAX_CLOCK_AHEAD_MS), (base ?? 0) + 1);
   const stored: MyDrive = { ...drive, updatedAt };
   const json = JSON.stringify(stored);
+  const bytes = new TextEncoder().encode(json).length;
   const r =
     base === null
       ? await db.run(
-          `INSERT INTO my_drives (user_id, id, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, id) DO NOTHING`,
-          [userId, stored.id, json, updatedAt],
+          `INSERT INTO my_drives (user_id, id, data, updated_at)
+           SELECT ?, ?, ?, ?
+           WHERE (SELECT COUNT(*) FROM my_drives WHERE user_id = ?) < ?
+             AND (SELECT COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0) FROM my_drives WHERE user_id = ?) + ? <= ?
+           ON CONFLICT (user_id, id) DO NOTHING`,
+          [userId, stored.id, json, updatedAt, userId, maxCount, userId, bytes, maxBytes],
         )
-      : await db.run('UPDATE my_drives SET data = ?, updated_at = ? WHERE user_id = ? AND id = ? AND updated_at = ?', [
-          json,
-          updatedAt,
-          userId,
-          stored.id,
-          base,
-        ]);
+      : await db.run(
+          `UPDATE my_drives SET data = ?, updated_at = ?
+           WHERE user_id = ? AND id = ? AND updated_at = ?
+             AND (SELECT COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0) FROM my_drives WHERE user_id = ? AND id != ?) + ? <= ?`,
+          [json, updatedAt, userId, stored.id, base, userId, stored.id, bytes, maxBytes],
+        );
   if (r.changes > 0) return { applied: true, drive: stored };
-  return { applied: false, drive: await getMyDrive(db, userId, stored.id) };
+  const cur = await getMyDrive(db, userId, stored.id);
+  if (base === null && !cur) {
+    // Neither inserted nor already present: atomic quota guard blocked the insert.
+    const count = await countMyDrives(db, userId);
+    return { applied: false, limit: count >= maxCount ? 'count' : 'bytes' };
+  }
+  if (base !== null && cur && cur.updatedAt === base) {
+    // Version still matches, so the byte-cap guard blocked the update.
+    return { applied: false, limit: 'bytes' };
+  }
+  return { applied: false, drive: cur };
 }
 
 export async function getMyDrive(db: SqlDb, userId: string, id: string): Promise<MyDrive | undefined> {

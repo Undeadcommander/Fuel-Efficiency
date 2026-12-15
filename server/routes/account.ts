@@ -31,7 +31,6 @@ import {
   type SignInResponse,
 } from '../../src/shared/api';
 import {
-  countMyDrives,
   createSession,
   deleteMyDrive,
   deleteSession,
@@ -67,6 +66,7 @@ interface Authed {
   db: SqlDb;
   user: AccountUser;
   token: string;
+  expiresAt: number;
 }
 
 const authed = (res: Response): Authed => res.locals.account as Authed;
@@ -88,7 +88,7 @@ async function requireUser(req: Request, res: Response, next: NextFunction): Pro
     fail(res, 401, 'SIGNED_OUT', 'Your sign-in has expired. Please sign in again.');
     return;
   }
-  res.locals.account = { db, user: found.user, token } satisfies Authed;
+  res.locals.account = { db, user: found.user, token, expiresAt: found.expiresAt } satisfies Authed;
   next();
 }
 
@@ -152,7 +152,8 @@ authRouter.post('/signout', async (req, res) => {
 accountRouter.use(requireUser);
 
 accountRouter.get('/', (_req, res) => {
-  res.json({ user: authed(res).user });
+  const { user, expiresAt } = authed(res);
+  res.json({ user, expiresAt });
 });
 
 accountRouter.delete('/', async (_req, res) => {
@@ -162,8 +163,8 @@ accountRouter.delete('/', async (_req, res) => {
 });
 
 accountRouter.get('/settings', async (_req, res) => {
-  const { db, user } = authed(res);
-  res.json({ settings: await getSettings(db, user.id) } satisfies SettingsResponse);
+  const { db, user, expiresAt } = authed(res);
+  res.json({ settings: await getSettings(db, user.id), expiresAt } satisfies SettingsResponse);
 });
 
 accountRouter.put('/settings/:kind', async (req, res) => {
@@ -193,14 +194,22 @@ accountRouter.put('/drives/:id', async (req, res) => {
   if (base !== null && !(typeof base === 'number' && Number.isSafeInteger(base) && base >= 0)) {
     return fail(res, 400, 'BAD_REQUEST', 'That drive can’t be saved.');
   }
-  if (new TextEncoder().encode(JSON.stringify(raw ?? null)).length > MAX_MY_DRIVE_BYTES) return fail(res, 413, 'TOO_LARGE', 'This drive is too large to save.');
+  if (new TextEncoder().encode(JSON.stringify(raw ?? null)).length > MAX_MY_DRIVE_BYTES * 2) {
+    return fail(res, 413, 'TOO_LARGE', 'This drive is too large to save.');
+  }
   const drive = sanitizeMyDrive(raw);
   if (!drive || drive.id !== req.params.id) return fail(res, 400, 'BAD_REQUEST', 'That drive can’t be saved.');
-  const existing = await db.first<{ n: number }>('SELECT 1 AS n FROM my_drives WHERE user_id = ? AND id = ?', [user.id, drive.id]);
-  if (!existing && (await countMyDrives(db, user.id)) >= MAX_MY_DRIVES) {
+  if (new TextEncoder().encode(JSON.stringify(drive)).length > MAX_MY_DRIVE_BYTES) {
+    return fail(res, 413, 'TOO_LARGE', 'This drive is too large to save.');
+  }
+  const r = await putMyDrive(db, user.id, drive, base, Date.now());
+  if (r.limit === 'count') {
     return fail(res, 409, 'TOO_MANY', `You can keep up to ${MAX_MY_DRIVES} drives. Remove some you no longer need first.`);
   }
-  res.json((await putMyDrive(db, user.id, drive, base, Date.now())) satisfies PutMyDriveResponse);
+  if (r.limit === 'bytes') {
+    return fail(res, 413, 'TOO_LARGE', 'Your saved drives storage limit is full. Remove some drives you no longer need first.');
+  }
+  res.json({ applied: r.applied, ...(r.drive ? { drive: r.drive } : {}) } satisfies PutMyDriveResponse);
 });
 
 accountRouter.delete('/drives/:id', async (req, res) => {

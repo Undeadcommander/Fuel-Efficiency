@@ -487,6 +487,32 @@
 .rm-sw--hazard.rm-hazard--caution {
   background: repeating-linear-gradient(90deg, var(--warn) 0 6px, transparent 6px 10px);
 }
+/* Scenic stop markers (Spirited drives V2). */
+.rm-scenic {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--eco);
+  color: var(--surface);
+  border: 2px solid var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.rm-scenic--waterfall {
+  background: var(--info);
+}
+.rm-scenic--legend {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  border-width: 1px;
+  box-shadow: none;
+  flex: none;
+}
+.rm-svg-scenic-fill {
+  fill: currentColor;
+}
 .rm-note {
   position: absolute;
   top: var(--space-2);

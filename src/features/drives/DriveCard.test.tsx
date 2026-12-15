@@ -62,3 +62,48 @@ describe('DriveCard fuel estimate', () => {
     expect(kpi.getByText('$3.40')).toBeDefined();
   });
 });
+
+describe('DriveCard V2 scenic stops and driven overlap', () => {
+  it('shows scenic stops nearby and driven-road overlap when provided', () => {
+    render(
+      <DriveCard
+        drive={SAMPLE_TWISTY_DRIVE}
+        fit={FIT}
+        rank={1}
+        vehicle={F150_2019}
+        selected={false}
+        planning={false}
+        planDisabled={false}
+        onShowOnMap={() => {}}
+        onPlan={() => {}}
+        scenicStops={[
+          { kind: 'viewpoint', name: 'Summit Overlook', lat: 37.25, lng: -122.0, distanceFromRouteM: 120, atDistanceM: 4828 },
+          { kind: 'waterfall', name: '', lat: 37.26, lng: -122.01, distanceFromRouteM: 200, atDistanceM: 8047 },
+        ]}
+        drivenOverlapPct={72}
+      />,
+    );
+    expect(screen.getByText('Scenic stops nearby')).toBeDefined();
+    expect(screen.getByText('Summit Overlook')).toBeDefined();
+    expect(screen.getByText('at mile 5.0')).toBeDefined();
+    expect(screen.getByText("72% roads you've driven")).toBeDefined();
+  });
+
+  it('hides the driven-road line when overlap is 0', () => {
+    render(
+      <DriveCard
+        drive={SAMPLE_TWISTY_DRIVE}
+        fit={FIT}
+        rank={1}
+        vehicle={F150_2019}
+        selected={false}
+        planning={false}
+        planDisabled={false}
+        onShowOnMap={() => {}}
+        onPlan={() => {}}
+        drivenOverlapPct={0}
+      />,
+    );
+    expect(screen.queryByText(/roads you've driven/i)).toBeNull();
+  });
+});

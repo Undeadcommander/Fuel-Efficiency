@@ -1189,3 +1189,84 @@ describe('TomTom then OSM full-failure', () => {
     expect(osmCalls.length).toBeLessThanOrEqual(TOMTOM_LOOPS);
   });
 });
+
+describe('seeded curvy-road discovery', () => {
+  const seedA = {
+    name: 'Skyline Blvd',
+    points: [
+      destination(AREA, 30, 8_000),
+      destination(AREA, 45, 11_000),
+      destination(AREA, 60, 14_000),
+    ],
+  };
+  const seedB = {
+    name: 'Bear Creek Rd',
+    points: [
+      destination(AREA, 200, 7_000),
+      destination(AREA, 220, 12_000),
+    ],
+  };
+
+  it('builds closed loops through provided seeds without increasing total loop count', () => {
+    const sks = loopSkeletons(AREA, TOMTOM_LOOPS, { seeds: [seedA, seedB] });
+    expect(sks).toHaveLength(TOMTOM_LOOPS);
+    for (const s of sks) {
+      expect(s[0]).toEqual(s[s.length - 1]);
+      for (const p of s) expect(isInUnitedStates(p)).toBe(true);
+    }
+    // First two skeletons traverse seedA and seedB with a lateral return point.
+    expect(sks[0].slice(0, 3)).toEqual(seedA.points);
+    expect(sks[0]).toHaveLength(5); // p0, p1, p2, return, p0
+    expect(sks[1].slice(0, 2)).toEqual(seedB.points);
+    expect(sks[1]).toHaveLength(4); // p0, p1, return, p0
+  });
+
+  it('anchors seeded loops at the center when startAtCenter is true', () => {
+    const sks = loopSkeletons(AREA, TOMTOM_LOOPS, { seeds: [seedA], startAtCenter: true });
+    expect(sks).toHaveLength(TOMTOM_LOOPS);
+    expect(sks[0][0]).toEqual({ lat: AREA.lat, lng: AREA.lng });
+    expect(sks[0][sks[0].length - 1]).toEqual({ lat: AREA.lat, lng: AREA.lng });
+    expect(sks[0].slice(1, 4)).toEqual(seedA.points);
+  });
+
+  it('caps seeded slots so at least 2 regular exploratory loops still run', () => {
+    const many = [seedA, seedB, seedA, seedB, seedA, seedB];
+    const sks = loopSkeletons(AREA, TOMTOM_LOOPS, { seeds: many });
+    expect(sks).toHaveLength(TOMTOM_LOOPS);
+    // Regular exploratory loops have 4 points; check last 2 are not seedA (5 points).
+    const regular = loopSkeletons(AREA, 2);
+    expect(sks.slice(-2)).toEqual(regular);
+  });
+
+  it('skips completely populated seeds when avoidPopulated is true', () => {
+    const sks = loopSkeletons(AREA, TOMTOM_LOOPS, {
+      seeds: [seedA],
+      avoidPopulated: true,
+      isPopulated: () => true,
+    });
+    expect(sks).toHaveLength(TOMTOM_LOOPS);
+    expect(sks[0].slice(0, 3)).not.toEqual(seedA.points);
+  });
+
+  it('routes through seeds in discoverDrives and falls back identically without them', async () => {
+    const withSeeds = cycling([SAMPLE_TWISTY_DRIVE.route, SAMPLE_SWEEPER_DRIVE.route]);
+    const resSeeded = await discoverDrives(req({ seeds: [seedA] }), signal(), {
+      useTomTom: true,
+      routeLoop: withSeeds,
+      addElevation: noElevation,
+    });
+    expect(resSeeded.drives.length).toBeGreaterThan(0);
+    expect(withSeeds.calls).toHaveLength(TOMTOM_LOOPS);
+    const firstSk = withSeeds.calls[0].skeleton as LatLng[];
+    expect(firstSk.slice(0, 3)).toEqual(seedA.points);
+
+    const noSeeds = cycling([SAMPLE_TWISTY_DRIVE.route, SAMPLE_SWEEPER_DRIVE.route]);
+    const resPlain = await discoverDrives(req(), signal(), {
+      useTomTom: true,
+      routeLoop: noSeeds,
+      addElevation: noElevation,
+    });
+    expect(resPlain.drives.length).toBeGreaterThan(0);
+    expect(noSeeds.calls).toHaveLength(TOMTOM_LOOPS);
+  });
+});

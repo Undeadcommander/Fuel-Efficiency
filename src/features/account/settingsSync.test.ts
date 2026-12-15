@@ -183,15 +183,19 @@ describe('settings sync', () => {
     expect(server.api.puts).toBe(0);
   });
 
-  it('treats a different account on this device as a first sync', async () => {
+  it('treats a different account on this device as a first sync without uploading the previous user’s settings', async () => {
     const server = fakeServer();
     const a = setup({ server });
     await a.sync.sync();
+    a.sync.forget('u1');
     a.sync.stop();
-    server.of('t1').set('app', { kind: 'app', data: { car: 'theirs' }, updatedAt: 5 });
-    const b = setup({ server, userId: 'u2', app: { car: 'mx5' } });
+    const serverB = fakeServer();
+    serverB.of('t1').set('app', { kind: 'app', data: { car: 'theirs' }, updatedAt: 5 });
+    // Note: drivePrefs is absent in user B's account; user A's local drivePrefs must NOT be uploaded into B's account.
+    const b = setup({ server: serverB, userId: 'u2', app: { car: 'mx5' } });
     await b.sync.sync();
-    // Even though the account copy is older than this device's last sync, a new account's copy wins.
     expect(b.app.get()).toEqual({ car: 'theirs' });
+    expect(serverB.of('t1').get('drivePrefs')).toBeUndefined();
+    expect(serverB.api.puts).toBe(0);
   });
 });
