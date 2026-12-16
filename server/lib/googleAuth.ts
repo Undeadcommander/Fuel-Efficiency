@@ -73,8 +73,14 @@ async function keyFor(kid: string, source: GoogleKeySource, now: number): Promis
 }
 
 const b64urlBytes = (s: string): Uint8Array<ArrayBuffer> => {
+  if (s.length % 4 === 1) throw new GoogleTokenError('Malformed token');
   const b64 = s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4);
-  const bin = atob(b64);
+  let bin: string;
+  try {
+    bin = atob(b64);
+  } catch {
+    throw new GoogleTokenError('Malformed token');
+  }
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;

@@ -14,6 +14,8 @@ import zlib from 'node:zlib';
 import { ROAD_TILES_VERSION } from '../src/shared/roadTiles';
 
 const DEFAULT_URL = `https://github.com/Undeadcommander/Fuel-Efficiency/releases/download/road-tiles-v${ROAD_TILES_VERSION}/road-tiles-v${ROAD_TILES_VERSION}.tsv.gz`;
+/** Pinned SHA-256 of the published road-tiles-v1.tsv.gz release asset (checked when using DEFAULT_URL). */
+const DEFAULT_SHA256 = '6e9bd4cb5b724c81eb0783f59bea1b406ba6ff6e24e5398c7fd4b9201bb65ac4';
 const USER_AGENT = 'ThrottleCoach/1.0 (spirited-drives road tiles)';
 const TIMEOUT_MS = 120_000;
 const TRIES = 3;
@@ -85,8 +87,11 @@ async function main(): Promise<void> {
     }
   }
   const input = arg('input');
-  const url = arg('url') ?? process.env.ROAD_TILES_URL ?? DEFAULT_URL;
-  const expectedSha = (arg('sha256') ?? process.env.ROAD_TILES_SHA256)?.trim().toLowerCase();
+  const customUrl = arg('url') ?? process.env.ROAD_TILES_URL;
+  const url = customUrl ?? DEFAULT_URL;
+  const expectedSha = (arg('sha256') ?? process.env.ROAD_TILES_SHA256 ?? (!input && !customUrl ? DEFAULT_SHA256 : undefined))
+    ?.trim()
+    .toLowerCase();
   try {
     const bytes = input ? new Uint8Array(await readFile(path.resolve(input))) : await download(url);
     if (expectedSha) {

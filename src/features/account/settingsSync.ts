@@ -47,8 +47,8 @@ export interface SettingsSyncOptions {
   api: SyncApi;
   /** The current session, if signed in. */
   session: () => { token: string; userId: string } | null;
-  /** The server refused the session. */
-  onExpired: () => void;
+  /** The server refused the session token. */
+  onExpired: (token?: string) => void;
   /** The server reported a refreshed session expiry (sliding 30-day window). */
   onExpiresAt?: (expiresAt: number) => void;
   /** After the first sync of an account on this device: labels of the kinds the account's copy replaced. */
@@ -205,7 +205,7 @@ export function createSettingsSync(o: SettingsSyncOptions) {
       } catch (err) {
         if (o.isSignedOutError(err)) {
           o.onStatus?.('idle');
-          o.onExpired();
+          o.onExpired(s.token);
         } else o.onStatus?.('offline');
       } finally {
         running = undefined;

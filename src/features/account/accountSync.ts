@@ -76,7 +76,7 @@ export function startAccountSync(): void {
       const s = useSessionStore.getState().session;
       return s ? { token: s.token, userId: s.user.id } : null;
     },
-    onExpired: () => useSessionStore.getState().expire(),
+    onExpired: (token) => useSessionStore.getState().expire(token),
     onExpiresAt: (expiresAt) => useSessionStore.getState().refreshExpiry(expiresAt),
     onAdopted: (labels) => {
       const l = joinLabels(labels);

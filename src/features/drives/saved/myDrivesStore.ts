@@ -120,48 +120,66 @@ export const useMyDrives = create<MyDrivesState>()((set, get) => {
     persist();
   };
 
+  /** Serializes server writes per drive id so rapid Save -> Unsave / Forget never arrive out of order. */
+  const queues = new Map<string, Promise<void>>();
+  const enqueue = (id: string, task: () => Promise<void>): Promise<void> => {
+    const prev = queues.get(id) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(task);
+    const tracked = run.finally(() => {
+      if (queues.get(id) === tracked) queues.delete(id);
+    });
+    queues.set(id, tracked);
+    return tracked;
+  };
+
   /**
    * A change, as what it does to a drive's current copy (undefined: not stored; returning undefined removes it).
-   * Applied here at once, then on the server against the copy it was made from. If another device (or a list still
-   * loading at sign-in) means the server has a different copy, the same change is redone on that copy, so a Save
-   * never wipes a rating made elsewhere. Undone, with a message, if the server refuses.
+   * Applied here at once, then on the server against the copy it was made from (serialized per drive id so a fast
+   * Save -> Unsave can't race out of order). If another device (or a list still loading at sign-in) means the server
+   * has a different copy, the same change is redone on that copy, so a Save never wipes a rating made elsewhere.
+   * Undone, with a message, if the server refuses.
    */
   async function commit(id: string, change: (cur: MyDrive | undefined) => MyDrive | undefined, failMessage: string): Promise<void> {
     const s = session();
     if (!s) return;
-    const before: MyDrive | undefined = get().drives[id];
-    let base: MyDrive | undefined = before;
-    let next = change(base);
-    setDrive(next, id);
+    const optimisticBefore: MyDrive | undefined = get().drives[id];
+    const optimisticNext = change(optimisticBefore);
+    setDrive(optimisticNext, id);
     set({ error: undefined });
-    try {
-      for (let attempt = 0; ; attempt++) {
-        const r: PutMyDriveResponse | undefined = next
-          ? await myDrivesApi.put(s.token, next, base?.updatedAt ?? null)
-          : base
-            ? await myDrivesApi.remove(s.token, id, base.updatedAt)
-            : { applied: true };
-        if (session()?.user.id !== s.user.id) return;
-        if (!r || r.applied) {
-          const stored = r?.drive ? sanitizeMyDrive(r.drive) : undefined;
-          // Keep the server's copy (its version is the base of the next change) unless something newer is here.
-          if (get().drives[id] === next) setDrive(next ? (stored ?? next) : undefined, id);
+    await enqueue(id, async () => {
+      if (session()?.token !== s.token) return;
+      const before = optimisticBefore;
+      let base: MyDrive | undefined = before;
+      let next = optimisticNext;
+      try {
+        for (let attempt = 0; ; attempt++) {
+          const r: PutMyDriveResponse | undefined = next
+            ? await myDrivesApi.put(s.token, next, base?.updatedAt ?? null)
+            : base
+              ? await myDrivesApi.remove(s.token, id, base.updatedAt)
+              : { applied: true };
+          if (session()?.token !== s.token) return;
+          if (!r || r.applied) {
+            const stored = r?.drive ? sanitizeMyDrive(r.drive) : undefined;
+            // Keep the server's copy (its version is the base of the next change) unless something newer is here.
+            if (get().drives[id] === next) setDrive(next ? (stored ?? next) : undefined, id);
+            return;
+          }
+          if (attempt >= 2) throw new Error('drive kept changing');
+          base = r.drive ? sanitizeMyDrive(r.drive) : undefined;
+          const redo = change(base);
+          if (get().drives[id] === next) setDrive(redo, id);
+          next = redo;
+        }
+      } catch (err) {
+        if (isSignedOutError(err)) {
+          useSessionStore.getState().expire(s.token);
           return;
         }
-        if (attempt >= 2) throw new Error('drive kept changing');
-        base = r.drive ? sanitizeMyDrive(r.drive) : undefined;
-        const redo = change(base);
-        if (get().drives[id] === next) setDrive(redo, id);
-        next = redo;
+        if (get().drives[id] === next) setDrive(before, id);
+        set({ error: errorText(err, failMessage) });
       }
-    } catch (err) {
-      if (isSignedOutError(err)) {
-        useSessionStore.getState().expire();
-        return;
-      }
-      if (get().drives[id] === next) setDrive(before, id);
-      set({ error: errorText(err, failMessage) });
-    }
+    });
   }
 
   /** A change's time: now, but always after the copy it changes, so versions only move forward. */
@@ -194,7 +212,7 @@ export const useMyDrives = create<MyDrivesState>()((set, get) => {
         set({ drives: byId, status: 'ready' });
         persist();
       } catch (err) {
-        if (isSignedOutError(err)) useSessionStore.getState().expire();
+        if (isSignedOutError(err)) useSessionStore.getState().expire(s.token);
         set({ status: 'error' });
       }
     },
@@ -240,20 +258,23 @@ export const useMyDrives = create<MyDrivesState>()((set, get) => {
     remove: async (id) => {
       const s = session();
       if (!s) return;
-      // Removing is final whatever changed elsewhere, so no version check.
+      // Removing is final whatever changed elsewhere, so no version check (still serialized behind any in-flight PUT).
       const before = get().drives[id];
       setDrive(undefined, id);
       set({ error: undefined });
-      try {
-        await myDrivesApi.remove(s.token, id);
-      } catch (err) {
-        if (isSignedOutError(err)) {
-          useSessionStore.getState().expire();
-          return;
+      await enqueue(id, async () => {
+        if (session()?.token !== s.token) return;
+        try {
+          await myDrivesApi.remove(s.token, id);
+        } catch (err) {
+          if (isSignedOutError(err)) {
+            useSessionStore.getState().expire(s.token);
+            return;
+          }
+          if (!get().drives[id]) setDrive(before, id);
+          set({ error: errorText(err, 'Couldn’t remove this drive. Please try again.') });
         }
-        if (!get().drives[id]) setDrive(before, id);
-        set({ error: errorText(err, 'Couldn’t remove this drive. Please try again.') });
-      }
+      });
     },
     setLearning: (learning) => {
       set({ learning });

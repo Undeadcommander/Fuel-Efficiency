@@ -36,8 +36,8 @@ interface SessionState {
   signInDev: () => Promise<void>;
   signOut: () => Promise<void>;
   deleteAccount: () => Promise<boolean>;
-  /** The server refused the session: forget it and say so. */
-  expire: () => void;
+  /** The server refused the session: forget it and say so (ignored if `token` is stale and another session is active). */
+  expire: (token?: string) => void;
   /** The server extended the sliding session: persist the new expiry so active users stay signed in past 30 days. */
   refreshExpiry: (expiresAt: number) => void;
   setNotice: (notice?: string) => void;
@@ -57,10 +57,20 @@ function loadSession(): Session | null {
   }
 }
 
-function saveSession(s: Session | null): void {
+function saveSession(s: Session | null, expectedToken?: string): void {
   try {
-    if (s) window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(s));
-    else window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    if (s) {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(s));
+    } else {
+      if (expectedToken) {
+        const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+        if (raw) {
+          const stored = JSON.parse(raw) as Partial<Session>;
+          if (stored.token && stored.token !== expectedToken) return;
+        }
+      }
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    }
   } catch {
     /* storage unavailable: the session lasts for this visit */
   }
@@ -113,7 +123,7 @@ export const useSessionStore = create<SessionState>()((set, get) => {
     },
     signOut: async () => {
       const s = get().session;
-      saveSession(null);
+      saveSession(null, s?.token);
       set({ session: null, signOutReason: 'signout', notice: 'Signed out. Your settings stay on this device.' });
       if (s) await accountApi.signOut(s.token).catch(() => undefined);
     },
@@ -127,7 +137,7 @@ export const useSessionStore = create<SessionState>()((set, get) => {
         set({ busy: false, error: message(err, 'Couldn’t delete your account right now. Please try again.') });
         return false;
       }
-      saveSession(null);
+      saveSession(null, s.token);
       set({
         session: null,
         busy: false,
@@ -136,9 +146,10 @@ export const useSessionStore = create<SessionState>()((set, get) => {
       });
       return true;
     },
-    expire: () => {
-      if (!get().session) return;
-      saveSession(null);
+    expire: (token) => {
+      const s = get().session;
+      if (!s || (token !== undefined && s.token !== token)) return;
+      saveSession(null, s.token);
       set({ session: null, signOutReason: 'expired', notice: 'Your sign-in expired. Sign in again to keep syncing.' });
     },
     refreshExpiry: (expiresAt) => {

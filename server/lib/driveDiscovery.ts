@@ -282,7 +282,7 @@ export function seededLoop(
   if (opts.startAtCenter) {
     if (!isInUnitedStates(center)) return undefined;
     const vias = pts.filter((p, i) => (i === 0 || i === pts.length - 1 ? haversineM(center, p) >= 200 : true));
-    if (vias.length < 2) return undefined;
+    if (vias.length < 2 || haversineM(vias[0], vias[vias.length - 1]) < 300) return undefined;
     return [center, ...vias, center];
   }
 

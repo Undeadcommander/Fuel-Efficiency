@@ -50,14 +50,15 @@ export async function upsertGoogleUser(db: SqlDb, id: GoogleIdentity, now: numbe
     return toUser({ id: found.id, email: id.email, name: id.name ?? null });
   }
   const userId = `u_${randomToken(12)}`;
-  await db.run('INSERT INTO users (id, google_sub, email, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', [
-    userId,
-    id.sub,
-    id.email,
-    id.name ?? null,
-    now,
-    now,
-  ]);
+  const inserted = await db.run(
+    'INSERT INTO users (id, google_sub, email, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (google_sub) DO NOTHING',
+    [userId, id.sub, id.email, id.name ?? null, now, now],
+  );
+  if (inserted.changes === 0) {
+    // Concurrent first-time sign-in won the insert: return that user row.
+    const raced = await db.first<UserRow>('SELECT id, email, name FROM users WHERE google_sub = ?', [id.sub]);
+    if (raced) return toUser(raced);
+  }
   return toUser({ id: userId, email: id.email, name: id.name ?? null });
 }
 
