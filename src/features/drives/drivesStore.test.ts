@@ -11,6 +11,10 @@ import { usePreferencesStore } from './preferencesStore';
 import { getAreaRoadTiles, resetRoadTilesCache } from './roadTilesClient';
 import { encodeRoadTile, roadTileKey } from '../../shared/roadTiles';
 import { destination } from '../../shared/geo';
+import { __testing as energyTesting, type EnergyWorkerLike } from '../../engine/drives/energyWorker/client';
+import { handleEnergyRequest } from '../../engine/drives/energyWorker/core';
+import { driveEnergyKey, hasDriveEnergy } from '../../engine/drives/energy';
+import { useAppStore } from '../../state/store';
 
 const ALL_RES: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: SAMPLE_DRIVE_RESPONSE.drives.slice(0, 2) };
 const QUIET_RES: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: SAMPLE_DRIVE_RESPONSE.drives.slice(2) };
@@ -229,5 +233,95 @@ describe('drivesStore road-tile seeding', () => {
     const sent = primaryCalls(discover)[0][0];
     expect(sent.seeds).toHaveLength(1);
     expect(sent.seeds?.[0].name).toBe('Skyline Blvd');
+  });
+});
+
+describe('drivesStore drive energy', () => {
+  /** An in-process stand-in for the energy Web Worker that answers only when released. */
+  function heldWorker() {
+    const held: Array<() => void> = [];
+    const w: EnergyWorkerLike = {
+      onmessage: null,
+      onerror: null,
+      terminate: () => undefined,
+      postMessage(msg) {
+        held.push(() => w.onmessage?.({ data: handleEnergyRequest(structuredClone(msg)) }));
+      },
+    };
+    return { w, release: () => held.splice(0).forEach((f) => f()), pending: () => held.length };
+  }
+  afterEach(() => {
+    energyTesting.reset();
+    energyTesting.setWorkerFactory(undefined);
+  });
+
+  it('keeps the search loading until the worker has the fuel estimates, then shows them ready-made', async () => {
+    const { w, release, pending } = heldWorker();
+    energyTesting.setWorkerFactory(() => w);
+    // New route objects, as a fresh response has (the energy cache is per route object).
+    discover.mockImplementation(async (body) => structuredClone(answer(body)));
+    const done = search();
+    await vi.waitFor(() => expect(pending()).toBe(1));
+    expect(useDrivesStore.getState().status).toBe('loading');
+    expect(useDrivesStore.getState().response).toBeUndefined();
+
+    release();
+    await done;
+    const s = useDrivesStore.getState();
+    expect(s.status).toBe('ready');
+    const { prices, signals } = useAppStore.getState();
+    const key = driveEnergyKey(MX5_2020, DEFAULT_STYLE, prices, signals);
+    expect(s.response!.drives.every((d) => hasDriveEnergy(d.route, key))).toBe(true);
+  });
+
+  it('a cached repeat whose fuel estimates are not ready loads until they are (after a reload or a new style)', async () => {
+    await search();
+    await vi.waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('ready'));
+    discover.mockClear();
+    const { w, release, pending } = heldWorker();
+    energyTesting.setWorkerFactory(() => w);
+    const done = useDrivesStore.getState().search(MX5_2020, { ...DEFAULT_STYLE, exhilaration: DEFAULT_STYLE.exhilaration + 7 });
+    expect(useDrivesStore.getState().status).toBe('loading');
+    await vi.waitFor(() => expect(pending()).toBeGreaterThan(0));
+    release();
+    await done;
+    expect(discover).not.toHaveBeenCalled();
+    expect(useDrivesStore.getState().status).toBe('ready');
+  });
+
+  it('Cancel stops a cached variant that is still waiting for its fuel estimates', async () => {
+    await search();
+    await vi.waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('ready'));
+    // Back to the same area with a new style: both variants are cached, neither has fuel estimates for it.
+    const style = { ...DEFAULT_STYLE, exhilaration: DEFAULT_STYLE.exhilaration + 9 };
+    const { w, release, pending } = heldWorker();
+    energyTesting.setWorkerFactory(() => w);
+    const primary = useDrivesStore.getState().search(MX5_2020, style);
+    await vi.waitFor(() => expect(pending()).toBe(1));
+    release();
+    await primary;
+    await vi.waitFor(() => expect(useDrivesStore.getState().prefetchStatus).toBe('loading'));
+    expect(useDrivesStore.getState().responsesByPopulated.quiet).toBeUndefined();
+    useDrivesStore.getState().cancel();
+    expect(useDrivesStore.getState().prefetchCancelled).toBe(true);
+    release();
+    await vi.waitFor(() => expect(pending()).toBe(0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useDrivesStore.getState().responsesByPopulated.quiet).toBeUndefined();
+    expect(useDrivesStore.getState().prefetchStatus).toBe('idle');
+  });
+
+  it('a newer search wins over one still waiting for its fuel estimates', async () => {
+    const { w, release, pending } = heldWorker();
+    energyTesting.setWorkerFactory(() => w);
+    discover.mockImplementation(async (body) => structuredClone(answer(body)));
+    const first = search();
+    await vi.waitFor(() => expect(pending()).toBe(1));
+    setCenter(SAMPLE_DRIVE_CENTER.lat + 0.3);
+    const second = search();
+    await vi.waitFor(() => expect(pending()).toBe(2));
+    release();
+    await Promise.all([first, second]);
+    expect(useDrivesStore.getState().response?.area.lat).toBeCloseTo(SAMPLE_DRIVE_CENTER.lat + 0.3, 5);
   });
 });

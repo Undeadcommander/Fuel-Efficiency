@@ -174,8 +174,11 @@
   align-items: flex-start;
   cursor: pointer;
 }
+/* The box lines up with the label's first line (a description may wrap below it). */
 .toggle input {
-  margin-top: 4px;
+  font: inherit; /* so 1lh is the label's line height, not the input's own */
+  margin-top: 2px; /* (24px line - 20px box) / 2, for browsers without the lh unit */
+  margin-top: calc((1lh - 20px) / 2);
 }
 
 .step-footer {

@@ -52,7 +52,8 @@ export function PhoneQrPanel({ googleUrl, appleUrl, routeName, statusNote, size,
 
   const activeUrl = app === 'google' ? googleUrl : appleUrl;
   const appLabel = app === 'google' ? 'Google Maps' : 'Apple Maps';
-  const qr = useMemo(() => buildQr(activeUrl), [activeUrl]);
+  // Encoded only while the panel is open: every drive card mounts one of these, and a QR encode is costly.
+  const qr = useMemo(() => (open ? buildQr(activeUrl) : null), [open, activeUrl]);
 
   useEffect(() => {
     setCopyMsg('');

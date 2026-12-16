@@ -180,10 +180,6 @@
 .ss-prefs .block {
   display: block;
 }
-.ss-prefs input[type='checkbox'],
-.ss-extra-time input[type='range'] {
-  accent-color: var(--eco);
-}
 .ss-extra-time {
   grid-column: 1 / -1;
 }

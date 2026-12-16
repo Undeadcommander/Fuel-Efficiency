@@ -234,7 +234,16 @@ export type NumberStyle = Pick<VehicleConfidence, 'numbers' | 'spread'>;
 export const EXACT: NumberStyle = { numbers: 'exact', spread: 0 };
 
 const roundStep = (x: number, step: number) => Math.round(x / step) * step;
-const usNum = (n: number, decimals = 0) => n.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+// Formatters are built once per decimal count (toLocaleString with options builds one on every call).
+const US_NUM_FORMATS = new Map<number, Intl.NumberFormat>();
+const usNum = (n: number, decimals = 0) => {
+  let f = US_NUM_FORMATS.get(decimals);
+  if (!f) {
+    f = new Intl.NumberFormat('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+    US_NUM_FORMATS.set(decimals, f);
+  }
+  return f.format(n);
+};
 
 /**
  * A value as an exact number or a low-high range around it. Range ends are rounded to `step` and stay at least

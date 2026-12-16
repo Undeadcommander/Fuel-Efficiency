@@ -8,8 +8,18 @@
 .card.sd {
   padding: var(--sd-pad);
 }
+/* An inline text action: no side padding, so on a phone, where it wraps, it lines up with the sentence above. */
 .sd-intro .btn {
   vertical-align: baseline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-underline-offset: 3px;
+}
+.sd-intro .btn:hover {
+  background: none;
+  text-decoration: underline;
 }
 
 /* ---------- Sticky bar: area summary, preset chips, Preferences ---------- */
@@ -225,6 +235,11 @@
   color: var(--text-2);
   cursor: pointer;
 }
+/* Options wrapped in a tooltip (Tip): the pill fills the wrapper, so a stretched slot is all clickable and centered. */
+.sd-seg > .sd-hint > .sd-seg-opt {
+  flex: 1 1 auto;
+  justify-content: center;
+}
 .sd-seg-opt input {
   position: absolute;
   opacity: 0;
@@ -298,6 +313,15 @@
 .sd-kpis .kpi-value {
   font-size: 1.2rem;
 }
+.sd-kpi-num {
+  white-space: nowrap;
+}
+.sd-kpi-unit {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--text-2);
+}
 .sd-chips {
   display: flex;
   flex-wrap: wrap;
@@ -358,20 +382,38 @@
   align-items: center;
 }
 
-/* Tooltips (hover with a mouse, or keyboard focus; Escape hides). Hidden otherwise, so they never widen the page. */
+/* Tooltips (rest the mouse or keyboard focus for 0.5 s; Escape hides): see Tip in PreferencesPanel.tsx. The bubble is
+   position: fixed and placed by script inside the viewport, so it never widens the scrolling drawer around it. */
 .sd-hint {
   position: relative;
   display: inline-flex;
 }
 .sd-hint-text {
-  display: none;
-  position: absolute;
+  position: fixed;
+  top: 0;
   left: 0;
-  bottom: 100%;
-  z-index: 1100; /* above Leaflet panes and controls */
+  z-index: 1300; /* above Leaflet panes and the Preferences drawer */
   padding-bottom: 6px; /* hover bridge: the pointer can move onto the bubble without it closing */
   width: max-content;
-  max-width: min(260px, calc(100vw - 2 * var(--space-4)));
+  max-width: min(260px, calc(100vw - 16px));
+  animation: sd-hint-in 0.12s ease-out;
+}
+.sd-hint-text[hidden] {
+  display: none;
+}
+.sd-hint-text.is-below {
+  padding-bottom: 0;
+  padding-top: 6px;
+}
+@keyframes sd-hint-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-hint-text {
+    animation: none;
+  }
 }
 .sd-hint-bubble {
   display: block;
@@ -385,17 +427,6 @@
   line-height: 1.35;
   white-space: normal;
   text-align: left;
-}
-@media (hover: hover) {
-  .sd-hint:hover .sd-hint-text {
-    display: block;
-  }
-}
-.sd-hint:has(:focus-visible) .sd-hint-text {
-  display: block;
-}
-.sd-hint.is-dismissed .sd-hint-text {
-  display: none;
 }
 .sd-presets {
   display: flex;
@@ -418,6 +449,16 @@
 .sd-custom-save {
   align-items: center;
 }
+/* Greyed out until there is something to save (aria-disabled, so it stays focusable and keeps its tooltip). */
+.sd-custom-save .btn.is-inactive,
+.sd-custom-save .btn.is-inactive:hover {
+  background: var(--surface-2);
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+.sd-custom-save .btn.is-inactive:active {
+  transform: none;
+}
 .sd-preset.is-on {
   background: var(--fun-soft);
   border-color: var(--fun);
@@ -439,8 +480,7 @@
   justify-content: space-between;
   gap: var(--space-2);
 }
-.sd-roads input[type='range'] {
-  width: 100%;
+.sd-roads .range {
   min-height: 44px;
 }
 .sd-helper {
@@ -588,6 +628,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable; /* the scrollbar coming and going never re-wraps the drawer */
   overscroll-behavior: contain;
   padding: var(--space-4);
 }
@@ -595,13 +636,6 @@
   padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border);
   background: var(--surface);
-}
-/* Tooltips at the top of the scrolling body open downward, so the body's edge never clips them. */
-.sd-presets--drawer .sd-hint-text {
-  bottom: auto;
-  top: 100%;
-  padding-bottom: 0;
-  padding-top: 6px;
 }
 .sd-drawer .sd-safety {
   margin-top: 0;
@@ -751,6 +785,15 @@
   }
   .sd[data-view='list'] .sd-results {
     padding-bottom: 72px; /* the floating Map button never covers the last card */
+  }
+  /* The off-screen map takes no row, so no empty row (and its gap) opens above the results. */
+  .sd[data-view='list'] .sd-layout {
+    grid-template-areas:
+      'form'
+      'results';
+  }
+  .sd[data-view='list'] .sd-layout:not(:has(> .sd-form-area)) {
+    grid-template-areas: 'results';
   }
   /* Map view: the map fills the screen under the sticky bar. */
   .sd[data-view='map'] .sd-form-area,

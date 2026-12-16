@@ -17,6 +17,8 @@ import { pickSeedsFromTiles } from '../../engine/drives/roadTiles';
 import { peekAreaRoadTiles, prefetchAreaRoadTiles } from './roadTilesClient';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { milesToMeters } from '../../shared/units';
+import { primeDriveEnergies } from '../../engine/drives/energyWorker/client';
+import { useAppStore } from '../../state/store';
 import type { DriveDiscoveryRequest, DriveDiscoveryResponse, DrivingStyle, GeoBounds, LatLng, VehicleProfile } from '../../shared/types';
 
 export interface DriveCenter extends LatLng {
@@ -126,6 +128,27 @@ const cachePut = (reqs: readonly DriveDiscoveryRequest[], response: DriveDiscove
   }
 };
 
+/**
+ * Fuel and time for the drives, computed in a Web Worker before they are shown: the first render then finds them
+ * cached instead of running the route engine on the main thread (a long freeze on older phones). Never fails;
+ * undefined when there is nothing to wait for, so a cached repeat search still renders synchronously.
+ */
+function primeEnergy(
+  response: DriveDiscoveryResponse,
+  vehicle: VehicleProfile | undefined,
+  style: DrivingStyle | undefined,
+): Promise<void> | undefined {
+  if (!vehicle || !style || !response.drives.length) return undefined;
+  const { prices, signals } = useAppStore.getState();
+  return primeDriveEnergies(
+    response.drives.map((d) => d.route),
+    vehicle,
+    style,
+    prices,
+    signals,
+  );
+}
+
 async function runPrefetch(
   targetVariant: PopulatedVariant,
   req: DriveDiscoveryRequest,
@@ -138,6 +161,16 @@ async function runPrefetch(
   abortBg();
   const cached = cacheGet(cacheReqs);
   if (cached) {
+    const priming = primeEnergy(cached, req.vehicle, req.style);
+    if (priming) {
+      // Loading while the worker computes, tracked like a fetch: Cancel and a newer prefetch or search supersede it.
+      const primeController = new AbortController();
+      bgInflight = primeController;
+      set({ prefetchStatus: 'loading', prefetchTarget: targetVariant, prefetchError: undefined, prefetchCancelled: false });
+      await priming;
+      if (bgInflight !== primeController || gen !== searchGen) return;
+      bgInflight = undefined;
+    }
     set({
       responsesByPopulated: { ...get().responsesByPopulated, [targetVariant]: cached },
       prefetchStatus: 'ready',
@@ -156,8 +189,13 @@ async function runPrefetch(
         ? await api.discoverDrives(req, bgController.signal, { priority: 'background' })
         : await api.discoverDrives(req, bgController.signal);
     if (bgInflight !== bgController || gen !== searchGen) return;
-    bgInflight = undefined;
     cachePut(cacheReqs, bgResponse);
+    const priming = primeEnergy(bgResponse, req.vehicle, req.style);
+    if (priming) {
+      await priming;
+      if (bgInflight !== bgController || gen !== searchGen) return;
+    }
+    bgInflight = undefined;
     set({
       responsesByPopulated: { ...get().responsesByPopulated, [targetVariant]: bgResponse },
       prefetchStatus: 'ready',
@@ -286,8 +324,10 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
     // A repeat of an earlier search renders at once: no loading state, no network call. (Earlier results stay on
     // screen while a new search loads, so a miss never blanks the list either; the view dims them.)
     const cachedPrimary = cacheGet([primaryReq]);
+    // A cached answer can still need its fuel estimates (after a reload, or a new style or prices): loading till then.
+    const cachedPriming = cachedPrimary ? primeEnergy(cachedPrimary, vehicle, style) : undefined;
     set({
-      status: cachedPrimary ? 'ready' : 'loading',
+      status: cachedPrimary && !cachedPriming ? 'ready' : 'loading',
       drawing: false,
       error: undefined,
       errorCode: undefined,
@@ -304,8 +344,13 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       }
       const response = cachedPrimary ?? (await api.discoverDrives(reqWithSeeds, controller.signal));
       if (inflight !== controller || gen !== searchGen) return;
-      inflight = undefined;
       if (!cachedPrimary) cachePut([{ ...primaryReq, area: response.area ?? primaryReq.area }, primaryReq], response);
+      const priming = cachedPrimary ? cachedPriming : primeEnergy(response, vehicle, style);
+      if (priming) {
+        await priming;
+        if (inflight !== controller || gen !== searchGen) return;
+      }
+      inflight = undefined;
       // A drawn box is the server's to settle: it may move the start onto land (box over the coast) or resize the box.
       // Adopt what was searched so the results are not immediately flagged as stale.
       const searched = response.area;

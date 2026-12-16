@@ -32,6 +32,12 @@ export interface DrivePreferences {
   allowPopulated: boolean;
 }
 
+/**
+ * The preferences that change how drives rank (preferenceFactors). The rest only filter the list (filterByPreferences)
+ * or pick the search variant, so a drive-time or out-and-back change never needs the drives re-personalized.
+ */
+export type RankingPreferences = Pick<DrivePreferences, 'roadCharacter' | 'hills' | 'maxStopsPer10Mi' | 'highways'>;
+
 export type DrivePresetId = 'balanced' | 'twisties' | 'mountain' | 'scenic' | 'easy';
 
 export interface DrivePreset {
@@ -105,7 +111,7 @@ const MI_PER_KM = 0.621371;
  * from neutral so terrain and corners funScore already rewards are not counted twice. The summed magnitude is capped
  * at MAX_PREFERENCE_POINTS.
  */
-export function preferenceFactors(drive: SpiritedDrive, m: RoadMetrics, prefs: DrivePreferences): Factor[] {
+export function preferenceFactors(drive: SpiritedDrive, m: RoadMetrics, prefs: RankingPreferences): Factor[] {
   const c = drive.character;
   const out: Factor[] = [];
   const add = (key: string, points: number, text: string) => {

@@ -4,6 +4,7 @@
  * after a typing pause or on Enter/blur, so neither re-plans on every pixel or keystroke.
  */
 import { useEffect, useId, useRef, useState } from 'react';
+import { rangeFill } from '../../shared/rangeFill';
 import { RED_WAIT_RANGE_S } from '../../shared/signals';
 import { useAppStore } from '../../state/store';
 import { DraftNumberInput } from './DraftNumberInput';
@@ -88,11 +89,12 @@ function RangeControl({ label, sublabel, numberAriaLabel, value, unit, sliderMax
       <input
         id={sliderId}
         type="range"
-        className="signal-range"
+        className="range signal-range"
         min={0}
         max={sliderMax}
         step={5}
         value={Math.min(sliderMax, draft)}
+        style={rangeFill(Math.min(sliderMax, draft), 0, sliderMax)}
         aria-valuetext={unitText(draft, unit)}
         onChange={(e) => scheduleCommit(Number(e.target.value))}
         onPointerUp={() => commitNow(draft)}

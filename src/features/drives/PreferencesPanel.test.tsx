@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../api/client';
+import { personalizeDrives } from '../../engine/drives/personalize';
 import { DRIVE_PRESETS } from '../../engine/drives/preferences';
 import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE, SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_TWISTY_DRIVE } from '../../shared/fixtures/drives';
 import { MX5_2020 } from '../../shared/fixtures/vehicles';
@@ -10,6 +11,7 @@ import { useAppStore } from '../../state/store';
 import { setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
 import { useSafetyStore } from './conditions/safetyStore';
 import { DRIVE_PREFS_STORAGE_KEY, usePreferencesStore } from './preferencesStore';
+import { TIP_DELAY_MS } from './PreferencesPanel';
 
 vi.mock('../map/RouteMap', () => ({
   RouteMap: (props: { onMapClick?: (p: LatLng) => void }) => (
@@ -130,7 +132,12 @@ describe('Preferences (sticky bar + drawer)', () => {
     const custom = bar().getByRole('button', { name: 'Custom' });
     fireEvent.click(bar().getByRole('button', { name: 'Twisties' }));
     const drawer = openPrefs();
-    expect(drawer.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
+    // Nothing to save yet: the button stays in place, greyed out, and does nothing.
+    const save = drawer.getByRole('button', { name: 'Save as Custom' });
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect(drawer.getByText('Matches Twisties')).toBeInTheDocument();
+    fireEvent.click(save);
+    expect(usePreferencesStore.getState().custom).toBeNull();
     fireEvent.click(drawer.getByRole('radio', { name: 'Flat' }));
     fireEvent.click(drawer.getByRole('radio', { name: 'Flowing sweepers' }));
     act(() => useSafetyStore.getState().setImportance('weather', 4));
@@ -140,7 +147,8 @@ describe('Preferences (sticky bar + drawer)', () => {
     fireEvent.click(drawer.getByRole('button', { name: 'Save as Custom' }));
     expect(custom).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText('Unsaved changes')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
+    expect(drawer.getByText('Saved as Custom')).toBeInTheDocument();
+    expect(drawer.getByRole('button', { name: 'Save as Custom' })).toHaveAttribute('aria-disabled', 'true');
 
     // Further edits leave the saved setup alone until saved again.
     fireEvent.click(drawer.getByRole('radio', { name: 'Mountain' }));
@@ -169,8 +177,9 @@ describe('Preferences (sticky bar + drawer)', () => {
   it('offers to save tweaked safety weights on a preset', () => {
     render(<SpiritedDrives />);
     const drawer = openPrefs();
-    expect(drawer.queryByRole('button', { name: 'Save as Custom' })).toBeNull();
+    expect(drawer.getByRole('button', { name: 'Save as Custom' })).toHaveAttribute('aria-disabled', 'true');
     act(() => useSafetyStore.getState().setImportance('traffic', 0));
+    expect(drawer.getByRole('button', { name: 'Save as Custom' })).toHaveAttribute('aria-disabled', 'false');
     fireEvent.click(drawer.getByRole('button', { name: 'Save as Custom' }));
     expect(usePreferencesStore.getState().custom).toMatchObject({ basePresetId: 'balanced', importance: { traffic: 0 } });
     // Both the preset values and the saved setup match: only Custom is shown as selected.
@@ -209,6 +218,22 @@ describe('Preferences (sticky bar + drawer)', () => {
     const p = usePreferencesStore.getState().prefs;
     expect(p.minMinutes).toBe(120);
     expect(p.maxMinutes).toBe(120);
+  });
+
+  it('a slider step re-renders only that slider, not the radio groups and checkboxes around it', async () => {
+    await search();
+    const d = openPrefs();
+    // React re-applies an input's attributes whenever it re-renders it: watch every other input in the drawer.
+    const others = d.getAllByRole('radio').concat(d.getAllByRole('checkbox'));
+    const touched = new Set<Element>();
+    const obs = new MutationObserver((list) => list.forEach((m) => touched.add(m.target as Element)));
+    others.forEach((el) => obs.observe(el, { attributes: true }));
+    for (const v of ['3', '2', '6']) fireEvent.change(d.getByRole('slider', { name: /stops per 10 mi/i }), { target: { value: v } });
+    fireEvent.change(d.getByRole('slider', { name: /at most/i }), { target: { value: '90' } });
+    await act(async () => {});
+    obs.disconnect();
+    expect(usePreferencesStore.getState().prefs.maxStopsPer10Mi).toBe(6);
+    expect([...touched]).toEqual([]);
   });
 
   it('persists to localStorage and survives a throwing storage', () => {
@@ -262,16 +287,28 @@ describe('Preferences (sticky bar + drawer)', () => {
     expect(drawer.getByRole('radio', { name: 'None' })).toHaveAccessibleDescription('Drives with any highway rank lower.');
     expect(drawer.getByRole('checkbox', { name: 'Allow out-and-back drives' })).toHaveAccessibleDescription(/loops only/);
     expect(drawer.getByRole('button', { name: 'Reset to preset' })).toHaveAccessibleDescription(/Balanced preset/);
-    // Keyboard focus shows the tooltip: the first Escape hides it and leaves the drawer open, the next closes it.
+    // Keyboard focus shows the tooltip after a short delay: the first Escape hides it and leaves the drawer open, the
+    // next closes it.
     const tip = twisties.closest('.sd-hint')!;
+    const bubble = within(tip as HTMLElement).getByRole('tooltip', { hidden: true });
     const dialog = screen.getByRole('dialog', { name: 'Preferences' });
-    twisties.focus();
-    fireEvent.keyDown(twisties, { key: 'Escape' });
-    expect(tip).toHaveClass('is-dismissed');
-    expect(dialog).toHaveAttribute('open');
-    fireEvent.mouseLeave(tip);
-    expect(tip).not.toHaveClass('is-dismissed');
-    fireEvent.keyDown(twisties, { key: 'Escape' });
+    vi.useFakeTimers();
+    try {
+      act(() => twisties.focus());
+      expect(bubble).not.toBeVisible();
+      act(() => vi.advanceTimersByTime(TIP_DELAY_MS - 50));
+      expect(bubble).not.toBeVisible();
+      act(() => vi.advanceTimersByTime(50));
+      expect(bubble).toBeVisible();
+      fireEvent.keyDown(twisties, { key: 'Escape' });
+      expect(bubble).not.toBeVisible();
+      expect(dialog).toHaveAttribute('open');
+      // Dismissed: it stays hidden while focus stays put.
+      act(() => vi.advanceTimersByTime(TIP_DELAY_MS * 2));
+      expect(bubble).not.toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
     fireEvent.keyDown(twisties, { key: 'Escape' });
     expect(dialog).not.toHaveAttribute('open');
   });
@@ -290,6 +327,18 @@ describe('Preferences (sticky bar + drawer)', () => {
 });
 
 describe('preferences in the search flow', () => {
+  it('re-personalizes only for ranking preferences: drive time and out-and-back just re-filter', async () => {
+    await search();
+    const calls = () => vi.mocked(personalizeDrives).mock.calls.length;
+    const before = calls();
+    act(() => usePreferencesStore.getState().update({ minMinutes: 60, maxMinutes: 120 }));
+    act(() => usePreferencesStore.getState().update({ allowOutAndBack: false }));
+    expect(calls()).toBe(before);
+    act(() => usePreferencesStore.getState().update({ hills: 'flat' }));
+    expect(calls()).toBe(before + 1);
+    expect(vi.mocked(personalizeDrives).mock.lastCall?.[5]).toEqual({ roadCharacter: 'mixed', hills: 'flat', maxStopsPer10Mi: expect.any(Number), highways: expect.any(String) });
+  });
+
   it('prefetches the complementary avoidPopulated variant and switches instantly without re-searching', async () => {
     const allRes: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: [SAMPLE_OPEN_ROAD_DRIVE] };
     const quietRes: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: [SAMPLE_TWISTY_DRIVE] };

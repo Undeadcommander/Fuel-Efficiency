@@ -45,6 +45,17 @@ export interface DriveCardProps {
   drivenOverlapPct?: number;
 }
 
+/** "1.63-2.45 gal": the number stays whole and the unit is set smaller, so a narrow column wraps only the unit. */
+function ValueWithUnit({ text }: { text: string }) {
+  const m = /^(.*\S)\s+([A-Za-z]+)$/.exec(text);
+  if (!m) return <>{text}</>;
+  return (
+    <>
+      <span className="sd-kpi-num">{m[1]}</span> <span className="sd-kpi-unit">{m[2]}</span>
+    </>
+  );
+}
+
 export const DriveCard = memo(function DriveCard({
   drive,
   fit,
@@ -135,7 +146,9 @@ export const DriveCard = memo(function DriveCard({
             </div>
             <div className="kpi">
               <dt className="kpi-label">Est. fuel</dt>
-              <dd className="kpi-value">{fuelAmountBandText(isElectricVehicle(vehicle), fit.fuel, conf)}</dd>
+              <dd className="kpi-value">
+                <ValueWithUnit text={fuelAmountBandText(isElectricVehicle(vehicle), fit.fuel, conf)} />
+              </dd>
               <dd className="kpi-sub">{costBandText(fit.fuel.costUsd, conf)}</dd>
             </div>
           </>

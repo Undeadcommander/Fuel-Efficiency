@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { encode } from 'uqr';
 import { PhoneQrPanel } from './PhoneQrPanel';
+
+vi.mock('uqr', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('uqr')>();
+  return { ...mod, encode: vi.fn(mod.encode) };
+});
 
 const props = {
   googleUrl: 'https://www.google.com/maps/dir/?api=1&destination=1,2',
@@ -16,6 +22,14 @@ function setClipboard(writeText: (t: string) => Promise<void>) {
 afterEach(cleanup);
 
 describe('PhoneQrPanel', () => {
+  it('encodes the QR code only once the panel is opened (every drive card mounts one)', () => {
+    vi.mocked(encode).mockClear();
+    render(<PhoneQrPanel {...props} />);
+    expect(encode).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Send to phone' }));
+    expect(encode).toHaveBeenCalledTimes(1);
+  });
+
   it('renders collapsed', () => {
     render(<PhoneQrPanel {...props} />);
     const trigger = screen.getByRole('button', { name: 'Send to phone' });

@@ -54,8 +54,10 @@ export function formatDuration(s: number): string {
 
 export const formatGallons = (liters: number) => `${litersToGallons(liters).toFixed(2)} gal`;
 export const formatKwh = (kWh: number) => `${kWh.toFixed(1)} kWh`;
-export const formatUsd = (usd: number) =>
-  usd.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 });
+// One formatter, built once: toLocaleString with options builds a new Intl.NumberFormat on every call, and cost text is
+// formatted for every drive on every preference change.
+const USD_FORMAT = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 });
+export const formatUsd = (usd: number) => USD_FORMAT.format(usd);
 export const formatMpg = (mpg: number, electric = false) => `${Math.round(mpg)} ${electric ? 'MPGe' : 'MPG'}`;
 
 // Weather (added by parent: drive safety scoring)

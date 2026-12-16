@@ -28,18 +28,21 @@ function renderCard(vehicle: VehicleProfile, fit: DriveFit = FIT) {
   return within(screen.getByText('Est. fuel').closest('.kpi') as HTMLElement);
 }
 
+/** The fuel value's whole text: the number and its unit are separate spans (the unit is set smaller). */
+const fuelValue = (kpi: ReturnType<typeof renderCard>) => kpi.getByText((_, el) => el?.classList.contains('kpi-value') ?? false).textContent;
+
 afterEach(cleanup);
 
 describe('DriveCard fuel estimate', () => {
   it('shows a low-high band for fuel and cost at tier 1', () => {
     const kpi = renderCard(F150_2019);
-    expect(kpi.getByText(/^0\.9\d?-1\.\d+ gal$/)).toBeDefined();
+    expect(fuelValue(kpi)).toMatch(/^0\.9\d?-1\.\d+ gal$/);
     expect(kpi.getByText('$3.13-$3.67')).toBeDefined();
   });
 
   it('shows a band in kWh for an EV at tier 1', () => {
     const kpi = renderCard(MODEL3_2022, { ...FIT, fuel: { kWh: 10, mpg: 120, costUsd: 1.7, co2Kg: 4 } });
-    expect(kpi.getByText(/^9\.\d-1\d\.\d kWh$/)).toBeDefined();
+    expect(fuelValue(kpi)).toMatch(/^9\.\d-1\d\.\d kWh$/);
     expect(kpi.getByText(/^\$1\.\d\d-\$1\.\d\d$/)).toBeDefined();
   });
 
@@ -58,7 +61,7 @@ describe('DriveCard fuel estimate', () => {
       horsepower: 325,
     });
     const kpi = renderCard(specified);
-    expect(kpi.getByText('1.00 gal')).toBeDefined();
+    expect(fuelValue(kpi)).toBe('1.00 gal');
     expect(kpi.getByText('$3.40')).toBeDefined();
   });
 });

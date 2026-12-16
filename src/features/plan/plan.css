@@ -166,10 +166,7 @@
   text-align: right;
 }
 .signal-range {
-  width: 100%;
-  margin: 0;
-  accent-color: var(--eco);
-  cursor: pointer;
+  min-height: 44px;
 }
 .signal-panel-note {
   margin: 0;

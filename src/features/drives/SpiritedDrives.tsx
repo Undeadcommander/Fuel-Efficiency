@@ -8,7 +8,7 @@
  * into the bar, so the drives come first. On phones the results switch between a list view and a full map view.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { filterByPreferences, type HiddenReason } from '../../engine/drives/preferences';
+import { filterByPreferences, type HiddenReason, type RankingPreferences } from '../../engine/drives/preferences';
 import { personalizeDrives } from '../../engine/drives/personalize';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
 import { haversineM } from '../../shared/geo';
@@ -37,6 +37,7 @@ import { MapIcon, MobileMapOverlay, type MapOverlayState } from './MobileMapView
 import { useDrivesUi } from './drivesUiStore';
 import { PreferencesDrawer } from './PreferencesDrawer';
 import { usePreferencesStore } from './preferencesStore';
+import { useTransitionPrefs } from './useTransitionPrefs';
 import { useFrozenWhile, useSameItems } from './renderStability';
 import { useIsNarrow } from './useIsNarrow';
 import { adaptTips } from '../../engine/drives/safety/conditionTips';
@@ -93,7 +94,9 @@ export function SpiritedDrives() {
     searchedStartAtCenter,
     searchedAvoidUnpaved,
   } = useDrivesStore();
-  const prefs = usePreferencesStore((s) => s.prefs);
+  // A transition: dragging a preference slider re-ranks, re-filters and re-renders the cards and the map. React keeps
+  // the drawer's controls responsive and works through that in the background, skipping values the slider has passed.
+  const prefs = useTransitionPrefs();
   const desiredVariant = variantForAllowPopulated(prefs.allowPopulated);
   const hasCachedVariants = Object.keys(responsesByPopulated).length > 0;
   const activeResponse = responsesByPopulated[desiredVariant] ?? (!hasCachedVariants ? response : undefined);
@@ -185,9 +188,16 @@ export function SpiritedDrives() {
 
   // The driver's ratings ("Your taste", Spirited drives V2): a capped practical factor, never the fun/fuel weight.
   const taste = useTasteModel();
+  // Only the ranking preferences re-personalize: a drive-time or out-and-back change keeps every fit (and so every
+  // unchanged card) as it was and only re-filters.
+  const { roadCharacter, hills, maxStopsPer10Mi, highways } = prefs;
+  const rankingPrefs = useMemo<RankingPreferences>(
+    () => ({ roadCharacter, hills, maxStopsPer10Mi, highways }),
+    [roadCharacter, hills, maxStopsPer10Mi, highways],
+  );
   const fits = useMemo(
-    () => (vehicle && activeResponse ? personalizeDrives(activeResponse.drives, vehicle, style, prices, signals, prefs, taste) : []),
-    [vehicle, activeResponse, style, prices, signals, prefs, taste],
+    () => (vehicle && activeResponse ? personalizeDrives(activeResponse.drives, vehicle, style, prices, signals, rankingPrefs, taste) : []),
+    [vehicle, activeResponse, style, prices, signals, rankingPrefs, taste],
   );
   const filtered = useMemo(
     () => (activeResponse ? filterByPreferences(activeResponse.drives, fits, prefs) : { shown: [], hidden: [] }),
@@ -281,12 +291,14 @@ export function SpiritedDrives() {
   const scenicById = useMemo(() => {
     const out = new Map<string, NearbyScenicStop[]>();
     if (!roadTiles.length) return out;
-    for (const { drive } of ordered) {
+    // Every drive in the result, not just the shown ones: filtering then never re-scans the tiles or hands cards new
+    // arrays.
+    for (const drive of allDrives) {
       const stops = findNearbyScenicStops(drive.route.points, roadTiles);
       if (stops.length) out.set(drive.id, stops);
     }
     return out;
-  }, [ordered, roadTiles]);
+  }, [allDrives, roadTiles]);
   const selectedScenic = useMemo(
     () => (selectedDrive ? scenicById.get(selectedDrive.id) ?? [] : []),
     [selectedDrive, scenicById],
@@ -382,11 +394,12 @@ export function SpiritedDrives() {
   const tipsById = useMemo(() => {
     const out = new Map<string, ReturnType<typeof adaptTips>>();
     if (!risks.car || !risks.tires) return out;
-    for (const { drive, fit } of ordered) {
-      if (fit) out.set(drive.id, adaptTips(fit.tips, drive.id, stale ? undefined : risks.byDrive.get(drive.id)?.timeline[0], risks.car, risks.tires));
+    // Every fit, not just the shown drives, so filtering keeps each card's tips (and its memoized render).
+    for (const fit of fits) {
+      out.set(fit.driveId, adaptTips(fit.tips, fit.driveId, stale ? undefined : risks.byDrive.get(fit.driveId)?.timeline[0], risks.car, risks.tires));
     }
     return out;
-  }, [ordered, risks, stale]);
+  }, [fits, risks, stale]);
 
   const waitingForPrefetch =
     !loading && !stale && !activeResponse && status === 'ready' && prefetchStatus === 'loading' && prefetchTarget === desiredVariant;

@@ -7,6 +7,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { compareLevels, estimateStyle } from '../../engine/coach';
 import { approxSeconds, bandText, costBand, vehicleConfidence } from '../../engine/vehicleData/confidence';
 import { costPer100Mi } from '../../engine/vehicleData/fuels';
+import { rangeFill } from '../../shared/rangeFill';
 import { EFFICIENCY_LEVELS, levelForExhilaration } from '../../shared/style';
 import { formatUsd } from '../../shared/units';
 import { useAppStore } from '../../state/store';
@@ -203,10 +204,12 @@ export function StyleSelector() {
           <input
             id={extraTimeId}
             type="range"
+            className="range"
             min={0}
             max={60}
             step={5}
             value={style.preferences.maxExtraTimePct}
+            style={rangeFill(style.preferences.maxExtraTimePct, 0, 60)}
             aria-valuetext={`${style.preferences.maxExtraTimePct} percent`}
             onChange={(e) => setStylePreferences({ maxExtraTimePct: Number(e.target.value) })}
           />

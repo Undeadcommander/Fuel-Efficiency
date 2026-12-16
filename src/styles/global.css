@@ -204,6 +204,238 @@ a {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* Disclosures (details/summary): one chevron everywhere, the one "Tune for my car" and the drive Conditions panel draw
+   (those two, .owner-panel and .sd-cond, keep their own), instead of the browser's triangle. */
+summary {
+  cursor: pointer;
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+:where(details:not(.owner-panel, .sd-cond)) > summary::before {
+  content: '';
+  display: inline-block;
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: var(--space-2);
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  vertical-align: middle;
+  transform: translate(-0.05em, -0.08em) rotate(-45deg);
+  transition: transform 0.15s ease;
+}
+:where(details[open]:not(.owner-panel, .sd-cond)) > summary::before {
+  transform: translate(0.05em, -0.2em) rotate(45deg);
+}
+summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+@media (prefers-reduced-motion: reduce) {
+  :where(details) > summary::before {
+    transition: none;
+  }
+}
+
+/* Range slider: a slim track filled in brand teal up to a white, teal-ringed thumb. The fill comes from --range-p (0-1,
+   set inline by rangeFill() in src/shared/rangeFill.ts); Firefox fills natively. The fill stops at the thumb's center,
+   which travels from half a thumb in from each end.
+   Calm by design: no hover effect at all, so moving the pointer across the page never flickers anything. The thumb
+   glows only while it is pressed or dragged, and nothing on it changes size, so nothing re-lays out while dragging. */
+.range {
+  --range-thumb: 20px;
+  --range-track: 6px;
+  --range-halo: 0 0 0 6px var(--eco-soft);
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y; /* a vertical swipe still scrolls the drawer on touch screens */
+}
+.range:focus {
+  outline: none;
+}
+.range::-webkit-slider-runnable-track {
+  height: var(--range-track);
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--eco) 0 calc(var(--range-thumb) / 2 + (100% - var(--range-thumb)) * var(--range-p, 0)),
+    var(--border) 0
+  );
+}
+.range::-moz-range-track {
+  height: var(--range-track);
+  border-radius: 999px;
+  background: var(--border);
+}
+.range::-moz-range-progress {
+  height: var(--range-track);
+  border-radius: 999px;
+  background: var(--eco);
+}
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+  width: var(--range-thumb);
+  height: var(--range-thumb);
+  margin-top: calc((var(--range-track) - var(--range-thumb)) / 2);
+  border: 2px solid var(--eco);
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  cursor: grab;
+  transition: box-shadow 0.12s ease-in;
+}
+.range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--range-thumb);
+  height: var(--range-thumb);
+  border: 2px solid var(--eco);
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  cursor: grab;
+  transition: box-shadow 0.12s ease-in;
+}
+/* Pressed or dragging: the glow fades in quickly and stays while the pointer moves faster than the thumb. */
+.range:active::-webkit-slider-thumb {
+  box-shadow: var(--range-halo);
+  cursor: grabbing;
+  transition: box-shadow 0.12s ease-out;
+}
+.range:active::-moz-range-thumb {
+  box-shadow: var(--range-halo);
+  cursor: grabbing;
+  transition: box-shadow 0.12s ease-out;
+}
+.range:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--focus);
+}
+.range:focus-visible::-moz-range-thumb {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--focus);
+}
+.range:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+@media (prefers-reduced-motion: reduce) {
+  .range::-webkit-slider-thumb,
+  .range:active::-webkit-slider-thumb {
+    transition: none;
+  }
+  .range::-moz-range-thumb,
+  .range:active::-moz-range-thumb {
+    transition: none;
+  }
+}
+
+/* Checkboxes and radio buttons, matching the sliders. Visually hidden inputs (.sr-only, under a styled tag), switches
+   (role="switch") and the radios inside segmented controls keep the look their feature draws.
+   Checking: the box turns teal from the center out while the check draws in from the left; unchecking plays it
+   backwards (the check wipes out first, then the teal closes back to the center). A radio's dot grows the same way.
+   Every animated property here is paint-only (--check-fill, the radius of a teal circle drawn inside the border, and
+   the check's background-size), never transform, clip-path or opacity: those animate on a compositor layer that is
+   re-rastered when the transition ends, which made the last frames jump on fractional display scaling (125%, 150%).
+   The teal is drawn only inside the border (padding-box), so no teal ever shows through the border's edge pixels.
+   Browsers without @property switch instantly instead of animating. */
+@property --check-fill {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: -2px;
+}
+input[type='checkbox']:where(:not(.sr-only, [role='switch'])),
+input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)) {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  --check-fill: -2px;
+  border: 2px solid var(--text-3);
+  /* A teal circle of radius --check-fill (with a 1px soft edge) on the surface color. */
+  background: radial-gradient(circle at center, var(--eco) var(--check-fill), var(--surface) calc(var(--check-fill) + 1px))
+    padding-box;
+  vertical-align: middle;
+  cursor: pointer;
+  /* Unchecking: after the check wipes out, the teal closes back to the center and the border greys. */
+  transition:
+    --check-fill 0.16s ease-in 0.06s,
+    border-color 0.16s ease-in 0.06s;
+}
+input[type='checkbox']:where(:not(.sr-only, [role='switch'])) {
+  border-radius: 6px;
+}
+input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)) {
+  border-radius: 50%;
+}
+input[type='checkbox']:where(:not(.sr-only, [role='switch'])):checked,
+input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):checked {
+  border-color: var(--eco);
+  /* Checking: the teal grows from the center. */
+  transition:
+    --check-fill 0.18s cubic-bezier(0.2, 0.7, 0.3, 1),
+    border-color 0.14s ease-out;
+}
+input[type='checkbox']:where(:not(.sr-only, [role='switch'])):checked {
+  --check-fill: 12px; /* past the corners of the 16px inner box */
+}
+input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):checked {
+  --check-fill: 5px; /* a 10px dot */
+}
+/* The check mark: a surface-colored fill shaped by the mark, widening left to right. */
+input[type='checkbox']:where(:not(.sr-only, [role='switch']))::after {
+  content: '';
+  width: 12px;
+  height: 12px;
+  background: linear-gradient(var(--surface), var(--surface)) left center / 0% 100% no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.4l2.5 2.5L9.9 3.4' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.4l2.5 2.5L9.9 3.4' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: background-size 0.12s ease-in;
+}
+input[type='checkbox']:where(:not(.sr-only, [role='switch'])):checked::after {
+  background-size: 100% 100%;
+  transition: background-size 0.2s ease-out 0.1s;
+}
+@media (hover: hover) and (pointer: fine) {
+  input[type='checkbox']:where(:not(.sr-only, [role='switch'])):not(:checked, :disabled):hover,
+  input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):not(:checked, :disabled):hover {
+    border-color: var(--eco);
+  }
+}
+input[type='checkbox']:where(:not(.sr-only, [role='switch'])):focus-visible,
+input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+input[type='checkbox']:where(:not(.sr-only, [role='switch'])):disabled,
+input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+@media (prefers-reduced-motion: reduce) {
+  input[type='checkbox']:where(:not(.sr-only, [role='switch'])),
+  input[type='checkbox']:where(:not(.sr-only, [role='switch']))::after,
+  input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)) {
+    transition: none !important;
+  }
+}
 .btn.primary {
   background: var(--eco);
   border-color: var(--eco);

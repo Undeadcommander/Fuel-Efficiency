@@ -4,8 +4,15 @@ import { useSyncExternalStore } from 'react';
 /** Keep in step with the `max-width: 860px` blocks in drives.css. */
 export const NARROW_QUERY = '(max-width: 860px)';
 
-const query = (): MediaQueryList | undefined =>
-  typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(NARROW_QUERY) : undefined;
+// useSyncExternalStore reads the snapshot on every render, so reuse one MediaQueryList instead of building a new
+// one each time. Keyed by the matchMedia function so a stubbed matchMedia (tests) gets a fresh list.
+let cached: { matchMedia: Window['matchMedia']; list: MediaQueryList } | undefined;
+
+function query(): MediaQueryList | undefined {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+  if (cached?.matchMedia !== window.matchMedia) cached = { matchMedia: window.matchMedia, list: window.matchMedia(NARROW_QUERY) };
+  return cached.list;
+}
 
 function subscribe(onChange: () => void): () => void {
   const mq = query();

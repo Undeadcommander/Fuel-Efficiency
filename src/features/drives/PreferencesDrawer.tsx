@@ -3,7 +3,7 @@
  * Safety tab (safety weights). Changes apply live. On desktop it is a non-modal panel over the map, so the list
  * beside it re-ranks in view; on phones it is a modal bottom sheet whose footer button shows how many drives match.
  */
-import { useEffect, useId, useRef, type KeyboardEvent, type RefObject } from 'react';
+import { memo, useEffect, useId, useRef, type KeyboardEvent, type RefObject } from 'react';
 import { SafetyWeights } from './conditions/SafetyWeights';
 import { useDrivesUi, type PrefsTab } from './drivesUiStore';
 import { PresetChips, RoadPreferences, SaveCustomRow } from './PreferencesPanel';
@@ -30,7 +30,8 @@ export function showDrivesLabel(n: number | undefined): string {
   return `Show ${n} ${n === 1 ? 'drive' : 'drives'}`;
 }
 
-export function PreferencesDrawer({ sheet, shownCount, returnFocusRef }: PreferencesDrawerProps) {
+/** Memoized: the page around it re-renders as results re-rank, which needn't touch the drawer unless its props change. */
+export const PreferencesDrawer = memo(function PreferencesDrawer({ sheet, shownCount, returnFocusRef }: PreferencesDrawerProps) {
   const uid = useId();
   const open = useDrivesUi((s) => s.prefsOpen);
   const tab = useDrivesUi((s) => s.prefsTab);
@@ -153,4 +154,4 @@ export function PreferencesDrawer({ sheet, shownCount, returnFocusRef }: Prefere
       )}
     </dialog>
   );
-}
+});
