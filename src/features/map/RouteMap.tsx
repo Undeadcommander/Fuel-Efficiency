@@ -12,6 +12,7 @@
  *   colored on the selected route, waypoint pins (draggable when
  *   onWaypointMove is given), cue markers with popups, active cue pan.
  */
+import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 import { createContext, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { Circle, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';

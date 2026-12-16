@@ -198,4 +198,71 @@ describe('settings sync', () => {
     expect(serverB.of('t1').get('drivePrefs')).toBeUndefined();
     expect(serverB.api.puts).toBe(0);
   });
+
+  it('throttles visibilitychange resume pulls within resumeCooldownMs when clean, but pulls immediately when dirty or expired', async () => {
+    const server = fakeServer();
+    let pulls = 0;
+    const origSettings = server.api.settings.bind(server.api);
+    server.api.settings = async (token) => {
+      pulls++;
+      return origSettings(token);
+    };
+    let clock = 1_000;
+    const app = fakeDoc('app', { car: 'mx5' });
+    const sync = createSettingsSync({
+      docs: [app],
+      api: server.api,
+      session: () => ({ token: 't1', userId: 'u1' }),
+      onExpired: () => undefined,
+      isSignedOutError: () => false,
+      now: () => clock,
+      storage: localStorage,
+      debounceMs: 50,
+      resumeCooldownMs: 30_000,
+    });
+    sync.start();
+    try {
+      await sync.sync();
+      expect(pulls).toBe(1);
+
+      // Quick tab switch within cooldown (5 s later): no redundant pull.
+      clock += 5_000;
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(pulls).toBe(1);
+
+      // Past cooldown (30 s later): pulls again.
+      clock += 30_000;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(pulls).toBe(2);
+
+      // Local dirty edit triggers resume sync immediately even inside cooldown.
+      clock += 2_000;
+      app.set({ car: 'brz' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(pulls).toBe(3);
+
+      // Clock moving backwards also triggers a resume pull rather than stalling.
+      clock -= 10_000;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(pulls).toBe(4);
+    } finally {
+      sync.stop();
+    }
+  });
+
+  it('clears the device saved-drives cache on sign-out even when myDrivesStore was never loaded', async () => {
+    const { useSessionStore, SESSION_STORAGE_KEY } = await import('./sessionStore');
+    const session = { token: 'tok_'.padEnd(43, 'x'), expiresAt: Date.now() + 86_400_000, user: { id: 'u1', email: 'a@b.com' } };
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    localStorage.setItem('throttle-coach.myDrives.v1', JSON.stringify({ userId: 'u1', drives: [{ id: 'd_123456' }] }));
+    useSessionStore.setState({ session });
+
+    useSessionStore.getState().expire(session.token);
+    expect(localStorage.getItem('throttle-coach.myDrives.v1')).toBeNull();
+  });
 });

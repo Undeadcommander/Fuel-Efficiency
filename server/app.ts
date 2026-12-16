@@ -104,6 +104,10 @@ export function createApp() {
         },
       }),
     );
+    // Missing static data/assets must 404 (not return 200 index.html, which breaks JSON/module loaders).
+    app.use(['/vehicles', '/road-tiles', '/assets'], (_req, res) => {
+      res.status(404).type('text/plain').send('Not Found');
+    });
     // `root` keeps this working when the checkout lives under a dot-directory (e.g. ~/.t3/worktrees).
     app.get(/^(?!\/api).*/, (_req, res) => res.sendFile('index.html', { root: dist, headers: { 'Cache-Control': 'no-cache' } }));
   }

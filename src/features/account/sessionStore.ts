@@ -8,6 +8,16 @@ import type { AccountUser, AuthConfigResponse, SignInResponse } from '../../shar
 import { accountApi } from './accountApi';
 
 export const SESSION_STORAGE_KEY = 'throttle-coach.session.v1';
+/** Matches MY_DRIVES_CACHE_KEY in features/drives/saved/myDrivesStore.ts so sign-out clears it even when lazy-unloaded. */
+const MY_DRIVES_CACHE_KEY = 'throttle-coach.myDrives.v1';
+
+function clearMyDrivesCache(): void {
+  try {
+    window.localStorage.removeItem(MY_DRIVES_CACHE_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 export interface Session {
   token: string;
@@ -48,7 +58,11 @@ function loadSession(): Session | null {
     const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
     const s = JSON.parse(raw) as Partial<Session>;
-    if (typeof s.token !== 'string' || typeof s.expiresAt !== 'number' || s.expiresAt <= Date.now()) return null;
+    if (typeof s.token !== 'string' || typeof s.expiresAt !== 'number' || s.expiresAt <= Date.now()) {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      clearMyDrivesCache();
+      return null;
+    }
     const u = s.user as Partial<AccountUser> | undefined;
     if (!u || typeof u.id !== 'string' || typeof u.email !== 'string') return null;
     return { token: s.token, expiresAt: s.expiresAt, user: { id: u.id, email: u.email, ...(typeof u.name === 'string' ? { name: u.name } : {}) } };
@@ -70,6 +84,7 @@ function saveSession(s: Session | null, expectedToken?: string): void {
         }
       }
       window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      clearMyDrivesCache();
     }
   } catch {
     /* storage unavailable: the session lasts for this visit */

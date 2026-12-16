@@ -1,20 +1,27 @@
 /** App shell: header, stepper, step content, setup sidebar. PARENT-OWNED. */
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Component, Fragment, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { getHealth } from './api/client';
 import { ratingWord } from './engine/vehicleData/confidence';
 import { AccountMenu } from './features/account/AccountMenu';
-import { RatePlannedDrive } from './features/drives/saved/RatePlannedDrive';
-import { CoachPanel } from './features/coach/CoachPanel';
-import { StyleSelector } from './features/coach/StyleSelector';
 import { prewarmLocation } from './features/route/useLocationGate';
 import { VehiclePicker } from './features/vehicle/VehiclePicker';
 import { prefetchMenus } from './features/vehicle/vehicleApi';
-import { DrivePlanView, RoutePlanner, SpiritedDrives, prefetchScreens } from './lazyScreens';
+import {
+  DrivePlanView,
+  RatePlannedDrive,
+  RoutePlanner,
+  SpiritedDrives,
+  StyleStep,
+  prefetchScreens,
+  prefetchStep,
+  resetFailedLazyScreens,
+} from './lazyScreens';
 import type { HealthResponse } from './shared/api';
 import { isPlugInGasElectric } from './shared/powertrain';
 import { levelForExhilaration } from './shared/style';
 import type { VehicleProfile } from './shared/types';
-import { isPlanStale, TRAFFIC_REFRESH_MS, useAppStore, type Step } from './state/store';
+import { isChunkLoadError } from './lazyImport';
+import { isPlanStale, reloadKeepingTrip, TRAFFIC_REFRESH_MS, useAppStore, type Step } from './state/store';
 
 /** "EPA", "Rated" or "Est." in front of the car's MPG ratings. */
 const ratingWordTitle = (v: VehicleProfile) => {
@@ -153,6 +160,8 @@ export function App() {
             key={s.id}
             className={`step ${s.id === step ? 'active' : ''} ${i < stepIndex ? 'done' : ''}`}
             onClick={() => canVisit(s.id) && setStep(s.id)}
+            onPointerEnter={() => canVisit(s.id) && prefetchStep(s.id)}
+            onFocus={() => canVisit(s.id) && prefetchStep(s.id)}
             disabled={!canVisit(s.id)}
             aria-current={s.id === step ? 'step' : undefined}
           >
@@ -166,6 +175,8 @@ export function App() {
         <button
           className={`step step-drives ${step === 'drives' ? 'active' : ''}`}
           onClick={() => canVisit('drives') && setStep('drives')}
+          onPointerEnter={() => canVisit('drives') && prefetchStep('drives')}
+          onFocus={() => canVisit('drives') && prefetchStep('drives')}
           disabled={!canVisit('drives')}
           aria-current={step === 'drives' ? 'page' : undefined}
           title={vehicle ? undefined : 'Pick your car first'}
@@ -192,28 +203,35 @@ export function App() {
             </div>
           )}
           {step === 'vehicle' && <VehiclePicker />}
-          {step === 'style' && (
-            <>
-              <StyleSelector />
-              <CoachPanel />
-            </>
-          )}
-          {(step === 'route' || step === 'plan' || step === 'drives') && (
-            <Suspense fallback={<ScreenSkeleton />}>
-              {step === 'route' && <RoutePlanner />}
-              {step === 'plan' && (
-                <>
-                  <RatePlannedDrive />
-                  <DrivePlanView />
-                </>
-              )}
-              {step === 'drives' && <SpiritedDrives />}
-            </Suspense>
+          {(step === 'style' || step === 'route' || step === 'plan' || step === 'drives') && (
+            <StepErrorBoundary resetKey={step}>
+              <Suspense fallback={<ScreenSkeleton />}>
+                {step === 'style' && <StyleStep />}
+                {step === 'route' && <RoutePlanner />}
+                {step === 'plan' && (
+                  <>
+                    <StepErrorBoundary resetKey={step} optional>
+                      <Suspense fallback={null}>
+                        <RatePlannedDrive />
+                      </Suspense>
+                    </StepErrorBoundary>
+                    <DrivePlanView />
+                  </>
+                )}
+                {step === 'drives' && <SpiritedDrives />}
+              </Suspense>
+            </StepErrorBoundary>
           )}
 
           {next && step !== 'route' && (
             <div className="row step-footer">
-              <button className="btn primary" disabled={!canVisit(next.id)} onClick={() => setStep(next.id)}>
+              <button
+                className="btn primary"
+                disabled={!canVisit(next.id)}
+                onClick={() => setStep(next.id)}
+                onPointerEnter={() => canVisit(next.id) && prefetchStep(next.id)}
+                onFocus={() => canVisit(next.id) && prefetchStep(next.id)}
+              >
                 Continue to {next.label.toLowerCase()} →
               </button>
               {!canVisit(next.id) && step === 'vehicle' && <span className="subtle">Pick your car to continue.</span>}
@@ -242,6 +260,87 @@ function ScreenSkeleton() {
       </div>
     </section>
   );
+}
+
+/** Isolates a lazy step chunk failure so a flaky network or post-deploy hash mismatch never takes down the whole app. */
+class StepErrorBoundary extends Component<
+  { resetKey: string; optional?: boolean; children: ReactNode },
+  { failed: boolean; chunkError: boolean; attempt: number; busy: boolean; unreachable: boolean }
+> {
+  state = { failed: false, chunkError: false, attempt: 0, busy: false, unreachable: false };
+
+  constructor(props: { resetKey: string; optional?: boolean; children: ReactNode }) {
+    super(props);
+    // A boundary mounting fresh (e.g. the optional RatePlannedDrive one on re-entering the plan) retries chunks that
+    // failed earlier; otherwise React.lazy's cached rejection would hide that screen until a full reload.
+    resetFailedLazyScreens();
+  }
+
+  static getDerivedStateFromError(error: unknown) {
+    return { failed: true, chunkError: isChunkLoadError(error) };
+  }
+
+  /** Bumped when the step changes or the boundary goes away, so a retry still waiting on the network gives up. */
+  private generation = 0;
+
+  componentDidUpdate(prev: { resetKey: string }) {
+    if (prev.resetKey === this.props.resetKey) return;
+    this.generation++;
+    if (this.state.failed || this.state.busy) {
+      resetFailedLazyScreens();
+      this.setState({ failed: false, chunkError: false, busy: false, unreachable: false });
+    }
+  }
+
+  componentWillUnmount() {
+    this.generation++;
+  }
+
+  private retryInPage = () => {
+    resetFailedLazyScreens();
+    this.setState((s) => ({ failed: false, attempt: s.attempt + 1, busy: false }));
+  };
+
+  /** A failed chunk only loads again after a reload (Chromium keeps the failure), so reload, keeping the trip. */
+  private retry = async () => {
+    if (!this.state.chunkError) return this.retryInPage();
+    const gen = this.generation;
+    this.setState({ busy: true });
+    if (await reloadKeepingTrip({ stillValid: () => gen === this.generation })) return;
+    if (gen !== this.generation) return;
+    // Still unreachable (or just reloaded): try in this page, which also works in browsers that don't keep failures.
+    this.setState({ unreachable: true });
+    this.retryInPage();
+  };
+
+  render() {
+    if (this.state.failed) {
+      if (this.props.optional) return null;
+      return (
+        <section className="card stack gap-sm" role="alert">
+          <h2>Couldn’t load this screen</h2>
+          <p className="muted">
+            {this.state.unreachable
+              ? 'Still can’t reach Throttle Coach. Try again once you’re back online; your trip is kept.'
+              : 'Check your connection and try again, or reload the page if an update was just deployed.'}
+          </p>
+          <div className="row gap-sm">
+            <button type="button" className="btn primary" disabled={this.state.busy} onClick={() => void this.retry()}>
+              {this.state.busy ? 'Trying…' : 'Try again'}
+            </button>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => void reloadKeepingTrip({ force: true })}
+            >
+              Reload page
+            </button>
+          </div>
+        </section>
+      );
+    }
+    return <Fragment key={this.state.attempt}>{this.props.children}</Fragment>;
+  }
 }
 
 function TrafficSourceChip({ health }: { health?: HealthResponse }) {

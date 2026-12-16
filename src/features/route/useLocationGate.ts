@@ -12,9 +12,30 @@
  *   instead of stalling 3-8 s for high-confidence convergence.
  */
 import { useCallback, useEffect } from 'react';
-import { isInUnitedStates } from '../../shared/usBoundary';
+import { isOffline } from '../../lazyImport';
 import type { LatLng } from '../../shared/types';
 import { useAppStore } from '../../state/store';
+
+let usBoundaryPromise: Promise<(p: LatLng) => boolean> | undefined;
+function loadIsInUs(): Promise<(p: LatLng) => boolean> {
+  return (usBoundaryPromise ??= import('../../shared/usBoundary').then(
+    (m) => m.isInUnitedStates,
+    (err) => {
+      usBoundaryPromise = undefined;
+      throw err;
+    },
+  ));
+}
+
+async function safeIsInUs(p: LatLng): Promise<boolean | undefined> {
+  // Offline, a failed import would stay failed until a reload (see lazyImport.ts); ask again once back online.
+  if (!usBoundaryPromise && isOffline()) return undefined;
+  try {
+    return (await loadIsInUs())(p);
+  } catch {
+    return undefined;
+  }
+}
 
 const SESSION_KEY = 'throttle-coach:last-loc:v1';
 const CACHE_TTL_MS = 5 * 60_000;
@@ -189,37 +210,50 @@ function fetchPosition(opts: { silent?: boolean; permissionGranted?: boolean } =
   }
 
   const timeoutMs = opts.permissionGranted ? GRANTED_TIMEOUT_MS : PROMPT_TIMEOUT_MS;
-  const run = requestOsPosition(timeoutMs).then((res) => {
+  const run = requestOsPosition(timeoutMs).then(async (res) => {
     const wasSilent = inflightSilent;
-    inflightLocate = undefined;
-    inflightSilent = false;
-    if (res.ok) {
-      cachedPermission = 'granted';
-      saveFix(res.position);
-      useAppStore.getState().setLocation({
-        status: isInUnitedStates(res.position) ? 'in-us' : 'outside-us',
-        position: res.position,
-      });
-      return res.position;
-    }
-    if (res.denied) {
-      cachedPermission = 'denied';
-      clearSavedFix();
-      useAppStore.getState().setLocation({ status: 'denied' });
-    } else if (!wasSilent) {
-      // Keep any previously known fix usable if a refresh failed; otherwise mark unavailable.
-      const prev = useAppStore.getState().location;
-      // (The status is already 'locating' here, so restore it from the position instead of reading it.)
-      if (prev.position) {
-        useAppStore.getState().setLocation({
-          status: isInUnitedStates(prev.position) ? 'in-us' : 'outside-us',
-          position: prev.position,
-        });
-      } else {
+    try {
+      if (res.ok) {
+        cachedPermission = 'granted';
+        saveFix(res.position);
+        const inUs = await safeIsInUs(res.position);
+        if (inUs !== undefined) {
+          useAppStore.getState().setLocation({
+            status: inUs ? 'in-us' : 'outside-us',
+            position: res.position,
+          });
+          return res.position;
+        }
+        if (!wasSilent) useAppStore.getState().setLocation({ status: 'unavailable' });
+        return undefined;
+      }
+      if (res.denied) {
+        cachedPermission = 'denied';
+        clearSavedFix();
+        useAppStore.getState().setLocation({ status: 'denied' });
+      } else if (!wasSilent) {
+        // Keep any previously known fix usable if a refresh failed; otherwise mark unavailable.
+        const prev = useAppStore.getState().location;
+        // (The status is already 'locating' here, so restore it from the position instead of reading it.)
+        if (prev.position) {
+          const inUs = await safeIsInUs(prev.position);
+          if (inUs !== undefined) {
+            useAppStore.getState().setLocation({
+              status: inUs ? 'in-us' : 'outside-us',
+              position: prev.position,
+            });
+            return undefined;
+          }
+        }
         useAppStore.getState().setLocation({ status: 'unavailable' });
       }
+      return undefined;
+    } finally {
+      if (inflightLocate === run) {
+        inflightLocate = undefined;
+        inflightSilent = false;
+      }
     }
-    return undefined;
   });
 
   inflightLocate = run;
@@ -232,7 +266,7 @@ function fetchPosition(opts: { silent?: boolean; permissionGranted?: boolean } =
  */
 export function prewarmLocation(): void {
   if (typeof navigator === 'undefined' || !navigator.geolocation) return;
-  void queryPermissionState().then((state) => {
+  void queryPermissionState().then(async (state) => {
     if (state === 'denied') {
       clearSavedFix();
       if (useAppStore.getState().location.status === 'unknown') {
@@ -246,10 +280,14 @@ export function prewarmLocation(): void {
     if (cached) {
       lastFix = cached;
       if (useAppStore.getState().location.status === 'unknown') {
-        useAppStore.getState().setLocation({
-          status: isInUnitedStates(cached.position) ? 'in-us' : 'outside-us',
-          position: cached.position,
-        });
+        const inUs = await safeIsInUs(cached.position);
+        // Re-check after await so a newer denied/locating/fresh fix is never overwritten.
+        if (inUs !== undefined && useAppStore.getState().location.status === 'unknown') {
+          useAppStore.getState().setLocation({
+            status: inUs ? 'in-us' : 'outside-us',
+            position: cached.position,
+          });
+        }
       }
       if (Date.now() - cached.at <= SOFT_REFRESH_MS) return;
     }
@@ -283,11 +321,17 @@ export function useLocationGate(opts: { onAutoLocated?: (p: LatLng) => void } = 
     }
 
     const pos = cached.position;
-    setLocation({ status: isInUnitedStates(pos) ? 'in-us' : 'outside-us', position: pos });
-    if (Date.now() - cached.at > SOFT_REFRESH_MS) {
-      void fetchPosition({ silent: true, permissionGranted: true });
-    }
-    return Promise.resolve(pos);
+    return safeIsInUs(pos).then((inUs) => {
+      if (inUs === undefined) {
+        setLocation({ status: 'unavailable' });
+        return undefined;
+      }
+      setLocation({ status: inUs ? 'in-us' : 'outside-us', position: pos });
+      if (Date.now() - cached.at > SOFT_REFRESH_MS) {
+        void fetchPosition({ silent: true, permissionGranted: true });
+      }
+      return pos;
+    });
   }, [setLocation]);
 
   useEffect(() => {
@@ -301,14 +345,16 @@ export function useLocationGate(opts: { onAutoLocated?: (p: LatLng) => void } = 
     if (cur.status !== 'unknown') return;
 
     let alive = true;
-    void queryPermissionState().then((state) => {
+    void queryPermissionState().then(async (state) => {
       if (!alive) return;
       if (state === 'granted') {
         const cached = freshMemoryFix() ?? readSessionFix();
         if (cached) {
           lastFix = cached;
+          const inUs = await safeIsInUs(cached.position);
+          if (!alive || inUs === undefined || useAppStore.getState().location.status !== 'unknown') return;
           setLocation({
-            status: isInUnitedStates(cached.position) ? 'in-us' : 'outside-us',
+            status: inUs ? 'in-us' : 'outside-us',
             position: cached.position,
           });
           opts.onAutoLocated?.(cached.position);

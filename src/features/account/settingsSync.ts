@@ -58,9 +58,12 @@ export interface SettingsSyncOptions {
   now?: () => number;
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   debounceMs?: number;
+  /** Minimum ms between automatic visibilitychange resume pulls when nothing is dirty locally (default 30 s). */
+  resumeCooldownMs?: number;
 }
 
 export const SYNC_META_KEY = 'throttle-coach.sync.v1';
+export const DEFAULT_RESUME_COOLDOWN_MS = 30_000;
 /** Applying order: the owner's car answers before the car itself; drive preferences before their safety weights. */
 const APPLY_ORDER: readonly SettingsKind[] = ['owner', 'app', 'drivePrefs', 'driveSafety'];
 
@@ -68,11 +71,13 @@ export function createSettingsSync(o: SettingsSyncOptions) {
   const now = o.now ?? Date.now;
   const storage = o.storage ?? safeLocalStorage();
   const debounceMs = o.debounceMs ?? 1_500;
+  const resumeCooldownMs = o.resumeCooldownMs ?? DEFAULT_RESUME_COOLDOWN_MS;
   const byKind = new Map(o.docs.map((d) => [d.kind, d]));
   let meta = loadMeta();
   let applying = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> | undefined;
+  let lastPullAt = -Infinity;
   /** A run asked for while one was in flight (a pull outranks a push). */
   let again: 'pull' | 'push' | undefined;
   const lastParts = new Map<SettingsKind, readonly unknown[]>();
@@ -186,6 +191,7 @@ export function createSettingsSync(o: SettingsSyncOptions) {
       else if (!s) m.changedAt = Math.max(m.changedAt, m.syncedAt + 1);
     }
     saveMeta();
+    lastPullAt = now();
     if (first && adopted.length) o.onAdopted?.(adopted);
   }
 
@@ -218,7 +224,10 @@ export function createSettingsSync(o: SettingsSyncOptions) {
   }
 
   const onVisible = () => {
-    if (document.visibilityState === 'visible') void run('pull');
+    if (document.visibilityState !== 'visible') return;
+    const anyDirty = APPLY_ORDER.some((k) => byKind.has(k) && dirty(k));
+    const elapsed = now() - lastPullAt;
+    if (anyDirty || elapsed < 0 || elapsed >= resumeCooldownMs) void run('pull');
   };
   const onOnline = () => void run('pull');
 
@@ -250,6 +259,7 @@ export function createSettingsSync(o: SettingsSyncOptions) {
     forget(previousUserId?: string) {
       if (timer) clearTimeout(timer);
       timer = undefined;
+      lastPullAt = -Infinity;
       const last = previousUserId ?? meta.userId ?? meta.lastUserId;
       meta = last ? { lastUserId: last, docs: {} } : { docs: {} };
       if (last) saveMeta();

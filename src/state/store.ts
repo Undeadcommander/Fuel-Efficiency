@@ -9,17 +9,34 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { api } from '../api/client';
-import { computePlan, computePlanSync, planWorkerAvailable, type PlanComputeInput, type PlanComputeResult } from '../engine/planWorker/client';
-import { buildDrivePlan } from '../engine/routePlan';
+import type { PlanComputeInput, PlanComputeResult } from '../engine/planWorker/compute';
 import { carKey, tuneVehicle } from '../engine/vehicleData/tuning';
 import { buildVehicleProfile } from '../engine/vehicleProfile';
-import { scoreRoutes } from '../engine/routeScoring';
 import { DEFAULT_STYLE, thrillLevel, withExhilaration } from '../shared/style';
 import { haversineM } from '../shared/geo';
 import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
-import { isInUnitedStates } from '../shared/usBoundary';
 import { vehicleForRequest } from '../shared/vehicleRequest';
 import { useOwnerData } from './ownerData';
+import { isChunkLoadError, isOffline } from '../lazyImport';
+
+type PlanEngine = typeof import('./planEngine');
+let planEngine: PlanEngine | undefined;
+let planEnginePromise: Promise<PlanEngine> | undefined;
+
+/** Loads the routing/scoring/cues/US-boundary engine chunk on demand (cached after first success; retries after failure). */
+export function loadPlanEngine(): Promise<PlanEngine> {
+  if (planEngine) return Promise.resolve(planEngine);
+  return (planEnginePromise ??= import('./planEngine').then(
+    (m) => {
+      planEngine = m;
+      return m;
+    },
+    (err) => {
+      planEnginePromise = undefined;
+      throw err;
+    },
+  ));
+}
 import type {
   DrivePlan,
   DrivingStyle,
@@ -317,6 +334,8 @@ interface RouteJob {
 
 /** Latest restyle() request; older worker answers are dropped. */
 let restyleToken = 0;
+/** Latest planDrive() call; an older one still waiting for the engine gives way. */
+let planDriveToken = 0;
 
 const PREFETCH_DEBOUNCE_MS = 350;
 /** Prefetched answers may wait a little longer than the 60 s revisit cache before the user presses Plan. */
@@ -361,8 +380,8 @@ function startRouteJob(
   return job;
 }
 
-/** Why the current trip can't be planned yet (undefined = ready). */
-function tripProblem(s: Pick<AppState, 'vehicle' | 'waypoints' | 'fixedPath'>): string | undefined {
+/** Fast synchronous trip validation (everything except the US polygon check, which lives in the lazy engine). */
+function tripBasicProblem(s: Pick<AppState, 'vehicle' | 'waypoints' | 'fixedPath'>): string | undefined {
   if (!s.vehicle) return 'Pick your car first.';
   const usable = s.waypoints.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng));
   const fixed = s.fixedPath && s.fixedPath.length >= 2;
@@ -370,7 +389,18 @@ function tripProblem(s: Pick<AppState, 'vehicle' | 'waypoints' | 'fixedPath'>): 
   if (!fixed && usable.length >= 2 && usable.every((p) => haversineM(p, usable[0]) < 30)) {
     return 'The start and destination are the same place. Pick a different destination.';
   }
-  if ([...usable, ...(s.fixedPath ?? [])].some((p) => !isInUnitedStates(p))) {
+  return undefined;
+}
+
+/** Full trip validation including the US polygon check. */
+function tripProblem(
+  s: Pick<AppState, 'vehicle' | 'waypoints' | 'fixedPath'>,
+  isInUs: (p: LatLng) => boolean,
+): string | undefined {
+  const basic = tripBasicProblem(s);
+  if (basic) return basic;
+  const usable = s.waypoints.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng));
+  if ([...usable, ...(s.fixedPath ?? [])].some((p) => !isInUs(p))) {
     return 'Route planning only works inside the United States. Move every stop onto US roads.';
   }
   return undefined;
@@ -403,7 +433,7 @@ export const useAppStore = create<AppState>()(
       const applyEnrichmentToState = () => {
         const cur = get();
         const resp = cur.routes.response;
-        if (!resp || !cur.vehicle) return;
+        if (!resp || !cur.vehicle || !planEngine) return;
         let changed = false;
         const warnings = new Set(resp.warnings);
         const candidates = resp.candidates.map((c) => {
@@ -416,11 +446,11 @@ export const useAppStore = create<AppState>()(
         });
         if (!changed) return;
         const response: RouteResponse = { ...resp, candidates, warnings: [...warnings] };
-        const scored = scoreRoutes(candidates, cur.vehicle, cur.style, cur.prices, cur.signals);
+        const scored = planEngine.scoreRoutes(candidates, cur.vehicle, cur.style, cur.prices, cur.signals);
         const curSel = cur.routes.scored.find((x) => x.route.id === cur.routes.selectedRouteId);
         const keep = cur.routes.userSelected ? scored.find((x) => x.route.id === curSel?.route.id) ?? scored.find((x) => routeKey(x) === routeKey(curSel)) : undefined;
         const selected = keep ?? scored[0];
-        const plan = selected ? buildDrivePlan(selected.route, cur.vehicle, cur.style, cur.prices, cur.signals) : cur.plan;
+        const plan = selected ? planEngine.buildDrivePlan(selected.route, cur.vehicle, cur.style, cur.prices, cur.signals) : cur.plan;
         const fetchedFor = cur.routes.fetchedFor;
         if (!cur.routes.streaming && fetchedFor && cur.routes.inputsKey && !candidates.some((c) => needsEnrichment(c, cur.departAt))) {
           setSessionCached(sessionCacheKey(cur.routes.inputsKey, fetchedFor, cur.vehicle.id), response, fetchedFor);
@@ -480,32 +510,39 @@ export const useAppStore = create<AppState>()(
       /** Speculative fetch as soon as the trip is complete, so pressing Plan joins it (or hits the cache) instantly. */
       const runRoutePrefetch = () => {
         prefetchTimer = undefined;
-        const s = get();
-        if (!prefetchEnabled || !s.vehicle || (s.step !== 'route' && s.step !== 'plan') || tripProblem(s) || inflight) return;
-        const inputsKey = planInputsKey(s);
-        const sig = requestSignature(s.style);
-        const fixed = Boolean(s.fixedPath?.length);
-        if (s.routes.response && s.routes.inputsKey === inputsKey && s.routes.fetchedFor && !needsRefetch(s.routes.fetchedFor, s.style, fixed)) return;
-        const key = sessionCacheKey(inputsKey, sig, s.vehicle.id);
-        if (getSessionCached(key)) return;
-        if (prefetchJob && prefetchJob.key === key && !prefetchJob.failed) return;
-        if (prefetchJob && !prefetchJob.adopted) prefetchJob.controller.abort();
-        const departAt = s.departAt;
-        const job = startRouteJob(key, routeRequestBody(s, s.vehicle), {
-          enrichNone: typeof api.enrichRoutes === 'function',
-          stream: true,
-        });
-        prefetchJob = job;
-        job.promise.then(
-          (response) => {
-            // Adopted by planRoutes: it caches the answer and enriches the selected route first itself.
-            if (job.controller.signal.aborted || job.adopted) return;
-            setSessionCached(key, response, sig, PREFETCH_CACHE_TTL_MS);
-            // Warm phase 2 as well (stop signs/lights, hills): it lands in the geometry cache for the plan.
-            requestEnrichment(response.candidates, departAt, inputsKey);
-          },
-          () => undefined,
-        );
+        const s0 = get();
+        // Offline, the engine import would fail and stay failed until a reload (see lazyImport.ts).
+        if (!prefetchEnabled || isOffline() || !s0.vehicle || (s0.step !== 'route' && s0.step !== 'plan') || tripBasicProblem(s0) || inflight) return;
+        const start = (engine: PlanEngine) => {
+          const s = get();
+          if (!prefetchEnabled || !s.vehicle || (s.step !== 'route' && s.step !== 'plan') || tripProblem(s, engine.isInUnitedStates) || inflight) return;
+          const inputsKey = planInputsKey(s);
+          const sig = requestSignature(s.style);
+          const fixed = Boolean(s.fixedPath?.length);
+          if (s.routes.response && s.routes.inputsKey === inputsKey && s.routes.fetchedFor && !needsRefetch(s.routes.fetchedFor, s.style, fixed)) return;
+          const key = sessionCacheKey(inputsKey, sig, s.vehicle.id);
+          if (getSessionCached(key)) return;
+          if (prefetchJob && prefetchJob.key === key && !prefetchJob.failed) return;
+          if (prefetchJob && !prefetchJob.adopted) prefetchJob.controller.abort();
+          const departAt = s.departAt;
+          const job = startRouteJob(key, routeRequestBody(s, s.vehicle), {
+            enrichNone: typeof api.enrichRoutes === 'function',
+            stream: true,
+          });
+          prefetchJob = job;
+          job.promise.then(
+            (response) => {
+              // Adopted by planRoutes: it caches the answer and enriches the selected route first itself.
+              if (job.controller.signal.aborted || job.adopted) return;
+              setSessionCached(key, response, sig, PREFETCH_CACHE_TTL_MS);
+              // Warm phase 2 as well (stop signs/lights, hills): it lands in the geometry cache for the plan.
+              requestEnrichment(response.candidates, departAt, inputsKey);
+            },
+            () => undefined,
+          );
+        };
+        if (planEngine) start(planEngine);
+        else void loadPlanEngine().then(start, () => undefined);
       };
 
       const scheduleRoutePrefetch = () => {
@@ -526,6 +563,8 @@ export const useAppStore = create<AppState>()(
 
       setStep: (step) => {
         set({ step });
+        // Warm the engine, but never while offline: a failed chunk can't be retried in this page (see lazyImport.ts).
+        if ((step === 'route' || step === 'drives') && !isOffline()) void loadPlanEngine().catch(() => undefined);
         if (step === 'route') scheduleRoutePrefetch();
         // Style changes made off the plan step skip the silent re-fetch (see setStyle); catch up when the user
         // comes back to a current plan that was fetched for other avoid/thrill settings.
@@ -609,10 +648,10 @@ export const useAppStore = create<AppState>()(
 
       planRoutes: async ({ isRefresh = false, silent = false, fresh = false, flavors } = {}) => {
         const state0 = get();
-        const { vehicle, style, departAt } = state0;
-        const problem = tripProblem(state0);
-        if (problem || !vehicle) {
-          set({ routes: { ...get().routes, status: 'error', error: problem ?? 'Pick your car first.' } });
+        const { vehicle, style } = state0;
+        const basicProblem = tripBasicProblem(state0);
+        if (basicProblem || !vehicle) {
+          set({ routes: { ...get().routes, status: 'error', error: basicProblem ?? 'Pick your car first.' } });
           return;
         }
 
@@ -620,34 +659,100 @@ export const useAppStore = create<AppState>()(
         const inputsKey = planInputsKey(get());
         const reqSig = requestSignature(style);
         const sKey = sessionCacheKey(inputsKey, reqSig, vehicle.id);
-        const sameAsCurrent =
-          before.inputsKey === inputsKey &&
-          before.fetchedFor?.avoidHighways === reqSig.avoidHighways &&
-          before.fetchedFor?.avoidTolls === reqSig.avoidTolls &&
-          before.fetchedFor?.thrill === reqSig.thrill;
         const canTwoPhase = typeof api.enrichRoutes === 'function';
+
+        let engine = planEngine;
+        if (!engine) {
+          // Enter loading synchronously before awaiting the lazy engine so races and UI spinners match immediately.
+          inflight?.abort();
+          const loadGuard = new AbortController();
+          inflight = loadGuard;
+          inflightSig = reqSig;
+          set({ routes: { ...before, status: 'loading', error: undefined } });
+          try {
+            engine = await loadPlanEngine();
+          } catch (err) {
+            if (loadGuard.signal.aborted || inflight !== loadGuard) return;
+            inflight = undefined;
+            inflightSig = undefined;
+            const cur = get().routes;
+            set({
+              routes: {
+                ...cur,
+                status: 'error',
+                streaming: false,
+                error: 'Could not load the route planner. Check your connection and try again.',
+              },
+            });
+            // The browser won't retry a failed chunk in this page: once the site answers again, reload (keeping
+            // the trip) and plan straight away. Offline, the error stays and the next press checks again.
+            if (isChunkLoadError(err)) {
+              void reloadKeepingTrip({
+                autoPlan: true,
+                // Only if the user is still looking at this failed trip when the site answers.
+                stillValid: () => {
+                  const now = get();
+                  return now.routes.status === 'error' && planInputsKey(now) === inputsKey && (now.step === 'route' || now.step === 'plan');
+                },
+              });
+            }
+            return;
+          }
+          if (loadGuard.signal.aborted || inflight !== loadGuard) return;
+          if (planInputsKey(get()) !== inputsKey) {
+            inflight = undefined;
+            inflightSig = undefined;
+            const cur = get().routes;
+            if (cur.status === 'loading' || cur.streaming) {
+              set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', streaming: false } });
+            }
+            return;
+          }
+          inflight = undefined;
+          inflightSig = undefined;
+        }
+
+        // Re-read state after any async engine load so style/routes edits made during loading aren't stale.
+        const freshState = get();
+        const curBefore = freshState.routes;
+        const activeVehicle = freshState.vehicle;
+        const activeStyle = freshState.style;
+        const activeDepartAt = freshState.departAt;
+        const activeReqSig = requestSignature(activeStyle);
+        const activeSKey = activeVehicle ? sessionCacheKey(inputsKey, activeReqSig, activeVehicle.id) : sKey;
+        const activeSameAsCurrent =
+          curBefore.inputsKey === inputsKey &&
+          curBefore.fetchedFor?.avoidHighways === activeReqSig.avoidHighways &&
+          curBefore.fetchedFor?.avoidTolls === activeReqSig.avoidTolls &&
+          curBefore.fetchedFor?.thrill === activeReqSig.thrill;
+
+        const problem = tripProblem(freshState, engine.isInUnitedStates);
+        if (problem || !activeVehicle) {
+          set({ routes: { ...curBefore, status: 'error', error: problem ?? 'Pick your car first.' } });
+          return;
+        }
 
         // A new trip: work for other trips is no longer wanted (prefetches and enrichment for these inputs keep going).
         if (prefetchTimer !== undefined) clearTimeout(prefetchTimer);
         prefetchTimer = undefined;
-        if (prefetchJob && prefetchJob.key !== sKey) cancelRoutePrefetch();
+        if (prefetchJob && prefetchJob.key !== activeSKey) cancelRoutePrefetch();
         abortEnrichment(inputsKey);
 
         // Browser-local session cache: recently fetched (or prefetched) inputs/style answer instantly.
         // Pressing "Plan my drive" on the already-shown route or requesting a manual/timer traffic refresh still fetches fresh data.
-        if (!fresh && !flavors && !sameAsCurrent && (!isRefresh || silent)) {
-          const cached = getSessionCached(sKey);
+        if (!fresh && !flavors && !activeSameAsCurrent && (!isRefresh || silent)) {
+          const cached = getSessionCached(activeSKey);
           if (cached) {
             inflight?.abort();
             inflight = undefined;
             inflightSig = undefined;
             const now = get();
-            const v = now.vehicle ?? vehicle;
-            const candidates = cached.response.candidates.map((c) => withCachedEnrichment(c, departAt));
+            const v = now.vehicle ?? activeVehicle;
+            const candidates = cached.response.candidates.map((c) => withCachedEnrichment(c, activeDepartAt));
             const response: RouteResponse = { ...cached.response, candidates };
-            const scored = scoreRoutes(candidates, v, now.style, now.prices, now.signals);
+            const scored = engine.scoreRoutes(candidates, v, now.style, now.prices, now.signals);
             const selected = scored[0];
-            const plan = selected ? buildDrivePlan(selected.route, v, now.style, now.prices, now.signals) : undefined;
+            const plan = selected ? engine.buildDrivePlan(selected.route, v, now.style, now.prices, now.signals) : undefined;
             set({
               routes: {
                 status: 'ready',
@@ -663,17 +768,17 @@ export const useAppStore = create<AppState>()(
               trafficNotice: isRefresh ? now.trafficNotice : undefined,
               step: !isRefresh && now.step === 'route' ? 'plan' : now.step,
             });
-            if (canTwoPhase) enrichSelectedFirst(candidates, selected?.route.id, departAt, inputsKey);
+            if (canTwoPhase) enrichSelectedFirst(candidates, selected?.route.id, activeDepartAt, inputsKey);
             return;
           }
         }
 
         inflight?.abort();
         // Join a speculative prefetch for exactly these inputs instead of starting over.
-        const adoptable = !fresh && !flavors && prefetchJob && prefetchJob.key === sKey && !prefetchJob.failed && !prefetchJob.controller.signal.aborted;
+        const adoptable = !fresh && !flavors && prefetchJob && prefetchJob.key === activeSKey && !prefetchJob.failed && !prefetchJob.controller.signal.aborted;
         const job: RouteJob = adoptable
           ? prefetchJob!
-          : startRouteJob(sKey, routeRequestBody(get(), vehicle, flavors), {
+          : startRouteJob(activeSKey, routeRequestBody(get(), activeVehicle, flavors), {
               fresh,
               enrichNone: canTwoPhase,
               // Stream only a brand-new plan; refreshes swap in the finished answer so the screen doesn't flicker.
@@ -685,9 +790,9 @@ export const useAppStore = create<AppState>()(
         }
         const controller = job.controller;
         inflight = controller;
-        inflightSig = reqSig;
-        const prevBest = before.scored[0];
-        set({ routes: { ...before, status: 'loading', error: undefined } });
+        inflightSig = activeReqSig;
+        const prevBest = curBefore.scored[0];
+        set({ routes: { ...curBefore, status: 'loading', error: undefined } });
 
         // Progressive rendering: show (and start enriching) each route the moment it is streamed.
         const provisional: RouteCandidate[] = [];
@@ -697,32 +802,32 @@ export const useAppStore = create<AppState>()(
           if (planInputsKey(get()) !== inputsKey) return;
           provisional.push(c);
           const now = get();
-          const v = now.vehicle ?? vehicle;
-          const candidates = provisional.map((x) => withCachedEnrichment(x, departAt));
-          const scored = scoreRoutes(candidates, v, now.style, now.prices, now.signals);
+          const v = now.vehicle ?? activeVehicle;
+          const candidates = provisional.map((x) => withCachedEnrichment(x, activeDepartAt));
+          const scored = engine.scoreRoutes(candidates, v, now.style, now.prices, now.signals);
           const cur = now.routes;
           const keepId = cur.streaming && cur.userSelected && cur.inputsKey === inputsKey ? cur.selectedRouteId : undefined;
           const keep = keepId ? scored.find((x) => x.route.id === keepId) : undefined;
           const selected = keep ?? scored[0];
-          const plan = selected ? buildDrivePlan(selected.route, v, now.style, now.prices, now.signals) : undefined;
+          const plan = selected ? engine.buildDrivePlan(selected.route, v, now.style, now.prices, now.signals) : undefined;
           const fetchedAt = new Date().toISOString();
           set({
             routes: {
               status: 'ready',
-              response: { candidates, fetchedAt, trafficSource: departAt ? 'tomtom-predicted' : 'tomtom-live', warnings: [] },
+              response: { candidates, fetchedAt, trafficSource: activeDepartAt ? 'tomtom-predicted' : 'tomtom-live', warnings: [] },
               scored,
               selectedRouteId: selected?.route.id,
               userSelected: Boolean(keep),
               lastFetchedAt: fetchedAt,
               inputsKey,
-              fetchedFor: reqSig,
+              fetchedFor: activeReqSig,
               streaming: true,
             },
             plan,
             trafficNotice: undefined,
             step: now.step === 'route' ? 'plan' : now.step,
           });
-          if (canTwoPhase && provisional.length === 1) requestEnrichment([c], departAt, inputsKey);
+          if (canTwoPhase && provisional.length === 1) requestEnrichment([c], activeDepartAt, inputsKey);
         };
         for (const c of job.streamed) onStreamed(c);
         job.listeners.add(onStreamed);
@@ -763,8 +868,8 @@ export const useAppStore = create<AppState>()(
           // Geometry the app already enriched (an unchanged road on refresh, a streamed route) gets it back at once.
           const enrichWarnings = new Set(response.warnings);
           const candidates = response.candidates.map((c) => {
-            const m = withCachedEnrichment(c, departAt);
-            if (m !== c) for (const w of getEnrichment(geometryKey(c, departAt))?.warnings ?? []) enrichWarnings.add(w);
+            const m = withCachedEnrichment(c, activeDepartAt);
+            if (m !== c) for (const w of getEnrichment(geometryKey(c, activeDepartAt))?.warnings ?? []) enrichWarnings.add(w);
             return m;
           });
           response = { ...response, candidates, warnings: [...enrichWarnings] };
@@ -772,8 +877,8 @@ export const useAppStore = create<AppState>()(
           // Re-read everything the user may have changed while the request was in flight
           // (style slider, prices, a route they picked) so a late response never reverts it.
           const now = get();
-          const v = now.vehicle ?? vehicle;
-          const scored = scoreRoutes(response.candidates, v, now.style, now.prices, now.signals);
+          const v = now.vehicle ?? activeVehicle;
+          const scored = engine.scoreRoutes(response.candidates, v, now.style, now.prices, now.signals);
           const best = scored[0];
           const cur = now.routes;
           const curSelected = cur.scored.find((s) => s.route.id === cur.selectedRouteId);
@@ -783,7 +888,7 @@ export const useAppStore = create<AppState>()(
                 scored.find((s) => routeKey(s) === routeKey(curSelected))
               : undefined;
           const selected = keep ?? best;
-          const plan = selected ? buildDrivePlan(selected.route, v, now.style, now.prices, now.signals) : undefined;
+          const plan = selected ? engine.buildDrivePlan(selected.route, v, now.style, now.prices, now.signals) : undefined;
 
           // A new (non-refresh) plan starts with a clean slate.
           let trafficNotice: TrafficNotice | undefined = isRefresh ? now.trafficNotice : undefined;
@@ -791,7 +896,7 @@ export const useAppStore = create<AppState>()(
             const at = new Date().toISOString();
             const completeness = (r: ScoredRoute['route'] | undefined) =>
               r?.trafficControls === undefined ? 'none' : (r.trafficControlsUnknownSpans?.length ?? 0) > 0 ? 'partial' : 'full';
-            const hadControls = (s: ScoredRoute) => completeness(before.scored.find((o) => routeKey(o) === routeKey(s))?.route);
+            const hadControls = (s: ScoredRoute) => completeness(curBefore.scored.find((o) => routeKey(o) === routeKey(s))?.route);
             const hasControls = (s: ScoredRoute) => completeness(scored.find((o) => routeKey(o) === routeKey(s))?.route);
             const controlsChanged = [best, prevBest].some((s) => hadControls(s) !== hasControls(s));
             if (routeKey(best) !== routeKey(prevBest) && controlsChanged) {
@@ -818,8 +923,8 @@ export const useAppStore = create<AppState>()(
             }
           }
 
-          const needEnrich = canTwoPhase ? response.candidates.filter((c) => needsEnrichment(c, departAt)) : [];
-          if (!needEnrich.length && now.vehicle?.id === vehicle.id) setSessionCached(sKey, response, reqSig);
+          const needEnrich = canTwoPhase ? response.candidates.filter((c) => needsEnrichment(c, activeDepartAt)) : [];
+          if (!needEnrich.length && now.vehicle?.id === activeVehicle.id) setSessionCached(activeSKey, response, activeReqSig);
 
           set({
             routes: {
@@ -830,7 +935,7 @@ export const useAppStore = create<AppState>()(
               userSelected: Boolean(keep),
               lastFetchedAt: response.fetchedAt,
               inputsKey,
-              fetchedFor: reqSig,
+              fetchedFor: activeReqSig,
               streaming: false,
             },
             plan,
@@ -839,7 +944,7 @@ export const useAppStore = create<AppState>()(
             step: !isRefresh && get().step === 'route' ? 'plan' : get().step,
           });
 
-          if (needEnrich.length) enrichSelectedFirst(needEnrich, selected?.route.id, departAt, inputsKey);
+          if (needEnrich.length) enrichSelectedFirst(needEnrich, selected?.route.id, activeDepartAt, inputsKey);
         } catch (err) {
           finished = true;
           if (controller.signal.aborted) return;
@@ -849,7 +954,7 @@ export const useAppStore = create<AppState>()(
           const cur = get().routes;
           // Streamed routes stay on screen: give all of them their stop signs/lights and hills.
           if (cur.streaming && cur.response && canTwoPhase) {
-            enrichSelectedFirst(cur.response.candidates, cur.selectedRouteId, departAt, inputsKey);
+            enrichSelectedFirst(cur.response.candidates, cur.selectedRouteId, activeDepartAt, inputsKey);
           }
           set({
             routes:
@@ -893,40 +998,61 @@ export const useAppStore = create<AppState>()(
         const apply = (r: PlanComputeResult) =>
           set({ routes: { ...get().routes, scored: r.scored, selectedRouteId: r.selectedRouteId }, plan: r.plan });
         const token = ++restyleToken;
-        if (!planWorkerAvailable()) return apply(computePlanSync(input));
-        // Off the main thread: sliders and inputs stay responsive while every candidate is re-scored.
-        void computePlan(input).then(
-          (r) => {
-            const cur = get();
-            // A newer edit, a new response or enrichment already re-planned with fresher inputs.
-            if (token !== restyleToken || cur.routes.response?.candidates !== input.candidates) return;
-            if (cur.vehicle !== vehicle || cur.style !== style || cur.prices !== prices || cur.signals !== signals) return;
-            // The user picked a route meanwhile (selectRoute already planned it with these inputs): keep their pick.
-            if (cur.routes.selectedRouteId !== routes.selectedRouteId || cur.routes.userSelected !== routes.userSelected) {
-              return set({ routes: { ...cur.routes, scored: r.scored } });
-            }
-            apply(r);
-          },
-          () => undefined,
-        );
+        const runWith = (engine: PlanEngine) => {
+          if (!engine.planWorkerAvailable()) return apply(engine.computePlanSync(input));
+          // Off the main thread: sliders and inputs stay responsive while every candidate is re-scored.
+          void engine.computePlan(input).then(
+            (r) => {
+              const cur = get();
+              // A newer edit, a new response or enrichment already re-planned with fresher inputs.
+              if (token !== restyleToken || cur.routes.response?.candidates !== input.candidates) return;
+              if (cur.vehicle !== vehicle || cur.style !== style || cur.prices !== prices || cur.signals !== signals) return;
+              // The user picked a route meanwhile (selectRoute already planned it with these inputs): keep their pick.
+              if (cur.routes.selectedRouteId !== routes.selectedRouteId || cur.routes.userSelected !== routes.userSelected) {
+                return set({ routes: { ...cur.routes, scored: r.scored } });
+              }
+              apply(r);
+            },
+            () => undefined,
+          );
+        };
+        if (planEngine) runWith(planEngine);
+        // First use: re-run against the state current once the engine arrives (the captured input may be stale by then).
+        else void loadPlanEngine().then(() => { if (token === restyleToken) get().restyle(opts); }, () => undefined);
       },
 
       selectRoute: (routeId) => {
         const { vehicle, style, prices, signals, routes } = get();
         const chosen = routes.scored.find((s) => s.route.id === routeId);
         if (!vehicle || !chosen) return;
+        if (!planEngine) {
+          // First use: pick again once the engine arrives, against the routes and settings current by then.
+          void loadPlanEngine().then(() => get().selectRoute(routeId), () => undefined);
+          return;
+        }
         set({
           routes: { ...routes, selectedRouteId: routeId, userSelected: routeId !== routes.scored[0]?.route.id },
-          plan: buildDrivePlan(chosen.route, vehicle, style, prices, signals),
+          plan: planEngine.buildDrivePlan(chosen.route, vehicle, style, prices, signals),
         });
       },
       planDrive: async (drive) => {
         const path = thinPath(drive.route.points);
         if (path.length < 2) return false;
-        const { vehicle, style, prices, signals, departAt } = get();
         const start = path[0];
         const end = path[path.length - 1];
-        if (!vehicle || !isInUnitedStates(start) || !isInUnitedStates(end)) {
+        const token = ++planDriveToken;
+        const stepAtStart = get().step;
+        let engine: PlanEngine | undefined;
+        try {
+          engine = await loadPlanEngine();
+        } catch {
+          // Offline or a stale deploy: fall through to the route step, where planRoutes shows the error and a retry
+          // (left on the drives step, the error would be invisible and "Plan this drive" would just stop spinning).
+        }
+        // Another drive was picked, or the user moved on, while the engine loaded: that choice wins.
+        if (token !== planDriveToken || get().step !== stepAtStart) return false;
+        const { vehicle, style, prices, signals, departAt } = get();
+        if (!engine || !vehicle || !engine.isInUnitedStates(start) || !engine.isInUnitedStates(end)) {
           // Fall back to standard validation/error UI on the route step.
           get().setWaypoints([
             { id: `drive-start-${drive.id}`, label: `${drive.name} (start)`, kind: 'start', lat: start.lat, lng: start.lng },
@@ -964,9 +1090,9 @@ export const useAppStore = create<AppState>()(
           warnings: [],
         };
         const nextInputsKey = planInputsKey({ waypoints, fixedPath: path, departAt });
-        const scored = scoreRoutes([candidate], vehicle, style, prices, signals);
+        const scored = engine.scoreRoutes([candidate], vehicle, style, prices, signals);
         const selected = scored[0];
-        const plan = selected ? buildDrivePlan(selected.route, vehicle, style, prices, signals) : undefined;
+        const plan = selected ? engine.buildDrivePlan(selected.route, vehicle, style, prices, signals) : undefined;
         if (!selected || !plan) return false;
 
         set({
@@ -1211,3 +1337,131 @@ export function applySavedAppSettings(raw: unknown): void {
   }
   if (next.trafficAutoRefresh !== cur.trafficAutoRefresh) cur.setTrafficAutoRefresh(next.trafficAutoRefresh);
 }
+
+// ---------------------------------------------------------------------------
+// Recovering from a code chunk that failed to load (see src/lazyImport.ts)
+// ---------------------------------------------------------------------------
+
+const RELOAD_TRIP_KEY = 'throttle-coach.reload-trip.v1';
+const RELOADED_AT_KEY = 'throttle-coach.chunk-reload-at.v1';
+/** A restore older than this belongs to some earlier visit. */
+const RELOAD_TRIP_MAX_AGE_MS = 2 * 60_000;
+/** At most one recovery reload per this window, so a chunk that is really gone can't cause a reload loop. */
+const RELOAD_COOLDOWN_MS = 30_000;
+
+interface ReloadTrip {
+  at: number;
+  step: Step;
+  waypoints: Waypoint[];
+  fixedPath?: LatLng[];
+  departAt?: string;
+  departTimeZone?: string;
+  autoPlan?: boolean;
+}
+
+const STEPS: readonly Step[] = ['vehicle', 'style', 'route', 'plan', 'drives'];
+const isPoint = (p: unknown): p is LatLng =>
+  typeof p === 'object' && p !== null && Number.isFinite((p as LatLng).lat) && Number.isFinite((p as LatLng).lng);
+
+/**
+ * Reloads the page to retry a code chunk that failed to load (in Chromium nothing else retries it), keeping this tab's
+ * trip so nothing is lost. Does nothing, and resolves false, while the site is unreachable (a reload would show the
+ * browser's offline page) or right after another recovery reload.
+ */
+export async function reloadKeepingTrip(
+  opts: { autoPlan?: boolean; force?: boolean; stillValid?: () => boolean } = {},
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  // An explicit "Reload page": keep the trip and reload whatever the checks below would say.
+  if (opts.force) {
+    saveTripForReload(opts.autoPlan);
+    window.location.reload();
+    return true;
+  }
+  if (isOffline() || reloadCheck) return false;
+  try {
+    const last = Number(window.sessionStorage.getItem(RELOADED_AT_KEY));
+    if (Number.isFinite(last) && Date.now() - last >= 0 && Date.now() - last < RELOAD_COOLDOWN_MS) return false;
+  } catch {
+    return false; // without session storage the loop guard can't work
+  }
+  reloadCheck = fetch(window.location.href, { method: 'HEAD', cache: 'no-store' }).then(
+    (res) => res.ok,
+    () => false,
+  );
+  let reachable: boolean;
+  try {
+    reachable = await reloadCheck;
+  } finally {
+    reloadCheck = undefined;
+  }
+  if (!reachable || (opts.stillValid && !opts.stillValid())) return false;
+  if (!saveTripForReload(opts.autoPlan)) return false;
+  try {
+    window.sessionStorage.setItem(RELOADED_AT_KEY, String(Date.now()));
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
+}
+
+/** One reachability check at a time (a second caller just doesn't reload). */
+let reloadCheck: Promise<boolean> | undefined;
+
+function saveTripForReload(autoPlan?: boolean): boolean {
+  const s = useAppStore.getState();
+  const trip: ReloadTrip = {
+    at: Date.now(),
+    step: s.step,
+    waypoints: s.waypoints.filter(isPoint),
+    ...(s.fixedPath?.length ? { fixedPath: s.fixedPath } : {}),
+    ...(s.departAt ? { departAt: s.departAt } : {}),
+    ...(s.departTimeZone ? { departTimeZone: s.departTimeZone } : {}),
+    ...(autoPlan ? { autoPlan: true } : {}),
+  };
+  try {
+    window.sessionStorage.setItem(RELOAD_TRIP_KEY, JSON.stringify(trip));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** After a recovery reload: put the trip and step back (and plan, when that is what the user was doing). */
+export function restoreTripAfterReload(): void {
+  let raw: string | null;
+  try {
+    raw = window.sessionStorage.getItem(RELOAD_TRIP_KEY);
+    if (raw === null) return;
+    window.sessionStorage.removeItem(RELOAD_TRIP_KEY);
+  } catch {
+    return;
+  }
+  let t: Partial<ReloadTrip>;
+  try {
+    t = JSON.parse(raw) as Partial<ReloadTrip>;
+  } catch {
+    return;
+  }
+  const age = Date.now() - Number(t.at);
+  if (!(age >= 0 && age < RELOAD_TRIP_MAX_AGE_MS)) return;
+  const waypoints = Array.isArray(t.waypoints)
+    ? t.waypoints.filter(
+        (w): w is Waypoint =>
+          isPoint(w) && typeof w.id === 'string' && typeof w.label === 'string' && typeof w.kind === 'string',
+      )
+    : [];
+  const fixedPath = Array.isArray(t.fixedPath) && t.fixedPath.every(isPoint) && t.fixedPath.length >= 2 ? t.fixedPath : undefined;
+  const departAt = typeof t.departAt === 'string' && Number.isFinite(Date.parse(t.departAt)) ? t.departAt : undefined;
+  const store = useAppStore.getState();
+  if (!store.vehicle) return;
+  const departTimeZone = departAt && typeof t.departTimeZone === 'string' ? t.departTimeZone : undefined;
+  if (waypoints.length || fixedPath) useAppStore.setState({ waypoints, fixedPath, departAt, departTimeZone });
+  const step = STEPS.includes(t.step as Step) ? (t.step as Step) : 'vehicle';
+  // A plan isn't kept across the reload: go back to the route step and re-plan.
+  store.setStep(step === 'plan' ? 'route' : step);
+  if ((t.autoPlan || step === 'plan') && !tripBasicProblem(useAppStore.getState())) void useAppStore.getState().planRoutes();
+}
+
+if (typeof window !== 'undefined') restoreTripAfterReload();

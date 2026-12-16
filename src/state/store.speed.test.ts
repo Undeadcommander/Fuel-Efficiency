@@ -14,9 +14,11 @@ vi.mock('../api/client', () => ({
   },
 }));
 
-const { useAppStore, clearSessionRouteCache, clearEnrichmentCache, setRoutePrefetchEnabled, geometryKey, DEFAULT_PRICES } = await import('./store');
+const { useAppStore, clearSessionRouteCache, clearEnrichmentCache, setRoutePrefetchEnabled, geometryKey, DEFAULT_PRICES, loadPlanEngine } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
 const { DEFAULT_SIGNAL_SETTINGS } = await import('../shared/signals');
+// In the app, entering the Route step preloads the plan engine before the user clicks Plan.
+await loadPlanEngine();
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
