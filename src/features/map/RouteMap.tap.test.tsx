@@ -146,6 +146,44 @@ describe('RouteMap: touch tap confirmation', () => {
     expect(await screen.findByText(CONFIRM.prompt)).toBeInTheDocument();
   });
 
+  it('a finger tap whose click claims to be a mouse (iOS WebKit) still asks, and gets the finger-sized route margin', async () => {
+    const onMapClick = vi.fn();
+    const onSelectRoute = vi.fn();
+    const { map, el } = await mountMap(
+      <RouteMap {...props} onSelectRoute={onSelectRoute} onMapClick={onMapClick} touchClickConfirm={CONFIRM} />,
+    );
+    const fingerDown = () => {
+      const down = new MouseEvent('pointerdown', { bubbles: true });
+      Object.defineProperty(down, 'pointerType', { value: 'touch' });
+      act(() => {
+        el.dispatchEvent(down);
+      });
+    };
+    // 24 px off the alternative: outside the mouse margin, inside the finger one.
+    fingerDown();
+    tap(map, ALT.points[0].lat, 24, 'mouse');
+    expect(onSelectRoute).toHaveBeenCalledWith(ALT.id);
+    expect(onMapClick).not.toHaveBeenCalled();
+
+    fingerDown();
+    tap(map, SELECTED.points[0].lat, 200, 'mouse');
+    expect(onMapClick).not.toHaveBeenCalled();
+    expect(await screen.findByText(CONFIRM.prompt)).toBeInTheDocument();
+
+    // A real mouse press afterwards (touch laptop) goes back to acting at once.
+    const mouseDown = new MouseEvent('pointerdown', { bubbles: true });
+    Object.defineProperty(mouseDown, 'pointerType', { value: 'mouse' });
+    act(() => {
+      el.dispatchEvent(mouseDown);
+    });
+    tap(map, SELECTED.points[0].lat, 200, 'mouse'); // dismisses the open prompt
+    act(() => {
+      el.dispatchEvent(mouseDown);
+    });
+    tap(map, SELECTED.points[0].lat, 200, 'mouse');
+    expect(onMapClick).toHaveBeenCalledTimes(1);
+  });
+
   it('the click from the prompt\'s own button (already unmounted by then) does not open a new prompt', async () => {
     const onMapClick = vi.fn();
     const { map } = await mountMap(<RouteMap {...props} onMapClick={onMapClick} touchClickConfirm={CONFIRM} />);

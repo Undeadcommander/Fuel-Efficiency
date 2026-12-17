@@ -1323,8 +1323,10 @@ function MapTapHandler(props: MapTapHandlerProps) {
         // confirm button (React handles it first and unmounts the popup), so `closest` can no longer see the popup.
         if (target && target.isConnected === false) return;
         if (target?.closest?.('.leaflet-marker-icon, .leaflet-popup, .leaflet-control, .rm-hit:not(.rm-hit--static)')) return;
+        // Either signal is enough: iOS WebKit (Safari, and Brave/Chrome on iPhone) reports a finger tap's click as
+        // pointerType "mouse", while its pointerdown/touchstart are reliable. A real mouse press resets lastPointer.
         const eventPointer = (e.originalEvent as PointerEvent | undefined)?.pointerType;
-        const touch = (eventPointer || lastPointer.current) === 'touch';
+        const touch = eventPointer === 'touch' || lastPointer.current === 'touch';
         if (onSelectRoute && routes.length > 0) {
           const hit = routeNear(map, e, routes, touch ? TOUCH_ROUTE_SNAP_PX : MOUSE_ROUTE_SNAP_PX);
           if (hit) {
