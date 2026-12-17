@@ -30,8 +30,8 @@ tells the user when they are in an unsupported area.
   `npm run worker:deploy`. The dashboard settings can drift from this file: check them through the Cloudflare API.
   **Daily catalog check:** the Worker's Cron Trigger (`wrangler.jsonc`, `server/lib/catalogRefresh.ts`) rebuilds the
   frontend through a Pages deploy hook (Worker secret `PAGES_DEPLOY_HOOK_URL`, set with `wrangler secret put`; deploys
-  neither set nor clear it) when fueleconomy.gov is reachable and the live vehicle catalog is empty, was carried over
-  during an outage (retried every other day), or is older than EPA's dataset. No push is needed for fresh EPA data.
+  neither set nor clear it) when fueleconomy.gov is reachable and the live vehicle catalog is missing, empty or was
+  carried over during an outage (empty/carried over: retried every other day), or is older than EPA's dataset. No push is needed for fresh EPA data.
   Worker CORS takes exact
   origins in `ALLOWED_ORIGINS` (`wrangler.jsonc`); Pages preview URLs (`<hash>.throttle-coach.pages.dev`) are
   intentionally not allowed.

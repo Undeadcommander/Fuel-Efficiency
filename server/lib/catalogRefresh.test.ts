@@ -14,8 +14,9 @@ const index = (extra: Record<string, unknown> = {}) => ({
 });
 
 interface World {
-  dataset?: { status: number; lastModified?: string; headStatus?: number } | 'network-error';
+  dataset?: { status: number; lastModified?: string; headStatus?: number; html?: boolean } | 'network-error';
   live?: unknown;
+  liveStatus?: number;
   hook?: number | 'network-error';
 }
 
@@ -26,9 +27,12 @@ function fakeFetch(world: World) {
       const d = world.dataset ?? { status: 200, lastModified: 'Fri, 20 Nov 2026 14:30:38 GMT' };
       if (d === 'network-error') throw new TypeError('fetch failed');
       const status = init?.method === 'HEAD' && d.headStatus ? d.headStatus : d.status;
-      return new Response(null, { status, headers: d.lastModified ? { 'last-modified': d.lastModified } : {} });
+      const headers: Record<string, string> = d.html ? { 'content-type': 'text/html' } : { 'content-type': 'application/zip' };
+      if (d.lastModified) headers['last-modified'] = d.lastModified;
+      return new Response(null, { status, headers });
     }
     if (url.startsWith(`${CATALOG}/index.json?check=`)) {
+      if (world.liveStatus) return new Response('upstream error', { status: world.liveStatus });
       if (world.live === undefined) return new Response('<html></html>', { headers: { 'content-type': 'text/html' } });
       return new Response(JSON.stringify(world.live), { headers: { 'content-type': 'application/json' } });
     }
@@ -49,6 +53,18 @@ describe('decideCatalogRebuild', () => {
     expect(d).toEqual({ rebuild: false, reason: expect.stringContaining('not reachable (HTTP 503)') });
     const offline = await decideCatalogRebuild({ catalogUrl: CATALOG, fetchImpl: fakeFetch({ dataset: 'network-error', live: index() }) });
     expect(offline.rebuild).toBe(false);
+    const maintenancePage = await decideCatalogRebuild({
+      catalogUrl: CATALOG,
+      fetchImpl: fakeFetch({ dataset: { status: 200, html: true }, live: index({ years: [] }) }),
+    });
+    expect(maintenancePage).toEqual({ rebuild: false, reason: expect.stringContaining('HTML instead of the dataset') });
+  });
+
+  it('starts nothing when the live catalog cannot be read for reasons other than being absent', async () => {
+    const d = await decideCatalogRebuild({ catalogUrl: CATALOG, fetchImpl: fakeFetch({ liveStatus: 503 }) });
+    expect(d).toEqual({ rebuild: false, reason: expect.stringContaining('could not be read (HTTP 503)') });
+    const absent = await decideCatalogRebuild({ catalogUrl: CATALOG, fetchImpl: fakeFetch({ liveStatus: 404 }) });
+    expect(absent).toEqual({ rebuild: true, reason: expect.stringContaining('missing or unreadable (HTTP 404)') });
   });
 
   it('rebuilds once fueleconomy.gov is back and the live catalog was carried over, empty or unreadable', async () => {
@@ -57,7 +73,8 @@ describe('decideCatalogRebuild', () => {
       fetchImpl: fakeFetch({ live: index({ carriedOver: { from: 'x', at: 'y', reason: 'download failed: HTTP 503' } }) }),
     });
     expect(carried).toEqual({ rebuild: true, reason: expect.stringContaining('carried over (download failed: HTTP 503)') });
-    expect((await decideCatalogRebuild({ catalogUrl: CATALOG, fetchImpl: fakeFetch({ live: index({ years: [] }) }) })).reason).toMatch(/empty/);
+    const now = Date.parse('2026-12-17T10:17:00Z');
+    expect((await decideCatalogRebuild({ catalogUrl: CATALOG, now, fetchImpl: fakeFetch({ live: index({ years: [] }) }) })).reason).toMatch(/is empty/);
     expect((await decideCatalogRebuild({ catalogUrl: CATALOG, fetchImpl: fakeFetch({}) })).reason).toMatch(/missing or unreadable/);
   });
 
@@ -73,12 +90,18 @@ describe('decideCatalogRebuild', () => {
     expect(noDate.rebuild).toBe(false);
   });
 
-  it('retries a recently carried-over catalog only every other day', async () => {
+  it('retries a recently carried-over or empty catalog only every other day', async () => {
     const now = Date.parse('2026-12-17T10:17:00Z');
     const carried = (hoursAgo: number) =>
       index({ carriedOver: { from: 'x', at: new Date(now - hoursAgo * 3600_000).toISOString(), reason: 'HTTP 503' } });
     const recent = await decideCatalogRebuild({ catalogUrl: CATALOG, now, fetchImpl: fakeFetch({ live: carried(24) }) });
-    expect(recent).toEqual({ rebuild: false, reason: expect.stringContaining('carried over 24 h ago; retrying later') });
+    expect(recent).toEqual({ rebuild: false, reason: expect.stringContaining('carried over (built 24 h ago); retrying later') });
+    const emptyRecent = await decideCatalogRebuild({
+      catalogUrl: CATALOG,
+      now,
+      fetchImpl: fakeFetch({ live: index({ years: [], builtAt: new Date(now - 3600_000).toISOString() }) }),
+    });
+    expect(emptyRecent).toEqual({ rebuild: false, reason: expect.stringContaining('empty (built 1 h ago)') });
     const old = await decideCatalogRebuild({
       catalogUrl: CATALOG,
       now,
