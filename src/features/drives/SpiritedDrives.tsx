@@ -17,7 +17,7 @@ import { milesToMeters } from '../../shared/units';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import type { GeoBounds, LatLng, SpiritedDrive, Waypoint } from '../../shared/types';
 import { useAppStore } from '../../state/store';
-import { RouteMap } from '../map/RouteMap';
+import { RouteMap, type TouchClickConfirm } from '../map/RouteMap';
 import { prefersReducedMotion } from '../map/mapEnv';
 import { reverseGeocode } from '../route/geocodeApi';
 import { useLocationGate } from '../route/useLocationGate';
@@ -26,7 +26,7 @@ import { DriveCard } from './DriveCard';
 import { highlightCues, orderByFit, REMOTE_START_THRESHOLD_M } from './driveFormat';
 import { findNearbyScenicStops, type NearbyScenicStop } from '../../engine/drives/roadTiles';
 import { useAreaRoadTiles } from './roadTilesClient';
-import { useDrivesStore, variantForAllowPopulated, type DriveCenter } from './drivesStore';
+import { useDrivesStore, variantForAllowPopulated, type DriveAreaSnapshot, type DriveCenter } from './drivesStore';
 import { DrivesToolbar, type AreaSummary } from './DrivesToolbar';
 import { MyDrivesPanel } from './saved/MyDrivesPanel';
 import { useMyDrives } from './saved/myDrivesStore';
@@ -60,6 +60,9 @@ const HIDDEN_LABEL: Record<HiddenReason, string> = {
   'too-long': 'longer than your maximum',
   'out-and-back': 'out-and-back',
 };
+
+/** Once there are results, a finger tap on the map asks before it moves the center (taps aimed at a drive miss easily). */
+const TOUCH_MOVE_CONFIRM: TouchClickConfirm = { prompt: 'Move the search center here?', confirmLabel: 'Move center' };
 
 const DATA_SOURCE_NOTE = {
   tomtom: 'Roads found with TomTom "thrilling" route planning.',
@@ -113,6 +116,7 @@ export function SpiritedDrives() {
     cancelDrawing,
     setDrawnBounds,
     clearBounds,
+    restoreArea,
     select,
     search,
     cancel,
@@ -386,7 +390,34 @@ export function SpiritedDrives() {
     },
     [setDrawnBounds, search, vehicle, style],
   );
-  const onMapClick = useCallback((p: LatLng) => placeCenter(p, 'Dropped pin', true), [placeCenter]);
+  /**
+   * Map taps that moved the center away from searched results: `prev` is the area before the first of them (what Undo
+   * puts back), `at` the point the latest one placed.
+   */
+  const [undoArea, setUndoArea] = useState<{ prev: DriveAreaSnapshot; at: LatLng }>();
+  const onMapClick = useCallback(
+    (p: LatLng) => {
+      const s = useDrivesStore.getState();
+      const hadResults = Boolean(s.response) || Object.keys(s.responsesByPopulated).length > 0;
+      if (hadResults && s.center) {
+        const prev: DriveAreaSnapshot = { center: s.center, bounds: s.bounds, drawnRadiusM: s.drawnRadiusM };
+        setUndoArea((u) => ({ prev: u?.prev ?? prev, at: { lat: p.lat, lng: p.lng } }));
+      }
+      placeCenter(p, 'Dropped pin', true);
+    },
+    [placeCenter],
+  );
+  const undoMove = useCallback(() => {
+    if (!undoArea) return;
+    restoreArea(undoArea.prev);
+    setUndoArea(undefined);
+  }, [undoArea, restoreArea]);
+  // Undo only puts back what map taps changed: any other change of center, a search, or drawing a box ends it.
+  useEffect(() => {
+    if (!undoArea) return;
+    const moved = !center || Math.abs(center.lat - undoArea.at.lat) > 1e-9 || Math.abs(center.lng - undoArea.at.lng) > 1e-9;
+    if (moved || !stale || loading || drawing) setUndoArea(undefined);
+  }, [undoArea, center, stale, loading, drawing]);
   const initialCenter = useMemo(
     () => center ?? (location.position && isInUnitedStates(location.position) ? location.position : undefined),
     [center, location.position],
@@ -540,7 +571,7 @@ export function SpiritedDrives() {
     : loading
       ? { kind: 'loading', text: 'Scouting roads…', onCancel: cancel }
       : stale
-        ? { kind: 'stale', canFind, onFind: find, onEditArea: openArea }
+        ? { kind: 'stale', canFind, onFind: find, onEditArea: openArea, onUndo: undoArea ? undoMove : undefined }
         : waitingForPrefetch
           ? { kind: 'loading', text: prefs.allowPopulated ? 'Loading drives including populated areas…' : 'Loading quieter roads…' }
           : selectedDrive && selectedIndex >= 0
@@ -623,6 +654,7 @@ export function SpiritedDrives() {
             scenicStops={mapData.scenicStops}
             area={mapData.area}
             onMapClick={loading || drawing ? undefined : onMapClick}
+            touchClickConfirm={hasResults ? TOUCH_MOVE_CONFIRM : undefined}
             onAreaDraw={drawing && !loading ? drawArea : undefined}
             onAreaDrawCancel={cancelDrawing}
             initialCenter={initialCenter}
@@ -635,6 +667,13 @@ export function SpiritedDrives() {
           />
           {view === 'map' ? (
             <MobileMapOverlay state={overlay} onList={showList} />
+          ) : undoArea ? (
+            <div className="row gap-sm sd-map-hint sd-map-undo">
+              <p className="subtle sd-mini-text">Search center moved.</p>
+              <button type="button" className="btn sm" onClick={undoMove}>
+                Undo
+              </button>
+            </div>
           ) : (
             <p className="subtle sd-map-hint">
               {drawing

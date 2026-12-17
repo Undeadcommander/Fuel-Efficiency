@@ -533,3 +533,15 @@
     transition: none;
   }
 }
+
+/* ---------- Touch tap confirmation ("Move the search center here?") ---------- */
+.rm .rm-confirm-popup .leaflet-popup-content {
+  margin: var(--space-3);
+}
+.rm .rm-confirm .rm-confirm-text {
+  margin: 0; /* over Leaflet's .leaflet-popup-content p margin */
+  font-weight: 600;
+}
+.rm-confirm .btn {
+  min-height: 44px; /* finger-sized: this popup only opens for touch taps */
+}

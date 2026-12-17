@@ -751,6 +751,14 @@
   width: 44px;
   font-size: 1.25rem;
 }
+/* One drive: nothing to step through, so the ‹ › arrows recede further than an ordinary disabled button. */
+.sd-mini .btn.icon:disabled {
+  opacity: 0.35;
+  background: var(--surface-2);
+  border-color: var(--surface-2);
+  color: var(--text-3);
+  box-shadow: none;
+}
 
 @media (max-width: 860px) {
   .sd {
@@ -836,4 +844,9 @@
 .sd-driven-note {
   margin: 0;
   font-size: 0.82rem;
+}
+
+/* Undo after a map tap moved the search center (desktop and the phone list layout; phones' map view uses the mini card). */
+.sd-map-undo {
+  align-items: center;
 }

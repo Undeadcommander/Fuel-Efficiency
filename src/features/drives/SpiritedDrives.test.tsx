@@ -27,6 +27,7 @@ interface MapProps {
   area?: { center: LatLng; radiusM: number; bounds?: GeoBounds };
   onAreaDraw?: (b: GeoBounds) => void;
   onAreaDrawCancel?: () => void;
+  touchClickConfirm?: { prompt: string; confirmLabel: string };
 }
 const DRAWN: GeoBounds = { south: 37.0, west: -122.2, north: 37.3, east: -121.8 };
 let mapProps: MapProps = {};
@@ -908,6 +909,56 @@ describe('SpiritedDrives', () => {
       expect(bar().queryByRole('button', { name: /edit area|hide area/i })).toBeNull();
     });
 
+    it('asks before a touch tap moves the center only once there are results, and Undo puts the searched area back', async () => {
+      render(<SpiritedDrives />);
+      chooseCenter();
+      expect(mapProps.touchClickConfirm).toBeUndefined();
+      fireEvent.click(findButton());
+      await screen.findAllByRole('article');
+      expect(mapProps.touchClickConfirm).toEqual({ prompt: 'Move the search center here?', confirmLabel: 'Move center' });
+      const searched = { ...useDrivesStore.getState().center! };
+
+      // Two taps: Undo goes back to the searched area, not to the first tap.
+      act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
+      act(() => mapProps.onMapClick?.({ lat: 37.6, lng: -122.2 }));
+      expect(screen.getByText('Search center moved.')).toBeInTheDocument();
+      expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      expect(useDrivesStore.getState().center).toMatchObject({ lat: searched.lat, lng: searched.lng, label: searched.label });
+      expect(screen.queryByText('Search center moved.')).toBeNull();
+      expect(screen.queryByText(/You changed the area/)).toBeNull();
+      expect(screen.getAllByRole('article').length).toBeGreaterThan(0);
+    });
+
+    it('drops Undo once the center changes some other way', async () => {
+      await search();
+      act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+      act(() => useDrivesStore.getState().setCenter({ lat: 37.7, lng: -122.3, label: 'Typed place' }));
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    });
+
+    it('restores a drawn box with Undo', async () => {
+      render(<SpiritedDrives />);
+      chooseCenter();
+      fireEvent.click(findButton());
+      await screen.findAllByRole('article');
+      editArea();
+      fireEvent.click(screen.getByRole('button', { name: /draw area on map/i }));
+      fireEvent.click(screen.getByText('map-draw-box'));
+      await waitFor(() => expect(primaryCalls(discover)).toHaveLength(2));
+      await waitFor(() => expect(useDrivesStore.getState().status).toBe('ready'));
+      const before = useDrivesStore.getState();
+      expect(before.bounds).toBeDefined();
+      act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
+      expect(useDrivesStore.getState().bounds).toBeUndefined();
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      const after = useDrivesStore.getState();
+      expect(after.bounds).toEqual(before.bounds);
+      expect(after.drawnRadiusM).toBe(before.drawnRadiusM);
+      expect(after.center).toEqual(before.center);
+    });
+
     it('opens Preferences as a side drawer: tabs by click or arrow keys, Escape closes it and focus goes back', async () => {
       await search();
       const btn = screen.getByRole('button', { name: 'Preferences' });
@@ -1003,6 +1054,18 @@ describe('SpiritedDrives', () => {
       fireEvent.click(mini.getByRole('button', { name: 'Find drives here' }));
       await waitFor(() => expect(primaryCalls(discover)).toHaveLength(2));
       expect(lastPrimaryRequest(discover).area.lat).toBe(37.5);
+    });
+
+    it('offers Undo on the mini card after a map tap moved the center', async () => {
+      await search();
+      fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+      const searched = { ...useDrivesStore.getState().center! };
+      act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
+      const mini = within(screen.getByRole('group', { name: 'Selected drive' }));
+      expect(mini.getByText(/You moved the area/)).toBeInTheDocument();
+      fireEvent.click(mini.getByRole('button', { name: 'Undo' }));
+      expect(useDrivesStore.getState().center).toMatchObject({ lat: searched.lat, lng: searched.lng });
+      expect(within(screen.getByRole('group', { name: 'Selected drive' })).queryByText(/You moved the area/)).toBeNull();
     });
 
     it('keeps the hidden map still behind the list and catches it up when the map view opens', async () => {

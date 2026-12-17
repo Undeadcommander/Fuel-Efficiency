@@ -8,6 +8,8 @@ import {
   sameBounds,
   controlMarkerKey,
   isFiniteLatLng,
+  nearestLineAt,
+  segmentDistancePx,
   selectControlsForDisplay,
   selectCuesForDisplay,
   sliceRoute,
@@ -215,5 +217,41 @@ describe('map geometry', () => {
       const b = selectCuesForDisplay(cues, 14, quantizeBounds({ south: 37.4005, north: 37.6005, west: -122.2995, east: -122.0995 }));
       expect(b.map((c) => c.id)).toEqual(a.map((c) => c.id));
     });
+  });
+});
+
+describe('nearestLineAt', () => {
+  // Identity projection: x = lng, y = lat (pixels).
+  const project = (q: { lat: number; lng: number }) => ({ x: q.lng, y: q.lat });
+  const lineA = { key: 'a', points: [{ lat: 0, lng: 0 }, { lat: 0, lng: 100 }] };
+  const lineB = { key: 'b', points: [{ lat: 30, lng: 0 }, { lat: 30, lng: 100 }] };
+
+  it('measures distance to a segment, clamped to its ends', () => {
+    expect(segmentDistancePx({ x: 50, y: 10 }, { x: 0, y: 0 }, { x: 100, y: 0 })).toBeCloseTo(10);
+    expect(segmentDistancePx({ x: 110, y: 0 }, { x: 0, y: 0 }, { x: 100, y: 0 })).toBeCloseTo(10);
+    expect(segmentDistancePx({ x: 3, y: 4 }, { x: 0, y: 0 }, { x: 0, y: 0 })).toBeCloseTo(5);
+  });
+
+  it('picks the closest line within the tolerance, and nothing beyond it', () => {
+    expect(nearestLineAt({ x: 50, y: 12 }, [lineA, lineB], 20, project)).toEqual({ key: 'a', distancePx: 12 });
+    expect(nearestLineAt({ x: 50, y: 20 }, [lineA, lineB], 20, project)?.key).toBe('b');
+    expect(nearestLineAt({ x: 50, y: 15 }, [lineA, lineB], 10, project)).toBeUndefined();
+  });
+
+  it('skips segments outside the near box without projecting them, but still finds one crossing it', () => {
+    let calls = 0;
+    const counting = (q: { lat: number; lng: number }) => {
+      calls += 1;
+      return project(q);
+    };
+    const far = { key: 'far', points: Array.from({ length: 50 }, (_, i) => ({ lat: 500, lng: i * 10 })) };
+    const near = { south: -20, north: 20, west: 30, east: 70 };
+    expect(nearestLineAt({ x: 50, y: 5 }, [far, lineA], 20, counting, near)?.key).toBe('a');
+    expect(calls).toBeLessThan(10); // the far line's 49 segments are culled
+  });
+
+  it('ignores non-finite points', () => {
+    const broken = { key: 'x', points: [{ lat: NaN, lng: 0 }, { lat: 0, lng: 40 }, { lat: 0, lng: 60 }] };
+    expect(nearestLineAt({ x: 50, y: 3 }, [broken], 10, project)).toEqual({ key: 'x', distancePx: 3 });
   });
 });

@@ -35,6 +35,13 @@ export const DRAWN_AREA_LABEL = 'Drawn area';
 
 export const DEFAULT_RADIUS_MI: number = DRIVE_RADIUS_PRESETS_MI[1];
 
+/** The search area as the user set it: what Undo puts back after a map tap moved the center. */
+export interface DriveAreaSnapshot {
+  center?: DriveCenter;
+  bounds?: GeoBounds;
+  drawnRadiusM?: number;
+}
+
 interface DrivesState {
   center?: DriveCenter;
   /** A box drawn on the map (already resized to the radius limits). When set it replaces center + radius preset. */
@@ -71,6 +78,8 @@ interface DrivesState {
   setDrawnBounds: (raw: GeoBounds) => void;
   /** Drops the drawn box and returns to center + radius (the center stays). */
   clearBounds: () => void;
+  /** Puts back an area read earlier (Undo after a map tap moved the center): center, drawn box and its radius. */
+  restoreArea: (area: DriveAreaSnapshot) => void;
   setRadiusMi: (mi: number) => void;
   setAvoidUnpaved: (on: boolean) => void;
   setStartAtCenter: (on: boolean) => void;
@@ -275,6 +284,10 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
   clearBounds: () => {
     abortBg();
     set((s) => ({ bounds: undefined, drawnRadiusM: undefined, ...idlePrefetchIfLoading(s) }));
+  },
+  restoreArea: ({ center, bounds, drawnRadiusM }) => {
+    abortBg();
+    set((s) => ({ center, bounds, drawnRadiusM: bounds ? drawnRadiusM : undefined, drawing: false, ...idlePrefetchIfLoading(s) }));
   },
   setRadiusMi: (radiusMi) => {
     abortBg();

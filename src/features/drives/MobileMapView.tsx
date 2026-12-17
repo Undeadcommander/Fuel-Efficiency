@@ -12,7 +12,7 @@ import { fitBadgeClass } from './driveFormat';
 export type MapOverlayState =
   | { kind: 'drawing'; onCancel: () => void }
   | { kind: 'loading'; text: string; onCancel?: () => void }
-  | { kind: 'stale'; canFind: boolean; onFind: () => void; onEditArea: () => void }
+  | { kind: 'stale'; canFind: boolean; onFind: () => void; onEditArea: () => void; onUndo?: () => void }
   | { kind: 'empty' }
   | {
       kind: 'drive';
@@ -71,10 +71,15 @@ function OverlayBody({ state, onList }: { state: MapOverlayState; onList: () => 
       return (
         <div className="stack gap-sm">
           <p className="sd-mini-text">You moved the area. Search it to update the drives.</p>
-          <div className="row gap-sm">
+          <div className="row gap-sm wrap">
             <button type="button" className="btn primary sm sd-grow" disabled={!state.canFind} onClick={state.onFind}>
               Find drives here
             </button>
+            {state.onUndo && (
+              <button type="button" className="btn sm" onClick={state.onUndo}>
+                Undo
+              </button>
+            )}
             <button type="button" className="btn sm" onClick={state.onEditArea}>
               Edit area
             </button>

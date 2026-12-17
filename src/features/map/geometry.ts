@@ -78,6 +78,62 @@ export function thinForDisplay<T extends LatLng>(points: readonly T[], max = 400
   return out;
 }
 
+export interface ScreenPoint {
+  x: number;
+  y: number;
+}
+
+/** Distance in pixels from `p` to the segment `a`–`b`. */
+export function segmentDistancePx(p: ScreenPoint, a: ScreenPoint, b: ScreenPoint): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+/**
+ * The line nearest a screen point, if one passes within `maxPx` of it (a tap that just missed a thin route line).
+ * `project` maps a lat/lng to screen pixels. `near`, a lat/lng box around the point at least `maxPx` wide on every side,
+ * skips segments that cannot come close without projecting them.
+ */
+export function nearestLineAt<K>(
+  p: ScreenPoint,
+  lines: readonly { key: K; points: readonly LatLng[] }[],
+  maxPx: number,
+  project: (q: LatLng) => ScreenPoint,
+  near?: Bounds,
+): { key: K; distancePx: number } | undefined {
+  let best: { key: K; distancePx: number } | undefined;
+  for (const { key, points } of lines) {
+    let prev: ScreenPoint | undefined;
+    let prevLL: LatLng | undefined;
+    for (const q of points) {
+      if (!isFiniteLatLng(q)) {
+        prev = prevLL = undefined;
+        continue;
+      }
+      const skip =
+        near &&
+        prevLL &&
+        ((q.lat < near.south && prevLL.lat < near.south) ||
+          (q.lat > near.north && prevLL.lat > near.north) ||
+          (q.lng < near.west && prevLL.lng < near.west) ||
+          (q.lng > near.east && prevLL.lng > near.east));
+      // A skipped segment still needs its end projected for the next one, unless that one is skipped too.
+      const cur = skip ? undefined : project(q);
+      if (cur) {
+        const from = prev ?? (prevLL ? project(prevLL) : undefined);
+        const d = from ? segmentDistancePx(p, from, cur) : Math.hypot(p.x - cur.x, p.y - cur.y);
+        if (d <= maxPx && (!best || d < best.distancePx)) best = { key, distancePx: d };
+      }
+      prev = cur;
+      prevLL = q;
+    }
+  }
+  return best;
+}
+
 const CONTROL_PRIORITY: Record<TrafficControl['kind'], number> = {
   signal: 3,
   'all-way-stop': 2,
