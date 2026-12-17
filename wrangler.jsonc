@@ -21,7 +21,11 @@
     "GOOGLE_CLIENT_ID": "653904405530-vlu9vtt5blf9l3igpd1hruo45u4kbiri.apps.googleusercontent.com",
     // Static EPA vehicle catalog published by the frontend deploy: answers vehicle menus/records when fueleconomy.gov
     // is down and KV has nothing (server/lib/vehicleCatalogSource.ts).
-    "VEHICLE_CATALOG_URL": "https://throttle-coach.pages.dev/vehicles/v1"
+    "VEHICLE_CATALOG_URL": "https://throttle-coach.pages.dev/vehicles/v1",
+    // Synced account data is encrypted at rest with the USER_DATA_KEY secret (server/lib/userDataCrypto.ts). Without
+    // a valid key, accounts turn off instead of storing plaintext: set the secret before deploying. NEVER roll this
+    // Worker back to a version from before encryption (2026-12-17): it can't read the encrypted rows. See AGENTS.md.
+    "USER_DATA_KEY_REQUIRED": "1"
     // Optional overrides:
     // "TOMTOM_QPS_LIMIT": "4",
     // "VALHALLA_BASE_URL": "https://valhalla1.openstreetmap.de"

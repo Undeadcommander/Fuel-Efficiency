@@ -35,6 +35,19 @@ tells the user when they are in an unsupported area.
   Worker CORS takes exact
   origins in `ALLOWED_ORIGINS` (`wrangler.jsonc`); Pages preview URLs (`<hash>.throttle-coach.pages.dev`) are
   intentionally not allowed.
+- **Account data encryption: read before deploying, rolling back, or touching `USER_DATA_KEY`.** Synced account data
+  (`settings` / `my_drives` rows in D1) is encrypted at rest with the Worker secret `USER_DATA_KEY`
+  (`server/lib/userDataCrypto.ts`, since 2026-12-17).
+  - **Never roll the Worker back** (`wrangler rollback`, dashboard "Rollback", or redeploying an older commit) to a
+    version from before encryption (anything without `server/lib/userDataCrypto.ts`). Old code can't read encrypted rows:
+    every signed-in sync fails until you roll forward again. Fix forward instead.
+  - **Never replace or delete the key.** A secret can't be read back, and without the key the stored data is
+    unreadable for good. The owner keeps a backup outside the repo. To rotate, move the old key to `USER_DATA_KEY_OLD`
+    first (the background sweep then re-encrypts rows to the new key; drop the old key only once no row names it, see
+    the header of `userDataCrypto.ts`). Writes never overwrite a row sealed under an unknown key.
+  - `USER_DATA_KEY_REQUIRED=1` in `wrangler.jsonc` turns accounts off (503) without a valid key, so the secret must
+    exist before a Worker deploy; `npm run worker:deploy` refuses to run while it is missing
+    (`scripts/check-worker-secrets.mjs`). Never set the key in `wrangler.jsonc` vars or print it.
 
 ## Stack
 

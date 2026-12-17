@@ -11,6 +11,8 @@
  *   GET    /api/account/drives         → MyDrivesResponse (Bearer)
  *   PUT    /api/account/drives/:id {drive, base} → PutMyDriveResponse (Bearer; compare-and-set on base)
  *   DELETE /api/account/drives/:id[?base=N] → 204, or 200 PutMyDriveResponse when base no longer matches (Bearer)
+ * Synced data is encrypted at rest (server/lib/userDataCrypto.ts); with its key required but missing or malformed,
+ * accounts answer 503 ACCOUNTS_OFF instead of storing plaintext.
  * Sessions are opaque bearer tokens, not cookies: the frontend (pages.dev) and the Worker (workers.dev) are different
  * sites, and browsers like Brave and Safari block third-party cookies.
  */
@@ -44,6 +46,8 @@ import {
 } from '../lib/accounts';
 import { MY_DRIVE_ID, sanitizeMyDrive } from '../../src/shared/myDrive';
 import { GoogleTokenError, verifyGoogleIdToken, type GoogleKeySource } from '../lib/googleAuth';
+import { keepAlive } from '../lib/keepAlive';
+import { legacySweep, userDataEncryption } from '../lib/userDataCrypto';
 import { userDb, type SqlDb } from '../lib/userDb';
 
 let devLogin = false;
@@ -62,6 +66,19 @@ const googleClientId = (): string | undefined => process.env.GOOGLE_CLIENT_ID?.t
 
 const fail = (res: Response, status: number, code: string, error: string) => res.status(status).json({ error, code } satisfies ApiError);
 
+let warnedKey = false;
+/** The accounts database, or undefined when accounts are off: none bound, or the data encryption key is unusable. */
+async function accountsDb(): Promise<SqlDb | undefined> {
+  const db = userDb();
+  if (!db) return undefined;
+  if ((await userDataEncryption()) === 'misconfigured') {
+    if (!warnedKey) console.error('[accounts] off: USER_DATA_KEY is missing or malformed');
+    warnedKey = true;
+    return undefined;
+  }
+  return db;
+}
+
 interface Authed {
   db: SqlDb;
   user: AccountUser;
@@ -77,7 +94,7 @@ function bearer(req: Request): string | undefined {
 }
 
 async function requireUser(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const db = userDb();
+  const db = await accountsDb();
   if (!db) {
     fail(res, 503, 'ACCOUNTS_OFF', 'Accounts aren’t available on this server.');
     return;
@@ -89,6 +106,8 @@ async function requireUser(req: Request, res: Response, next: NextFunction): Pro
     return;
   }
   res.locals.account = { db, user: found.user, token, expiresAt: found.expiresAt } satisfies Authed;
+  // Once per database binding (Worker isolate): encrypt rows written before encryption, in the background.
+  keepAlive(legacySweep(db));
   next();
 }
 
@@ -106,14 +125,14 @@ accountRouter.use((_req, res, next) => {
   next();
 });
 
-authRouter.get('/config', (_req, res) => {
-  const on = Boolean(userDb());
+authRouter.get('/config', async (_req, res) => {
+  const on = Boolean(await accountsDb());
   const body: AuthConfigResponse = { googleClientId: on ? (googleClientId() ?? null) : null, devLogin: on && devLogin };
   res.json(body);
 });
 
 authRouter.post('/google', async (req, res) => {
-  const db = userDb();
+  const db = await accountsDb();
   const clientId = googleClientId();
   if (!db || !clientId) return fail(res, 503, 'ACCOUNTS_OFF', 'Accounts aren’t available on this server.');
   const credential = (req.body as { credential?: unknown } | undefined)?.credential;
@@ -132,7 +151,7 @@ authRouter.post('/google', async (req, res) => {
 });
 
 authRouter.post('/dev', async (req, res) => {
-  const db = userDb();
+  const db = await accountsDb();
   if (!db || !devLogin) return fail(res, 404, 'NOT_FOUND', 'Not found.');
   const email = (req.body as { email?: unknown } | undefined)?.email;
   const clean = typeof email === 'string' && /^[^@\s]{1,64}@[^@\s]{1,190}$/.test(email) ? email : 'test.driver@example.com';

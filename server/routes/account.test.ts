@@ -9,6 +9,7 @@ import { createSession, hashToken, MAX_SESSIONS_PER_USER, SESSION_TTL_MS, sessio
 import { resetGoogleKeyCache } from '../lib/googleAuth';
 import { openSqliteDb } from '../lib/sqliteDb';
 import { fakeGoogle, googleClaims, TEST_CLIENT_ID, type FakeGoogle } from '../lib/testGoogleKeys';
+import { isSealed, legacySweep } from '../lib/userDataCrypto';
 import { setUserDb, type SqlDb } from '../lib/userDb';
 import { setDevLogin, setGoogleKeySource } from './account';
 
@@ -342,5 +343,79 @@ describe('saved & driven drives', () => {
     await putDrive(a.token, myDrive());
     await call('/api/account', { method: 'DELETE', token: a.token });
     expect(await db.all('SELECT * FROM my_drives')).toEqual([]);
+  });
+});
+
+describe('encryption at rest', () => {
+  beforeEach(() => {
+    process.env.USER_DATA_KEY = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+    process.env.USER_DATA_KEY_REQUIRED = '1';
+  });
+
+  it('stores settings and drives encrypted and serves them decrypted', async () => {
+    const { token, user } = await signIn();
+    // A brand-new account starts empty and signs in again into the same account.
+    expect(((await (await call('/api/account/settings', { token })).json()) as SettingsResponse).settings).toEqual([]);
+    expect((await signIn()).user.id).toBe(user.id);
+    expect((await put(token, 'app', { theme: 'dark', home: 'Sharon Springs' }, 1_000)).status).toBe(200);
+    const drive: MyDrive = { id: 'd_twisty01', drive: SAMPLE_TWISTY_DRIVE, saved: true, savedAt: 1_000, drivenCount: 0, updatedAt: 1_000 };
+    const putDrive = (d: MyDrive, base: number | null) =>
+      call(`/api/account/drives/${d.id}`, { method: 'PUT', token, body: JSON.stringify({ drive: d, base }) });
+    expect(((await (await putDrive(drive, null)).json()) as PutMyDriveResponse).applied).toBe(true);
+
+    const raw = await db.all<{ data: string }>('SELECT data FROM settings UNION ALL SELECT data FROM my_drives');
+    expect(raw).toHaveLength(2);
+    for (const r of raw) {
+      expect(isSealed(r.data)).toBe(true);
+      expect(r.data).not.toContain('Sharon');
+      expect(r.data).not.toContain(SAMPLE_TWISTY_DRIVE.name);
+    }
+    const settings = (await (await call('/api/account/settings', { token })).json()) as SettingsResponse;
+    expect(settings.settings).toEqual([{ kind: 'app', data: { theme: 'dark', home: 'Sharon Springs' }, updatedAt: 1_000 }]);
+    // Compare-and-set still works on encrypted rows, and a stale writer gets the current copy back decrypted.
+    expect(((await (await putDrive({ ...drive, drivenCount: 1, updatedAt: 2_000 }, 1_000)).json()) as PutMyDriveResponse).applied).toBe(true);
+    const stale = (await (await putDrive({ ...drive, savedAt: 5, updatedAt: 3_000 }, 1_000)).json()) as PutMyDriveResponse;
+    expect(stale).toMatchObject({ applied: false, drive: { drivenCount: 1, updatedAt: 2_000 } });
+    const list = (await (await call('/api/account/drives', { token })).json()) as MyDrivesResponse;
+    expect(list.drives[0]?.drive.name).toBe(SAMPLE_TWISTY_DRIVE.name);
+  });
+
+  it('encrypts rows stored before encryption once an account request comes in', async () => {
+    const { token, user } = await signIn();
+    await db.run('INSERT INTO settings (user_id, kind, data, updated_at) VALUES (?, ?, ?, ?)', [user.id, 'app', '{"theme":"light"}', 7]);
+    const settings = (await (await call('/api/account/settings', { token })).json()) as SettingsResponse;
+    expect(settings.settings).toEqual([{ kind: 'app', data: { theme: 'light' }, updatedAt: 7 }]);
+    await legacySweep(db);
+    const row = await db.first<{ data: string; updated_at: number }>('SELECT data, updated_at FROM settings');
+    expect(row && isSealed(row.data)).toBe(true);
+    expect(row?.updated_at).toBe(7);
+  });
+
+  it('answers a plain 500 for a row sealed under a key the server lacks, and keeps the row', async () => {
+    const { token } = await signIn();
+    await put(token, 'app', { theme: 'dark' }, 1_000);
+    const before = await db.all('SELECT * FROM settings');
+    process.env.USER_DATA_KEY = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+    const r = await call('/api/account/settings', { token });
+    expect(r.status).toBe(500);
+    expect(await r.json()).toEqual({ error: 'Something went wrong on the server.', code: 'INTERNAL' });
+    expect((await put(token, 'app', { theme: 'light' }, 2_000)).status).toBe(500);
+    expect(await db.all('SELECT * FROM settings')).toEqual(before);
+  });
+
+  it('turns accounts off rather than store plaintext when the required key is missing or malformed', async () => {
+    const { token } = await signIn();
+    for (const key of [undefined, 'not-a-key']) {
+      if (key === undefined) delete process.env.USER_DATA_KEY;
+      else process.env.USER_DATA_KEY = key;
+      expect(await (await call('/api/auth/config')).json()).toEqual({ googleClientId: null, devLogin: false });
+      // No new sessions either (the existing one is kept, not signed out: 503, never 401).
+      const credential = await g.sign(googleClaims(Date.now(), {}));
+      expect((await call('/api/auth/google', { method: 'POST', body: JSON.stringify({ credential }) })).status).toBe(503);
+      const r = await put(token, 'app', { theme: 'dark' }, 1_000);
+      expect(r.status).toBe(503);
+      expect(await r.json()).toMatchObject({ code: 'ACCOUNTS_OFF' });
+    }
+    expect(await db.all('SELECT * FROM settings')).toEqual([]);
   });
 });

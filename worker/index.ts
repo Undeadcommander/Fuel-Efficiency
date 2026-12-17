@@ -8,6 +8,9 @@
  * D1 binding: USER_DB (accounts; schema in migrations/, applied by `npm run worker:deploy`). Var: GOOGLE_CLIENT_ID.
  * Cron Trigger (wrangler.jsonc `triggers.crons`): daily vehicle-catalog check, server/lib/catalogRefresh.ts. Secret:
  * PAGES_DEPLOY_HOOK_URL (Cloudflare Pages deploy hook for `main`; without it the check only logs).
+ * Secret: USER_DATA_KEY (encrypts synced account data at rest; required by the USER_DATA_KEY_REQUIRED var), optional
+ * USER_DATA_KEY_OLD (retired keys, read only). Never roll the Worker back to a version from before encryption
+ * (2026-12-17) and never replace/delete USER_DATA_KEY: see "Account data encryption" in AGENTS.md.
  */
 import { httpServerHandler } from 'cloudflare:node';
 import { waitUntil } from 'cloudflare:workers';

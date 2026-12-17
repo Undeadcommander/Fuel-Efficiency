@@ -15,7 +15,7 @@
     "catalog:refit": "tsx scripts/build-vehicle-catalog.ts --refit-only",
     "road-tiles": "tsx scripts/fetch-road-tiles.ts",
     "worker:dev": "wrangler dev",
-    "worker:deploy": "wrangler d1 migrations apply USER_DB --remote && wrangler deploy"
+    "worker:deploy": "node scripts/check-worker-secrets.mjs && wrangler d1 migrations apply USER_DB --remote && wrangler deploy"
   },
   "repository": {
     "type": "git",

@@ -8,6 +8,7 @@ import {
   type SettingsKind,
 } from '../../src/shared/api';
 import type { GoogleIdentity } from './googleAuth';
+import { myDriveSlot, openUserData, readableRowGuard, sealUserData, settingsSlot } from './userDataCrypto';
 import type { SqlDb } from './userDb';
 
 /** A session lasts this long and is extended when it is used within its last half. */
@@ -120,11 +121,19 @@ interface SettingsRow {
   updated_at: number;
 }
 
-const toDoc = (r: SettingsRow): SettingsDoc => ({ kind: r.kind, data: JSON.parse(r.data) as unknown, updatedAt: r.updated_at });
+// The `data` column of settings and my_drives is encrypted at rest (server/lib/userDataCrypto.ts).
+const toDoc = async (userId: string, r: SettingsRow): Promise<SettingsDoc> => ({
+  kind: r.kind,
+  data: JSON.parse(await openUserData(userId, settingsSlot(r.kind), r.data)) as unknown,
+  updatedAt: r.updated_at,
+});
+
+const toMyDrive = async (userId: string, id: string, data: string): Promise<MyDrive> =>
+  JSON.parse(await openUserData(userId, myDriveSlot(id), data)) as MyDrive;
 
 export async function getSettings(db: SqlDb, userId: string): Promise<SettingsDoc[]> {
   const rows = await db.all<SettingsRow>('SELECT kind, data, updated_at FROM settings WHERE user_id = ? ORDER BY kind', [userId]);
-  return rows.map(toDoc);
+  return Promise.all(rows.map((r) => toDoc(userId, r)));
 }
 
 /**
@@ -140,23 +149,24 @@ export async function putSettings(
   now: number,
 ): Promise<{ applied: boolean; doc: SettingsDoc }> {
   const at = updatedAt > now + MAX_CLOCK_AHEAD_MS ? now : updatedAt;
+  const guard = await readableRowGuard('settings.data');
   const r = await db.run(
     `INSERT INTO settings (user_id, kind, data, updated_at) VALUES (?, ?, ?, ?)
      ON CONFLICT (user_id, kind) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
-     WHERE excluded.updated_at >= settings.updated_at`,
-    [userId, kind, json, at],
+     WHERE excluded.updated_at >= settings.updated_at AND ${guard.sql}`,
+    [userId, kind, await sealUserData(userId, settingsSlot(kind), json), at, ...guard.params],
   );
   if (r.changes > 0) return { applied: true, doc: { kind, data: JSON.parse(json) as unknown, updatedAt: at } };
   const current = await db.first<SettingsRow>('SELECT kind, data, updated_at FROM settings WHERE user_id = ? AND kind = ?', [userId, kind]);
   if (!current) throw new Error('settings row vanished');
-  return { applied: false, doc: toDoc(current) };
+  return { applied: false, doc: await toDoc(userId, current) };
 }
 
 // ----- Saved & driven drives -----
 
 export async function getMyDrives(db: SqlDb, userId: string): Promise<MyDrive[]> {
-  const rows = await db.all<{ data: string }>('SELECT data FROM my_drives WHERE user_id = ? ORDER BY updated_at DESC', [userId]);
-  return rows.map((r) => JSON.parse(r.data) as MyDrive);
+  const rows = await db.all<{ id: string; data: string }>('SELECT id, data FROM my_drives WHERE user_id = ? ORDER BY updated_at DESC', [userId]);
+  return Promise.all(rows.map((r) => toMyDrive(userId, r.id, r.data)));
 }
 
 export async function countMyDrives(db: SqlDb, userId: string): Promise<number> {
@@ -182,23 +192,28 @@ export async function putMyDrive(
   const maxBytes = limits.maxBytes ?? MAX_USER_MY_DRIVES_BYTES;
   const updatedAt = Math.max(Math.min(drive.updatedAt, now + MAX_CLOCK_AHEAD_MS), (base ?? 0) + 1);
   const stored: MyDrive = { ...drive, updatedAt };
-  const json = JSON.stringify(stored);
-  const bytes = new TextEncoder().encode(json).length;
+  const plain = JSON.stringify(stored);
+  // The account's byte cap counts the drives' JSON before encryption (plain_bytes), like it did before rows were
+  // encrypted; rows from before migrations/0003 count their stored length.
+  const bytes = new TextEncoder().encode(plain).length;
+  const json = await sealUserData(userId, myDriveSlot(stored.id), plain);
+  const used = 'COALESCE(SUM(COALESCE(plain_bytes, LENGTH(CAST(data AS BLOB)))), 0)';
+  const guard = await readableRowGuard('data');
   const r =
     base === null
       ? await db.run(
-          `INSERT INTO my_drives (user_id, id, data, updated_at)
-           SELECT ?, ?, ?, ?
+          `INSERT INTO my_drives (user_id, id, data, updated_at, plain_bytes)
+           SELECT ?, ?, ?, ?, ?
            WHERE (SELECT COUNT(*) FROM my_drives WHERE user_id = ?) < ?
-             AND (SELECT COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0) FROM my_drives WHERE user_id = ?) + ? <= ?
+             AND (SELECT ${used} FROM my_drives WHERE user_id = ?) + ? <= ?
            ON CONFLICT (user_id, id) DO NOTHING`,
-          [userId, stored.id, json, updatedAt, userId, maxCount, userId, bytes, maxBytes],
+          [userId, stored.id, json, updatedAt, bytes, userId, maxCount, userId, bytes, maxBytes],
         )
       : await db.run(
-          `UPDATE my_drives SET data = ?, updated_at = ?
-           WHERE user_id = ? AND id = ? AND updated_at = ?
-             AND (SELECT COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0) FROM my_drives WHERE user_id = ? AND id != ?) + ? <= ?`,
-          [json, updatedAt, userId, stored.id, base, userId, stored.id, bytes, maxBytes],
+          `UPDATE my_drives SET data = ?, updated_at = ?, plain_bytes = ?
+           WHERE user_id = ? AND id = ? AND updated_at = ? AND ${guard.sql}
+             AND (SELECT ${used} FROM my_drives WHERE user_id = ? AND id != ?) + ? <= ?`,
+          [json, updatedAt, bytes, userId, stored.id, base, ...guard.params, userId, stored.id, bytes, maxBytes],
         );
   if (r.changes > 0) return { applied: true, drive: stored };
   const cur = await getMyDrive(db, userId, stored.id);
@@ -216,7 +231,7 @@ export async function putMyDrive(
 
 export async function getMyDrive(db: SqlDb, userId: string, id: string): Promise<MyDrive | undefined> {
   const row = await db.first<{ data: string }>('SELECT data FROM my_drives WHERE user_id = ? AND id = ?', [userId, id]);
-  return row ? (JSON.parse(row.data) as MyDrive) : undefined;
+  return row ? toMyDrive(userId, id, row.data) : undefined;
 }
 
 /** Removes the drive; with `base`, only if it is still that version (else returns the current copy, unchanged). */
