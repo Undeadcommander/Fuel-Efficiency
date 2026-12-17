@@ -26,6 +26,9 @@
     // "TOMTOM_QPS_LIMIT": "4",
     // "VALHALLA_BASE_URL": "https://valhalla1.openstreetmap.de"
   },
+  // Daily at 10:17 UTC: rebuild the frontend (Pages deploy hook, secret PAGES_DEPLOY_HOOK_URL) when the static vehicle
+  // catalog is stale or was carried over during a fueleconomy.gov outage (server/lib/catalogRefresh.ts).
+  "triggers": { "crons": ["17 10 * * *"] },
   // Persistent cache for fueleconomy.gov menus/records (free KV; the Cache API does nothing on *.workers.dev).
   "kv_namespaces": [{ "binding": "VEHICLE_CACHE", "id": "0ed05bc1a8ab49e1b90c16981e28e0de" }],
   // Accounts (Google sign-in + synced settings, saved drives). Schema: migrations/*.sql, applied by `npm run worker:deploy`.

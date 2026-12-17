@@ -16,14 +16,23 @@ tells the user when they are in an unsupported area.
 - `TOMTOM_API_KEY` lives in `.env` (gitignored, see `.env.example`), and local Worker secrets live in `.dev.vars` (gitignored). Never commit keys or send them to the browser.
   New git worktrees do not inherit gitignored files automatically; the T3 `Install deps & env` worktree setup script copies `.env` and `.dev.vars` from the main checkout when missing.
   Without a key the server must fall back to OpenStreetMap routing (OSRM) plus **simulated** traffic, labeled as such.
-- **Deployments:** Pushing to `main` deploys only the frontend, never the API. The frontend is **Cloudflare Pages**
+- **Deployments:** Pushing to `main` deploys both halves automatically. The frontend is **Cloudflare Pages**
   at https://throttle-coach.pages.dev/ (Git-connected project `throttle-coach`, branch `main`, root `/`). Build
   command `npm ci && npm run typecheck && npm test && npm run catalog && npm run road-tiles && npm run build`, output `dist`, env
   `NODE_VERSION=22` and `VITE_API_BASE=<Worker URL>`. Security and cache headers (CSP, nosniff, Referrer-Policy,
   Cache-Control) live in `public/_headers`; a new browser-side origin (API, tiles, images) must be added to its CSP.
   GitHub Pages was retired on 2026-12-09; there is no GitHub Actions deploy any more.
-  Whenever deploying/pushing changes, **always update the Cloudflare Worker too** (`npm run worker:deploy`) so the
-  live API stays in sync with the frontend (CORS headers, new endpoints, wire format). Worker CORS takes exact
+  The API Worker `throttle-coach-api` deploys through **Workers Builds** (connected to the same repo, branch `main`;
+  build `npm ci && npm run typecheck && npm test`, deploy `npm run worker:deploy`, which also applies D1 migrations;
+  env `NODE_VERSION=22`; preview builds for other branches off), so
+  the live API stays in sync with the frontend (CORS headers, new endpoints, wire format). After a push, check that
+  both the Pages build and the Worker build succeeded; if the Worker build failed, deploy it by hand with
+  `npm run worker:deploy`. The dashboard settings can drift from this file: check them through the Cloudflare API.
+  **Daily catalog check:** the Worker's Cron Trigger (`wrangler.jsonc`, `server/lib/catalogRefresh.ts`) rebuilds the
+  frontend through a Pages deploy hook (Worker secret `PAGES_DEPLOY_HOOK_URL`, set with `wrangler secret put`; deploys
+  neither set nor clear it) when fueleconomy.gov is reachable and the live vehicle catalog is empty, was carried over
+  during an outage (retried every other day), or is older than EPA's dataset. No push is needed for fresh EPA data.
+  Worker CORS takes exact
   origins in `ALLOWED_ORIGINS` (`wrangler.jsonc`); Pages preview URLs (`<hash>.throttle-coach.pages.dev`) are
   intentionally not allowed.
 

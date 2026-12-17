@@ -6,10 +6,13 @@
  * Optional R2 bindings: CONTROLS_BUCKET (static US OSM traffic-control tiles), CACHE_BUCKET (edge cache).
  * KV binding: VEHICLE_CACHE (persistent fueleconomy.gov menu/record cache).
  * D1 binding: USER_DB (accounts; schema in migrations/, applied by `npm run worker:deploy`). Var: GOOGLE_CLIENT_ID.
+ * Cron Trigger (wrangler.jsonc `triggers.crons`): daily vehicle-catalog check, server/lib/catalogRefresh.ts. Secret:
+ * PAGES_DEPLOY_HOOK_URL (Cloudflare Pages deploy hook for `main`; without it the check only logs).
  */
 import { httpServerHandler } from 'cloudflare:node';
 import { waitUntil } from 'cloudflare:workers';
 import { createApp } from '../server/app';
+import { runCatalogRefresh } from '../server/lib/catalogRefresh';
 import { setEdgeCacheStore } from '../server/lib/edgeCache';
 import { setVehicleCacheStore } from '../server/lib/fueleconomy';
 import { setKeepAlive } from '../server/lib/keepAlive';
@@ -87,5 +90,14 @@ export default {
   async fetch(request: Request, env: WorkerEnv, ctx: unknown): Promise<Response> {
     bindEdgeEnv(env);
     return handler.fetch!(request, env, ctx);
+  },
+  /** Daily: rebuild the frontend when its vehicle catalog is stale or was carried over during an outage. */
+  async scheduled(_controller: unknown, env: WorkerEnv, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
+    ctx.waitUntil(
+      runCatalogRefresh({
+        catalogUrl: typeof env.VEHICLE_CATALOG_URL === 'string' ? env.VEHICLE_CATALOG_URL : undefined,
+        deployHookUrl: typeof env.PAGES_DEPLOY_HOOK_URL === 'string' ? env.PAGES_DEPLOY_HOOK_URL : undefined,
+      }),
+    );
   },
 };
