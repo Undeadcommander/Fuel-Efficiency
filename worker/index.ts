@@ -2,7 +2,7 @@
  * Cloudflare Worker entry: runs the same Express API (server/app.ts) through
  * Workers' Node.js HTTP server support. The frontend is served by Cloudflare Pages.
  * Secrets: TOMTOM_API_KEY, MAPILLARY_TOKEN, optional VALHALLA_API_KEY (wrangler secret).
- * Vars: ALLOWED_ORIGINS, ELEVATION_PROVIDER, optional VALHALLA_BASE_URL, TOMTOM_QPS_LIMIT.
+ * Vars: ALLOWED_ORIGINS, ELEVATION_PROVIDER, VEHICLE_CATALOG_URL, optional VALHALLA_BASE_URL, TOMTOM_QPS_LIMIT.
  * Optional R2 bindings: CONTROLS_BUCKET (static US OSM traffic-control tiles), CACHE_BUCKET (edge cache).
  * KV binding: VEHICLE_CACHE (persistent fueleconomy.gov menu/record cache).
  * D1 binding: USER_DB (accounts; schema in migrations/, applied by `npm run worker:deploy`). Var: GOOGLE_CLIENT_ID.

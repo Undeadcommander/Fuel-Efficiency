@@ -5,14 +5,20 @@
  *   single object (one entry), or the whole body is `null` (empty menu).
  * - Records: vehicle/{id}, a flat object whose values are all strings.
  *
- * Also exports the small upstream toolkit (timeouts, retries, TTL cache,
+ * Also exports the small upstream toolkit (timeouts, retries, TTL cache, circuit breaker,
  * UpstreamError) that server/lib/vpic.ts shares.
+ *
+ * When fueleconomy.gov fails (and the persistent cache has nothing), menus and records come from the static vehicle
+ * catalog (./vehicleCatalogSource.ts). Its "down for maintenance" page is answered at once instead of retried, and
+ * repeated failures pause calls to it for a minute (the catalog and caches answer meanwhile).
  */
 import { disambiguateOptions } from '../../src/engine/vehicleData/optionLabels';
 import type { VehicleOption } from '../../src/shared/api';
 import type { EpaVehicleRecord } from '../../src/shared/types';
+import { catalogMakes, catalogModels, catalogOptions } from '../../src/shared/vehicleCatalog';
 import type { EdgeCacheStore } from './edgeCache';
 import { keepAlive } from './keepAlive';
+import { catalogIndex, catalogYear, heldCatalogRecord } from './vehicleCatalogSource';
 
 export const FUELECONOMY_BASE = 'https://www.fueleconomy.gov/ws/rest';
 /** Generic client id: never include personal details here. */
@@ -42,6 +48,64 @@ export class UpstreamError extends Error {
   ) {
     super(message);
     this.name = 'UpstreamError';
+  }
+}
+
+/**
+ * Pauses calls to an upstream that keeps failing: after `threshold` failed lookups in a row (or one "down for
+ * maintenance" answer) calls fail at once for `cooldownMs`. After that one call (the probe) tries the upstream while
+ * the others keep failing fast; its success closes the breaker, its failure pauses again.
+ */
+export class CircuitBreaker {
+  private failures = 0;
+  private openUntil = 0;
+  private openError: UpstreamError | undefined;
+  private probing = false;
+
+  constructor(
+    private readonly service: string,
+    private readonly threshold = 3,
+    private readonly cooldownMs = 60_000,
+  ) {}
+
+  /** Throws the "unavailable" error while paused; after the pause, lets one probe through at a time. */
+  check(): void {
+    if (!this.openError) return;
+    if (Date.now() < this.openUntil || this.probing) throw this.openError;
+    this.probing = true;
+  }
+
+  /** The upstream answered (a "no such record" answer counts: it is reachable). */
+  success(): void {
+    this.failures = 0;
+    this.openUntil = 0;
+    this.openError = undefined;
+    this.probing = false;
+  }
+
+  failure(err: UpstreamError): void {
+    if (err.code === 'NOT_FOUND') return this.success();
+    // A failed probe (the breaker was already open) pauses again, whatever the count.
+    const probeFailed = !!this.openError;
+    this.probing = false;
+    this.failures++;
+    const maintenance = err.code === 'UPSTREAM_MAINTENANCE';
+    if (!maintenance && !probeFailed && this.failures < this.threshold) return;
+    this.openUntil = Date.now() + this.cooldownMs;
+    // Keep saying "maintenance" while a probe fails differently during it.
+    this.openError = maintenance
+      ? err
+      : this.openError ??
+        new UpstreamError(`${this.service} is not responding right now. Try again in a minute.`, 503, 'UPSTREAM_UNAVAILABLE');
+  }
+
+  /** Calls currently fail fast (paused, or a probe is in flight). */
+  get isOpen(): boolean {
+    return !!this.openError && (Date.now() < this.openUntil || this.probing);
+  }
+
+  reset(): void {
+    this.success();
   }
 }
 
@@ -103,14 +167,34 @@ export interface FetchJsonOptions {
   timeoutMs?: number;
   /** Extra attempts after a timeout, network error or 5xx. */
   retries?: number;
+  /** Pauses calls after repeated failures (see CircuitBreaker). */
+  breaker?: CircuitBreaker;
 }
+
+/** fueleconomy.gov's maintenance page is an HTML 503 that says so. */
+const MAINTENANCE_RE = /down for maintenance|scheduled maintenance|under maintenance/i;
 
 /**
  * GET a JSON document with a per-attempt timeout and a retry for transient
  * failures. Resolves `null` for an empty body or a literal `null`.
- * 404 -> UpstreamError(404, NOT_FOUND); everything else -> 502 UPSTREAM_FAILED.
+ * 404 -> UpstreamError(404, NOT_FOUND); a "down for maintenance" 503 page -> 503 UPSTREAM_MAINTENANCE (not retried);
+ * a paused `breaker` -> 503 UPSTREAM_UNAVAILABLE (no request); everything else -> 502 UPSTREAM_FAILED.
  */
 export async function fetchJson(url: string, opts: FetchJsonOptions): Promise<unknown> {
+  const { breaker } = opts;
+  if (!breaker) return fetchJsonAttempts(url, opts);
+  breaker.check();
+  try {
+    const body = await fetchJsonAttempts(url, opts);
+    breaker.success();
+    return body;
+  } catch (err) {
+    breaker.failure(err instanceof UpstreamError ? err : new UpstreamError(`Could not reach ${opts.service}`, 502, 'UPSTREAM_FAILED'));
+    throw err;
+  }
+}
+
+async function fetchJsonAttempts(url: string, opts: FetchJsonOptions): Promise<unknown> {
   const { service, timeoutMs = UPSTREAM_TIMEOUT_MS, retries = 1 } = opts;
   let lastError: UpstreamError | undefined;
 
@@ -124,7 +208,8 @@ export async function fetchJson(url: string, opts: FetchJsonOptions): Promise<un
         headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
         signal: controller.signal,
       });
-      text = res.ok ? (await res.text()).trim() : '';
+      // A 503 body is read too: it tells fueleconomy.gov's maintenance page from a passing hiccup.
+      text = res.ok || res.status === 503 ? (await res.text()).trim() : '';
     } catch {
       // Network failure or our timeout: transient, so try again.
       lastError = new UpstreamError(
@@ -138,8 +223,12 @@ export async function fetchJson(url: string, opts: FetchJsonOptions): Promise<un
     }
 
     if (res.status === 404) throw new UpstreamError(`${service} has no such record`, 404, 'NOT_FOUND');
+    if (res.status === 503 && MAINTENANCE_RE.test(text)) {
+      // Maintenance lasts minutes to hours: retrying now only slows the answer down.
+      throw new UpstreamError(`${service} is down for maintenance right now. Try again later.`, 503, 'UPSTREAM_MAINTENANCE');
+    }
     if (!res.ok) {
-      lastError = new UpstreamError(`${service} returned HTTP ${res.status}`, 502, 'UPSTREAM_FAILED');
+      lastError = new UpstreamError(`${service} is having trouble right now (HTTP ${res.status})`, 502, 'UPSTREAM_FAILED');
       if (res.status >= 500) continue;
       throw lastError;
     }
@@ -179,6 +268,8 @@ export function normalizeMenu(body: unknown): MenuItem[] {
 
 const menuCache = new TtlCache<MenuItem[]>(DAY_MS);
 const recordCache = new TtlCache<EpaVehicleRecord>(DAY_MS);
+/** Shared by every fueleconomy.gov call (menus and records). */
+const breaker = new CircuitBreaker('fueleconomy.gov');
 
 // ---------------------------------------------------------------------------
 // Persistent cache (Cloudflare KV on the Worker; unbound on Node)
@@ -262,6 +353,43 @@ async function persisted<T>(
 export function clearFueleconomyCaches() {
   menuCache.clear();
   recordCache.clear();
+  breaker.reset();
+}
+
+/** Answers that came from the static catalog snapshot instead of fueleconomy.gov. */
+const catalogAnswers = new WeakSet<object>();
+
+/** True for a value getYears/getMakes/getModels/getOptions/getVehicle answered from the catalog snapshot (don't cache it long). */
+export function isCatalogAnswer(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && catalogAnswers.has(value);
+}
+
+/** Marks a value built from catalog answers (e.g. a VIN match) so the route does not cache it long either. */
+export function markCatalogAnswer<T extends object>(value: T): T {
+  catalogAnswers.add(value);
+  return value;
+}
+
+/**
+ * `live`, or when fueleconomy.gov fails (not "no such record"), the static catalog's answer, marked for
+ * isCatalogAnswer. The catalog value is not cached here (the catalog source keeps its files), so the next call tries
+ * fueleconomy.gov again. With no catalog answer the original error stands.
+ */
+async function orCatalog<T extends object>(live: () => Promise<T>, fromCatalog: () => Promise<T | undefined>): Promise<T> {
+  try {
+    return await live();
+  } catch (err) {
+    if (!(err instanceof UpstreamError) || err.code === 'NOT_FOUND') throw err;
+    let fallback: T | undefined;
+    try {
+      fallback = await fromCatalog();
+    } catch {
+      fallback = undefined;
+    }
+    if (fallback === undefined || (Array.isArray(fallback) && fallback.length === 0)) throw err;
+    catalogAnswers.add(fallback);
+    return fallback;
+  }
 }
 
 function menu(path: string, params: Record<string, string | number> = {}): Promise<MenuItem[]> {
@@ -276,7 +404,7 @@ function menu(path: string, params: Record<string, string | number> = {}): Promi
         `menu/${path}${query ? `?${query}` : ''}`,
         async () =>
           normalizeMenu(
-            await fetchJson(url, { service: 'fueleconomy.gov', timeoutMs: MENU_TIMEOUT_MS, retries: MENU_RETRIES }),
+            await fetchJson(url, { service: 'fueleconomy.gov', timeoutMs: MENU_TIMEOUT_MS, retries: MENU_RETRIES, breaker }),
           ),
         keep,
         (items) => menuCache.set(url, items),
@@ -288,23 +416,54 @@ function menu(path: string, params: Record<string, string | number> = {}): Promi
 const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
 
 /** Model years, newest first. */
-export async function getYears(): Promise<number[]> {
-  const items = await menu('year');
-  const years = items.map((i) => Number(i.value)).filter((y) => Number.isInteger(y) && y > 1900);
-  return [...new Set(years)].sort((a, b) => b - a);
+export function getYears(): Promise<number[]> {
+  return orCatalog(
+    async () => {
+      const items = await menu('year');
+      const years = items.map((i) => Number(i.value)).filter((y) => Number.isInteger(y) && y > 1900);
+      return [...new Set(years)].sort((a, b) => b - a);
+    },
+    async () => (await catalogIndex())?.years.slice().sort((a, b) => b - a),
+  );
 }
 
-export async function getMakes(year: number): Promise<string[]> {
-  const items = await menu('make', { year });
-  return [...new Set(items.map((i) => i.value).filter(Boolean))].sort(collator.compare);
+export function getMakes(year: number): Promise<string[]> {
+  return orCatalog(
+    async () => {
+      const items = await menu('make', { year });
+      return [...new Set(items.map((i) => i.value).filter(Boolean))].sort(collator.compare);
+    },
+    async () => {
+      const file = await catalogYear(year);
+      return file ? catalogMakes(file) : undefined;
+    },
+  );
 }
 
-export async function getModels(year: number, make: string): Promise<string[]> {
-  const items = await menu('model', { year, make });
-  return [...new Set(items.map((i) => i.value).filter(Boolean))].sort(collator.compare);
+export function getModels(year: number, make: string): Promise<string[]> {
+  return orCatalog(
+    async () => {
+      const items = await menu('model', { year, make });
+      return [...new Set(items.map((i) => i.value).filter(Boolean))].sort(collator.compare);
+    },
+    async () => {
+      const file = await catalogYear(year);
+      return file ? catalogModels(file, make) : undefined;
+    },
+  );
 }
 
-export async function getOptions(year: number, make: string, model: string): Promise<VehicleOption[]> {
+export function getOptions(year: number, make: string, model: string): Promise<VehicleOption[]> {
+  return orCatalog(
+    () => liveOptions(year, make, model),
+    async () => {
+      const file = await catalogYear(year);
+      return file ? catalogOptions(file, make, model) : undefined;
+    },
+  );
+}
+
+async function liveOptions(year: number, make: string, model: string): Promise<VehicleOption[]> {
   const items = await menu('options', { year, make, model });
   const options = items
     .map((i) => ({ id: Number(i.value), label: i.text }))
@@ -323,7 +482,7 @@ export async function getOptions(year: number, make: string, model: string): Pro
   await Promise.all(
     colliding.map(async (o) => {
       try {
-        records.set(o.id, await getVehicle(o.id));
+        records.set(o.id, await getVehicle(o.id, year));
       } catch {
         // A failed record fetch must not fail the menu: that option falls back to "EPA #<id>".
       }
@@ -411,12 +570,24 @@ export function mapEpaRecord(raw: RawRecord): EpaVehicleRecord {
   return record;
 }
 
-export async function getVehicle(id: number): Promise<EpaVehicleRecord> {
+/** `year`, when known, lets a failed lookup fall back to that year's catalog file. */
+export function getVehicle(id: number, year?: number): Promise<EpaVehicleRecord> {
+  return orCatalog(
+    () => liveVehicle(id),
+    async () => (year !== undefined ? (await catalogYear(year))?.records[String(id)] : undefined) ?? heldCatalogRecord(id),
+  );
+}
+
+function liveVehicle(id: number): Promise<EpaVehicleRecord> {
   return recordCache.get(String(id), () =>
     persisted(
       `vehicle/${id}`,
       async () => {
-        const body = await fetchJson(`${FUELECONOMY_BASE}/vehicle/${id}`, { service: 'fueleconomy.gov', retries: FUELECONOMY_RETRIES });
+        const body = await fetchJson(`${FUELECONOMY_BASE}/vehicle/${id}`, {
+          service: 'fueleconomy.gov',
+          retries: FUELECONOMY_RETRIES,
+          breaker,
+        });
         if (!body || typeof body !== 'object' || Array.isArray(body)) {
           throw new UpstreamError(`No vehicle with id ${id} on fueleconomy.gov`, 404, 'NOT_FOUND');
         }

@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const years = vi.fn<() => Promise<number[]>>();
 const makes = vi.fn<(year: number) => Promise<string[]>>();
+/** Answers the mocked API marks as served from the catalog snapshot (X-Vehicle-Data: snapshot). */
+const snapshots = new WeakSet<object>();
 vi.mock('../../api/client', () => ({
   api: { years: () => years(), makes: (y: number) => makes(y) },
+  isSnapshotAnswer: (v: unknown) => typeof v === 'object' && v !== null && snapshots.has(v),
 }));
 
 const { MENU_FRESH_MS, menuKeys, peekCached, resetPrefetchState, resetVehicleCache, prefetchMenus, vehicleMenus } = await import('./vehicleApi');
@@ -21,6 +24,35 @@ afterEach(() => {
 });
 
 describe('vehicle menu cache', () => {
+  it('shows a snapshot answer but keeps it neither fresh nor in localStorage', async () => {
+    const snapshot = ['Mazda (snapshot)'];
+    snapshots.add(snapshot);
+    makes.mockResolvedValueOnce(snapshot).mockResolvedValueOnce(['Mazda']);
+    await expect(vehicleMenus.makes(2025)).resolves.toEqual(['Mazda (snapshot)']);
+    expect(localStorage).toHaveLength(0);
+    // Already stale: the next call answers with it at once and asks the live API again behind it.
+    const refreshed = vi.fn();
+    await expect(vehicleMenus.makes(2025, refreshed)).resolves.toEqual(['Mazda (snapshot)']);
+    await vi.waitFor(() => expect(refreshed).toHaveBeenCalledWith(['Mazda']));
+    expect(makes).toHaveBeenCalledTimes(2);
+  });
+
+  it('never lets a snapshot refresh replace a live menu the caller is showing', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    makes.mockResolvedValueOnce(['Mazda', 'Toyota']);
+    await vehicleMenus.makes(2025);
+    vi.setSystemTime(Date.now() + MENU_FRESH_MS + 1);
+    const snapshot = ['Mazda'];
+    snapshots.add(snapshot);
+    makes.mockResolvedValueOnce(snapshot);
+    const refreshed = vi.fn();
+    await expect(vehicleMenus.makes(2025, refreshed)).resolves.toEqual(['Mazda', 'Toyota']);
+    await vi.waitFor(() => expect(makes).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(refreshed).not.toHaveBeenCalled();
+    expect(peekCached<string[]>(menuKeys.makes(2025))).toEqual(['Mazda', 'Toyota']);
+  });
+
   it('shares one request between concurrent callers and never refetches within a session', async () => {
     years.mockResolvedValue([2022, 2021]);
     const [a, b] = await Promise.all([vehicleMenus.years(), vehicleMenus.years()]);

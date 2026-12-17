@@ -3,7 +3,17 @@
  * https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/{vin}?format=json
  */
 import type { VehicleOption, VinDecodeResult } from '../../src/shared/api';
-import { DAY_MS, TtlCache, UpstreamError, fetchJson, getMakes, getModels, getOptions } from './fueleconomy';
+import {
+  DAY_MS,
+  TtlCache,
+  UpstreamError,
+  fetchJson,
+  getMakes,
+  getModels,
+  getOptions,
+  isCatalogAnswer,
+  markCatalogAnswer,
+} from './fueleconomy';
 import { keepAlive } from './keepAlive';
 
 export const VPIC_BASE = 'https://vpic.nhtsa.dot.gov/api/vehicles';
@@ -310,6 +320,8 @@ export function scoreOption(decoded: VpicDecoded, label: string): number {
 export interface MatchedOptions {
   epaMake?: string;
   options: VehicleOption[];
+  /** Some menu came from the static catalog snapshot (fueleconomy.gov down): the result must not be cached long. */
+  fromCatalog?: boolean;
 }
 
 /** Find the fueleconomy.gov options that best fit a decoded VIN. */
@@ -328,20 +340,23 @@ export async function matchEpaOptions(decoded: VpicDecoded, maxModels = 4, maxOp
   keepAlive(guessedOptions);
 
   const makes = await getMakes(year);
+  let fromCatalog = isCatalogAnswer(makes);
   const epaMake = matchMake(decoded.make, makes);
-  if (!epaMake) return { options: [] };
+  if (!epaMake) return { options: [], fromCatalog };
   const models = await (epaMake === guessMake ? guessedModels : getModels(year, epaMake));
+  fromCatalog ||= isCatalogAnswer(models);
   const ranked = models
     .map((m) => ({ model: m, score: scoreModel(decoded, m) }))
     .filter((m) => m.score >= 20)
     .sort((a, b) => b.score - a.score)
     .slice(0, maxModels);
-  if (ranked.length === 0) return { epaMake, options: [] };
+  if (ranked.length === 0) return { epaMake, options: [], fromCatalog };
 
   const perModel = await Promise.all(
     ranked.map(async ({ model, score }) => {
       try {
         const opts = await (epaMake === guessMake && model === decoded.model ? guessedOptions : getOptions(year, epaMake, model));
+        fromCatalog ||= isCatalogAnswer(opts);
         return opts.map((o) => ({ ...o, model, score: score + scoreOption(decoded, o.label) }));
       } catch {
         return [];
@@ -355,7 +370,7 @@ export async function matchEpaOptions(decoded: VpicDecoded, maxModels = 4, maxOp
     .filter((o) => (seen.has(o.id) ? false : (seen.add(o.id), true)))
     .slice(0, maxOptions)
     .map((o) => ({ id: o.id, label: o.label, model: o.model }));
-  return { epaMake, options };
+  return { epaMake, options, fromCatalog };
 }
 
 const titleCase = (s: string) =>
@@ -387,7 +402,9 @@ export async function decodeVin(vin: string): Promise<VinDecodeResult> {
     // vPIC worked; fueleconomy.gov failed. Return the decode so the user can still enter the car manually.
     epaFailed = true;
     warnings.push(
-      err instanceof UpstreamError && err.status === 502
+      err instanceof UpstreamError && err.code === 'UPSTREAM_MAINTENANCE'
+        ? 'fueleconomy.gov is down for maintenance right now, so we could not look up EPA ratings for this VIN.'
+        : err instanceof UpstreamError && (err.status === 502 || err.status === 503)
         ? 'fueleconomy.gov is not responding right now, so we could not look up EPA ratings for this VIN.'
         : 'We could not look up EPA ratings for this VIN.',
     );
@@ -396,7 +413,7 @@ export async function decodeVin(vin: string): Promise<VinDecodeResult> {
     warnings.push('No matching fueleconomy.gov listing. You can enter the car manually with the details below.');
   }
 
-  return {
+  const result: VinDecodeResult = {
     vin,
     year: decoded.year,
     make: matched.epaMake ?? titleCase(decoded.make),
@@ -415,4 +432,5 @@ export async function decodeVin(vin: string): Promise<VinDecodeResult> {
     turbo: decoded.turbo,
     warnings: warnings.length ? warnings : undefined,
   };
+  return matched.fromCatalog ? markCatalogAnswer(result) : result;
 }

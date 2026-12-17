@@ -173,7 +173,7 @@ export function VehiclePicker() {
         </div>
 
         <div role="tabpanel" id={`${tabsId}-${mode}-panel`} aria-labelledby={`${tabsId}-${mode}`}>
-          {mode === 'model' && <FindByModel initial={vehicle?.selection} onPick={pick} />}
+          {mode === 'model' && <FindByModel initial={vehicle?.selection} onPick={pick} onManual={goManual} />}
           {mode === 'vin' && <VinDecoder onPick={pick} onManual={goManual} />}
           {mode === 'manual' && <ManualEntry key={manualKey} prefill={manualPrefill} onPick={pick} />}
         </div>

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const makes = vi.fn<(year: number) => Promise<string[]>>();
-vi.mock('../../api/client', () => ({ api: { years: vi.fn(), makes: (y: number) => makes(y) } }));
+vi.mock('../../api/client', () => ({ api: { years: vi.fn(), makes: (y: number) => makes(y) }, isSnapshotAnswer: () => false }));
 // Year 2026 is "unsettled" (live API first) but the catalog still has a snapshot of it.
 vi.mock('./vehicleCatalog', async () => {
   const actual = await vi.importActual<typeof import('./vehicleCatalog')>('./vehicleCatalog');

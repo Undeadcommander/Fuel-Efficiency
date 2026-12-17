@@ -3,9 +3,12 @@
  * (public/vehicles/v1/index.json + <year>.json). See src/shared/vehicleCatalog.ts for the contract.
  *
  *   tsx scripts/build-vehicle-catalog.ts [--input <vehicles.csv.zip | vehicles.csv>] [--out <dir>] [--now <ISO date>]
+ *                                         [--fallback <catalog URL | none>]
  *
- * This step never fails the build: on any problem it writes an index with no years (so the app uses the live API
- * for everything), prints a GitHub Actions warning and exits 0.
+ * This step never fails the build. If the EPA dataset cannot be downloaded or read, it carries the last deployed
+ * catalog forward: it copies index.json and every year file from `--fallback` (default VEHICLE_CATALOG_FALLBACK_URL,
+ * else the production site) and marks the index `carriedOver`. Only when that fails too does it write an index with
+ * no years (the app then uses the live API for everything). Either way it prints a loud banner and exits 0.
  *
  * After the catalog is written it also refits the per-class fleet trends (src/engine/vehicleData/classTrends.ts, see
  * scripts/lib/classRefit.ts). A refit problem is logged and leaves the existing file alone; it never fails the build.
@@ -13,7 +16,12 @@
  */
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { VEHICLE_CATALOG_VERSION, type VehicleCatalogIndex } from '../src/shared/vehicleCatalog';
+import {
+  VEHICLE_CATALOG_VERSION,
+  type VehicleCatalogIndex,
+  isCatalogIndex,
+  isCatalogYear,
+} from '../src/shared/vehicleCatalog';
 import { buildCatalog, parseCsv, unzipSingleFile, validateRows } from '../server/lib/vehicleCatalog';
 import { type RefitRecord, readCatalogRecords, writeClassTrends } from './lib/classRefit';
 
@@ -21,6 +29,12 @@ const SOURCE_URL = 'https://www.fueleconomy.gov/feg/epadata/vehicles.csv.zip';
 const USER_AGENT = 'ThrottleCoach/1.0 (fuel-economy coaching app)';
 const TIMEOUT_MS = 60_000;
 const TRIES = 3;
+/** The live catalog of the production site: what this build carries forward when the EPA download fails. */
+const DEFAULT_FALLBACK_URL = 'https://throttle-coach.pages.dev/vehicles/v1';
+const FALLBACK_TIMEOUT_MS = 30_000;
+/** The whole carry-over gives up after this, well inside the Pages build limit. */
+const FALLBACK_DEADLINE_MS = 5 * 60_000;
+const FALLBACK_CONCURRENCY = 6;
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -53,6 +67,76 @@ function describe(err: unknown): string {
     return `${err.message}${cause}`;
   }
   return String(err);
+}
+
+async function fetchJsonWithRetry(url: string, deadline: AbortSignal): Promise<unknown> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= TRIES && !deadline.aborted; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+        signal: AbortSignal.any([AbortSignal.timeout(FALLBACK_TIMEOUT_MS), deadline]),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!(res.headers.get('content-type') ?? '').includes('json')) throw new Error('not JSON');
+      return (await res.json()) as unknown;
+    } catch (err) {
+      lastError = err;
+      if (attempt < TRIES) await new Promise((r) => setTimeout(r, 1000 * attempt));
+    }
+  }
+  throw new Error(`${url}: ${deadline.aborted && !lastError ? 'carry-over time limit reached' : describe(lastError)}`);
+}
+
+/**
+ * Copy the deployed catalog at `base` into `out` (already emptied). Year files that fail to download are left out of
+ * the index. Returns the written index, or throws when the source has no usable catalog.
+ */
+async function carryOver(
+  base: string,
+  out: string,
+  now: Date,
+  reason: string,
+): Promise<{ index: VehicleCatalogIndex; missing: number[] }> {
+  const source = base.replace(/\/+$/, '');
+  const deadline = AbortSignal.timeout(FALLBACK_DEADLINE_MS);
+  const index = await fetchJsonWithRetry(`${source}/index.json`, deadline);
+  if (!isCatalogIndex(index)) throw new Error('its index.json is not a catalog index');
+  if (index.years.length === 0) throw new Error('its catalog is empty too');
+
+  const kept = new Set<number>();
+  const failed: string[] = [];
+  const queue = [...index.years];
+  const worker = async () => {
+    for (let year = queue.shift(); year !== undefined; year = queue.shift()) {
+      try {
+        const file = await fetchJsonWithRetry(`${source}/${year}.json`, deadline);
+        if (!isCatalogYear(file, year)) throw new Error('not a catalog year file');
+        await writeFile(path.join(out, `${year}.json`), JSON.stringify(file), 'utf8');
+        kept.add(year);
+      } catch (err) {
+        failed.push(`${year} (${describe(err)})`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: FALLBACK_CONCURRENCY }, worker));
+  if (kept.size === 0) throw new Error(`no year file could be copied: ${failed.join('; ')}`);
+  if (failed.length > 0) console.log(`::warning::Vehicle catalog: left out years that failed to copy: ${failed.join('; ')}`);
+
+  const carried: VehicleCatalogIndex = {
+    ...index,
+    years: index.years.filter((y) => kept.has(y)),
+    // Keep the original record of where the data came from; an earlier carry-over is replaced by this one.
+    carriedOver: { from: source, at: now.toISOString(), reason },
+  };
+  await writeFile(path.join(out, 'index.json'), JSON.stringify(carried), 'utf8');
+  return { index: carried, missing: index.years.filter((y) => !kept.has(y)) };
+}
+
+/** Cloudflare Pages shows only the raw build log: make a degraded catalog impossible to miss in it. */
+function banner(lines: string[]): void {
+  const rule = '!'.repeat(100);
+  console.log(['', rule, ...lines.map((l) => `!!  ${l}`), rule, ''].join('\n'));
 }
 
 async function resetDir(dir: string): Promise<void> {
@@ -123,7 +207,28 @@ async function main(): Promise<void> {
   } catch (err) {
     const reason = describe(err).replace(/\r?\n/g, ' ');
     console.log(`::warning::Vehicle catalog: ${reason}`);
-    const fallback: VehicleCatalogIndex = {
+    const fallbackUrl = arg('fallback') ?? (process.env.VEHICLE_CATALOG_FALLBACK_URL?.trim() || DEFAULT_FALLBACK_URL);
+
+    if (fallbackUrl !== 'none') {
+      try {
+        await resetDir(out);
+        const { index: carried, missing } = await carryOver(fallbackUrl, out, now, reason);
+        banner([
+          `VEHICLE CATALOG NOT REBUILT: ${reason}`,
+          `Carried forward ${carried.years.length} model years from ${fallbackUrl}`,
+          `(originally built ${carried.builtAt}${carried.sourceModified ? `, EPA data of ${carried.sourceModified}` : ''}).`,
+          ...(missing.length > 0
+            ? [`MISSING ${missing.length} year(s) that failed to copy: ${missing.join(', ')}. They stay missing until a full rebuild.`]
+            : []),
+          'Class trends were not refit. The next build that can reach fueleconomy.gov rebuilds it.',
+        ]);
+        return;
+      } catch (carryErr) {
+        console.log(`::warning::Vehicle catalog: could not carry over ${fallbackUrl}: ${describe(carryErr)}`);
+      }
+    }
+
+    const empty: VehicleCatalogIndex = {
       v: VEHICLE_CATALOG_VERSION,
       builtAt: now.toISOString(),
       settledThrough: 0,
@@ -131,10 +236,15 @@ async function main(): Promise<void> {
     };
     try {
       await resetDir(out);
-      await writeFile(path.join(out, 'index.json'), JSON.stringify(fallback), 'utf8');
+      await writeFile(path.join(out, 'index.json'), JSON.stringify(empty), 'utf8');
     } catch (writeErr) {
       console.log(`::warning::Vehicle catalog: could not write the fallback index: ${describe(writeErr)}`);
     }
+    banner([
+      `VEHICLE CATALOG IS EMPTY IN THIS DEPLOY: ${reason}`,
+      fallbackUrl === 'none' ? 'Carrying the deployed catalog forward was turned off.' : `No usable catalog at ${fallbackUrl} either.`,
+      'Every vehicle menu now depends on the live fueleconomy.gov API. Re-run the deploy once it is reachable.',
+    ]);
   }
 }
 

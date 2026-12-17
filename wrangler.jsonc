@@ -18,7 +18,10 @@
     // Self-contained AWS Mapzen Terrarium DEM elevation tiles (falls back to Open-Meteo -> OpenTopoData).
     "ELEVATION_PROVIDER": "terrarium",
     // Google sign-in (public value; OAuth client in Google Cloud project throttle-coach-517814).
-    "GOOGLE_CLIENT_ID": "653904405530-vlu9vtt5blf9l3igpd1hruo45u4kbiri.apps.googleusercontent.com"
+    "GOOGLE_CLIENT_ID": "653904405530-vlu9vtt5blf9l3igpd1hruo45u4kbiri.apps.googleusercontent.com",
+    // Static EPA vehicle catalog published by the frontend deploy: answers vehicle menus/records when fueleconomy.gov
+    // is down and KV has nothing (server/lib/vehicleCatalogSource.ts).
+    "VEHICLE_CATALOG_URL": "https://throttle-coach.pages.dev/vehicles/v1"
     // Optional overrides:
     // "TOMTOM_QPS_LIMIT": "4",
     // "VALHALLA_BASE_URL": "https://valhalla1.openstreetmap.de"

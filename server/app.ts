@@ -28,6 +28,8 @@ export function createApp() {
       // Authorization carries the account session (a bearer token, never a cookie: see routes/account.ts).
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, X-Compact-Points, Authorization');
       res.setHeader('Access-Control-Max-Age', '86400');
+      // Lets the app see that a vehicle answer came from the catalog snapshot (routes/vehicles.ts).
+      res.setHeader('Access-Control-Expose-Headers', 'X-Vehicle-Data');
     }
     if (req.method === 'OPTIONS') return res.status(origin && allowed.includes(origin) ? 204 : 403).end();
     next();

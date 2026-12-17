@@ -48,6 +48,14 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** Vehicle answers the API served from its catalog snapshot because fueleconomy.gov was down (`X-Vehicle-Data`). */
+const snapshotAnswers = new WeakSet<object>();
+
+/** True when `value` is an API answer from the vehicle catalog snapshot: show it, but don't keep it as fresh. */
+export function isSnapshotAnswer(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && snapshotAnswers.has(value);
+}
+
 async function request<T>(path: string, init?: RequestInit & { signal?: AbortSignal; timeoutMs?: number }): Promise<T> {
   // Every call has a ceiling so a hung upstream can never leave the UI stuck in "loading".
   const timeout = AbortSignal.timeout(init?.timeoutMs ?? 30_000);
@@ -73,7 +81,9 @@ async function request<T>(path: string, init?: RequestInit & { signal?: AbortSig
     throw new ApiRequestError(body.error ?? `Request failed (${res.status})`, res.status, body.code ?? 'HTTP_ERROR');
   }
   try {
-    return (await res.json()) as T;
+    const body = (await res.json()) as T;
+    if (res.headers?.get('X-Vehicle-Data') === 'snapshot' && typeof body === 'object' && body !== null) snapshotAnswers.add(body);
+    return body;
   } catch (err) {
     if (timeout.aborted && !init?.signal?.aborted) throw new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
     throw err;
@@ -187,7 +197,9 @@ export const api = {
     request<string[]>(`/api/vehicles/models?${qs({ year, make })}`, { signal }),
   options: (year: number, make: string, model: string, signal?: AbortSignal) =>
     request<VehicleOption[]>(`/api/vehicles/options?${qs({ year, make, model })}`, { signal }),
-  vehicle: (id: number, signal?: AbortSignal) => request<EpaVehicleRecord>(`/api/vehicles/${id}`, { signal }),
+  /** `year`, when known, lets the API answer from its catalog snapshot if fueleconomy.gov is down. */
+  vehicle: (id: number, signal?: AbortSignal, year?: number) =>
+    request<EpaVehicleRecord>(`/api/vehicles/${id}${year !== undefined ? `?${qs({ year })}` : ''}`, { signal }),
   decodeVin: (vin: string, signal?: AbortSignal) =>
     request<VinDecodeResult>(`/api/vehicles/vin/${encodeURIComponent(vin)}`, { signal }),
 

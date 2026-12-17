@@ -91,7 +91,8 @@ describe('VehiclePicker: find by model', () => {
     await waitFor(() => expect(screen.getByRole('option', { name: 'Camry LE/SE' })).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'Camry LE/SE' } });
     await waitFor(() => expect(useAppStore.getState().vehicle?.id).toBe(`epa-${camry.id}`));
-    const recordCalls = () => fetchMock.mock.calls.filter(([u]) => String(u) === `/api/vehicles/${camry.id}`).length;
+    const recordCalls = () =>
+      fetchMock.mock.calls.filter(([u]) => new RegExp(`^/api/vehicles/${camry.id}(\\?|$)`).test(String(u))).length;
     expect(recordCalls()).toBe(1);
 
     fireEvent.change(screen.getByLabelText('Year'), { target: { value: '2022' } });
@@ -128,6 +129,24 @@ describe('VehiclePicker: find by model', () => {
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(screen.getByRole('option', { name: '2021' })).toBeInTheDocument());
+  });
+
+  it('offers manual entry, pre-filled with the year and make, when a menu fails', async () => {
+    mockApi({
+      '/api/vehicles/models': () =>
+        json({ error: 'fueleconomy.gov is down for maintenance right now. Try again later.', code: 'UPSTREAM_MAINTENANCE' }, 503),
+    });
+    render(<VehiclePicker />);
+    const year = await screen.findByLabelText('Year');
+    await waitFor(() => expect(year).not.toBeDisabled());
+    fireEvent.change(year, { target: { value: '2021' } });
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Toyota' })).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Make'), { target: { value: 'Toyota' } });
+
+    expect(await screen.findByText(/down for maintenance/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }));
+    expect(screen.getByRole('tab', { name: /Enter manually/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByLabelText(/^Make/)).toHaveValue('Toyota');
   });
 });
 

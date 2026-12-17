@@ -11,7 +11,7 @@ const api = {
   options: vi.fn<(year: number, make: string, model: string) => Promise<Array<{ id: number; label: string }>>>(),
   vehicle: vi.fn<(id: number) => Promise<EpaVehicleRecord>>(),
 };
-vi.mock('../../api/client', () => ({ api }));
+vi.mock('../../api/client', () => ({ api, isSnapshotAnswer: () => false }));
 
 const { resetVehicleCache, resetPrefetchState, vehicleMenus, peekCached, menuKeys } = await import('./vehicleApi');
 const { resetVehicleCatalog } = await import('./vehicleCatalog');
@@ -96,7 +96,7 @@ describe('static catalog', () => {
     const live = { ...record(47000, 2026, '3 5-Door 2WD'), combinedMpg: 31 };
     api.vehicle.mockResolvedValue(live);
     expect((await vehicleMenus.vehicle(47000, undefined, 2026)).combinedMpg).toBe(31);
-    expect(api.vehicle).toHaveBeenCalledWith(47000);
+    expect(api.vehicle).toHaveBeenCalledWith(47000, undefined, 2026);
   });
 
   it('shows a newly listed year even when the cached year list was stale', async () => {

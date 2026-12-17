@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { buildVehicleProfile } from '../../engine/vehicleProfile';
 import { displayModelName, displayModelNames } from '../../engine/vehicleData/modelNames';
 import type { VehicleOption } from '../../shared/api';
-import type { EpaVehicleRecord, VehicleProfile } from '../../shared/types';
+import type { EpaVehicleRecord, ManualVehicleInput, VehicleProfile } from '../../shared/types';
 import { type RequestState, useRequest } from './useRequest';
 import { menuKeys, peekCached, prefetch, vehicleMenus } from './vehicleApi';
 
@@ -11,9 +11,11 @@ interface Props {
   /** Pre-fill from the current car when it came from the EPA list. */
   initial?: VehicleProfile['selection'];
   onPick: (profile: VehicleProfile) => void;
+  /** Switch to manual entry (offered when a fueleconomy.gov lookup fails), pre-filled with what was chosen so far. */
+  onManual?: (prefill: Partial<ManualVehicleInput>) => void;
 }
 
-export function FindByModel({ initial, onPick }: Props) {
+export function FindByModel({ initial, onPick, onManual }: Props) {
   const fromEpa = initial?.source === 'epa' ? initial : undefined;
   const [year, setYear] = useState<string>(fromEpa ? String(fromEpa.year) : '');
   const [make, setMake] = useState<string>(fromEpa?.make ?? '');
@@ -98,6 +100,16 @@ export function FindByModel({ initial, onPick }: Props) {
     setLoadId(id || undefined);
   };
 
+  const enterManually = onManual
+    ? () => {
+        const prefill: Partial<ManualVehicleInput> = {};
+        if (year) prefill.year = Number(year);
+        if (make) prefill.make = make;
+        if (model) prefill.model = selectedModelLabel;
+        onManual(prefill);
+      }
+    : undefined;
+
   return (
     <div className="stack">
       <div className="vp-cascade">
@@ -106,6 +118,7 @@ export function FindByModel({ initial, onPick }: Props) {
           value={year}
           placeholder="Model year"
           state={years}
+          onManual={enterManually}
           items={(years.status === 'ready' ? years.data : []).map((y) => ({ value: String(y), label: String(y) }))}
           onChange={(v) => {
             setYear(v);
@@ -120,6 +133,7 @@ export function FindByModel({ initial, onPick }: Props) {
           value={make}
           placeholder={year ? 'Choose a make' : 'Pick a year first'}
           state={makes}
+          onManual={enterManually}
           disabled={!year}
           emptyText={`fueleconomy.gov lists no makes for ${year}.`}
           items={(makes.status === 'ready' ? makes.data : []).map((m) => ({ value: m, label: m }))}
@@ -135,6 +149,7 @@ export function FindByModel({ initial, onPick }: Props) {
           value={model}
           placeholder={make ? 'Choose a model' : 'Pick a make first'}
           state={models}
+          onManual={enterManually}
           disabled={!make}
           emptyText={`No ${year} ${make} models are listed. Try "Enter manually".`}
           items={modelItems}
@@ -150,6 +165,7 @@ export function FindByModel({ initial, onPick }: Props) {
           value={optionId}
           placeholder={model ? 'Choose a version' : 'Pick a model first'}
           state={options}
+          onManual={enterManually}
           disabled={!model}
           emptyText="No versions listed for this model. Try another model name or enter it manually."
           items={(options.status === 'ready' ? options.data : []).map((o: VehicleOption) => ({ value: String(o.id), label: o.label }))}
@@ -168,6 +184,11 @@ export function FindByModel({ initial, onPick }: Props) {
           <button type="button" className="btn sm" onClick={record.retry}>
             Retry
           </button>
+          {enterManually && (
+            <button type="button" className="btn sm" onClick={enterManually}>
+              Enter manually
+            </button>
+          )}
         </div>
       )}
       <p className="subtle">
@@ -188,10 +209,12 @@ interface CascadeSelectProps {
   valueLabel?: string;
   disabled?: boolean;
   emptyText?: string;
+  /** Offered beside Retry when the list fails to load. */
+  onManual?: () => void;
   onChange: (value: string) => void;
 }
 
-function CascadeSelect({ label, value, placeholder, state, items, valueLabel, disabled, emptyText, onChange }: CascadeSelectProps) {
+function CascadeSelect({ label, value, placeholder, state, items, valueLabel, disabled, emptyText, onManual, onChange }: CascadeSelectProps) {
   const id = useId();
   const loading = state.status === 'loading';
   const empty = state.status === 'ready' && items.length === 0;
@@ -225,6 +248,11 @@ function CascadeSelect({ label, value, placeholder, state, items, valueLabel, di
           <button type="button" className="btn ghost sm" onClick={state.retry}>
             Retry
           </button>
+          {onManual && (
+            <button type="button" className="btn ghost sm" onClick={onManual}>
+              Enter manually
+            </button>
+          )}
         </span>
       )}
       {empty && emptyText && <span className="subtle">{emptyText}</span>}

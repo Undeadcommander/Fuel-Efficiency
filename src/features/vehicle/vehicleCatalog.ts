@@ -6,19 +6,19 @@
  * - Year files are fetched on demand, shared between concurrent callers, and kept in memory for the session
  *   (the browser's HTTP cache keeps them across reloads). A failed year fetch is forgotten so a retry can succeed.
  */
-import type { VehicleOption } from '../../shared/api';
 import type { EpaVehicleRecord } from '../../shared/types';
 import {
   VEHICLE_CATALOG_DIR,
-  VEHICLE_CATALOG_VERSION,
   type VehicleCatalogIndex,
   type VehicleCatalogYear,
+  isCatalogIndex,
+  isCatalogYear,
 } from '../../shared/vehicleCatalog';
+
+export { catalogMakes, catalogModels, catalogOptions } from '../../shared/vehicleCatalog';
 
 const INDEX_TIMEOUT_MS = 5000;
 const YEAR_TIMEOUT_MS = 15000;
-
-const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
 
 function catalogUrl(file: string): string {
   const base = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/';
@@ -39,22 +39,6 @@ async function fetchJson(url: string, timeoutMs: number): Promise<unknown> {
   }
 }
 
-function isIndex(v: unknown): v is VehicleCatalogIndex {
-  const o = v as Partial<VehicleCatalogIndex> | null;
-  return (
-    !!o &&
-    o.v === VEHICLE_CATALOG_VERSION &&
-    typeof o.settledThrough === 'number' &&
-    Array.isArray(o.years) &&
-    o.years.every((y) => Number.isInteger(y))
-  );
-}
-
-function isYear(v: unknown, year: number): v is VehicleCatalogYear {
-  const o = v as Partial<VehicleCatalogYear> | null;
-  return !!o && o.v === VEHICLE_CATALOG_VERSION && o.year === year && !!o.makes && typeof o.makes === 'object' && !!o.records && typeof o.records === 'object';
-}
-
 let indexPromise: Promise<VehicleCatalogIndex | null> | undefined;
 let indexValue: VehicleCatalogIndex | null | undefined;
 const yearPromises = new Map<number, Promise<VehicleCatalogYear | null>>();
@@ -63,7 +47,7 @@ const loadedYears = new Map<number, VehicleCatalogYear>();
 /** The catalog index, or null when this deployment has none. Never rejects. */
 export function loadCatalogIndex(): Promise<VehicleCatalogIndex | null> {
   indexPromise ??= fetchJson(catalogUrl('index.json'), INDEX_TIMEOUT_MS)
-    .then((v) => (isIndex(v) ? v : null))
+    .then((v) => (isCatalogIndex(v) ? v : null))
     .catch(() => null)
     .then((v) => {
       indexValue = v;
@@ -96,7 +80,7 @@ export async function loadCatalogYear(year: number): Promise<VehicleCatalogYear 
   if (!p) {
     p = fetchJson(catalogUrl(`${year}.json`), YEAR_TIMEOUT_MS)
       .then((v) => {
-        if (!isYear(v, year)) return null;
+        if (!isCatalogYear(v, year)) return null;
         loadedYears.set(year, v);
         return v;
       })
@@ -113,18 +97,6 @@ export async function loadCatalogYear(year: number): Promise<VehicleCatalogYear 
 // ---------------------------------------------------------------------------
 // Menus from a year file (same shapes as the /api/vehicles menus)
 // ---------------------------------------------------------------------------
-
-export function catalogMakes(y: VehicleCatalogYear): string[] {
-  return Object.keys(y.makes).sort(collator.compare);
-}
-
-export function catalogModels(y: VehicleCatalogYear, make: string): string[] {
-  return Object.keys(y.makes[make] ?? {}).sort(collator.compare);
-}
-
-export function catalogOptions(y: VehicleCatalogYear, make: string, model: string): VehicleOption[] {
-  return (y.makes[make]?.[model]?.o ?? []).map(([id, label]) => ({ id, label }));
-}
 
 /** Raw model -> EPA size class for one make, when that year's file is loaded (sharper display names). */
 export function catalogModelClasses(year: number, make: string): Record<string, string> | undefined {

@@ -4,7 +4,7 @@
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import type { ApiError } from '../../src/shared/api';
-import { UpstreamError, getMakes, getModels, getOptions, getVehicle, getYears } from '../lib/fueleconomy';
+import { UpstreamError, getMakes, getModels, getOptions, getVehicle, getYears, isCatalogAnswer } from '../lib/fueleconomy';
 import { decodeVin, normalizeVin, vinFormatProblem } from '../lib/vpic';
 
 export const vehiclesRouter = Router();
@@ -38,13 +38,18 @@ function queryYear(req: Request): number {
 const MENU_CACHE = 'public, max-age=86400, stale-while-revalidate=604800';
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
-/** Sends the handler's result as JSON with a cache header; errors go to the error middleware. */
+/**
+ * Sends the handler's result as JSON with a cache header; errors go to the error middleware. An answer from the static
+ * catalog snapshot (fueleconomy.gov down) is not cached, and says so in `X-Vehicle-Data` so the app keeps it only
+ * until fueleconomy.gov is back.
+ */
 const json =
   (handler: Handler, cacheControl = 'public, max-age=3600') =>
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = await handler(req, res);
-      res.set('Cache-Control', cacheControl).json(body);
+      if (isCatalogAnswer(body)) res.set('Cache-Control', 'no-store').set('X-Vehicle-Data', 'snapshot').json(body);
+      else res.set('Cache-Control', cacheControl).json(body);
     } catch (err) {
       next(err);
     }
@@ -86,7 +91,10 @@ vehiclesRouter.get(
     const raw = String(req.params.id ?? '');
     const id = Number(raw);
     if (!/^\d{1,9}$/.test(raw) || id <= 0) throw new BadRequest('Vehicle id must be a positive whole number');
-    return getVehicle(id);
+    // Optional model year: lets a failed fueleconomy.gov lookup fall back to that year's catalog file. Only a hint, so
+    // an unusable value is ignored rather than rejected.
+    const yearHint = typeof req.query.year === 'string' && /^\d{4}$/.test(req.query.year) ? Number(req.query.year) : undefined;
+    return getVehicle(id, yearHint);
   }, MENU_CACHE),
 );
 
@@ -100,6 +108,8 @@ vehiclesRouter.use((err: unknown, _req: Request, res: Response, _next: NextFunct
   } else if (err instanceof UpstreamError) {
     status = err.status;
     body = { error: err.message, code: err.code };
+    // fueleconomy.gov down (maintenance, or paused after repeated failures): a hint for clients and proxies.
+    if (status === 503) res.set('Retry-After', '60');
   } else if (err instanceof URIError || (err as { status?: number } | null)?.status === 400) {
     // e.g. a VIN path with broken %-encoding: the client's fault, not a server error.
     status = 400;

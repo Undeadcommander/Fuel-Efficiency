@@ -5,6 +5,7 @@ import samples from '../../src/engine/vehicleData/fixtures/epa-raw-samples.json'
 import type { ApiError, VehicleOption, VehicleRecordResponse, VinDecodeResult } from '../../src/shared/api';
 import { createApp } from '../app';
 import { clearFueleconomyCaches } from '../lib/fueleconomy';
+import { setVehicleCatalogReader } from '../lib/vehicleCatalogSource';
 import { clearVpicCaches } from '../lib/vpic';
 
 const realFetch = globalThis.fetch;
@@ -259,4 +260,85 @@ describe('/api/vehicles HTTP routes', () => {
     expectExactApiError(res.body, 'UPSTREAM_FAILED');
     expect(calls).toBe(2); // first try + 1 menu retry
   });
+
+  describe('when fueleconomy.gov is down for maintenance', () => {
+    const maintenance = () =>
+      new Response('<html><h1>Site Down for Maintenance</h1><p>fueleconomy.gov is currently down for maintenance.</p></html>', {
+        status: 503,
+        headers: { 'content-type': 'text/html' },
+      });
+    afterEach(() => setVehicleCatalogReader(null));
+
+    it('answers 503 UPSTREAM_MAINTENANCE with Retry-After at once, without retrying', async () => {
+      let calls = 0;
+      upstreamHandler = () => {
+        calls += 1;
+        return maintenance();
+      };
+      setVehicleCatalogReader(null);
+
+      const res = await apiGet('/api/vehicles/options?year=2025&make=Mazda&model=3%204-Door%202WD');
+      expect(res.status).toBe(503);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('retry-after')).toBe('60');
+      expectExactApiError(res.body, 'UPSTREAM_MAINTENANCE');
+      expect((res.body as ApiError).error).toMatch(/down for maintenance/);
+      expect(calls).toBe(1);
+    });
+
+    it('serves menus and year-hinted records from the static catalog', async () => {
+      upstreamHandler = maintenance;
+      const record = { ...sampleRecord(), id: 47989, year: 2025, make: 'Mazda', model: '3 4-Door 2WD' };
+      const files: Record<string, unknown> = {
+        'index.json': { v: 1, builtAt: '2026-12-10T00:00:00Z', settledThrough: 2024, years: [2025] },
+        '2025.json': {
+          v: 1,
+          year: 2025,
+          makes: { Mazda: { '3 4-Door 2WD': { c: 'Compact Cars', o: [[47989, 'Auto (S6), 4 cyl, 2.5 L']] } } },
+          records: { '47989': record },
+        },
+      };
+      setVehicleCatalogReader(async (file) => files[file] ?? null);
+
+      const options = await apiGet('/api/vehicles/options?year=2025&make=Mazda&model=3%204-Door%202WD');
+      expect(options.status).toBe(200);
+      expect(options.body).toEqual([{ id: 47989, label: 'Auto (S6), 4 cyl, 2.5 L' }]);
+      // A snapshot answer must not be cached as if it were live.
+      expect(options.headers.get('cache-control')).toBe('no-store');
+      expect(options.headers.get('x-vehicle-data')).toBe('snapshot');
+
+      const rec = await apiGet('/api/vehicles/47989?year=2025');
+      expect(rec.status).toBe(200);
+      expect((rec.body as VehicleRecordResponse).model).toBe('3 4-Door 2WD');
+      expect(rec.headers.get('x-vehicle-data')).toBe('snapshot');
+
+      // The year is only a hint: an unusable one is ignored (the record is still found in the year file held).
+      const badYear = await apiGet('/api/vehicles/47989?year=abc');
+      expect(badYear.status).toBe(200);
+    });
+
+    it('does not cache a VIN match built from the catalog', async () => {
+      upstreamHandler = (url) => (url.includes('vpic.nhtsa.dot.gov') ? defaultUpstream(url) : maintenance());
+      const files: Record<string, unknown> = {
+        'index.json': { v: 1, builtAt: '2026-12-10T00:00:00Z', settledThrough: 2024, years: [2021] },
+        '2021.json': {
+          v: 1,
+          year: 2021,
+          makes: { Toyota: { Camry: { c: 'Midsize Cars', o: [[43305, 'Auto (S8), 4 cyl, 2.5 L']] } } },
+          records: {},
+        },
+      };
+      setVehicleCatalogReader(async (file) => files[file] ?? null);
+
+      const res = await apiGet('/api/vehicles/vin/1HGCM82633A004352');
+      expect(res.status).toBe(200);
+      expect((res.body as VinDecodeResult).options.map((o) => o.id)).toEqual([43305]);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('x-vehicle-data')).toBe('snapshot');
+    });
+  });
+
+  function sampleRecord() {
+    return { id: 1, year: 2021, make: 'Toyota', model: 'Camry', vehicleClass: 'Midsize Cars', fuelType: 'Regular Gasoline', cityMpg: 28, highwayMpg: 39, combinedMpg: 32, transmission: 'Automatic (S8)', drive: 'Front-Wheel Drive', turbo: false, supercharged: false, startStop: true };
+  }
 });

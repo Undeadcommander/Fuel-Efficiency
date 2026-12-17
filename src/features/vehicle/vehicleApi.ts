@@ -6,9 +6,10 @@
  * - In-memory map: one session never refetches a menu it already has (concurrent calls share one request).
  * - localStorage (versioned key, capped): menus survive reloads. Entries older than 7 days are still served instantly
  *   (`peek`) while a background refresh replaces them. Every storage access is wrapped in try/catch.
- * - Failures and empty menus are never cached.
+ * - Failures and empty menus are never cached. An answer the API took from its catalog snapshot (fueleconomy.gov
+ *   down) is kept in memory as already stale, never in localStorage, so the next call asks again.
  */
-import { api } from '../../api/client';
+import { api, isSnapshotAnswer } from '../../api/client';
 import type { VehicleOption } from '../../shared/api';
 import type { EpaVehicleRecord } from '../../shared/types';
 import type { VehicleCatalogIndex, VehicleCatalogYear } from '../../shared/vehicleCatalog';
@@ -130,7 +131,13 @@ export function cachedFetch<T>(key: string, fetcher: () => Promise<T>, onRefresh
   let request = inflight.get(key) as Promise<T> | undefined;
   if (!request) {
     request = fetcher().then((data) => {
-      if (!isEmpty(data)) {
+      if (isSnapshotAnswer(data)) {
+        // Shown now, but neither fresh nor persisted: the live API is asked again next time.
+        if (!entry && !isEmpty(data)) {
+          memory.set(key, { t: 0, d: data });
+          missing.delete(key);
+        }
+      } else if (!isEmpty(data)) {
         const next: Entry = { t: Date.now(), d: data };
         memory.set(key, next);
         missing.delete(key);
@@ -148,8 +155,8 @@ export function cachedFetch<T>(key: string, fetcher: () => Promise<T>, onRefresh
     // Stale: answer now, refresh behind the scenes.
     void request.then(
       (data) => {
-        // A blank answer is never cached, so it must not replace the good menu the caller is showing.
-        if (!isEmpty(data)) onRefresh?.(data);
+        // A blank or snapshot answer is never cached, so it must not replace the live menu the caller is showing.
+        if (!isEmpty(data) && !isSnapshotAnswer(data)) onRefresh?.(data);
       },
       () => undefined,
     );
@@ -280,7 +287,11 @@ export const vehicleMenus = {
       return fromCatalog;
     }
     try {
-      return await cachedFetch(menuKeys.vehicle(id), () => api.vehicle(id), onRefresh);
+      return await cachedFetch(
+        menuKeys.vehicle(id),
+        () => (year !== undefined ? api.vehicle(id, undefined, year) : api.vehicle(id)),
+        onRefresh,
+      );
     } catch (err) {
       const file = !fromCatalog && year !== undefined ? await loadCatalogYear(year) : null;
       const record = fromCatalog ?? file?.records[String(id)];
