@@ -128,6 +128,9 @@ export async function decideCatalogRebuild(opts: {
       reason: `fueleconomy.gov published newer data (${dataset.lastModified}; live catalog has ${index.sourceModified ?? `a build of ${index.builtAt}`})`,
     };
   }
+  if (!Number.isFinite(published)) {
+    return { rebuild: false, reason: 'fueleconomy.gov sent no usable Last-Modified date, so newer data cannot be detected' };
+  }
   return { rebuild: false, reason: `the live catalog is up to date (EPA data of ${index.sourceModified ?? 'unknown date'})` };
 }
 

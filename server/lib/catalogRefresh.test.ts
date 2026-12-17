@@ -87,7 +87,7 @@ describe('decideCatalogRebuild', () => {
     const same = await decideCatalogRebuild({ catalogUrl: CATALOG, fetchImpl: fakeFetch({ live: index() }) });
     expect(same).toEqual({ rebuild: false, reason: expect.stringContaining('up to date') });
     const noDate = await decideCatalogRebuild({ catalogUrl: CATALOG, fetchImpl: fakeFetch({ dataset: { status: 200 }, live: index() }) });
-    expect(noDate.rebuild).toBe(false);
+    expect(noDate).toEqual({ rebuild: false, reason: expect.stringContaining('no usable Last-Modified') });
   });
 
   it('retries a recently carried-over or empty catalog only every other day', async () => {
