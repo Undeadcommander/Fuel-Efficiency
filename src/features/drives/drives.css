@@ -382,6 +382,16 @@
   align-items: center;
 }
 
+/* "Use my location" beside the area's address box: a square the input's height, so the crosshair lines up with it. */
+.sd-form .ai-row > .sd-hint {
+  flex: none;
+}
+.btn.icon.sd-locate {
+  width: 38px;
+  height: 38px;
+  min-height: 38px;
+}
+
 /* Tooltips (rest the mouse or keyboard focus for 0.5 s; Escape hides): see Tip in PreferencesPanel.tsx. The bubble is
    position: fixed and placed by script inside the viewport, so it never widens the scrolling drawer around it. */
 .sd-hint {

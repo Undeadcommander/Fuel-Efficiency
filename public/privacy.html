@@ -4,47 +4,181 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="darkreader-lock" />
+    <meta name="description" content="What Throttle Coach keeps, what it never sees, and how to delete your data." />
     <title>Privacy · Throttle Coach</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/privacy.css" />
   </head>
   <body>
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" width="32" height="32" />
+          <span>Throttle Coach</span>
+        </a>
+        <a class="btn" href="/">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
+          Back to the app
+        </a>
+      </div>
+    </header>
+
     <main>
-      <p><a href="/">← Throttle Coach</a></p>
-      <h1>Privacy</h1>
-      <p class="updated">Last updated December 15, 2026</p>
+      <section class="hero">
+        <div class="wrap">
+          <p class="eyebrow">Privacy</p>
+          <h1>Your data, in plain English</h1>
+          <p class="lede">
+            Throttle Coach works without an account. Signing in is optional, and we keep only what's needed to save your drives and sync your
+            settings.
+          </p>
+          <p class="updated">Last updated December 17, 2026</p>
+        </div>
+      </section>
 
-      <h2>Without an account</h2>
-      <p>
-        Your car, driving style, drive preferences and settings stay in your browser on this device. To plan routes and find drives, the
-        places you search are sent to our server, which asks map, traffic and elevation services for the roads. Weather comes straight from
-        Open-Meteo and the US National Weather Service. We don't sell data or show ads.
-      </p>
+      <div class="wrap content">
+        <section aria-labelledby="glance">
+          <h2 id="glance" class="section-title">At a glance</h2>
+          <ul class="glance">
+            <li class="tile">
+              <span class="icon eco" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" /><path d="M11 18h2" /></svg>
+              </span>
+              <strong>No account needed</strong>
+              <span>Plan routes and find drives without signing in.</span>
+            </li>
+            <li class="tile">
+              <span class="icon fun" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M5.6 5.6l12.8 12.8" /></svg>
+              </span>
+              <strong>No ads, no selling</strong>
+              <span>We don't sell your data or show ads.</span>
+            </li>
+            <li class="tile">
+              <span class="icon info" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></svg>
+              </span>
+              <strong>Name and email only</strong>
+              <span>That's all we ask Google for when you sign in.</span>
+            </li>
+            <li class="tile">
+              <span class="icon danger" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16" /><path d="M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13" /><path d="M9 7V4h6v3" /></svg>
+              </span>
+              <strong>Delete any time</strong>
+              <span>Remove everything from the account menu.</span>
+            </li>
+          </ul>
+        </section>
 
-      <h2>With an account</h2>
-      <p>Signing in with Google is optional, and needed only to save and rate drives and to sync your settings. When you sign in we keep:</p>
-      <ul>
-        <li>your Google account's email address, name and account ID, to know it's you;</li>
-        <li>the drives you save or mark as driven, with your ratings and tags;</li>
-        <li>your car, driving style, Tune-my-car answers, fuel log, drive preferences and safety weights, so they follow you to other devices.</li>
-      </ul>
-      <p>
-        We ask Google only for your basic profile (email and name). We never see your Google password and get no access to your Gmail,
-        contacts or anything else in your Google account.
-      </p>
-      <p>
-        This data is stored with Cloudflare (our hosting provider) and used only to run Throttle Coach. It isn't shared with anyone else.
-      </p>
+        <section aria-labelledby="where">
+          <h2 id="where" class="section-title">Where your data lives</h2>
+          <div class="compare">
+            <article class="card">
+              <header class="card-head">
+                <span class="icon eco" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></svg>
+                </span>
+                <div>
+                  <h3>Without an account</h3>
+                  <p class="card-sub">Everything stays on this device</p>
+                </div>
+              </header>
+              <ul class="list">
+                <li>Your car, driving style, drive preferences and settings stay in <strong>your browser</strong> on this device.</li>
+                <li>To plan routes and find drives, the places you search go to our server, which asks map, traffic and elevation services for the roads.</li>
+                <li>Weather comes straight from Open-Meteo and the US National Weather Service.</li>
+              </ul>
+            </article>
 
-      <h2>Deleting your data</h2>
-      <p>
-        Open the account menu and choose <strong>Delete account</strong>. Your account, saved drives, ratings and synced settings are deleted
-        from our server right away. Signing out or deleting your account leaves your own device's copy of your settings in your browser, which you
-        can clear in your browser's site settings.
-      </p>
+            <article class="card">
+              <header class="card-head">
+                <span class="icon fun" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.4 1.5A3.75 3.75 0 0 1 17.5 18z" /></svg>
+                </span>
+                <div>
+                  <h3>With an account</h3>
+                  <p class="card-sub">Optional, for saving drives and syncing</p>
+                </div>
+              </header>
+              <p class="card-lead">When you sign in with Google we keep:</p>
+              <ul class="list">
+                <li>your Google account's <strong>email address, name and account ID</strong>, to know it's you;</li>
+                <li>the <strong>drives you save</strong> or mark as driven, with your ratings and tags;</li>
+                <li>your <strong>car, driving style</strong>, Tune-my-car answers, fuel log, drive preferences and safety weights, so they follow you to other devices.</li>
+              </ul>
+              <p class="note">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 15a4 4 0 0 0 4 4h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5-1.5A4 4 0 0 0 3 15z" /></svg>
+                Stored with Cloudflare, our hosting provider, and used only to run Throttle Coach. It isn't shared with anyone else.
+              </p>
+            </article>
+          </div>
+        </section>
 
-      <h2>Contact</h2>
-      <p>Questions about your data: use the support email shown on the Google sign-in screen.</p>
+        <section aria-labelledby="google">
+          <h2 id="google" class="section-title">What Google shares with us</h2>
+          <div class="card shares">
+            <div>
+              <h3 class="shares-title yes">
+                <span class="mark yes" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+                </span>
+                We get
+              </h3>
+              <ul class="chips">
+                <li>Your email address</li>
+                <li>Your name</li>
+                <li>An account ID</li>
+              </ul>
+            </div>
+            <div>
+              <h3 class="shares-title no">
+                <span class="mark no" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                </span>
+                We never get
+              </h3>
+              <ul class="chips muted">
+                <li>Your password</li>
+                <li>Your Gmail</li>
+                <li>Your contacts</li>
+                <li>Anything else in your Google account</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section aria-labelledby="delete">
+          <h2 id="delete" class="section-title">Deleting your data</h2>
+          <div class="card">
+            <ol class="steps">
+              <li>
+                <span class="step-num" aria-hidden="true">1</span>
+                <div><strong>Open the account menu</strong><span>Your name, top right of the app.</span></div>
+              </li>
+              <li>
+                <span class="step-num" aria-hidden="true">2</span>
+                <div><strong>Choose Delete account</strong><span>Then confirm.</span></div>
+              </li>
+              <li>
+                <span class="step-num" aria-hidden="true">3</span>
+                <div><strong>It's gone</strong><span>Your account, saved drives, ratings and synced settings are deleted from our server right away.</span></div>
+              </li>
+            </ol>
+            <p class="note">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 8h.01M11 12h1v4h1" /></svg>
+              Signing out or deleting your account leaves this device's copy of your settings in your browser. You can clear it in your browser's site
+              settings.
+            </p>
+          </div>
+        </section>
+      </div>
     </main>
+
+    <footer class="footer">
+      <div class="wrap">
+        <a href="/">← Back to Throttle Coach</a>
+      </div>
+    </footer>
   </body>
 </html>

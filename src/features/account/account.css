@@ -77,9 +77,42 @@
   overflow: auto;
   box-shadow: var(--shadow-md);
 }
+.account-dialog-actions {
+  justify-content: flex-end;
+}
+.account-signin-dialog {
+  padding: 0;
+  gap: 0;
+}
+/* Efficiency <-> exhilaration stripe, the app's signature gradient. */
+.account-signin-dialog::before {
+  content: '';
+  display: block;
+  flex: none;
+  height: 4px;
+  background: var(--style-gradient);
+}
+.account-dialog-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-5) var(--space-5) var(--space-4);
+  text-align: center;
+  background: radial-gradient(120% 90% at 50% 0%, var(--eco-soft) 0%, transparent 70%);
+}
+.account-dialog-mark {
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+  margin-bottom: var(--space-1);
+}
 .account-dialog h2 {
   margin: 0;
   font-size: 1.2rem;
+}
+.account-signin-dialog h2 {
+  font-size: 1.35rem;
+  letter-spacing: -0.02em;
 }
 .account-dialog h2:focus {
   outline: none;
@@ -87,16 +120,117 @@
 .account-dialog p {
   margin: 0;
 }
+.account-dialog-lede {
+  color: var(--text-2);
+  max-width: 32ch;
+}
+.account-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-5) var(--space-4);
+}
+.account-perks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.account-perks li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  font-size: 0.92rem;
+  line-height: 1.4;
+}
+.account-perks strong {
+  display: block;
+  font-weight: 650;
+}
+.account-perk-text {
+  color: var(--text-3);
+}
+.account-perk-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-md);
+}
+.account-perk-icon.fun {
+  background: var(--fun-soft);
+  color: var(--fun);
+}
+.account-perk-icon.eco {
+  background: var(--eco-soft);
+  color: var(--eco);
+}
+.account-perk-icon.info {
+  background: var(--info-soft);
+  color: var(--info);
+}
+.account-dialog-status {
+  text-align: center;
+}
+/* Google's button and a same-size placeholder share one cell; the button shows only once its iframe has loaded,
+   which hides GIS's unstyled fallback (giant logo, doubled label). */
+.account-google-slot {
+  display: grid;
+  justify-items: center;
+  margin-top: var(--space-1);
+}
+.account-google-slot > * {
+  grid-area: 1 / 1;
+}
 .account-google {
-  min-height: 44px;
+  width: 100%;
+  max-width: 400px;
+  height: 44px;
+  overflow: hidden;
   display: flex;
   justify-content: center;
+  /* Transparent, not visibility: hidden, while loading: Chrome throttles hidden cross-origin frames, and GIS would
+     never get to size its button. */
+  opacity: 0;
+  pointer-events: none;
+  /* The GIS iframe document is light-scheme; matching it keeps the browser from painting an opaque white box behind
+     the button when the app is dark. */
+  color-scheme: light;
 }
-.account-fineprint {
-  font-size: 0.8rem;
+.account-google.ready {
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 0.15s ease-out;
 }
-.account-dialog-actions {
-  justify-content: flex-end;
+.account-google-skeleton {
+  width: 100%;
+  max-width: 400px;
+  height: 40px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 50%, var(--surface-2) 100%);
+  background-size: 200% 100%;
+  animation: account-shimmer 1.2s ease-in-out infinite;
+}
+@keyframes account-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .account-google-skeleton {
+    animation: none;
+  }
+}
+.account-dialog-dismiss {
+  align-self: center;
+  color: var(--text-2);
 }
 .account-notice {
   position: fixed;

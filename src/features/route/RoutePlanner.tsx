@@ -16,6 +16,7 @@ import type { LatLng, TrafficSource, Waypoint } from '../../shared/types';
 import { isPlanStale, useAppStore } from '../../state/store';
 import { RouteMap } from '../map/RouteMap';
 import { AddressInput } from './AddressInput';
+import { LocateIcon } from './LocateIcon';
 import { defaultDepartTime, departureProblem, describeDeparture, fromZonedInputValue, toZonedInputValue, zoneAbbreviation } from './departure';
 import { useStartTimeZone } from './useStartTimeZone';
 import { haversineM } from '../../shared/geo';
@@ -231,7 +232,7 @@ export function RoutePlanner() {
                           aria-label="Use my location for the start"
                           title="Use my location"
                         >
-                          {locatingFor === w.id ? <span className="spinner" aria-hidden /> : <span aria-hidden>◎</span>}
+                          {locatingFor === w.id ? <span className="spinner" aria-hidden /> : <LocateIcon />}
                         </button>
                       )}
                       <button
@@ -449,7 +450,7 @@ function LocationStatusChip({ status, onLocate }: { status: string; onLocate: ()
     <div className="row gap-sm wrap">
       {status === 'in-us' && <span className="badge ok">● In a supported area (US)</span>}
       <button type="button" className="btn sm" onClick={onLocate}>
-        <span aria-hidden>◎</span> Use my location
+        <LocateIcon size={16} /> Use my location
       </button>
     </div>
   );

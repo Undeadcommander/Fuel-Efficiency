@@ -45,16 +45,82 @@ export function loadGoogleIdentity(): Promise<GoogleId> {
 let initializedFor: string | undefined;
 let onCredential: ((credential: string) => void) | undefined;
 
-/** Renders Google's button into `parent`; `callback` gets the ID token after the user picks an account. */
-export async function renderGoogleButton(parent: HTMLElement, clientId: string, callback: (credential: string) => void, dark: boolean): Promise<void> {
+/** GIS accepts button widths of 200-400 px. */
+const buttonWidth = (parent: HTMLElement) => Math.round(Math.min(400, Math.max(200, parent.clientWidth || 300)));
+
+/**
+ * Resolves once Google's button iframe has loaded and GIS has sized it. Until then GIS shows an unstyled fallback (a
+ * huge "G" logo and doubled label), so the caller keeps the host hidden behind a placeholder. Gives up after
+ * `timeoutMs` and resolves anyway, so a slow network never hides the button for good. Aborting `signal` stops every
+ * watcher (observer, load listener, frame loop, timer) at once.
+ */
+function whenButtonReady(parent: HTMLElement, signal?: AbortSignal, timeoutMs = 4_000): Promise<void> {
+  return new Promise((resolve) => {
+    let observer: MutationObserver | undefined;
+    let raf: number | undefined;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      observer?.disconnect();
+      clearTimeout(timer);
+      if (raf !== undefined) cancelAnimationFrame(raf);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    signal?.addEventListener('abort', finish, { once: true });
+    // GIS sizes the iframe by postMessage shortly after it loads (it starts at 0x0): wait for a real size.
+    const whenSized = (frame: HTMLIFrameElement) => {
+      if (done) return;
+      if (frame.offsetWidth > 0 && frame.offsetHeight > 0) raf = requestAnimationFrame(finish);
+      else raf = requestAnimationFrame(() => whenSized(frame));
+    };
+    const watch = (frame: HTMLIFrameElement) => frame.addEventListener('load', () => whenSized(frame), { once: true, signal });
+    const frame = parent.querySelector('iframe');
+    if (frame) return watch(frame);
+    observer = new MutationObserver(() => {
+      const f = parent.querySelector('iframe');
+      if (f) {
+        observer?.disconnect();
+        watch(f);
+      }
+    });
+    observer.observe(parent, { childList: true, subtree: true });
+  });
+}
+
+/**
+ * Renders Google's button into `parent`; `callback` gets the ID token after the user picks an account. Resolves when
+ * the button is ready to show (see whenButtonReady). Once `signal` is aborted (the dialog closed) it renders nothing
+ * and keeps no watchers running.
+ */
+export async function renderGoogleButton(
+  parent: HTMLElement,
+  clientId: string,
+  callback: (credential: string) => void,
+  dark: boolean,
+  signal?: AbortSignal,
+): Promise<void> {
   const id = await loadGoogleIdentity();
+  if (signal?.aborted || !parent.isConnected) return;
   onCredential = callback;
   if (initializedFor !== clientId) {
     id.initialize({ client_id: clientId, callback: (r) => r.credential && onCredential?.(r.credential), itp_support: true });
     initializedFor = clientId;
   }
   parent.replaceChildren();
-  id.renderButton(parent, { type: 'standard', theme: dark ? 'filled_black' : 'outline', size: 'large', text: 'signin_with', shape: 'pill', width: 260 });
+  const ready = whenButtonReady(parent, signal);
+  id.renderButton(parent, {
+    type: 'standard',
+    theme: dark ? 'filled_black' : 'outline',
+    size: 'large',
+    text: 'signin_with',
+    shape: 'pill',
+    logo_alignment: 'left',
+    width: buttonWidth(parent),
+  });
+  await ready;
 }
 
 /** After sign-out: don't sign the same account straight back in. */

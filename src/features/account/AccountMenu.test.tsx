@@ -40,7 +40,8 @@ describe('AccountMenu', () => {
     render(<AccountMenu />);
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
     const dialog = screen.getByRole('dialog', { name: 'Sign in' });
-    expect(dialog).toHaveTextContent('keep your car and settings in sync');
+    expect(dialog).toHaveTextContent('Sync every device');
+    expect(dialog).not.toHaveTextContent('Privacy');
     fireEvent.click(screen.getByRole('button', { name: /test user/ }));
     expect(await screen.findByRole('button', { name: 'Account: Dana Driver' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).toBeNull();

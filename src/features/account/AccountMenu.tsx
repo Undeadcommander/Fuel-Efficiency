@@ -170,6 +170,7 @@ function SignInDialog() {
   const buttonHost = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [gisError, setGisError] = useState(false);
+  const [gisReady, setGisReady] = useState(false);
   const titleId = useId();
   const clientId = config?.googleClientId;
 
@@ -185,43 +186,71 @@ function SignInDialog() {
     };
   }, [open, close]);
 
+  // The dialog stays mounted while closed: start every opening fresh, so a failed load can be retried by reopening.
+  useEffect(() => {
+    if (open) return;
+    setGisError(false);
+    setGisReady(false);
+  }, [open]);
+
   useEffect(() => {
     if (!open || !clientId || !buttonHost.current) return;
-    let alive = true;
+    const abort = new AbortController();
     setGisError(false);
-    renderGoogleButton(buttonHost.current, clientId, (credential) => void signInWithGoogle(credential), isDarkTheme()).catch(() => {
-      if (alive) setGisError(true);
-    });
-    return () => {
-      alive = false;
-    };
+    setGisReady(false);
+    renderGoogleButton(buttonHost.current, clientId, (credential) => void signInWithGoogle(credential), isDarkTheme(), abort.signal).then(
+      () => !abort.signal.aborted && setGisReady(true),
+      () => !abort.signal.aborted && setGisError(true),
+    );
+    return () => abort.abort();
   }, [open, clientId, signInWithGoogle]);
 
   if (!open) return null;
   return (
     <div className="account-scrim" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="account-dialog card stack" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <h2 id={titleId} ref={heading} tabIndex={-1}>
-          Sign in
-        </h2>
-        <p className="muted">{reason ?? 'Sign in to save and rate drives, and to keep your car and settings in sync on every device.'}</p>
-        {config === undefined && <p className="subtle">Loading…</p>}
-        {config === null && <p className="alert warn">Couldn’t reach the server. Please try again in a moment.</p>}
-        {clientId && <div className="account-google" ref={buttonHost} aria-busy={busy} />}
-        {gisError && <p className="alert warn">Google sign-in didn’t load. Check your connection, or allow accounts.google.com if a blocker is on.</p>}
-        {config?.devLogin && (
-          <button type="button" className="btn" disabled={busy} onClick={() => void signInDev()}>
-            Sign in as test user (local only)
-          </button>
-        )}
-        {busy && <p className="subtle" role="status">Signing in…</p>}
-        {error && <p className="alert danger">{error}</p>}
-        <p className="subtle account-fineprint">
-          We keep your email, name and what you save, and nothing else from your Google account. Delete your account any time from the
-          account menu. <a href={`${import.meta.env.BASE_URL}privacy.html`}>Privacy</a>
-        </p>
-        <div className="row account-dialog-actions">
-          <button type="button" className="btn ghost" onClick={close}>
+      <div className="account-dialog account-signin-dialog card" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <div className="account-dialog-hero">
+          <img className="account-dialog-mark" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={48} height={48} />
+          <h2 id={titleId} ref={heading} tabIndex={-1}>
+            Sign in
+          </h2>
+          <p className="account-dialog-lede">{reason ?? 'Free and optional. Your Throttle Coach, on every device.'}</p>
+        </div>
+        <div className="account-dialog-body">
+          <ul className="account-perks">
+            {PERKS.map((p) => (
+              <li key={p.title}>
+                <span className={`account-perk-icon ${p.tone}`} aria-hidden="true">
+                  {p.icon}
+                </span>
+                <span>
+                  <strong>{p.title}</strong>
+                  <span className="account-perk-text">{p.text}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+          {config === undefined && <p className="subtle account-dialog-status">Loading…</p>}
+          {config === null && <p className="alert warn">Couldn’t reach the server. Please try again in a moment.</p>}
+          {clientId && !gisError && (
+            <div className="account-google-slot">
+              {!gisReady && <div className="account-google-skeleton" aria-hidden="true" />}
+              <div className={`account-google ${gisReady ? 'ready' : ''}`} ref={buttonHost} aria-busy={busy || !gisReady} />
+            </div>
+          )}
+          {gisError && <p className="alert warn">Google sign-in didn’t load. Check your connection, or allow accounts.google.com if a blocker is on.</p>}
+          {config?.devLogin && (
+            <button type="button" className="btn" disabled={busy} onClick={() => void signInDev()}>
+              Sign in as test user (local only)
+            </button>
+          )}
+          {busy && (
+            <p className="subtle account-dialog-status" role="status">
+              Signing in…
+            </p>
+          )}
+          {error && <p className="alert danger">{error}</p>}
+          <button type="button" className="btn ghost account-dialog-dismiss" onClick={close}>
             Not now
           </button>
         </div>
@@ -229,6 +258,54 @@ function SignInDialog() {
     </div>
   );
 }
+
+const iconProps = {
+  viewBox: '0 0 24 24',
+  width: 18,
+  height: 18,
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 2,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+} as const;
+
+const PERKS = [
+  {
+    title: 'Save and rate drives',
+    text: 'Keep the roads you love and mark the ones you’ve driven.',
+    tone: 'fun',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z" />
+      </svg>
+    ),
+  },
+  {
+    title: 'Sync every device',
+    text: 'Your car, driving style and preferences follow you.',
+    tone: 'eco',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M20 11a8 8 0 0 0-14.6-4.5L4 8" />
+        <path d="M4 3v5h5" />
+        <path d="M4 13a8 8 0 0 0 14.6 4.5L20 16" />
+        <path d="M20 21v-5h-5" />
+      </svg>
+    ),
+  },
+  {
+    title: 'Only what’s needed',
+    text: 'Just your name and email from Google. Delete it all any time.',
+    tone: 'info',
+    icon: (
+      <svg {...iconProps}>
+        <path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z" />
+        <path d="M8.5 12l2.5 2.5 4.5-5" />
+      </svg>
+    ),
+  },
+] as const;
 
 function AccountNotice() {
   const notice = useSessionStore((s) => s.notice);

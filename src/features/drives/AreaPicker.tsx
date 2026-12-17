@@ -5,8 +5,10 @@ import { haversineM } from '../../shared/geo';
 import { metersToMiles } from '../../shared/units';
 import type { GeoBounds, Waypoint } from '../../shared/types';
 import { AddressInput } from '../route/AddressInput';
+import { LocateIcon } from '../route/LocateIcon';
 import '../route/RoutePlanner.css';
 import type { DriveCenter } from './drivesStore';
+import { Tip } from './PreferencesPanel';
 
 export const OUTSIDE_US_MESSAGE = 'Spirited-drive search works only inside the United States.';
 
@@ -70,16 +72,20 @@ export function AreaPicker(p: AreaPickerProps) {
         onSelect={(r) => p.onCenter({ lat: r.lat, lng: r.lng, label: r.label })}
         onClear={() => p.onCenter(undefined)}
         actions={
-          <button
-            type="button"
-            className="btn icon sm"
-            onClick={p.onLocate}
-            disabled={p.locating || p.loading}
-            aria-label="Use my location"
-            title="Use my location"
-          >
-            {p.locating ? <span className="spinner" aria-hidden /> : <span aria-hidden>◎</span>}
-          </button>
+          // The tooltip repeats the button's name, so it isn't also wired up as its description.
+          <Tip text="Use my location">
+            {() => (
+              <button
+                type="button"
+                className="btn icon sd-locate"
+                onClick={p.onLocate}
+                disabled={p.locating || p.loading}
+                aria-label="Use my location"
+              >
+                {p.locating ? <span className="spinner" aria-hidden /> : <LocateIcon />}
+              </button>
+            )}
+          </Tip>
         }
       />
       {p.locationOff && <p className="subtle">Location access is off. Type a place or click the map instead.</p>}
