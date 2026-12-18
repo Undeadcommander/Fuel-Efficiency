@@ -69,6 +69,9 @@ const DATA_SOURCE_NOTE = {
   osm: 'Roads found with OpenStreetMap routing (no live traffic).',
 } as const;
 
+/** How long a drive stays selected before its plan data is fetched ahead (skips drives the user only flicks past). */
+const DRIVE_ENRICH_DWELL_MS = 1000;
+
 export function SpiritedDrives() {
   const vehicle = useAppStore((s) => s.vehicle);
   const style = useAppStore((s) => s.style);
@@ -76,6 +79,7 @@ export function SpiritedDrives() {
   const signals = useAppStore((s) => s.signals);
   const setStep = useAppStore((s) => s.setStep);
   const planDrive = useAppStore((s) => s.planDrive);
+  const prefetchDriveEnrichment = useAppStore((s) => s.prefetchDriveEnrichment);
 
   const {
     center,
@@ -324,6 +328,25 @@ export function SpiritedDrives() {
   }, [ordered, selectedDriveId, select]);
 
   const loading = status === 'loading';
+  // The drive the user is looking at (the top one until they pick another): once it has stayed selected for a moment,
+  // load its stop signs and lights so "Plan this drive" opens a complete plan.
+  useEffect(() => {
+    if (!selectedDrive || loading) return;
+    // A tab in the background waits until it is shown again (the store skips hidden tabs).
+    const onVisible = () => {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', onVisible);
+      prefetchDriveEnrichment(selectedDrive);
+    };
+    const timer = window.setTimeout(() => {
+      if (document.hidden) document.addEventListener('visibilitychange', onVisible);
+      else prefetchDriveEnrichment(selectedDrive);
+    }, DRIVE_ENRICH_DWELL_MS);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [selectedDrive, loading, prefetchDriveEnrichment]);
   const radiusM = bounds && drawnRadiusM !== undefined ? drawnRadiusM : milesToMeters(radiusMi);
   const area = useMemo(
     () => (center ? { center: { lat: center.lat, lng: center.lng }, radiusM, ...(bounds ? { bounds } : {}) } : undefined),

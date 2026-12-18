@@ -16,7 +16,75 @@ export function isChunkLoadError(err: unknown): boolean {
   return CHUNK_ERROR.test(msg);
 }
 
-/** The browser knows it has no connection: a speculative import now would fail and poison later retries. */
-export function isOffline(): boolean {
-  return typeof navigator !== 'undefined' && navigator.onLine === false;
+let backOnline: Promise<void> | undefined;
+
+/**
+ * Resolves at once while the browser has a connection, otherwise as soon as it gets one back (one shared listener).
+ * Chunk imports nobody has clicked for yet wait on it instead of being dropped: an import that fails for lack of a
+ * connection would stay failed for the life of the page (see above).
+ */
+export function whenOnline(): Promise<void> {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || navigator.onLine !== false) return Promise.resolve();
+  return (backOnline ??= new Promise<void>((resolve) =>
+    window.addEventListener(
+      'online',
+      () => {
+        backOnline = undefined;
+        resolve();
+      },
+      { once: true },
+    ),
+  ));
+}
+
+/**
+ * Like whenOnline, but gives up after `timeoutMs` for things a user is waiting on. Resolves true once there is a
+ * connection, false if there still is none when the time is up.
+ */
+export function whenOnlineWithin(timeoutMs: number): Promise<boolean> {
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    void whenOnline().then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
+/**
+ * Runs `cb` once the page's own load has finished (at once if it already has), so speculative downloads never compete
+ * with what the first screen needs (its scripts, the preloaded vehicle catalog, images). A load held up by one stuck
+ * resource waits at most `maxWaitMs`. Returns a cancel function.
+ */
+export function afterPageLoad(cb: () => void, maxWaitMs = 10_000): () => void {
+  if (typeof document === 'undefined' || typeof window === 'undefined' || document.readyState === 'complete') {
+    cb();
+    return () => undefined;
+  }
+  let settled = false;
+  const stop = () => {
+    settled = true;
+    window.removeEventListener('load', run);
+    window.clearTimeout(timer);
+  };
+  function run() {
+    if (settled) return;
+    stop();
+    cb();
+  }
+  window.addEventListener('load', run, { once: true });
+  const timer = window.setTimeout(run, maxWaitMs);
+  return stop;
+}
+
+/**
+ * Speculative loads (prefetching code or data the user has not asked for yet) are off: the user asked the browser to
+ * save data, or the link is 2G or slower.
+ */
+export function prefetchDisallowed(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (!conn) return false;
+  return Boolean(conn.saveData) || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g';
 }

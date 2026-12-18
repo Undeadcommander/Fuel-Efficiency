@@ -42,6 +42,22 @@ export function loadGoogleIdentity(): Promise<GoogleId> {
   }));
 }
 
+let preconnected = false;
+
+/**
+ * Opens the connection to Google early when the user points at or focuses "Sign in", so the script download that
+ * follows the click skips DNS, TCP and TLS. A preconnect sends no HTTP request, so nothing reaches Google until the
+ * sign-in panel actually opens. No `crossorigin`: the script and the button iframe load without CORS.
+ */
+export function preconnectGoogleIdentity(): void {
+  if (preconnected || typeof document === 'undefined' || window.google?.accounts?.id) return;
+  preconnected = true;
+  const link = document.createElement('link');
+  link.rel = 'preconnect';
+  link.href = new URL(GIS_SCRIPT_URL).origin;
+  document.head.appendChild(link);
+}
+
 let initializedFor: string | undefined;
 let onCredential: ((credential: string) => void) | undefined;
 

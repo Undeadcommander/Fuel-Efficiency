@@ -12,7 +12,7 @@
  *   instead of stalling 3-8 s for high-confidence convergence.
  */
 import { useCallback, useEffect } from 'react';
-import { isOffline } from '../../lazyImport';
+import { whenOnlineWithin } from '../../lazyImport';
 import type { LatLng } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 
@@ -27,10 +27,14 @@ function loadIsInUs(): Promise<(p: LatLng) => boolean> {
   ));
 }
 
+/** How long a location check waits for a connection before the first US-boundary import (see safeIsInUs). */
+const US_CHECK_CONNECTION_WAIT_MS = 3000;
+
 async function safeIsInUs(p: LatLng): Promise<boolean | undefined> {
-  // Offline, a failed import would stay failed until a reload (see lazyImport.ts); ask again once back online.
-  if (!usBoundaryPromise && isOffline()) return undefined;
   try {
+    // A failed import would stay failed until a reload (see lazyImport.ts), so the first one waits briefly for a
+    // connection. Someone is waiting on this check: without one it answers "unknown" instead of hanging.
+    if (!usBoundaryPromise && !(await whenOnlineWithin(US_CHECK_CONNECTION_WAIT_MS))) return undefined;
     return (await loadIsInUs())(p);
   } catch {
     return undefined;

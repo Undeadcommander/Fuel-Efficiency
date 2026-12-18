@@ -7,6 +7,7 @@ const renderGoogleButton = vi.fn();
 vi.mock('./googleIdentity', () => ({
   renderGoogleButton: (...args: unknown[]) => renderGoogleButton(...args),
   disableGoogleAutoSelect: vi.fn(),
+  preconnectGoogleIdentity: vi.fn(),
 }));
 
 import { AccountMenu } from './AccountMenu';

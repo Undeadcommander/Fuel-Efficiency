@@ -1,9 +1,9 @@
 /** Spirited drives → trip: planDrive() loads a discovered drive's exact path and plans it. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SAMPLE_TWISTY_DRIVE } from '../shared/fixtures/drives';
 import { SAMPLE_ROUTE_RESPONSE } from '../shared/fixtures/routes';
 import { MX5_2020 } from '../shared/fixtures/vehicles';
-import type { LatLng, RouteRequest, RouteResponse } from '../shared/types';
+import type { LatLng, RouteRequest, RouteResponse, SpiritedDrive } from '../shared/types';
 
 const routesMock = vi.fn<(body: RouteRequest, ...rest: unknown[]) => Promise<RouteResponse>>();
 const enrichMock = vi.fn<(...args: unknown[]) => Promise<RouteResponse>>();
@@ -14,7 +14,7 @@ vi.mock('../api/client', () => ({
   },
 }));
 
-const { useAppStore, thinPath, MAX_DRIVE_PATH_POINTS, DEFAULT_PRICES } = await import('./store');
+const { useAppStore, thinPath, MAX_DRIVE_PATH_POINTS, DEFAULT_PRICES, clearEnrichmentCache, setRoutePrefetchEnabled } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
 const { DEFAULT_SIGNAL_SETTINGS } = await import('../shared/signals');
 
@@ -114,5 +114,187 @@ describe('planDrive', () => {
     expect(routesMock).not.toHaveBeenCalled();
     expect(enrichMock).not.toHaveBeenCalled();
     expect(useAppStore.getState().step).toBe('drives');
+  });
+});
+
+describe('prefetchDriveEnrichment', () => {
+  const controlsFor = (drive: SpiritedDrive): RouteResponse => ({
+    candidates: [
+      {
+        ...drive.route,
+        id: drive.route.id || `drive-${drive.id}`,
+        flavor: 'fixed',
+        trafficControls: [{ lat: 37.3, lng: -122.2, distanceM: 500, kind: 'stop-sign', crossStreet: 'Main St' }],
+      },
+    ],
+    fetchedAt: '2026-12-07T12:00:00.000Z',
+    trafficSource: 'tomtom-live',
+    warnings: [],
+  });
+  /** Another drive on different roads (shifted), so its geometry has its own cache entry. */
+  const shifted = (id: string, dLat: number): SpiritedDrive => ({
+    ...SAMPLE_TWISTY_DRIVE,
+    id,
+    route: { ...SAMPLE_TWISTY_DRIVE.route, id: `r-${id}`, points: SAMPLE_TWISTY_DRIVE.route.points.map((p) => ({ ...p, lat: p.lat + dLat })) },
+  });
+  const deferred = () => {
+    let resolve!: (v: RouteResponse) => void;
+    const promise = new Promise<RouteResponse>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+  const controlsOnScreen = () => useAppStore.getState().routes.response?.candidates[0].trafficControls;
+
+  beforeEach(() => {
+    clearEnrichmentCache();
+    setRoutePrefetchEnabled(true);
+  });
+  afterEach(() => {
+    setRoutePrefetchEnabled(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('a finished prefetch makes "Plan this drive" open a complete plan with no second request', async () => {
+    enrichMock.mockResolvedValueOnce(controlsFor(SAMPLE_TWISTY_DRIVE));
+    useAppStore.getState().prefetchDriveEnrichment(SAMPLE_TWISTY_DRIVE);
+    await vi.waitFor(() => expect(enrichMock).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(await useAppStore.getState().planDrive(SAMPLE_TWISTY_DRIVE)).toBe(true);
+    expect(controlsOnScreen()).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(enrichMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('planning the drive while its prefetch is still loading joins it instead of aborting or repeating it', async () => {
+    const d = deferred();
+    enrichMock.mockReturnValueOnce(d.promise);
+    useAppStore.getState().prefetchDriveEnrichment(SAMPLE_TWISTY_DRIVE);
+    expect(enrichMock).toHaveBeenCalledTimes(1);
+    const signal = enrichMock.mock.calls[0][1] as AbortSignal;
+
+    expect(await useAppStore.getState().planDrive(SAMPLE_TWISTY_DRIVE)).toBe(true);
+    expect(signal.aborted).toBe(false);
+    expect(enrichMock).toHaveBeenCalledTimes(1);
+    expect(controlsOnScreen()).toBeUndefined();
+
+    d.resolve(controlsFor(SAMPLE_TWISTY_DRIVE));
+    await vi.waitFor(() => expect(controlsOnScreen()).toHaveLength(1));
+    expect(enrichMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('an aborted prefetch frees its drive at once, so planning it right after still enriches', async () => {
+    enrichMock.mockReturnValueOnce(new Promise<RouteResponse>(() => undefined)); // never settles, even when aborted
+    useAppStore.getState().prefetchDriveEnrichment(SAMPLE_TWISTY_DRIVE);
+    expect(enrichMock).toHaveBeenCalledTimes(1);
+    useAppStore.getState().cancelPlanning(); // aborts every enrichment request
+    enrichMock.mockResolvedValueOnce(controlsFor(SAMPLE_TWISTY_DRIVE));
+
+    expect(await useAppStore.getState().planDrive(SAMPLE_TWISTY_DRIVE)).toBe(true);
+    expect(enrichMock).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(controlsOnScreen()).toHaveLength(1));
+  });
+
+  it('runs one prefetch at a time and then only the latest drive asked for', async () => {
+    const a = shifted('a', 0.01);
+    const b = shifted('b', 0.02);
+    const c = shifted('c', 0.03);
+    const first = deferred();
+    enrichMock.mockReturnValueOnce(first.promise);
+    useAppStore.getState().prefetchDriveEnrichment(a);
+    useAppStore.getState().prefetchDriveEnrichment(b);
+    useAppStore.getState().prefetchDriveEnrichment(c);
+    expect(enrichMock).toHaveBeenCalledTimes(1);
+
+    first.resolve(controlsFor(a));
+    await vi.waitFor(() => expect(enrichMock).toHaveBeenCalledTimes(2));
+    const sent = enrichMock.mock.calls[1][0] as { candidates: Array<{ id: string }> };
+    expect(sent.candidates.map((x) => x.id)).toEqual(['r-c']);
+  });
+
+  it('skips hidden tabs, and a drive queued when the tab is hidden runs once it is shown again', async () => {
+    const doc = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal('document', doc);
+    const a = shifted('a', 0.01);
+    const b = shifted('b', 0.02);
+    const first = deferred();
+    enrichMock.mockReturnValueOnce(first.promise);
+    useAppStore.getState().prefetchDriveEnrichment(a);
+    useAppStore.getState().prefetchDriveEnrichment(b); // queued
+
+    doc.hidden = true;
+    first.resolve(controlsFor(a));
+    await new Promise((r) => setTimeout(r, 10));
+    useAppStore.getState().prefetchDriveEnrichment(shifted('z', 0.07)); // hidden: skipped, not queued
+    expect(enrichMock).toHaveBeenCalledTimes(1);
+
+    doc.hidden = false;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(enrichMock).toHaveBeenCalledTimes(2));
+    const sent = enrichMock.mock.calls[1][0] as { candidates: Array<{ id: string }> };
+    expect(sent.candidates.map((x) => x.id)).toEqual(['r-b']);
+  });
+
+  it('drops a queued drive once the user plans another one, and prefetches nothing off the drives step', async () => {
+    const a = shifted('a', 0.01);
+    const b = shifted('b', 0.02);
+    const first = deferred();
+    enrichMock.mockReturnValueOnce(first.promise);
+    useAppStore.getState().prefetchDriveEnrichment(a);
+    useAppStore.getState().prefetchDriveEnrichment(b); // queued
+
+    enrichMock.mockResolvedValueOnce(controlsFor(SAMPLE_TWISTY_DRIVE));
+    expect(await useAppStore.getState().planDrive(SAMPLE_TWISTY_DRIVE)).toBe(true); // aborts a, leaves the step
+    expect(enrichMock).toHaveBeenCalledTimes(2);
+    first.resolve(controlsFor(a));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(enrichMock).toHaveBeenCalledTimes(2); // b never ran
+
+    useAppStore.getState().prefetchDriveEnrichment(shifted('c', 0.03));
+    expect(enrichMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('a request that throws before returning a promise still frees its drive', async () => {
+    enrichMock.mockImplementationOnce(() => {
+      throw new Error('bad request');
+    });
+    expect(() => useAppStore.getState().prefetchDriveEnrichment(SAMPLE_TWISTY_DRIVE)).not.toThrow();
+    await new Promise((r) => setTimeout(r, 0));
+    enrichMock.mockResolvedValueOnce(controlsFor(SAMPLE_TWISTY_DRIVE));
+    useAppStore.getState().prefetchDriveEnrichment(SAMPLE_TWISTY_DRIVE);
+    expect(enrichMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('a request from before a reset neither frees nor drains the queue that came after it', async () => {
+    const old = deferred();
+    enrichMock.mockReturnValueOnce(old.promise);
+    useAppStore.getState().prefetchDriveEnrichment(shifted('a', 0.01));
+    clearEnrichmentCache();
+    const current = deferred();
+    enrichMock.mockReturnValueOnce(current.promise);
+    useAppStore.getState().prefetchDriveEnrichment(shifted('b', 0.02));
+    useAppStore.getState().prefetchDriveEnrichment(shifted('c', 0.03)); // queued behind b
+
+    old.resolve(controlsFor(shifted('a', 0.01)));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(enrichMock).toHaveBeenCalledTimes(2);
+
+    current.resolve(controlsFor(shifted('b', 0.02)));
+    await vi.waitFor(() => expect(enrichMock).toHaveBeenCalledTimes(3));
+  });
+
+  it('skips cached drives, Save-Data, and builds with prefetch turned off', async () => {
+    enrichMock.mockResolvedValueOnce(controlsFor(SAMPLE_TWISTY_DRIVE));
+    useAppStore.getState().prefetchDriveEnrichment(SAMPLE_TWISTY_DRIVE);
+    await vi.waitFor(() => expect(enrichMock).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 0));
+    useAppStore.getState().prefetchDriveEnrichment(SAMPLE_TWISTY_DRIVE);
+    expect(enrichMock).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal('navigator', { ...navigator, onLine: true, connection: { saveData: true } });
+    useAppStore.getState().prefetchDriveEnrichment(shifted('x', 0.05));
+    vi.unstubAllGlobals();
+    setRoutePrefetchEnabled(false);
+    useAppStore.getState().prefetchDriveEnrichment(shifted('y', 0.06));
+    expect(enrichMock).toHaveBeenCalledTimes(1);
   });
 });

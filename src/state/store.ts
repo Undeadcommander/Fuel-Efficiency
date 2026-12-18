@@ -17,7 +17,7 @@ import { haversineM } from '../shared/geo';
 import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import { vehicleForRequest } from '../shared/vehicleRequest';
 import { useOwnerData } from './ownerData';
-import { isChunkLoadError, isOffline } from '../lazyImport';
+import { isChunkLoadError, prefetchDisallowed, whenOnline } from '../lazyImport';
 
 type PlanEngine = typeof import('./planEngine');
 let planEngine: PlanEngine | undefined;
@@ -149,6 +149,13 @@ export interface AppState {
    * step then shows the error or the newer plan.
    */
   planDrive: (drive: SpiritedDrive) => Promise<boolean>;
+  /**
+   * Warms a spirited drive's stop signs, lights and elevation (phase 2) while the user looks at it, so "Plan this
+   * drive" opens a complete plan. Best-effort and speculative: one at a time (the latest drive waits its turn), only on
+   * the Spirited drives step, skipped on Save-Data or 2G, in a hidden tab, and when the drive's enrichment is cached or
+   * already loading.
+   */
+  prefetchDriveEnrichment: (drive: SpiritedDrive) => void;
 }
 
 /** Most path points sent for a planned spirited drive (the server accepts 20,000; fewer keeps requests small). */
@@ -233,7 +240,7 @@ const ENRICH_MAX = 24;
 const enrichCache = new Map<string, { value: Enrichment; expires: number }>();
 const enrichPending = new Map<string, Promise<void>>();
 /** In-flight enrichment requests and the trip (planInputsKey) each one was made for. */
-const enrichControllers = new Map<AbortController, string>();
+const enrichControllers = new Map<AbortController, { inputsKey: string; keys: string[]; done?: Promise<void> }>();
 /** Candidate objects that already carry their cached enrichment (avoids re-merging the same object). */
 const enrichedObjects = new WeakSet<RouteCandidate>();
 
@@ -301,10 +308,13 @@ function needsEnrichment(c: RouteCandidate, departAt: string | undefined): boole
 
 /** Aborts enrichment requests made for other trips (requests for `keepInputsKey` keep running). */
 function abortEnrichment(keepInputsKey?: string): void {
-  for (const [ac, key] of enrichControllers) {
-    if (keepInputsKey === undefined || key !== keepInputsKey) {
+  for (const [ac, req] of enrichControllers) {
+    if (keepInputsKey === undefined || req.inputsKey !== keepInputsKey) {
       ac.abort();
       enrichControllers.delete(ac);
+      // Free its geometry now, not when the aborted fetch settles: a request for the same roads in between would
+      // otherwise be skipped as "already loading" and never enrich.
+      for (const k of req.keys) if (req.done && enrichPending.get(k) === req.done) enrichPending.delete(k);
     }
   }
 }
@@ -314,6 +324,39 @@ export function clearEnrichmentCache(): void {
   abortEnrichment();
   enrichCache.clear();
   enrichPending.clear();
+  driveEnrichBusy = false;
+  driveEnrichQueued = undefined;
+  driveEnrichGeneration++;
+}
+
+/** A drive-enrichment prefetch is in flight (one at a time); the latest drive asked for meanwhile waits here. */
+let driveEnrichBusy = false;
+let driveEnrichQueued: SpiritedDrive | undefined;
+/** Bumped by clearEnrichmentCache so a request from before the reset can't free or drain the new queue. */
+let driveEnrichGeneration = 0;
+
+/**
+ * The trip a spirited drive plans as. planDrive and prefetchDriveEnrichment both build it here, so a prefetch is made
+ * for exactly the geometry and trip key the plan will use (and is joined, never aborted, by it).
+ */
+function driveTrip(drive: SpiritedDrive): { path: LatLng[]; waypoints: Waypoint[]; candidate: RouteCandidate } | undefined {
+  const path = thinPath(drive.route.points);
+  if (path.length < 2) return undefined;
+  const start = path[0];
+  const end = path[path.length - 1];
+  return {
+    path,
+    waypoints: [
+      { id: `drive-start-${drive.id}`, label: `${drive.name} (start)`, kind: 'start', lat: start.lat, lng: start.lng },
+      { id: `drive-end-${drive.id}`, label: `${drive.name} (finish)`, kind: 'end', lat: end.lat, lng: end.lng },
+    ],
+    candidate: {
+      ...drive.route,
+      id: drive.route.id || `drive-${drive.id}`,
+      flavor: 'fixed',
+      label: drive.name || drive.route.label,
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -344,7 +387,10 @@ let prefetchJob: RouteJob | undefined;
 let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
 let prefetchEnabled = import.meta.env?.MODE !== 'test';
 
-/** Speculative route prefetch (on by default in the app, off under tests unless a test turns it on). */
+/**
+ * Speculative prefetch: routes while the trip is filled in, and a looked-at spirited drive's enrichment (on by default
+ * in the app, off under tests unless a test turns it on).
+ */
 export function setRoutePrefetchEnabled(on: boolean): void {
   prefetchEnabled = on;
   if (!on) cancelRoutePrefetch();
@@ -458,19 +504,30 @@ export const useAppStore = create<AppState>()(
         set({ routes: { ...cur.routes, response, scored, selectedRouteId: selected?.route.id }, plan });
       };
 
-      /** Phase 2 for `targets` (skipping geometry that is cached or already being enriched); best-effort. */
-      const requestEnrichment = (targets: RouteCandidate[], departAt: string | undefined, inputsKey: string) => {
-        if (typeof api.enrichRoutes !== 'function') return;
+      /** Phase 2 for `targets` (skipping geometry that is cached or already being enriched); best-effort. Resolves when settled. */
+      const requestEnrichment = (
+        targets: RouteCandidate[],
+        departAt: string | undefined,
+        inputsKey: string,
+      ): Promise<void> | undefined => {
+        if (typeof api.enrichRoutes !== 'function') return undefined;
         const todo = targets.filter((c) => {
           const k = geometryKey(c, departAt);
           return k && needsEnrichment(c, departAt) && !enrichPending.has(k);
         });
-        if (!todo.length) return;
+        if (!todo.length) return undefined;
         const keys = todo.map((c) => geometryKey(c, departAt));
         const ac = new AbortController();
-        enrichControllers.set(ac, inputsKey);
-        const done = api
-          .enrichRoutes({ candidates: todo, departAt }, ac.signal)
+        const req: { inputsKey: string; keys: string[]; done?: Promise<void> } = { inputsKey, keys };
+        enrichControllers.set(ac, req);
+        let call: ReturnType<typeof api.enrichRoutes>;
+        try {
+          call = api.enrichRoutes({ candidates: todo, departAt }, ac.signal);
+        } catch (err) {
+          // A synchronous throw still has to settle, so the controller and pending keys are freed below.
+          call = Promise.reject(err);
+        }
+        const done = call
           .then((enriched) => {
             if (ac.signal.aborted) return;
             const byId = new Map(enriched.candidates.map((c) => [c.id, c]));
@@ -494,7 +551,9 @@ export const useAppStore = create<AppState>()(
             enrichControllers.delete(ac);
             for (const k of keys) if (enrichPending.get(k) === done) enrichPending.delete(k);
           });
+        req.done = done;
         for (const k of keys) enrichPending.set(k, done);
+        return done;
       };
 
       /** Enrich what still needs it, the selected route on its own first so its lights and hills land soonest. */
@@ -511,8 +570,7 @@ export const useAppStore = create<AppState>()(
       const runRoutePrefetch = () => {
         prefetchTimer = undefined;
         const s0 = get();
-        // Offline, the engine import would fail and stay failed until a reload (see lazyImport.ts).
-        if (!prefetchEnabled || isOffline() || !s0.vehicle || (s0.step !== 'route' && s0.step !== 'plan') || tripBasicProblem(s0) || inflight) return;
+        if (!prefetchEnabled || !s0.vehicle || (s0.step !== 'route' && s0.step !== 'plan') || tripBasicProblem(s0) || inflight) return;
         const start = (engine: PlanEngine) => {
           const s = get();
           if (!prefetchEnabled || !s.vehicle || (s.step !== 'route' && s.step !== 'plan') || tripProblem(s, engine.isInUnitedStates) || inflight) return;
@@ -542,7 +600,9 @@ export const useAppStore = create<AppState>()(
           );
         };
         if (planEngine) start(planEngine);
-        else void loadPlanEngine().then(start, () => undefined);
+        // The engine import waits for a connection: a failed chunk can't be retried in this page (see lazyImport.ts).
+        // start() re-checks the trip, so one that changed meanwhile is not fetched.
+        else void whenOnline().then(loadPlanEngine).then(start, () => undefined);
       };
 
       const scheduleRoutePrefetch = () => {
@@ -563,8 +623,8 @@ export const useAppStore = create<AppState>()(
 
       setStep: (step) => {
         set({ step });
-        // Warm the engine, but never while offline: a failed chunk can't be retried in this page (see lazyImport.ts).
-        if ((step === 'route' || step === 'drives') && !isOffline()) void loadPlanEngine().catch(() => undefined);
+        // Warm the engine (once there is a connection: a failed chunk can't be retried in this page, see lazyImport.ts).
+        if (step === 'route' || step === 'drives') void whenOnline().then(loadPlanEngine).catch(() => undefined);
         if (step === 'route') scheduleRoutePrefetch();
         // Style changes made off the plan step skip the silent re-fetch (see setStyle); catch up when the user
         // comes back to a current plan that was fetched for other avoid/thrill settings.
@@ -1036,8 +1096,9 @@ export const useAppStore = create<AppState>()(
         });
       },
       planDrive: async (drive) => {
-        const path = thinPath(drive.route.points);
-        if (path.length < 2) return false;
+        const trip = driveTrip(drive);
+        if (!trip) return false;
+        const { path, waypoints } = trip;
         const start = path[0];
         const end = path[path.length - 1];
         const token = ++planDriveToken;
@@ -1054,10 +1115,7 @@ export const useAppStore = create<AppState>()(
         const { vehicle, style, prices, signals, departAt } = get();
         if (!engine || !vehicle || !engine.isInUnitedStates(start) || !engine.isInUnitedStates(end)) {
           // Fall back to standard validation/error UI on the route step.
-          get().setWaypoints([
-            { id: `drive-start-${drive.id}`, label: `${drive.name} (start)`, kind: 'start', lat: start.lat, lng: start.lng },
-            { id: `drive-end-${drive.id}`, label: `${drive.name} (finish)`, kind: 'end', lat: end.lat, lng: end.lng },
-          ]);
+          get().setWaypoints(waypoints);
           get().setFixedPath(path);
           get().setStep('route');
           await get().planRoutes();
@@ -1072,22 +1130,14 @@ export const useAppStore = create<AppState>()(
         inflightSig = undefined;
         cancelRoutePrefetch();
 
-        const waypoints: Waypoint[] = [
-          { id: `drive-start-${drive.id}`, label: `${drive.name} (start)`, kind: 'start', lat: start.lat, lng: start.lng },
-          { id: `drive-end-${drive.id}`, label: `${drive.name} (finish)`, kind: 'end', lat: end.lat, lng: end.lng },
-        ];
-        const candidate: RouteCandidate = {
-          ...drive.route,
-          id: drive.route.id || `drive-${drive.id}`,
-          flavor: 'fixed',
-          label: drive.name || drive.route.label,
-        };
+        // Stop signs, lights and elevation prefetched while the drive was on screen apply at once.
+        const candidate = withCachedEnrichment(trip.candidate, departAt);
         const fetchedAt = new Date().toISOString();
         const response: RouteResponse = {
           candidates: [candidate],
           fetchedAt,
           trafficSource: candidate.dataSource === 'tomtom' ? (departAt ? 'tomtom-predicted' : 'tomtom-live') : 'simulated',
-          warnings: [],
+          warnings: candidate === trip.candidate ? [] : [...(getEnrichment(geometryKey(candidate, departAt))?.warnings ?? [])],
         };
         const nextInputsKey = planInputsKey({ waypoints, fixedPath: path, departAt });
         const scored = engine.scoreRoutes([candidate], vehicle, style, prices, signals);
@@ -1117,6 +1167,49 @@ export const useAppStore = create<AppState>()(
         abortEnrichment(nextInputsKey);
         requestEnrichment([candidate], departAt, nextInputsKey);
         return true;
+      },
+
+      prefetchDriveEnrichment: (drive) => {
+        if (!prefetchEnabled || prefetchDisallowed() || (typeof document !== 'undefined' && document.hidden)) return;
+        // Only while browsing drives: a drive still queued when the user plans another one (or leaves) is dropped.
+        if (get().step !== 'drives') {
+          driveEnrichQueued = undefined;
+          return;
+        }
+        if (driveEnrichBusy) {
+          driveEnrichQueued = drive;
+          return;
+        }
+        driveEnrichQueued = undefined; // an older queued drive (still waiting for the tab) is superseded by this one
+        const trip = driveTrip(drive);
+        if (!trip) return;
+        const { departAt } = get();
+        const done = requestEnrichment(
+          [trip.candidate],
+          departAt,
+          // The key planDrive will plan this drive under, so planning it joins this request instead of aborting it.
+          planInputsKey({ waypoints: trip.waypoints, fixedPath: trip.path, departAt }),
+        );
+        if (!done) return;
+        driveEnrichBusy = true;
+        const generation = driveEnrichGeneration;
+        // The queued drive waits for the tab to be shown again rather than being dropped (nothing else re-asks for it).
+        const drain = () => {
+          if (generation !== driveEnrichGeneration || driveEnrichBusy) return;
+          const next = driveEnrichQueued;
+          if (!next) return;
+          if (typeof document !== 'undefined' && document.hidden) {
+            document.addEventListener('visibilitychange', drain, { once: true });
+            return;
+          }
+          driveEnrichQueued = undefined;
+          get().prefetchDriveEnrichment(next);
+        };
+        void done.finally(() => {
+          if (generation !== driveEnrichGeneration) return;
+          driveEnrichBusy = false;
+          drain();
+        });
       },
     };
     },
@@ -1378,7 +1471,7 @@ export async function reloadKeepingTrip(
     window.location.reload();
     return true;
   }
-  if (isOffline() || reloadCheck) return false;
+  if (reloadCheck) return false;
   try {
     const last = Number(window.sessionStorage.getItem(RELOADED_AT_KEY));
     if (Number.isFinite(last) && Date.now() - last >= 0 && Date.now() - last < RELOAD_COOLDOWN_MS) return false;

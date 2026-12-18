@@ -4,7 +4,7 @@
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import { useSyncStatus, flushAccountSync } from './accountSync';
-import { disableGoogleAutoSelect, renderGoogleButton } from './googleIdentity';
+import { disableGoogleAutoSelect, preconnectGoogleIdentity, renderGoogleButton } from './googleIdentity';
 import { useSessionStore } from './sessionStore';
 import './account.css';
 
@@ -32,7 +32,13 @@ export function AccountMenu() {
       {session ? (
         <SignedInMenu />
       ) : accountsOn ? (
-        <button type="button" className="btn account-signin" onClick={() => openPanel()}>
+        <button
+          type="button"
+          className="btn account-signin"
+          onClick={() => openPanel()}
+          onPointerEnter={preconnectGoogleIdentity}
+          onFocus={preconnectGoogleIdentity}
+        >
           Sign in
         </button>
       ) : null}

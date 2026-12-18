@@ -12,6 +12,7 @@ import {
   RoutePlanner,
   SpiritedDrives,
   StyleStep,
+  prefetchLikelyNext,
   prefetchScreens,
   prefetchStep,
   resetFailedLazyScreens,
@@ -114,6 +115,9 @@ export function App() {
     prefetchMenus();
     prefetchScreens();
   }, []);
+  // With a car chosen, the trip steps come next: their screens load now, so the click shows them at once.
+  const hasVehicle = Boolean(vehicle);
+  useEffect(() => prefetchLikelyNext(step, hasVehicle), [step, hasVehicle]);
 
   const canVisit = (id: Step) =>
     id === 'vehicle' ||
@@ -250,7 +254,7 @@ export function App() {
   );
 }
 
-/** Shown only if a lazy screen's chunk has not been prefetched yet (rare: chunks load at idle after first paint). */
+/** Shown only while a lazy screen's chunk is still downloading (a screen already loaded renders without Suspense). */
 function ScreenSkeleton() {
   return (
     <section className="card" role="status" aria-busy="true">
