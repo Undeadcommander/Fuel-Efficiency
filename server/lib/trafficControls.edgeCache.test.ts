@@ -114,12 +114,21 @@ describe('trafficControls edge cache', () => {
     setEdgeCacheStore(store);
     const route = makeRoute();
     const fetcher = vi.fn<OverpassFetcher>(async () => ({ elements: [stopNode, mainWay] }));
-    const t0 = Date.now();
-    await addTrafficControls([route], { fetcher });
-    const elapsed = Date.now() - t0;
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(elapsed).toBeGreaterThanOrEqual(550);
-    expect(elapsed).toBeLessThan(1_500);
+    // Fake clock: the budget (EDGE_LOOKUP_BUDGET_MS, 600 ms) is checked exactly, however slow the machine is.
+    vi.useFakeTimers();
+    try {
+      const t0 = Date.now();
+      const done = addTrafficControls([route], { fetcher });
+      await vi.advanceTimersByTimeAsync(599);
+      expect(store.get).toHaveBeenCalled();
+      expect(fetcher).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      await done; // no later timer holds the result back: the clock has not moved since
+      expect(Date.now() - t0).toBe(600);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(route.trafficControls).toEqual([expect.objectContaining({ kind: 'stop-sign' })]);
   });
 });
