@@ -175,4 +175,6 @@ Rules:
   Cue colors are `--cue-<kind>`. Light and dark must both work.
 - **Responsive**: usable at 360px wide with no horizontal page scroll. Keyboard accessible, with labeled inputs.
 - **Errors**: every network UI has loading, empty and error states. Server errors use the `ApiError` JSON shape.
-- **Quality bar**: `npm run typecheck`, `npm test`, and `npm run build` all pass before you finish.
+- **Quality bar**: `npm run typecheck`, `npm test`, and `npm run build` all pass before you finish. The build fails when the
+  startup download passes its size limit (`startupSizeLimit` in `vite.config.ts`): load code the first screen does not need
+  with `import()`, and raise the limit only on purpose.

@@ -1,6 +1,7 @@
 import { loadEnv, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import { startupSizeLimit } from './scripts/startupSize.ts';
 
 const API_PORT = Number(process.env.API_PORT ?? 8787);
 
@@ -63,7 +64,7 @@ export default defineConfig(({ mode }) => {
   return {
     // Root by default (Cloudflare Pages). Set PAGES_BASE only to host under a subpath, e.g. /Fuel-Efficiency/.
     base: process.env.PAGES_BASE ?? '/',
-    plugins: [react(), apiPreconnect(apiBase), catalogPreload()],
+    plugins: [react(), apiPreconnect(apiBase), catalogPreload(), startupSizeLimit(170)],
     build: {
       rolldownOptions: {
         output: {
