@@ -1,63 +1,24 @@
 # Orchestrator V2 notes
 
-How this project uses T3 Code's Orchestrator V2 (`delegate_task`). Future projects should read this before
-asking how V2 should be used.
+A history of how this project was built with T3 Code's Orchestrator V2 (`delegate_task`). It is not a set of
+instructions.
 
-## The user's preferred pattern (updated 2026-12-04 per `~/.gemini/config/GEMINI.md`)
+**Current rules live elsewhere:** the global `~/.t3/AGENTS.md` (when to delegate, which models, reviews) and this repo's
+`AGENTS.md` (file ownership for parallel delegates, deployments).
 
-1. **Parent scaffolds contracts first.** Shared types, API contract, store, app shell, design tokens, fixtures and
-   stub modules all get committed before any delegation, so every child builds against the same interfaces.
-   File ownership is written down in `AGENTS.md`.
-2. **2-Tier Max & Flat Delegation (`Main -> Worker`):**
-   - Dispatch workers directly from the Main Agent (`isolation: "worktree"` for concurrent writers; read-only scouts
-     in `shared` or `inherit`). Avoid 3-layer chains (e.g., do not spawn Opus just to manage Sonnet subagents).
-   - **No middle-management:** Assigned coding models execute directly; only spawn read-only scouts underneath a
-     worker if strictly needed (unless the user explicitly requests a specific subagent pattern for a round).
-   - **Scout before editing:** Dispatch parallel **Haiku 5.5** (`claude-haiku-5-5`) read-only scouts before
-     non-trivial edits to locate files, trace call sites, and keep coding-agent context clean.
-3. **Model Routing** (lightest model capable of succeeding on the first pass). **Update 2026-12-04 (user):** Main (the agent
-   the user talks to) builds in parallel while delegating; delegated coding tasks are tightly scoped and go **only to
-   Sonnet 5.5**; hard engineering is done by Main itself, not an Opus child. `~/.claude/CLAUDE.md` is authoritative.
-   - **Haiku 5.5:** Read-only codebase scouting, symbol/grep searches, log reading, file summaries, and mechanical
-     diff/test checks.
-   - **Sonnet 5.5:** Default implementer for standard features, localized refactors, UI/CRUD, clear-root-cause fixes,
-     and test updates (given a tight spec from scouting).
-   - **Opus 5.5:** Heavy reasoning & hard engineering (ambiguous architecture, subtle concurrency/state bugs,
-     cross-module invariants, or failures where Sonnet got stuck). Opus writes/debugs directly rather than wrapping
-     Sonnet inside Opus.
-   - **Gemini 4 Hydrogen:** Open-ended brainstorming (`xhigh`), architectural trade-offs, planning, and cross-model
-     deep reviews.
-4. **Merge.** Children commit on their worktree branch (no push) and report branch + SHA. The parent merges,
-   resolves conflicts, and runs `typecheck`/`test`/`build`.
-5. **Risk-Based, Non-Redundant Post-Implementation Review** (disjoint scopes when parallel):
-   - **Low risk** (small/localized edits, config, copy): tests/linters + at most **1 Haiku** sanity check on diff.
-   - **Standard risk** (features, multi-file refactors): in parallel, **1 Hydrogen** (logic, edge cases, architecture,
-     missed requirements) + **1-2 Haiku** (mechanical checks: test coverage, error handling, types/lint, diff hygiene).
-   - **High risk** (auth, payments, concurrency, data migrations, core APIs): **2 Hydrogen** reviewers in parallel with
-     strictly non-overlapping mandates (A: state transitions, race conditions, failure/recovery; B: security boundaries,
-     API contracts, backward compatibility) + optional **1 Haiku** for test/diff hygiene.
-   - **Quota fallback & small fixes:** If Hydrogen quota is low, keep **1 Hydrogen** for the architectural/logic pass
-     on medium+ risk changes and offload mechanical checks to parallel **Haiku** subagents. Fix minor review findings
-     directly in the parent instead of spawning a new coding subagent.
-6. **Heartbeats** (user direction, 2026-12-03): heartbeat every running delegate 30 min after it starts, then
-   every 15 min until it finishes. Use `t3_thread_send` (steer), asking for a short status: items done / in progress,
-   helpers and their models, test state, blockers, remaining effort. Also skim its activity for hung commands. On
-   2026-12-03 a Hydrogen builder sat ~30 min on a hung `npx tsx -e` profiling script until a heartbeat woke it.
+What still applies when work here is split between parallel delegates:
+- Commit the shared contracts first (types, API contract, store, fixtures, stubs), so every delegate builds against the
+  same interfaces.
+- Tell delegates in the brief to commit on their worktree branch and report the branch and SHA. The parent merges,
+  resolves conflicts, and runs `typecheck`, `test` and `build`.
 
-*(Historical 2026-12-02/03 pattern used parallel Opus 5.5 builders with Hydrogen grunt-work subagents and Sonnet 5.5
-post-merge reviewers; superseded above per `~/.gemini/config/GEMINI.md`.)*
-
-Other notes:
-- **Cloudflare Worker deploys:** Pushing to `main` only triggers the Cloudflare Pages frontend build. Always
-  update the Cloudflare Worker (`npm run worker:deploy`) as well whenever deploying/pushing changes so the API stays
-  in sync with the frontend.
-- Codex (GPT-6.1 Terra, used in Haven's audits) was **not authenticated** on 2026-12-02.
-- Browser setup work (e.g. API keys): the parent drives the browser itself. It pauses only for sign-in pages, real
-  blockers, or risky/major decisions, and **never attempts billing** without asking.
-- Haven (`C:\T3 Code Projects\Item-finder`) has earlier V2 run records in `UNPUSHED_COMMIT_AUDIT.md` and
-  `SCANNER_BUG_REPORT.md`.
+Haven (`C:\T3 Code Projects\Item-finder`) has earlier run records in `UNPUSHED_COMMIT_AUDIT.md` and
+`SCANNER_BUG_REPORT.md`.
 
 ## Run log
+
+Historical records from December 2026. The models, helper and reviewer setups, heartbeats and user directions below
+applied to those rounds only; don't reuse them as current policy. The technical lessons can still be useful.
 
 **Build round (2026-12-02/03).** Opus 5.5 builders in worktrees, each spawning Gemini 4 Hydrogen helpers:
 - A, vehicle & coach: `t3/vehicle-lookup-and-coach` @ `5dda6a9`. 4 Hydrogen tasks; browser QA hit the Antigravity quota and A finished it.
