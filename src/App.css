@@ -21,6 +21,7 @@
   align-items: center;
   gap: var(--space-2);
   margin-left: auto;
+  min-height: 38px; /* the height of "Sign in", so the page doesn't drop when it appears */
 }
 .brand {
   display: flex;
@@ -181,6 +182,16 @@
   margin-top: calc((1lh - 20px) / 2);
 }
 
+/* index.html's stand-in for the first screen: "Loading…" shows only when the app takes a while to start. */
+.app-boot {
+  animation: app-boot-in 0.2s 0.4s both;
+}
+@keyframes app-boot-in {
+  from {
+    opacity: 0;
+  }
+}
+
 .step-footer {
   justify-content: flex-end;
 }
@@ -203,6 +214,32 @@
   }
   .app-aside {
     position: static;
+  }
+}
+
+/* One row or two is decided by the width alone, not by what the chip and the account button currently say: otherwise
+   the page jumps when "Checking data sources…" becomes "Live traffic". */
+@media (min-width: 640px) {
+  .app-header {
+    flex-wrap: nowrap;
+  }
+  .brand,
+  .brand > div {
+    min-width: 0;
+  }
+  .brand-tag {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .app-header-end {
+    flex: none;
+  }
+}
+@media (max-width: 639.98px) {
+  .app-header-end {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 

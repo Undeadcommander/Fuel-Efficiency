@@ -241,6 +241,9 @@ const enrichCache = new Map<string, { value: Enrichment; expires: number }>();
 const enrichPending = new Map<string, Promise<void>>();
 /** In-flight enrichment requests and the trip (planInputsKey) each one was made for. */
 const enrichControllers = new Map<AbortController, { inputsKey: string; keys: string[]; done?: Promise<void> }>();
+/** Which geometries (geometryKey) are being enriched, for the UI. Its own store, so trip subscribers don't run for it. */
+export const useEnrichmentStatus = create<{ pending: ReadonlySet<string> }>(() => ({ pending: new Set() }));
+const publishEnrichPending = () => useEnrichmentStatus.setState({ pending: new Set(enrichPending.keys()) });
 /** Candidate objects that already carry their cached enrichment (avoids re-merging the same object). */
 const enrichedObjects = new WeakSet<RouteCandidate>();
 
@@ -317,6 +320,7 @@ function abortEnrichment(keepInputsKey?: string): void {
       for (const k of req.keys) if (req.done && enrichPending.get(k) === req.done) enrichPending.delete(k);
     }
   }
+  publishEnrichPending();
 }
 
 /** Test hook: forget cached enrichment between isolated test cases. */
@@ -324,6 +328,7 @@ export function clearEnrichmentCache(): void {
   abortEnrichment();
   enrichCache.clear();
   enrichPending.clear();
+  publishEnrichPending();
   driveEnrichBusy = false;
   driveEnrichQueued = undefined;
   driveEnrichGeneration++;
@@ -550,9 +555,11 @@ export const useAppStore = create<AppState>()(
           .finally(() => {
             enrichControllers.delete(ac);
             for (const k of keys) if (enrichPending.get(k) === done) enrichPending.delete(k);
+            publishEnrichPending();
           });
         req.done = done;
         for (const k of keys) enrichPending.set(k, done);
+        publishEnrichPending();
         return done;
       };
 

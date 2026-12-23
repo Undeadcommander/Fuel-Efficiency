@@ -41,6 +41,10 @@ export function AccountMenu() {
         >
           Sign in
         </button>
+      ) : config === undefined ? (
+        <span className="btn account-signin account-pending" aria-hidden="true">
+          Sign in
+        </span>
       ) : null}
       <SignInDialog />
       <AccountNotice />

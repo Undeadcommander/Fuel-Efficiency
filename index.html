@@ -7,10 +7,60 @@
     <!-- The app ships its own light/dark themes; stop the Dark Reader extension from re-theming them. -->
     <meta name="darkreader-lock" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+    <!-- Linked here, not imported by main.tsx, so the page below is styled before any script runs (in dev too). -->
+    <link rel="stylesheet" href="/src/styles/tokens.css" />
+    <link rel="stylesheet" href="/src/styles/global.css" />
+    <link rel="stylesheet" href="/src/App.css" />
+    <link rel="stylesheet" href="/src/features/account/account.css" />
     <title>Throttle Coach</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- The page's header and steps, on screen while the JavaScript downloads. React replaces them on its first render,
+         so they must match App.tsx's first render (src/appShell.test.tsx checks). inert: nothing works yet. -->
+    <div id="root">
+      <div class="app" aria-busy="true" inert>
+        <header class="app-header">
+          <div class="brand">
+            <img src="%BASE_URL%favicon.svg" alt="" width="32" height="32" />
+            <div>
+              <div class="brand-name">Throttle Coach</div>
+              <div class="brand-tag">Drive your car smarter, as efficient or as fun as you like</div>
+            </div>
+          </div>
+          <div class="app-header-end">
+            <span class="chip">Checking data sources…</span>
+            <div class="account"><span class="btn account-signin account-pending" aria-hidden="true">Sign in</span></div>
+          </div>
+        </header>
+        <nav class="stepper" aria-label="Steps">
+          <button class="step active " aria-current="step">
+            <span class="step-num">1</span>
+            <span class="step-text"><span class="step-label">Your car</span><span class="step-hint">Any year, make &amp; model</span></span>
+          </button>
+          <button class="step  " disabled>
+            <span class="step-num">2</span>
+            <span class="step-text"><span class="step-label">Driving style</span><span class="step-hint">Efficiency ↔ exhilaration</span></span>
+          </button>
+          <button class="step  " disabled>
+            <span class="step-num">3</span>
+            <span class="step-text"><span class="step-label">Route</span><span class="step-hint">US roads, live traffic</span></span>
+          </button>
+          <button class="step  " disabled>
+            <span class="step-num">4</span>
+            <span class="step-text"><span class="step-label">Drive plan</span><span class="step-hint">Where to accelerate &amp; coast</span></span>
+          </button>
+          <button class="step step-drives " disabled title="Pick your car first">
+            <span class="step-num" aria-hidden="true">★</span>
+            <span class="step-text"><span class="step-label">Spirited drives</span><span class="step-hint">Fun roads near you, for your car</span></span>
+          </button>
+        </nav>
+        <div class="app-body">
+          <div class="app-main">
+            <div class="card app-boot"><div class="row gap-sm muted"><span class="spinner"></span> Loading…</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

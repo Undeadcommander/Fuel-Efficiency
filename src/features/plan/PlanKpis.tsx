@@ -11,6 +11,7 @@ export function PlanKpis({
   vehicle,
   departureTime,
   timeZone,
+  controlsLoading = false,
   smartDefaults: smartDefaultsProp,
   hasEstimatedLights: hasEstimatedLightsProp,
 }: {
@@ -19,6 +20,8 @@ export function PlanKpis({
   departureTime?: string;
   /** Route start zone for the arrival clock. */
   timeZone?: string;
+  /** The route's stop signs and lights are still being looked up. */
+  controlsLoading?: boolean;
   /** Override smartDefaults from store (mainly for tests). */
   smartDefaults?: boolean;
   /** Override whether the selected route has estimated lights (mainly for tests). */
@@ -102,6 +105,10 @@ export function PlanKpis({
             </span>
           )}
         </div>
+      ) : controlsLoading ? (
+        <p className="subtle plan-controls-note" role="status">
+          Checking stop signs and lights…
+        </p>
       ) : (
         <p className="subtle plan-controls-note">Stop sign &amp; light data unavailable for this route.</p>
       )}

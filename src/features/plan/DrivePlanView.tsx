@@ -18,6 +18,7 @@ import { ProfileChart } from './ProfileChart';
 import { RouteComparison } from './RouteComparison';
 import { SignalSettingsPanel } from './SignalSettingsPanel';
 import { TrafficStatusBar } from './TrafficStatusBar';
+import { useControlsLoading } from './useControlsLoading';
 import './plan.css';
 
 export function DrivePlanView() {
@@ -78,6 +79,7 @@ export function DrivePlanView() {
 
   const loading = status === 'loading';
   const selected = scored.find((s) => s.route.id === (plan?.routeId ?? selectedRouteId));
+  const controlsLoading = useControlsLoading(selected?.route);
   const level = levelById(style.levelId);
 
   if (!plan || scored.length === 0) {
@@ -159,6 +161,7 @@ export function DrivePlanView() {
           vehicle={vehicle}
           departureTime={departAt ?? response?.fetchedAt ?? selected?.route.departureTime}
           timeZone={departTimeZone}
+          controlsLoading={controlsLoading}
           smartDefaults={signals.smartDefaults}
           hasEstimatedLights={Boolean(selected?.route.trafficControls?.some((c) => isLight(c.kind) && c.estimate !== undefined))}
         />

@@ -385,6 +385,12 @@ describe('PlanKpis traffic controls summary', () => {
     expect(screen.getByRole('group', { name: 'Traffic controls summary' })).not.toHaveTextContent('Idling');
   });
 
+  it('says the lookup is running while stop signs and lights are still loading', () => {
+    render(<PlanKpis plan={makePlan({ controls: undefined })} vehicle={CIVIC_2020} controlsLoading />);
+    expect(screen.getByText('Checking stop signs and lights…')).toHaveAttribute('role', 'status');
+    expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
+  });
+
   it('renders an unavailable note when plan.controls is undefined', () => {
     const plan = makePlan({ controls: undefined });
     render(<PlanKpis plan={plan} vehicle={CIVIC_2020} />);
