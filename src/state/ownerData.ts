@@ -1,6 +1,6 @@
 /**
- * The owner's "Tune for my car" answers and fuel log, per car, on this device only (personalization phase 4;
- * the owner decided on 2026-12-09 that syncing with an account comes later). Keyed by `carKey` so the answers
+ * The owner's "Tune for my car" answers and fuel log, per car (personalization phase 4). Kept on this device and,
+ * when signed in, synced with the account (src/features/account/accountSync.ts). Keyed by `carKey` so the answers
  * follow the car through re-picks, VIN decodes and rebuilds. The app store applies them in `setVehicle`.
  */
 import { create } from 'zustand';

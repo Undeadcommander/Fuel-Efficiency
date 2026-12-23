@@ -257,7 +257,7 @@ export const api = {
     const query = qs({ compact: 1, priority: opts?.priority === 'background' ? 'background' : undefined });
     const raw = await request<WireDriveDiscoveryResponse>(`/api/drives/discover?${query}`, {
       method: 'POST',
-      // Owner tuning, the fuel-log correction and the VIN stay on the device.
+      // Owner tuning, the fuel-log correction and the VIN are not sent with this request.
       body: JSON.stringify({ ...body, vehicle: body.vehicle && vehicleForRequest(body.vehicle) }),
       signal,
       timeoutMs: 60_000,

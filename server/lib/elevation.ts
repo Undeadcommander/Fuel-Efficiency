@@ -1,7 +1,10 @@
 /**
  * WORKSTREAM B: route elevation.
  *
- * Primary: Open-Meteo Elevation API (https://open-meteo.com/en/docs/elevation-api,
+ * With ELEVATION_PROVIDER=terrarium (production), AWS Terrarium DEM tiles come first and the APIs below are
+ * the fallbacks, in order. Otherwise Open-Meteo is first.
+ *
+ * Open-Meteo Elevation API (https://open-meteo.com/en/docs/elevation-api,
  * Copernicus DEM 90 m, free, no key, up to 100 coordinates per call). Its free
  * tier is rate-limited per minute by coordinate count, so we:
  *  - sample each route about every 150 m, coarser on long trips so one
@@ -9,8 +12,8 @@
  *  - snap samples to a ~0.001 deg grid, so alternatives that share roads and
  *    15-minute traffic refreshes hit the cache instead of the API;
  *  - stop calling for a minute after a 429 (circuit breaker).
- * Secondary: OpenTopoData public API (SRTM 90 m, 1 call/s, 100 points/call)
- * for batches Open-Meteo could not answer.
+ * OpenTopoData public API (SRTM 90 m, 1 call/s, 100 points/call)
+ * for batches the providers before it could not answer.
  *
  * Samples are lightly smoothed (DEM noise) and interpolated onto every route
  * point. Failures never throw: the caller gets a warning instead.

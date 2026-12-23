@@ -30,7 +30,8 @@ what the app recommends: every cue stays at or under the posted limit.
 
 ## Owner decisions (2026-12-09)
 
-- "Tune for my car" answers sync with an account **later**; for now they stay on the device.
+- "Tune for my car" answers sync with an account **later**; at first they stay on the device. (Since built: they and the
+  fuel log now sync when signed in, see Phase 4 notes.)
 - A **fill-up log is in scope** for phase 4 (not only trip-computer readings).
 - Tiers 0 and 1 **show ranges** marked as estimates; they do not hide numbers.
 - Extended-range EVs get **their own `Powertrain` value** (phase 2), not just a family mapping.
@@ -97,8 +98,8 @@ what the app recommends: every cue stays at or under the posted limit.
   feet. Road facts (limits, grades, route distances) and comparisons between two plans or levels stay exact.
 - MPG labels follow `ratingSource(v)`/`ratingWord(v)`: "EPA" only for EPA ratings (also when matched from a VIN),
   "rated"/"Your" for owner-entered, "est." for estimates.
-- Driver-selectable features (one-pedal, regen levels, hold mode, paddles, drive modes, Auto Hold, ACC) are worded with `ifFeature(v, feature, direct, conditional)`. `featureConfirmed` always returns
-  false until the phase 4 panel stores the owner's answers, so every tier currently gets the conditional wording.
+- Driver-selectable features (one-pedal, regen levels, hold mode, paddles, drive modes, Auto Hold, ACC) are worded with `ifFeature(v, feature, direct, conditional)`. `featureConfirmed` is
+  true only when the owner confirmed the feature in "Tune for my car"; otherwise tips use the conditional wording.
 - Upgrade prompts: manual tier 0 → "Add your MPG"; manual tier 1 → "Add weight and horsepower" (or "Add the curb
   weight" when power is known); EPA gas/diesel listing without a VIN → "Add your VIN" (doesn't raise the tier, since
   weight stays estimated). Manual entry is prefilled only with known values; partly entered ratings come back as the
@@ -110,8 +111,9 @@ what the app recommends: every cue stays at or under the posted limit.
 
 - Storage: `src/state/ownerData.ts` (`useOwnerData`, localStorage key `throttle-coach-owner`) keeps the
   "Tune for my car" answers (`OwnerTuning`) and the fuel log (`FuelLogEntry[]`) per `carKey(v)` (the EPA listing or
-  the manual entry's name, stable through VIN decodes and rebuilds). Device only, per the owner's decision; account
-  sync comes later. Every stored value is re-validated on load.
+  the manual entry's name, stable through VIN decodes and rebuilds). Kept on the device; when signed in, both also
+  sync with the account as the `owner` document (`src/features/account/accountSync.ts`). Every stored value is
+  re-validated on load.
 - `src/engine/vehicleData/tuning.ts` applies them: `tuneVehicle(v, tuning, log)` is idempotent. Weight and
   horsepower rebuild the profile from its source (`v.epa` + `v.buildInput.vin`, or `v.buildInput.manual`) through
   `buildVehicleProfile(record, vin, owner)` / `buildManualProfile`, so the energy model is recalibrated around the
@@ -140,7 +142,8 @@ what the app recommends: every cue stays at or under the posted limit.
   `cues/estimate.ts`.
 - Privacy: `vehicleForRequest` (`src/shared/vehicleRequest.ts`) strips the tuning, the correction, the build input,
   the EPA record and the VIN from every vehicle sent to the API (routes and drive discovery). The fuel log is never
-  sent. If the browser won't store data, answers and entries are kept for the visit and the UI says so.
+  sent with those requests; when signed in, account sync stores it with the tuning answers and the car, including its
+  VIN, encrypted at rest. If the browser won't store data, answers and entries are kept for the visit and the UI says so.
 - UI: "Tune for my car" and "Fuel log" panels below the Change car section (`src/features/vehicle/TuneMyCar.tsx`,
   `FuelLog.tsx`), opened and focused by the card's upgrade prompt; "Log this drive" under the plan KPIs
   (`src/features/plan/LogThisDrive.tsx`).

@@ -9,7 +9,7 @@
  * Provider chain for routes: TomTom (live/predicted traffic, eco/fastest/
  * thrilling) -> public OSRM + simulated traffic -> synthetic straight-line
  * estimates. Every fallback adds a plain-English warning; the endpoint never
- * crashes. Elevation comes from Open-Meteo for every provider.
+ * crashes. Every provider gets its elevation from server/lib/elevation.ts.
  */
 import tzlookup from '@photostructure/tz-lookup';
 import { createHash } from 'node:crypto';

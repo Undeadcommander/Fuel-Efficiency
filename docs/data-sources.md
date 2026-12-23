@@ -9,12 +9,12 @@
 | Basemap without a TomTom key | OpenStreetMap tile server | none |
 | Stop signs, traffic lights & yields | Overpass API (OpenStreetMap); prebuilt Cloudflare R2 tiles once R2 is enabled on the account (currently off) | none |
 | "No turn on red" sign detection | Mapillary Graph API v4 | `MAPILLARY_TOKEN` (optional; see `.env.example`) |
-| Elevation | Open-Meteo (OpenTopoData fallback); AWS Mapzen Terrarium DEM tiles when `ELEVATION_PROVIDER=terrarium` | none |
+| Elevation | AWS Mapzen Terrarium DEM tiles when `ELEVATION_PROVIDER=terrarium` (set in production), falling back to Open-Meteo, then OpenTopoData. Without it: Open-Meteo, then OpenTopoData | none |
 | Time zones | Offline lookup (`@photostructure/tz-lookup`) | none |
 | US boundary (US-only check) | Natural Earth 1:10m, bundled offline | none |
 | Population density (Spirited drives quieter-road filter) | Offline grid built from 2020 US Census block-group centers of population (`scripts/build-population-grid.mjs`) | none |
 | Curvy stretches & scenic stops (Spirited drives V2) | Offline 0.5° tiles built from OpenStreetMap US state extracts (`scripts/build-road-tiles.ts`, ODbL 1.0), unpacked at deploy time from GitHub Releases (`npm run road-tiles`) | none |
-| Accounts, synced settings & saved drives | Google Identity Services (ID token) + Cloudflare D1 (`USER_DB`) in production / Node `node:sqlite` in local dev | `GOOGLE_CLIENT_ID`, `SESSION_SECRET` |
+| Accounts, synced settings & saved drives | Google Identity Services (ID token) + Cloudflare D1 (`USER_DB`) in production / Node `node:sqlite` in local dev | `GOOGLE_CLIENT_ID`; `USER_DATA_KEY` encrypts synced data (required in production, see `.env.example`) |
 
 ## Vehicle catalog: static + live
 
