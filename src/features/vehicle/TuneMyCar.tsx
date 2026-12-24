@@ -190,7 +190,7 @@ function TuneForm({ vehicle, carId }: { vehicle: VehicleProfile; carId: string }
     };
     for (const k of Object.keys(flags) as BoolKey[]) answers[k] = fromTri(flags[k]);
     saveTuning(carId, answers);
-    setMessage(`Saved. Your answers are used for this car on this device.${unsavedNote()}`);
+    setMessage(`Saved. Your answers are used for this car.${unsavedNote()}`);
   };
 
   const clear = () => {
@@ -401,7 +401,7 @@ function TuneForm({ vehicle, carId }: { vehicle: VehicleProfile; carId: string }
         {message}
       </p>
       <p className="subtle">
-        Your answers raise how closely the advice fits your car and turn “If your car has…” tips into direct instructions. They stay on this device.
+        Your answers raise how closely the advice fits your car and turn “If your car has…” tips into direct instructions. They stay on this device unless you sign in; then they sync with your account.
       </p>
       </div>
 

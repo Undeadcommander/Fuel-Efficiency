@@ -4,6 +4,7 @@
  * places and account into a menu.
  */
 import { Suspense, useCallback, useId, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { vehicleDisplayName } from '../engine/vehicleData/modelNames';
 import { AccountControl } from '../features/account/AccountMenu';
 import { useIsNarrow } from '../features/drives/useIsNarrow';
 import { CarPanel, DrivesSummary, prefetchCar, prefetchStep, prefetchTrip, TripPanel } from '../lazyScreens';
@@ -30,7 +31,7 @@ const NAV: ReadonlyArray<{ id: 'trip' | 'drives' | 'car'; label: string; steps: 
 ];
 
 /** "2020 Honda Civic" without the trim, which the car page shows. */
-const carName = (v: VehicleProfile) => `${v.selection.year} ${v.selection.make} ${v.selection.model}`;
+const carName = (v: VehicleProfile) => vehicleDisplayName(v.selection.year, v.selection.make, v.selection.model);
 
 export function tripName(waypoints: readonly Waypoint[], fixedPath: boolean): string {
   const filled = waypoints.filter((w) => w.lat !== undefined && w.lng !== undefined && Number.isFinite(w.lat) && w.label);

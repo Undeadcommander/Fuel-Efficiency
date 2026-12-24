@@ -52,6 +52,11 @@ describe('CarPage without a car', () => {
   });
 });
 
+it('says the make once when the model name already has it', () => {
+  show({ ...MODEL3_2022, selection: { ...MODEL3_2022.selection, year: 2022, make: 'Mazda', model: 'Mazda3 Hatchback' } });
+  expect(screen.getByRole('heading', { level: 1, name: '2022 Mazda3 Hatchback' })).toBeInTheDocument();
+});
+
 describe('How the car is known', () => {
   it('shows an EPA car as estimates, in ranges', () => {
     show(epaGas());

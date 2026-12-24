@@ -68,7 +68,7 @@ export function LogThisDrive({ plan, vehicle }: { plan: DrivePlan; vehicle: Vehi
     <details className="log-drive">
       <summary>Log this drive</summary>
       <form className="stack" onSubmit={submit} noValidate aria-label="Log this drive">
-        <p className="subtle">Add what your car reported so estimates match how it really does. Only log drives you followed. Stays on this device.</p>
+        <p className="subtle">Add what your car reported so estimates match how it really does. Only log drives you followed. Stays on this device unless you sign in; then it syncs with your account.</p>
         <div className="log-drive-fields">
           <div className="field">
             <label htmlFor={ids.miles}>Miles driven</label>

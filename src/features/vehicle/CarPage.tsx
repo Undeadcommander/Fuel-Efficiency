@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { buildCoachReport, compareLevels, CRUISE_BAND_LIMIT_MPH, estimateStyle, launchGuide } from '../../engine/coach';
 import { bandText, ratingSource, vehicleConfidence } from '../../engine/vehicleData/confidence';
+import { vehicleDisplayName } from '../../engine/vehicleData/modelNames';
 import { MIN_LOG_ENTRIES, carKey, usableEntries } from '../../engine/vehicleData/tuning';
 import { levelById } from '../../shared/style';
 import type { VehicleProfile } from '../../shared/types';
@@ -264,6 +265,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
   const fuel = vehicle.powertrain === 'electric' ? 'energy' : 'fuel';
   const source = ratingSource(vehicle);
   const { year, make, model, trim } = vehicle.selection;
+  const name = vehicleDisplayName(year, make, model);
   const needsRatings = conf.upgrade?.id === 'enter-ratings' ? conf.upgrade : undefined;
 
   const menu: Array<{ id: Listed; name: string; note: string }> = [
@@ -312,7 +314,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
       <section className="car-block is-first" aria-labelledby="car-name">
         <div>
           <h1 id="car-name" className="ws-title" tabIndex={-1} data-peek>
-            {year} {make} {model}
+            {name}
           </h1>
           <p>{specLine(vehicle)}</p>
           {trim && <p className="muted">{trim}</p>}
@@ -378,7 +380,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
             <div className="car-main is-page" ref={mainRef}>
               <h1 className="sr-only">Your car</h1>
               <button type="button" className="ws-back" onClick={() => leave()}>
-                <ChevronLeft size={18} /> {year} {make} {model}
+                <ChevronLeft size={18} /> {name}
               </button>
               {sections}
             </div>

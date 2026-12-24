@@ -207,7 +207,7 @@ function LogBody({ vehicle }: { vehicle: VehicleProfile }) {
         </p>
         <p className="muted">
           Fill the tank (or charge), then note the miles since the last fill and what you added. After {MIN_LOG_ENTRIES} entries every estimate
-          shifts to match your car, by up to {Math.round(MAX_CORRECTION * 100)}%. Entries stay on this device.
+          shifts to match your car, by up to {Math.round(MAX_CORRECTION * 100)}%. Entries stay on this device unless you sign in; then they sync with your account.
           {plugIn && ' Log only fill-ups where you drove on gas.'}
         </p>
       </form>

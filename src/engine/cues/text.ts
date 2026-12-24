@@ -8,6 +8,7 @@ import { levelById, styleDynamics } from '../../shared/style';
 import type { DrivingStyle, StyleDynamics, VehicleProfile } from '../../shared/types';
 import { formatMiles, metersToFeet, msToMph } from '../../shared/units';
 import { approxPower, isCeiling, approxRpm, approxSeconds, ifFeature, vehicleConfidence, type VehicleConfidence } from '../vehicleData/confidence';
+import { vehicleDisplayName } from '../vehicleData/modelNames';
 import { cruiseRpm, wheelPowerW, type DriveKind, type PhysicsModel } from '../physics';
 import type { DriverConfig } from './profile';
 
@@ -44,7 +45,7 @@ export function cueContext(vehicle: VehicleProfile, model: PhysicsModel, style: 
     kind: isMotorDriven(vehicle.powertrain) ? 'ev' : model.kind,
     t,
     levelName: levelById(style.levelId).name,
-    car: vehicle.selection?.model ? `${vehicle.selection.make} ${vehicle.selection.model}`.trim() : vehicle.label,
+    car: vehicle.selection?.model ? vehicleDisplayName(undefined, vehicle.selection.make, vehicle.selection.model) : vehicle.label,
     fun: t >= 0.55,
   };
 }

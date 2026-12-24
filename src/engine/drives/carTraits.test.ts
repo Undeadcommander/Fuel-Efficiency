@@ -26,6 +26,8 @@ describe('carTraits', () => {
     expect(carTraits(PRIUS_2021).isHybrid).toBe(true);
     expect(carTraits(PRIUS_2021).regen).toBe(true);
     expect(carTraits(MX5_2020).displayName).toBe('Mazda MX-5 Miata');
+    const mazda3 = { ...MX5_2020, selection: { ...MX5_2020.selection, model: 'Mazda3 Hatchback' } };
+    expect(carTraits(mazda3).displayName).toBe('Mazda3 Hatchback');
   });
 
   it('only reports EV range for EVs with an EPA range', () => {

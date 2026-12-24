@@ -4,6 +4,7 @@
  */
 import type { Drivetrain, Powertrain, TransmissionKind, VehicleClass, VehicleProfile } from '../../shared/types';
 import { approxPower, approxRange, approxWeightLb, vehicleConfidence, type VehicleConfidence } from '../vehicleData/confidence';
+import { vehicleDisplayName } from '../vehicleData/modelNames';
 import { POWER_HIGH_WPKG, POWER_LOW_WPKG, type PowerClass, vehicleTraits } from '../vehicleData/traits';
 
 export { POWER_HIGH_WPKG, POWER_LOW_WPKG, type PowerClass };
@@ -94,7 +95,7 @@ export function carTraits(v: VehicleProfile): CarTraits {
     weightText: exact ? `${formatInt(massLbRounded)} lb` : approxWeightLb(t.massKg, confidence),
     hpText: exact ? `${formatInt(Math.round(hp))} hp` : approxPower(hp, 'hp', confidence),
     hpPer1000LbText: per1000 ? `${per1000.lo}-${per1000.hi}` : String(hpPer1000Lb),
-    displayName: `${v.selection.make} ${v.selection.model}`.trim() || v.label,
+    displayName: vehicleDisplayName(undefined, v.selection.make, v.selection.model) || v.label,
     model: v.selection.model.trim() || v.label,
     massKg: t.massKg,
     massLbRounded,

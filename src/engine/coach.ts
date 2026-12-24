@@ -37,6 +37,7 @@ import {
   ratingWord,
   vehicleConfidence,
 } from './vehicleData/confidence';
+import { vehicleDisplayName } from './vehicleData/modelNames';
 import { type StyleOutcome, TYPICAL_HIGHWAY_LIMIT_MPH, carTraits, evaluateStyle } from './vehicleData/styleModel';
 import { describeTransmission, energyModelFor } from './vehicleProfile';
 
@@ -109,7 +110,7 @@ function fmtFor(style: NumberStyle): Fmt {
 const tidyRanges = (text: string) => text.replace(/~(?=\$?\d[\d,.]*-\$?\d)/g, '').replace(/(about|around) about /g, '$1 ').replace(/~under /g, 'under ');
 
 /** A short name: "2021 Toyota Camry LE/SE". */
-const shortName = (v: VehicleProfile) => `${v.selection.year} ${v.selection.make} ${v.selection.model}`;
+const shortName = (v: VehicleProfile) => vehicleDisplayName(v.selection.year, v.selection.make, v.selection.model);
 /** The nameplate alone: "Camry LE/SE". */
 const nameplate = (v: VehicleProfile) => v.selection.model;
 

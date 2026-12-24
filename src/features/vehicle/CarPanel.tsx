@@ -1,5 +1,6 @@
 /** The top bar's dropdown for the car: which one it is, and another one without leaving the screen. */
 import { useState } from 'react';
+import { vehicleDisplayName } from '../../engine/vehicleData/modelNames';
 import { carKey } from '../../engine/vehicleData/tuning';
 import { Unfold } from '../../shell/Unfold';
 import { useAppStore } from '../../state/store';
@@ -21,7 +22,7 @@ export function CarPanel({ onDone }: { onDone: () => void }) {
         <>
           <div>
             <h2>
-              {vehicle.selection.year} {vehicle.selection.make} {vehicle.selection.model}
+              {vehicleDisplayName(vehicle.selection.year, vehicle.selection.make, vehicle.selection.model)}
             </h2>
             {vehicle.selection.trim && <p className="muted">{vehicle.selection.trim}</p>}
           </div>
