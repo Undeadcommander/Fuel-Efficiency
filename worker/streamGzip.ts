@@ -6,35 +6,51 @@ import zlib from 'node:zlib';
 
 /** The client's own Accept-Encoding: Cloudflare replaces the header with what it supports itself. */
 function acceptsGzip(request: Request): boolean {
-  const own = (request as Request & { cf?: { clientAcceptEncoding?: string } }).cf?.clientAcceptEncoding;
-  const accepted = own ?? request.headers.get('accept-encoding') ?? '';
+  const own = (request as Request & { cf?: { clientAcceptEncoding?: string | null } }).cf?.clientAcceptEncoding;
+  // null: the client sent none, whatever the header says now.
+  const accepted = (own === undefined ? request.headers.get('accept-encoding') : own) ?? '';
   return accepted.split(',').some((e) => /^\s*gzip\s*(;(?!\s*q=0(\.0*)?\s*$)|$)/i.test(e));
 }
 
 function gzipByChunk(): TransformStream<Uint8Array, Uint8Array> {
   const gz = zlib.createGzip();
-  return new TransformStream({
+  /** Ends the step that is waiting for `gz`, which never answers once it is closed. */
+  let release = () => {};
+  const step = (run: (done: () => void) => void) =>
+    new Promise<void>((resolve) => {
+      release = resolve;
+      if (gz.destroyed) resolve();
+      else run(resolve);
+    });
+  // `cancel` (the client went away) is newer than the types.
+  const transformer: Transformer<Uint8Array, Uint8Array> & { cancel: () => void } = {
     start(out) {
       gz.on('data', (d: Uint8Array) => {
         try {
           out.enqueue(new Uint8Array(d));
         } catch {
-          // The client went away while this was being compressed.
+          gz.destroy(); // the client went away while this was being compressed
         }
       });
-      gz.on('error', (err) => out.error(err));
+      gz.on('error', (err) => {
+        out.error(err);
+        release();
+      });
+      gz.on('close', () => release());
     },
     transform: (chunk) =>
-      new Promise<void>((resolve) => {
+      step((done) => {
         gz.write(chunk);
-        gz.flush(zlib.constants.Z_SYNC_FLUSH, () => resolve());
+        gz.flush(zlib.constants.Z_SYNC_FLUSH, done);
       }),
     flush: () =>
-      new Promise<void>((resolve) => {
-        gz.once('end', () => resolve());
+      step((done) => {
+        gz.once('end', done);
         gz.end();
       }),
-  });
+    cancel: () => void gz.destroy(),
+  };
+  return new TransformStream(transformer);
 }
 
 export function gzipStreamedRoutes(request: Request, response: Response): Response {

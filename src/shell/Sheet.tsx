@@ -135,8 +135,8 @@ export function useSheet(scroller: RefObject<HTMLElement | null>, on: boolean, h
     // The keyboard takes half the screen: a field that is typed in gets the whole sheet.
     const onFocus = (e: FocusEvent) => {
       if (!(e.target instanceof Element) || !e.target.matches(TYPED)) return;
-      rising.current = true;
       if (atRef.current !== 'full') goRef.current('full');
+      rising.current = true;
     };
     const onHand = () => {
       rising.current = false; // moved by the user from here on
@@ -179,6 +179,7 @@ export function useSheet(scroller: RefObject<HTMLElement | null>, on: boolean, h
     (next: SheetAt, now = false) => {
       const el = scroller.current;
       if (!on || !el) return;
+      rising.current = false; // asked for: not to be taken back for a field that still has the focus
       const to = next === 'half' && low() ? 'full' : next;
       settle(to);
       el.scrollTo?.({ top: sheetTop(to, sizes.current), behavior: now || calm() ? 'auto' : 'smooth' });

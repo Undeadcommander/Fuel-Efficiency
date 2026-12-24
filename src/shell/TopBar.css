@@ -281,19 +281,20 @@ html:is([data-morph='page'], [data-morph='back'], [data-morph='car']) {
     view-transition-name: card-tab;
   }
   /* The moving card has its own. */
-  :is(.start-card, .ws-panel, .car-main, .sheet-card) {
+  :is(.start-card, .car-main, .sheet-card) {
     box-shadow: none;
   }
 }
 html[data-morph='car'] .ws-panel {
   view-transition-name: main-card;
+  box-shadow: none;
 }
 @media (min-width: 861px) and (min-height: 501px), (min-width: 1001px) {
   /* In another place on the start screen: they fade there instead of flying across the map. */
-  html[data-morph] .start .leaflet-control-zoom {
+  html:is([data-morph='screen'], [data-morph='trip']) .start .leaflet-control-zoom {
     view-transition-name: start-zoom;
   }
-  html[data-morph] .start .rm-ctl {
+  html:is([data-morph='screen'], [data-morph='trip']) .start .rm-ctl {
     view-transition-name: start-traffic;
   }
   html[data-morph='trip'] .ws-panel {

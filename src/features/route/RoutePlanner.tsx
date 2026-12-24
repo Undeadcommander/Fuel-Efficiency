@@ -71,7 +71,7 @@ export function RoutePlanner() {
   const { go: moveSheet, toTop: sheetToTop, backTo: sheetBackTo } = sheet;
   const chooseCar = () => {
     cardTop.current = cardRef.current?.scrollTop ?? 0;
-    morphSoon(loadCarPane, () => setChoosingCar(true), 'page');
+    morphSoon(loadCarPane, () => setChoosingCar(true), 'page', { dropped: () => useAppStore.getState().step !== 'route' });
   };
   useLayoutEffect(() => {
     if (choosingCar) {

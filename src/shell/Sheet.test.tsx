@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -77,6 +77,24 @@ it('gives a field that is typed in the whole screen, and leaves the map where it
   fireEvent.focusIn(screen.getByLabelText('Miles'));
   expect(height()).toBe('full');
   expect(screen.getByRole('status').textContent).toBe(covered);
+});
+
+it('can be lowered while a field still has the focus', () => {
+  vi.useFakeTimers();
+  try {
+    render(<Screen />);
+    const field = screen.getByLabelText('Miles');
+    act(() => field.focus()); // on iPhones a button that is tapped does not take the focus from it
+    expect(height()).toBe('full');
+    fireEvent.click(screen.getByRole('button', { name: 'Show more map' }));
+    const sheet = document.querySelector<HTMLElement>('.sheet')!;
+    sheet.scrollTop = sheetTop('half', { port: 772, peek: 72, half: 401 });
+    fireEvent.scroll(sheet);
+    act(() => void vi.advanceTimersByTime(200));
+    expect(height()).toBe('half');
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('shows the title of another page in it at the lowest height, even when that page is no taller', async () => {

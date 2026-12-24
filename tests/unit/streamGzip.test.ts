@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { gzipStreamedRoutes } from '../../worker/streamGzip';
 
 const enc = new TextEncoder();
-const ask = (accept?: string, client?: string) => {
+const ask = (accept?: string, client?: string | null) => {
   const r = new Request('https://api.test/api/routes?stream=1', { headers: accept ? { 'Accept-Encoding': accept } : {} });
   return client === undefined ? r : Object.assign(r, { cf: { clientAcceptEncoding: client } });
 };
@@ -43,18 +43,32 @@ it('compresses each line and sends it without waiting for the next', async () =>
   expect(bytes).toBeLessThan(first.length / 10);
 });
 
-it('stops the planning side when the client goes away', async () => {
+it('stops the planning side when the client goes away, and frees the compressor', async () => {
+  const made = vi.spyOn(zlib, 'createGzip');
   const s = streamed();
   const reader = gzipStreamedRoutes(ask('gzip'), s.res).body!.getReader();
   s.line('{"type":"candidate"}\n');
   await reader.cancel(); // with a line still being compressed
   await vi.waitFor(() => expect(s.cancelled()).toBe(true));
+  const gz = made.mock.results[0].value as zlib.Gzip;
+  await vi.waitFor(() => expect(gz.destroyed).toBe(true));
+  made.mockRestore();
+});
+
+it('fails instead of hanging when the compressor does', async () => {
+  const made = vi.spyOn(zlib, 'createGzip');
+  const s = streamed();
+  const reader = gzipStreamedRoutes(ask('gzip'), s.res).body!.getReader();
+  const read = reader.read();
+  (made.mock.results[0].value as zlib.Gzip).destroy(new Error('broken'));
+  await expect(read).rejects.toThrow('broken');
+  made.mockRestore();
 });
 
 it('leaves other answers alone, and clients that do not take gzip', () => {
   const json = streamed('application/json').res;
   expect(gzipStreamedRoutes(ask('gzip'), json)).toBe(json);
-  for (const r of [ask(), ask('br'), ask('gzip;q=0'), ask('gzip, br', 'identity'), ask('gzip, br', '')]) {
+  for (const r of [ask(), ask('br'), ask('gzip;q=0'), ask('gzip, br', 'identity'), ask('gzip, br', ''), ask('gzip, br', null)]) {
     const { res } = streamed();
     expect(gzipStreamedRoutes(r, res)).toBe(res);
   }
