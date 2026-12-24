@@ -167,6 +167,20 @@ describe('RoutePlanner', () => {
     expect(useAppStore.getState().waypoints).toHaveLength(2);
   });
 
+  it('changes the car inside the card and comes back to the trip as it was left', async () => {
+    render(<RoutePlanner />);
+    const typed = () => screen.getByRole('combobox', { name: /start/i });
+    fireEvent.change(typed(), { target: { value: 'Half an addr' } });
+    fireEvent.click(screen.getByRole('button', { name: /Civic/ }));
+    expect(await screen.findByRole('heading', { name: 'Change car' })).toHaveFocus();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: /plan my drive/i })).toBeNull(); // the form waits, hidden
+    fireEvent.click(screen.getByRole('button', { name: 'Your trip' }));
+    expect(screen.queryByRole('heading', { name: 'Change car' })).toBeNull();
+    expect(typed()).toHaveValue('Half an addr');
+    expect(screen.getByRole('button', { name: /Civic/ })).toHaveFocus();
+  });
+
   it('switches to a future departure time and rejects a past one', () => {
     render(<RoutePlanner />);
     act(() => {

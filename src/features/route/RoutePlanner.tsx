@@ -10,13 +10,14 @@
  *  (f) avoid highways / tolls,
  *  (g) "Plan my drive" with loading/error, traffic source and warnings.
  */
-import { Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { CarChooserDialog, GpxImport, loadCarChooser } from '../../lazyScreens';
+import { Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { CarPane, GpxImport, loadCarPane } from '../../lazyScreens';
 import type { LatLng, TrafficSource } from '../../shared/types';
 import { AppFooter } from '../../shell/AppFooter';
 import { ChevronDown } from '../../shell/icons';
 import { EdgeTab } from '../../shell/MapToggle';
 import { goTo } from '../../shell/goTo';
+import { canMorph, morph, morphSoon } from '../../shell/morph';
 import { ScrollThumb } from '../../shell/ScrollThumb';
 import { SheetCard, useSheet } from '../../shell/Sheet';
 import { StyleControl } from '../../shell/StyleControl';
@@ -63,7 +64,25 @@ export function RoutePlanner() {
   const [cardOpen, setCardOpen] = useState(true);
   const cardRef = useRef<HTMLDivElement>(null);
   const sheet = useSheet(cardRef, narrow, 0.6);
+  /** The card shows the car chooser; the trip form waits behind it as it was left. */
   const [choosingCar, setChoosingCar] = useState(false);
+  const carButton = useRef<HTMLButtonElement>(null);
+  const cardTop = useRef<number>(undefined);
+  const { go: moveSheet, toTop: sheetToTop, backTo: sheetBackTo } = sheet;
+  const chooseCar = () => {
+    cardTop.current = cardRef.current?.scrollTop ?? 0;
+    morphSoon(loadCarPane, () => setChoosingCar(true), 'page');
+  };
+  useLayoutEffect(() => {
+    if (choosingCar) {
+      sheetToTop();
+      moveSheet('full', canMorph());
+    } else if (cardTop.current !== undefined) {
+      sheetBackTo(cardTop.current);
+      cardTop.current = undefined;
+      carButton.current?.focus({ preventScroll: true });
+    }
+  }, [choosingCar, sheetToTop, sheetBackTo, moveSheet]);
   const carLabelId = useId();
   const formId = useId();
 
@@ -115,10 +134,26 @@ export function RoutePlanner() {
 
       <div className="start-card sheet" ref={cardRef}>
         <SheetCard sheet={sheet}>
-          <div className="start-scroll">
+          {choosingCar && (
+            <div className="start-scroll">
+              <ScrollThumb />
+              <Suspense fallback={<span className="spinner" role="status" aria-label="Loading" />}>
+                <CarPane
+                  back="Your trip"
+                  onClose={(save) =>
+                    morph(() => {
+                      save?.();
+                      setChoosingCar(false);
+                    }, 'back')
+                  }
+                />
+              </Suspense>
+            </div>
+          )}
+          <div className="start-scroll" hidden={choosingCar}>
             <ScrollThumb />
             <div className="stack gap-xs">
-              <h1 id="rp-title" className="start-title" data-peek>
+              <h1 id="rp-title" className="start-title" data-peek={choosingCar ? undefined : true}>
                 How to drive there, mile by mile
               </h1>
               <p className="muted start-tag">Where to accelerate, cruise, coast and brake, worked out for your car.</p>
@@ -133,11 +168,11 @@ export function RoutePlanner() {
               <button
                 type="button"
                 className="start-pick"
-                aria-haspopup="dialog"
                 aria-describedby={carLabelId}
-                onClick={() => setChoosingCar(true)}
-                onPointerEnter={() => void loadCarChooser().catch(() => undefined)}
-                onFocus={() => void loadCarChooser().catch(() => undefined)}
+                ref={carButton}
+                onClick={chooseCar}
+                onPointerEnter={() => void loadCarPane().catch(() => undefined)}
+                onFocus={() => void loadCarPane().catch(() => undefined)}
               >
                 <span className={vehicle ? 'start-pick-text' : 'start-pick-text is-empty'}>{vehicle ? vehicle.label : 'Choose your car'}</span>
                 <ChevronDown size={18} />
@@ -173,7 +208,7 @@ export function RoutePlanner() {
             <AppFooter />
           </div>
 
-          <div className={`start-foot sheet-foot ${blocker && !busy ? 'is-waiting' : ''}`}>
+          <div className={`start-foot sheet-foot ${blocker && !busy ? 'is-waiting' : ''}`} hidden={choosingCar}>
             {routes.status === 'error' && routes.error && (
               <div className="alert danger" role="alert">
                 {routes.error}
@@ -219,11 +254,6 @@ export function RoutePlanner() {
           </div>
         </SheetCard>
       </div>
-      {choosingCar && (
-        <Suspense fallback={null}>
-          <CarChooserDialog onClose={() => setChoosingCar(false)} />
-        </Suspense>
-      )}
     </section>
   );
 }

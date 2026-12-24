@@ -15,6 +15,7 @@ import { isPlanStale, useAppStore, type Step } from '../state/store';
 import { ChevronDown, CloseIcon, MenuIcon } from './icons';
 import { goTo, stay } from './goTo';
 import { StyleSettings } from './StyleSettings';
+import { Unfold } from './Unfold';
 import { useDismiss } from './useDismiss';
 import { useExit } from './useExit';
 import { useNavMark } from './useNavMark';
@@ -140,6 +141,11 @@ export function TopBar({ health }: { health?: HealthResponse }) {
   const toggle = (id: Popover | 'setup' | 'menu') => (e: MouseEvent<HTMLButtonElement>) => {
     lastTrigger.current = e.currentTarget;
     setOpenAt(e.currentTarget.offsetLeft);
+    if (id === 'setup') {
+      // No hover on a phone: its rows unfold smoothly only with their code there.
+      prefetchCar();
+      prefetchTrip();
+    }
     setRow(undefined);
     close();
     if (open !== id) setOpen(id);
@@ -188,10 +194,12 @@ export function TopBar({ health }: { health?: HealthResponse }) {
         onIntent={part === 'car' ? prefetchCar : prefetchTrip}
         onClick={narrow ? () => setRow((r) => (r === part ? undefined : part)) : toggle(part)}
       />
-      {narrow && row === part && (
-        <div className="tb-row-panel" id={`${panelId}-${part}`}>
-          {panel(part)}
-        </div>
+      {narrow && (
+        <Unfold open={row === part}>
+          <div className="tb-row-panel" id={`${panelId}-${part}`}>
+            {panel(part)}
+          </div>
+        </Unfold>
       )}
     </>
   );

@@ -1,0 +1,54 @@
+.unfold {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  animation: unfold 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* Cut off only while it moves, so that lists and focus rings can reach out of it afterwards. */
+.unfold > div {
+  min-height: 0;
+  animation: unfold-in 0.32s ease-out;
+}
+.unfold.is-leaving {
+  animation: fold 0.26s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+.unfold.is-leaving > div {
+  overflow: hidden;
+  animation: fold-out 0.26s ease-out forwards;
+}
+.unfold.is-still,
+.unfold.is-still > div {
+  animation: none;
+}
+@keyframes unfold {
+  from {
+    grid-template-rows: minmax(0, 0fr);
+  }
+}
+@keyframes fold {
+  to {
+    grid-template-rows: minmax(0, 0fr);
+  }
+}
+@keyframes unfold-in {
+  from {
+    overflow: hidden;
+    opacity: 0;
+  }
+  to {
+    overflow: hidden;
+  }
+}
+@keyframes fold-out {
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .unfold,
+  .unfold > div {
+    animation: none !important;
+  }
+  .unfold.is-leaving {
+    display: none;
+  }
+}

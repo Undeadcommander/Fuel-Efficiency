@@ -180,7 +180,6 @@
   padding: var(--space-3);
   border-top: 1px solid var(--border);
   background: var(--surface);
-  animation: tb-drop-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .tb-popover.is-closing,
 .tb-sheet.is-closing {
@@ -270,6 +269,25 @@ html:is([data-morph='screen'], [data-morph='trip']) {
     view-transition-name: chip-routes;
   }
 }
+/* Another page in the same card, or another car on Your car. */
+html:is([data-morph='page'], [data-morph='back'], [data-morph='car']) {
+  .start-card {
+    view-transition-name: main-card;
+  }
+  .carpage > .car-main {
+    view-transition-name: side-card;
+  }
+  .edge-tab:is(.is-left, .is-right) {
+    view-transition-name: card-tab;
+  }
+  /* The moving card has its own. */
+  :is(.start-card, .ws-panel, .car-main, .sheet-card) {
+    box-shadow: none;
+  }
+}
+html[data-morph='car'] .ws-panel {
+  view-transition-name: main-card;
+}
 @media (min-width: 861px) and (min-height: 501px), (min-width: 1001px) {
   /* In another place on the start screen: they fade there instead of flying across the map. */
   html[data-morph] .start .leaflet-control-zoom {
@@ -286,7 +304,10 @@ html:is([data-morph='screen'], [data-morph='trip']) {
   }
 }
 @media screen and (max-width: 860px), screen and (max-width: 1000px) and (max-height: 500px) {
-  html:is([data-morph='screen'], [data-morph='trip']) {
+  html:is([data-morph='page'], [data-morph='back'], [data-morph='car']) .ws-panel {
+    view-transition-name: main-card;
+  }
+  html:is([data-morph='screen'], [data-morph='trip'], [data-morph='page'], [data-morph='back'], [data-morph='car']) {
     .sheet:not([data-sheet='full']) {
       view-transition-name: none;
     }
@@ -326,6 +347,49 @@ html[data-morph-solo]::view-transition-group(main-card) {
   overflow: visible;
   background: none;
   box-shadow: none;
+}
+html:is([data-morph='page'], [data-morph='back'], [data-morph='car'])::view-transition-group(side-card) {
+  overflow: clip;
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+html:is([data-morph='page'], [data-morph='back'], [data-morph='car'])::view-transition-old(side-card),
+html:is([data-morph='page'], [data-morph='back'], [data-morph='car'])::view-transition-new(side-card) {
+  width: auto;
+  height: auto;
+  mix-blend-mode: normal;
+}
+/* A page turns: the next one comes from the right, and goes back there. */
+html[data-morph='page'] {
+  --vt-by: 32px;
+}
+html[data-morph='back'] {
+  --vt-by: -32px;
+}
+html[data-morph='page']::view-transition-old(main-card),
+html[data-morph='page']::view-transition-old(side-card),
+html[data-morph='back']::view-transition-old(main-card),
+html[data-morph='back']::view-transition-old(side-card) {
+  animation: vt-page-out 0.2s ease-in both;
+}
+html[data-morph='page']::view-transition-new(main-card),
+html[data-morph='page']::view-transition-new(side-card),
+html[data-morph='back']::view-transition-new(main-card),
+html[data-morph='back']::view-transition-new(side-card) {
+  animation: vt-page-in 0.4s 0.12s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes vt-page-out {
+  to {
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--vt-by)));
+  }
+}
+@keyframes vt-page-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--vt-by));
+  }
 }
 /* On both screens: what is the same in both stays still (the two fades add up to one). */
 ::view-transition-old(map-zoom),
@@ -407,8 +471,7 @@ html[data-morph-solo]::view-transition-group(main-card) {
     transition: none;
   }
   .tb-popover,
-  .tb-sheet,
-  .tb-row-panel {
+  .tb-sheet {
     animation: none;
   }
   .tb-popover.is-closing,
@@ -671,11 +734,12 @@ html[data-morph-solo]::view-transition-group(main-card) {
 .tb-summary.is-rows > :first-child {
   border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
 }
-.tb-summary.is-rows > :last-child {
+.tb-summary.is-rows > :last-child,
+.tb-summary.is-rows > .unfold:last-child .tb-row-panel {
   border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
 }
 .tb-summary.is-rows .tb-item + .tb-item,
-.tb-summary.is-rows .tb-row-panel + .tb-item {
+.tb-summary.is-rows .unfold + .tb-item {
   border-top: 1px solid var(--border);
 }
 

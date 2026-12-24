@@ -48,6 +48,30 @@
   text-overflow: ellipsis;
   max-width: 100%;
 }
+/* No room for them in a narrow card. */
+:is(.car-drop, .start-card) .vp-tab-hint {
+  display: none;
+}
+:is(.car-drop, .start-card) .vp-tab {
+  align-items: center;
+  justify-content: center;
+}
+
+/* Changing the car, as a page in a card */
+.car-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+.car-pane > .ws-back {
+  align-self: flex-start;
+}
+.car-pane > .ws-back + * {
+  margin-top: calc(-1 * var(--space-3));
+}
+.car-pane .ws-title + p {
+  margin-top: var(--space-1);
+}
 
 /* Find by model */
 .vp-cascade {
@@ -212,7 +236,10 @@
 
 @media (max-width: 560px) {
   .vp-tab {
-    padding: var(--space-2);
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-2) var(--space-1);
+    text-align: center;
   }
   .vp-tab-hint {
     display: none;

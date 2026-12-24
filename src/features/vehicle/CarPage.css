@@ -74,6 +74,9 @@
   padding-inline: var(--space-2);
   white-space: nowrap;
 }
+.car-actions > .btn[aria-current] {
+  background: var(--selected);
+}
 .car-actions > p {
   flex-basis: 100%;
 }

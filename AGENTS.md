@@ -92,9 +92,10 @@ Phone (≤860px, or a big phone on its side: `useIsNarrow`, and the same conditi
 a picked drive or car section opens in it as a page with a way back. From 600px wide the sheet is a column at the left. The second row holds one chip
 (routes, Draw an area) and the map's controls. `CarPage` has the car's tips, tuning, fuel log and model;
 the tips that apply to a planned drive also sit on its legs and in the plan's "Tips for your car" tab (`tipSpots.ts`).
+Changing or updating the car is a page inside the card it was opened from, never a dialog (`CarPane.tsx`: the start card, or Your car's section card).
 Car, Trip and Leaving in the bar open dropdowns (`CarPanel` in `src/features/vehicle/`; `TripPanel`, sharing its form parts with the start screen through
 `src/features/route/TripFields.tsx`). A car entered by hand also gets "Update your car" under "Change car" (`UpdateCar.tsx`). "Full screen" morphs the dropdown into the start card (`src/shell/morph.ts`).
-Change screens with `goTo(step)` (`src/shell/goTo.ts`; `stay()` calls one off that is still waiting for its code), not `setStep`: the main card turns into the next screen's and the other cards come and go (`morph` kind `screen`).
+Change screens with `goTo(step)` (`src/shell/goTo.ts`; `stay()` calls one off that is still waiting for its code), not `setStep`: the main card turns into the next screen's and the other cards come and go (`morph` kind `screen`; `page` / `back` turn a page inside one card). A part of a dropdown opens with `<Unfold>`.
 Only cards are captured, the map stays live; the CSS for each kind is in `TopBar.css`, and a new card over the map needs a name there. A new road on the plan (`roadKey`, which ignores route ids: they change on every fetch) also moves the
 strip's lines (`profileMorph.ts`) and the map's line, and uncovers the panel's new text from the top (`PlanSweep.tsx`; `.plan-same`, the buttons and tabs, stays still). Any other new plan (style, car, traffic) is simply there, and after a style change that needs other routes the store
 waits up to 1.5 s for them so the road changes once.

@@ -5,9 +5,11 @@ import { flushSync } from 'react-dom';
  * What moves is up to the CSS of each kind (`html[data-morph='…']` in TopBar.css):
  * - screen: the main card turns into the next screen's, its other cards come and go
  * - trip: the same, but the trip dropdown is what grows into the start card ("Full screen")
+ * - page / back: another page in the same card, and the way back from it (Your car's sections, changing the car)
+ * - car: another car on Your car: the texts of both cards change
  * Only cards are captured: the map (one for all screens, features/map/mapHost.ts) and the top row stay live under them.
  */
-export type MorphKind = 'screen' | 'trip';
+export type MorphKind = 'screen' | 'trip' | 'page' | 'back' | 'car';
 
 let running: object | undefined;
 /** A screen still downloading opens without the animation after this long, and says that it is loading. */

@@ -70,17 +70,21 @@ describe('How the car is known', () => {
     expect(section(/^How we modeled your car/)).toHaveTextContent('General advice for a gas car');
     expect(screen.getByText('Est. combined')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Update your car' }));
-    const dialog = within(await screen.findByRole('dialog', { name: 'Update your car' }));
-    expect(dialog.queryByRole('tab')).toBeNull();
-    expect(dialog.getByLabelText(/^Make/)).toHaveValue('Novus');
-    expect(dialog.getByLabelText(/^Model/)).toHaveValue('Zephyr');
-    // Estimated weight and power are not copied over as if they were known.
-    expect(dialog.getByLabelText(/^Curb weight/)).toHaveValue('');
-    expect(dialog.getByLabelText(/^Horsepower/)).toHaveValue('');
-    fireEvent.change(dialog.getByLabelText(/^City MPG/), { target: { value: '24' } });
-    fireEvent.change(dialog.getByLabelText(/^Highway MPG/), { target: { value: '33' } });
-    fireEvent.click(dialog.getByRole('button', { name: 'Save changes' }));
+    // In the card beside the car, in place of the section that was there; not a window over the page.
+    const form = within(screen.getByRole('region', { name: 'Update your car' }));
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Update your car' })).toHaveFocus();
+    expect(form.queryByRole('tab')).toBeNull();
+    expect(form.getByLabelText(/^Make/)).toHaveValue('Novus');
+    expect(form.getByLabelText(/^Model/)).toHaveValue('Zephyr');
+    // Estimated weight and power are not copied over as if they were known.
+    expect(form.getByLabelText(/^Curb weight/)).toHaveValue('');
+    expect(form.getByLabelText(/^Horsepower/)).toHaveValue('');
+    fireEvent.change(form.getByLabelText(/^City MPG/), { target: { value: '24' } });
+    fireEvent.change(form.getByLabelText(/^Highway MPG/), { target: { value: '33' } });
+    fireEvent.click(form.getByRole('button', { name: 'Save changes' }));
+    expect(screen.queryByRole('region', { name: 'Update your car' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Update your car' })).toHaveFocus();
     expect(useAppStore.getState().vehicle).toMatchObject({ ratedCityMpg: 24, ratedHighwayMpg: 33 });
     // Still the owner's to edit; a car from the EPA's list is not.
     expect(screen.getByRole('button', { name: 'Update your car' })).toBeInTheDocument();
@@ -88,6 +92,32 @@ describe('How the car is known', () => {
     show(epaGas());
     expect(screen.getByRole('button', { name: 'Change car' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Update your car' })).toBeNull();
+  });
+
+  it('goes back from changing the car to the section that was open, with nothing changed', () => {
+    show(epaGas());
+    const car = useAppStore.getState().vehicle;
+    fireEvent.click(section(/^Fuel log/));
+    const change = screen.getByRole('button', { name: 'Change car' });
+    for (const leave of [() => fireEvent.click(screen.getByRole('button', { name: 'Fuel log' })), () => fireEvent.keyDown(screen.getByRole('heading', { name: 'Change car' }), { key: 'Escape' })]) {
+      fireEvent.click(change);
+      expect(change).toHaveAttribute('aria-current', 'true');
+      expect(screen.queryByRole('heading', { name: 'Fuel log' })).toBeNull();
+      leave();
+      expect(screen.queryByRole('region', { name: 'Change car' })).toBeNull();
+      expect(screen.getByRole('heading', { name: 'Fuel log' })).toBeInTheDocument();
+      expect(change).toHaveFocus();
+    }
+    expect(useAppStore.getState().vehicle).toBe(car);
+  });
+
+  it('closes the form of a car that is replaced meanwhile, so that saving it cannot bring the old one back', () => {
+    show(zephyr());
+    fireEvent.click(screen.getByRole('button', { name: 'Update your car' }));
+    act(() => useAppStore.getState().setVehicle(epaGas()));
+    expect(screen.queryByRole('region', { name: 'Update your car' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+    expect(screen.getByRole('heading', { name: /tips for your/i })).toBeInTheDocument();
   });
 
   it('keeps the tuning and fuel log of a car whose name is corrected', async () => {

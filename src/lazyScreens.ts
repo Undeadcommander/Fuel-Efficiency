@@ -73,7 +73,7 @@ export function resetFailedLazyScreens(): void {
 
 // Standalone factories (inline arrows would be contextually typed by retryableLazy and lose each screen's props type).
 const importCarPage = () => import('./features/vehicle/CarPage').then((m) => ({ default: m.CarPage }));
-const importCarChooser = () => import('./features/vehicle/CarChooserDialog').then((m) => ({ default: m.CarChooserDialog }));
+const importCarPane = () => import('./features/vehicle/CarPane').then((m) => ({ default: m.CarPane }));
 const importCarPanel = () => import('./features/vehicle/CarPanel').then((m) => ({ default: m.CarPanel }));
 const importDrivesSummary = () => import('./features/drives/DrivesSummary').then((m) => ({ default: m.DrivesSummary }));
 const importSpiritedDrives = () => import('./features/drives/SpiritedDrives').then((m) => ({ default: m.SpiritedDrives }));
@@ -85,7 +85,8 @@ const importGpx = () => import('./features/route/GpxImport').then((m) => ({ defa
 const importRoutePlanner = () => import('./features/route/RoutePlanner').then((m) => ({ default: m.RoutePlanner }));
 
 export const CarPage = retryableLazy(importCarPage);
-export const CarChooserDialog = retryableLazy(importCarChooser);
+/** Choosing a car, inside the start card. */
+export const CarPane = retryableLazy(importCarPane);
 /** The top bar's car dropdown. */
 export const CarPanel = retryableLazy(importCarPanel);
 export const DrivesSummary = retryableLazy(importDrivesSummary);
@@ -99,7 +100,7 @@ export const TripPanel = retryableLazy(importTripPanel);
 
 // Warm-up entry points: the same import the screens render from.
 export const loadCarPage = () => CarPage.preload();
-export const loadCarChooser = () => CarChooserDialog.preload();
+export const loadCarPane = () => CarPane.preload();
 export const loadSpiritedDrives = () => Promise.all([SpiritedDrives.preload(), DrivesSummary.preload()]);
 export const loadDrivePlanView = () => DrivePlanView.preload();
 export const loadRatePlannedDrive = () => RatePlannedDrive.preload();
@@ -234,7 +235,7 @@ export function prefetchScreens(): void {
     if (prefetchDisallowed()) return;
     idle(() => {
       if (prefetchDisallowed()) return;
-      warm(loadCarChooser);
+      warm(loadCarPane);
       warm(loadCarPage);
       heavy(0);
     }, 2000);

@@ -46,6 +46,10 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+/* The trip form, while the card shows the car chooser. */
+.start-card :is(.start-scroll, .start-foot)[hidden] {
+  display: none;
+}
 .start-scroll > * {
   flex: none;
 }

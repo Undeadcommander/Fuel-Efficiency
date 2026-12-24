@@ -6,7 +6,7 @@ import './Dialog.css';
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 
 /** `full`: covers the whole screen on a phone, where dialogs otherwise come up from the bottom. */
-export function Dialog({ title, intro, wide, full, onClose, children }: { title: string; intro?: ReactNode; wide?: boolean; full?: boolean; onClose: () => void; children: ReactNode }) {
+export function Dialog({ title, intro, full, onClose, children }: { title: string; intro?: ReactNode; full?: boolean; onClose: () => void; children: ReactNode }) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -46,7 +46,7 @@ export function Dialog({ title, intro, wide, full, onClose, children }: { title:
   // At the end of the page: inside a floating card it would lie under the top bar and the cards beside it, and move with it.
   return createPortal(
     <div className="dlg-scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={box} className={`dlg ${wide ? 'is-wide' : ''} ${full ? 'is-full' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div ref={box} className={`dlg ${full ? 'is-full' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <header className="dlg-head">
           <div className="stack gap-xs grow">
             <h2 id={titleId} ref={heading} tabIndex={-1}>

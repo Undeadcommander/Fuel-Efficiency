@@ -4,11 +4,10 @@
  * modeled) in the one beside it. On a phone both are one sheet, where a section opens as a page of its own. Without a car
  * it asks for one.
  */
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { buildCoachReport, compareLevels, CRUISE_BAND_LIMIT_MPH, estimateStyle, launchGuide } from '../../engine/coach';
 import { bandText, ratingSource, vehicleConfidence } from '../../engine/vehicleData/confidence';
 import { MIN_LOG_ENTRIES, carKey, usableEntries } from '../../engine/vehicleData/tuning';
-import { CarChooserDialog } from '../../lazyScreens';
 import { levelById } from '../../shared/style';
 import type { VehicleProfile } from '../../shared/types';
 import { AppFooter } from '../../shell/AppFooter';
@@ -25,10 +24,12 @@ import { StyleFeel } from '../../shell/StyleFeel';
 import { LevelBars, LevelTable } from '../coach/LevelBars';
 import { useIsNarrow } from '../drives/useIsNarrow';
 import { goTo } from '../../shell/goTo';
+import { canMorph, morph } from '../../shell/morph';
 import { ScreenMap } from '../map/LazyRouteMap';
 import { CarChooser } from './CarChooser';
 import { CarFigures } from './CarFigures';
 import { CarModel } from './CarModel';
+import { CarPane } from './CarPane';
 import { FuelLog } from './FuelLog';
 import { carTipsRequested, clearCarTipsRequest } from './openTips';
 import { TuneMyCar } from './TuneMyCar';
@@ -36,7 +37,9 @@ import { canUpdateCar } from './UpdateCar';
 import { DRIVETRAIN_LABEL, POWERTRAIN_LABEL, TRANSMISSION_LABEL } from './vehicleUi';
 import './CarPage.css';
 
-type Section = 'tips' | 'tune' | 'log' | 'model';
+type Listed = 'tips' | 'tune' | 'log' | 'model';
+/** `change` and `update`: forms for the car itself, opened with the buttons above the list. */
+type Section = Listed | 'change' | 'update';
 /** The sheet's handle, which stays over the top of its content (Sheet.css). */
 const GRAB_H = 24;
 type Covered = { left: number; top: number; bottom: number };
@@ -110,7 +113,7 @@ function CarEmpty() {
               Which car do you drive?
             </h1>
             <p className="muted">Any car, any year. The advice is worked out for its weight, shape and engine.</p>
-            <CarChooser onPick={setVehicle} />
+            <CarChooser onPick={(car) => morph(() => setVehicle(car), 'screen')} />
           </div>
           <AppFooter />
         </SheetCard>
@@ -163,7 +166,6 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
   const room = useRoomBeside(cards);
   const covered = useMemo(() => sheet.covered ?? beside(cards, room), [sheet.covered, cards, room]);
   useEffect(clearCarTipsRequest, []);
-  const [changing, setChanging] = useState<'change' | 'update'>();
   const moveFocus = useRef(false);
   const reveal = useCallback(() => {
     const el = mainRef.current;
@@ -174,31 +176,68 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
   }, []);
   /** Where the car's own page was when a section was opened from it. */
   const carTop = useRef<number>(undefined);
+  /** The one opened last, whose button gets the focus back. */
+  const opened = useRef<Section>('tips');
+  /** What was there before one of the forms. */
+  const [before, setBefore] = useState<Listed>('tips');
   const open = (next: Section) => {
     moveFocus.current = true;
+    opened.current = next;
+    if (next === section && !narrow) return reveal();
     carTop.current = panelRef.current?.scrollTop ?? 0;
-    setSection(next);
-    setPage(true);
-    if (next === section && !narrow) reveal();
+    morph(() => {
+      if (section !== 'change' && section !== 'update') setBefore(section);
+      setSection(next);
+      setPage(true);
+    }, 'page');
   };
-  useEffect(reveal, [section, page, reveal]);
+  const refocus = useRef(false);
+  const focusOpener = useCallback(() => panelRef.current?.querySelector<HTMLElement>(`[data-section="${opened.current}"]`)?.focus({ preventScroll: true }), []);
+  /** Back to the car, on a desktop to the section that was there before the form. */
+  const leave = (save?: () => void) => {
+    refocus.current = !narrow;
+    morph(
+      () => {
+        save?.();
+        setPage(false);
+        if (section === 'change' || section === 'update') setSection(before);
+      },
+      save && !narrow ? 'car' : 'back',
+    );
+  };
+  // Another car from the top bar (or another device) while a form is open: that form is about the car before it.
+  const key = carKey(vehicle);
+  const shownKey = useRef(key);
+  useLayoutEffect(() => {
+    if (shownKey.current === key) return;
+    shownKey.current = key;
+    if (section !== 'change' && section !== 'update') return;
+    setPage(false);
+    setSection(before);
+  }, [key, section, before]);
+  useEffect(() => {
+    if (refocus.current) {
+      mainRef.current?.scrollTo?.({ top: 0 });
+      focusOpener();
+    }
+    refocus.current = false;
+    reveal();
+  }, [section, page, reveal, focusOpener]);
   const onPage = narrow && page;
   const wasOnPage = useRef(false);
-  const opened = useRef(section);
-  opened.current = section;
   useLayoutEffect(() => {
     if (onPage === wasOnPage.current) return;
     wasOnPage.current = onPage;
     if (onPage) {
       // Something to read or fill in: it gets the whole sheet.
       sheetToTop();
-      moveSheet('full');
+      moveSheet('full', canMorph());
     } else {
-      panelRef.current?.querySelector<HTMLElement>(`[data-section="${opened.current}"]`)?.focus({ preventScroll: true });
-      if (carTop.current === undefined) moveSheet('half');
+      focusOpener();
+      if (carTop.current === undefined) moveSheet('half', canMorph());
       else sheetBackTo(carTop.current);
     }
-  }, [onPage, sheetToTop, sheetBackTo, moveSheet]);
+  }, [onPage, sheetToTop, sheetBackTo, moveSheet, focusOpener]);
   // "Compare all five styles" elsewhere opens the 'style' step: this page, at the comparison.
   const stylesRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -227,7 +266,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
   const { year, make, model, trim } = vehicle.selection;
   const needsRatings = conf.upgrade?.id === 'enter-ratings' ? conf.upgrade : undefined;
 
-  const menu: Array<{ id: Section; name: string; note: string }> = [
+  const menu: Array<{ id: Listed; name: string; note: string }> = [
     { id: 'tips', name: `Tips for your ${model}`, note: 'Every tip, most fuel saved first' },
     { id: 'tune', name: 'Tune for my car', note: conf.tier < 2 ? 'Add power, weight and tires for exact numbers' : 'Power, weight, features and tires' },
     {
@@ -248,7 +287,10 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
       {section === 'tips' && <CarTips report={report} carName={model} />}
       {section === 'tune' && <TuneMyCar vehicle={vehicle} />}
       {section === 'log' && <FuelLog vehicle={vehicle} />}
-      {section === 'model' && <CarModel vehicle={vehicle} overview={report.overview} onForget={() => setVehicle(undefined)} />}
+      {section === 'model' && <CarModel vehicle={vehicle} overview={report.overview} onForget={() => morph(() => setVehicle(undefined), 'screen')} />}
+      {(section === 'change' || section === 'update') && (
+        <CarPane key={section} update={section === 'update'} back={narrow ? undefined : menu.find((m) => m.id === before)?.name} onClose={leave} />
+      )}
       <AppFooter />
     </>
   );
@@ -277,11 +319,11 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
         </div>
         <CarFigures vehicle={vehicle} large />
         <div className="car-actions">
-          <button type="button" className="btn" onClick={() => setChanging('change')}>
+          <button type="button" className="btn" data-section="change" aria-current={!narrow && section === 'change' ? true : undefined} onClick={() => open('change')}>
             Change car
           </button>
           {canUpdateCar(vehicle) && (
-            <button type="button" className="btn" onClick={() => setChanging('update')}>
+            <button type="button" className="btn" data-section="update" aria-current={!narrow && section === 'update' ? true : undefined} onClick={() => open('update')}>
               Update your car
             </button>
           )}
@@ -335,7 +377,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
           {onPage ? (
             <div className="car-main is-page" ref={mainRef}>
               <h1 className="sr-only">Your car</h1>
-              <button type="button" className="ws-back" onClick={() => setPage(false)}>
+              <button type="button" className="ws-back" onClick={() => leave()}>
                 <ChevronLeft size={18} /> {year} {make} {model}
               </button>
               {sections}
@@ -353,12 +395,6 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
       )}
       <CarMap covered={covered} cards={cards} />
       {!narrow && <EdgeTab side="left" open={cardsOpen} what="your car" onToggle={() => setCardsOpen((o) => !o)} />}
-
-      {changing && (
-        <Suspense fallback={null}>
-          <CarChooserDialog update={changing === 'update'} onClose={() => setChanging(undefined)} />
-        </Suspense>
-      )}
     </div>
   );
 }

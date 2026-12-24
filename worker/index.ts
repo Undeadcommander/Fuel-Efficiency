@@ -22,6 +22,7 @@ import { setVehicleCacheStore } from '../server/lib/fueleconomy';
 import { setKeepAlive } from '../server/lib/keepAlive';
 import { setControlsTileReader } from '../server/lib/r2Controls';
 import { d1Db, setUserDb } from '../server/lib/userDb';
+import { gzipStreamedRoutes } from './streamGzip';
 
 // Background cache warming and trailing provider calls must outlive the response they started in.
 setKeepAlive((promise) => waitUntil(promise));
@@ -98,7 +99,7 @@ function bindEdgeEnv(env: WorkerEnv | undefined): void {
 export default {
   async fetch(request: Request, env: WorkerEnv, ctx: unknown): Promise<Response> {
     bindEdgeEnv(env);
-    return handler.fetch!(request, env, ctx);
+    return gzipStreamedRoutes(request, await handler.fetch!(request, env, ctx));
   },
   /** Daily: rebuild the frontend when its vehicle catalog is stale or was carried over during an outage. */
   async scheduled(_controller: unknown, env: WorkerEnv, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {

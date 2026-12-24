@@ -56,7 +56,8 @@ export interface Sheet {
   /** False on a desktop, where the card does not move. */
   on: boolean;
   at: SheetAt;
-  go: (at: SheetAt) => void;
+  /** `now`: without gliding there, when an animation of the whole card (morph.ts) already shows the way. */
+  go: (at: SheetAt, now?: boolean) => void;
   /** Other content in the card: shows its beginning, without moving the card itself. */
   toTop: () => void;
   /** Back to where the scroller was before, at once. */
@@ -72,6 +73,9 @@ export function useSheet(scroller: RefObject<HTMLElement | null>, on: boolean, h
   // Before it is measured: what it will come to, so the map starts out right.
   const [cover, setCover] = useState(() => ({ peek: 80, half: Math.round((window.innerHeight - ROW_H) * half), ...across() }));
   const sizes = useRef<SheetSizes>({ port: 0, peek: 0, half: 0 });
+
+  /** On its way up for a field: the browser scrolling that field into view may stop it halfway. */
+  const rising = useRef(false);
 
   const settle = useCallback(
     (next: SheetAt) => {
@@ -117,15 +121,13 @@ export function useSheet(scroller: RefObject<HTMLElement | null>, on: boolean, h
       follow();
     };
     let rest = 0;
-    /** On its way up for a field: the browser scrolling that field into view may stop it halfway. */
-    let rising = false;
     const onScroll = () => {
       follow();
       window.clearTimeout(rest);
       rest = window.setTimeout(() => {
         const now = sheetAt(el.scrollTop, sizes.current);
-        const again = rising && now !== 'full' && card.contains(document.activeElement);
-        rising = false;
+        const again = rising.current && now !== 'full' && card.contains(document.activeElement);
+        rising.current = false;
         if (again) goRef.current('full');
         else settle(now);
       }, REST_MS);
@@ -133,11 +135,11 @@ export function useSheet(scroller: RefObject<HTMLElement | null>, on: boolean, h
     // The keyboard takes half the screen: a field that is typed in gets the whole sheet.
     const onFocus = (e: FocusEvent) => {
       if (!(e.target instanceof Element) || !e.target.matches(TYPED)) return;
-      rising = true;
+      rising.current = true;
       if (atRef.current !== 'full') goRef.current('full');
     };
     const onHand = () => {
-      rising = false; // moved by the user from here on
+      rising.current = false; // moved by the user from here on
     };
     const seen = new ResizeObserver(measure);
     el.dataset.sheet = atRef.current;
@@ -174,12 +176,12 @@ export function useSheet(scroller: RefObject<HTMLElement | null>, on: boolean, h
   }, [scroller, on, half, settle]);
 
   const go = useCallback(
-    (next: SheetAt) => {
+    (next: SheetAt, now = false) => {
       const el = scroller.current;
       if (!on || !el) return;
       const to = next === 'half' && low() ? 'full' : next;
       settle(to);
-      el.scrollTo?.({ top: sheetTop(to, sizes.current), behavior: calm() ? 'auto' : 'smooth' });
+      el.scrollTo?.({ top: sheetTop(to, sizes.current), behavior: now || calm() ? 'auto' : 'smooth' });
     },
     [scroller, on, settle],
   );
@@ -196,6 +198,7 @@ export function useSheet(scroller: RefObject<HTMLElement | null>, on: boolean, h
     (top: number) => {
       const el = scroller.current;
       if (!el) return;
+      rising.current = false; // the field is gone
       if (on) settle(sheetAt(top, sizes.current));
       el.scrollTop = top;
     },
