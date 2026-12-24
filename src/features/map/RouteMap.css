@@ -59,6 +59,8 @@
   overflow: hidden;
 }
 .rm .leaflet-bar a {
+  display: grid;
+  place-items: center;
   width: 46px;
   height: 46px;
   background: var(--surface);

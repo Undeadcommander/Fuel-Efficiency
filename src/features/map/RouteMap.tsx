@@ -1389,17 +1389,20 @@ function inView(map: L.Map, lb: L.LatLngBounds, inset: Inset): boolean {
   return nw.x >= inset.left && nw.y >= (inset.top ?? 0) && se.x <= size.x - inset.right && se.y <= size.y - inset.bottom;
 }
 
+/** Drawn, not typed: where a + or − sits in its line depends on the font. */
+const buttonIcon = (d: string) =>
+  `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+
 /** Leaflet's zoom buttons with one more: back to what the map is about (`FitView` knows what that is). */
 function MapButtons({ position }: { position: L.ControlPosition }) {
   const map = useMap();
   useEffect(() => {
-    const zoom = L.control.zoom({ position }).addTo(map);
+    const zoom = L.control.zoom({ position, zoomInText: buttonIcon('M12 6v12M6 12h12'), zoomOutText: buttonIcon('M6 12h12') }).addTo(map);
     const button = L.DomUtil.create('button', 'rm-recenter', zoom.getContainer());
     button.type = 'button';
     button.title = 'Recenter the map';
     button.setAttribute('aria-label', button.title);
-    button.innerHTML =
-      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 3.5 3.5 10.9l7.6 2 2 7.6z"/></svg>';
+    button.innerHTML = buttonIcon('M20.5 3.5 3.5 10.9l7.6 2 2 7.6z');
     L.DomEvent.disableClickPropagation(button);
     L.DomEvent.on(button, 'click', () => void map.fire('recenter'));
     return () => void zoom.remove();
