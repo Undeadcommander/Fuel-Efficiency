@@ -1,46 +1,67 @@
-/* Standalone privacy page (public/privacy.html). Same palette as src/styles/tokens.css; no inline styles (CSP). */
+/* Standalone privacy page (public/privacy.html). Same palette and font as src/styles; no inline styles (CSP). */
+@font-face {
+  font-family: 'Hanken Grotesk';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/hanken-grotesk-latin-ext-wght-normal.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+    U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Hanken Grotesk';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/hanken-grotesk-latin-wght-normal.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+    U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 :root {
   color-scheme: light dark;
-  --bg: #f4f6f5;
+  --bg: #ffffff;
   --surface: #ffffff;
-  --surface-2: #eef2f1;
-  --border: #d5ddda;
-  --text: #0f1a17;
-  --text-2: #3e4f4a;
-  --text-3: #6b7c77;
-  --eco: #0f766e;
-  --eco-soft: #d5f0eb;
-  --fun: #d9480f;
-  --fun-soft: #fde4d6;
-  --ok: #2b8a3e;
-  --ok-soft: #dcf5e3;
-  --danger: #c92a2a;
-  --danger-soft: #fde2e2;
+  --surface-2: #eef3f0;
+  --border: #d6ded9;
+  --border-strong: #b9c5bf;
+  --text: #14231f;
+  --text-2: #3f524c;
+  --text-3: #4c5f59;
+  --eco: #0b5c56;
+  --eco-soft: #d8ebe6;
+  --on-eco: #ffffff;
+  --fun: #b93a08;
+  --fun-soft: #fbe4d9;
+  --ok: #0b5c2a;
+  --ok-soft: #dcefe0;
+  --danger: #a51d1d;
+  --danger-soft: #fbe3e1;
   --info: #1c64c4;
   --info-soft: #dde9fb;
   --focus: #2563eb;
-  --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.06), 0 1px 3px rgb(15 23 42 / 0.08);
-  --style-gradient: linear-gradient(90deg, #0f766e 0%, #2f9e44 30%, #b7791f 60%, #e8590c 82%, #c92a2a 100%);
+  --shadow-sm: 0 1px 2px rgb(20 35 31 / 0.18);
   --radius-md: 10px;
-  --radius-lg: 16px;
+  --radius-lg: 14px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0b1210;
     --surface: #121c19;
-    --surface-2: #18241f;
+    --surface-2: #1a2722;
     --border: #2c3b36;
+    --border-strong: #4c6058;
     --text: #e8f0ed;
     --text-2: #b4c4bf;
-    --text-3: #869892;
+    --text-3: #9fb1ab;
     --eco: #2dd4bf;
-    --eco-soft: #0f3a35;
+    --eco-soft: #12403a;
+    --on-eco: #0b1a16;
     --fun: #ff8a4c;
     --fun-soft: #43220f;
-    --ok: #51cf66;
-    --ok-soft: #12301b;
-    --danger: #ff6b6b;
-    --danger-soft: #3d1414;
+    --ok: #6fdc83;
+    --ok-soft: #143820;
+    --danger: #ff9b9b;
+    --danger-soft: #451a1a;
     --info: #74b0ff;
     --info-soft: #11264a;
     --focus: #6ea8fe;
@@ -57,7 +78,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 16px/1.6 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  font: 16px/1.6 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 a {
@@ -80,7 +101,7 @@ h3 {
   padding: 0 20px;
 }
 
-/* Top bar with the app's efficiency <-> exhilaration stripe. */
+/* The app's top bar. */
 .topbar {
   position: sticky;
   top: 0;
@@ -88,26 +109,20 @@ h3 {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
-.topbar::before {
-  content: '';
-  display: block;
-  height: 4px;
-  background: var(--style-gradient);
-}
 .topbar-inner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 60px;
+  min-height: 79px;
 }
 .brand {
   display: inline-flex;
   align-items: center;
   gap: 10px;
   color: var(--text);
-  font-weight: 750;
-  font-size: 1.1rem;
+  font-weight: 700;
+  font-size: 1.125rem;
   letter-spacing: -0.02em;
   text-decoration: none;
 }
@@ -115,14 +130,14 @@ h3 {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 38px;
-  padding: 0 14px;
-  border: 1px solid var(--border);
+  min-height: 46px;
+  padding: 0 16px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--text);
-  font-weight: 600;
-  font-size: 0.92rem;
+  font-weight: 650;
+  font-size: 0.95rem;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -139,15 +154,12 @@ h3 {
 .eyebrow {
   margin: 0;
   color: var(--eco);
-  font-size: 0.8rem;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 .hero h1 {
   margin: 8px 0 12px;
   font-size: clamp(2rem, 4.5vw, 2.9rem);
-  font-weight: 800;
+  font-weight: 750;
   max-width: 22ch;
 }
 .lede {
@@ -173,7 +185,7 @@ h3 {
 .section-title {
   margin: 0 0 16px;
   font-size: 1.35rem;
-  font-weight: 750;
+  font-weight: 700;
 }
 .card {
   background: var(--surface);
@@ -391,8 +403,8 @@ h3 {
   height: 32px;
   border-radius: 50%;
   background: var(--eco);
-  color: var(--surface);
-  font-weight: 750;
+  color: var(--on-eco);
+  font-weight: 700;
 }
 
 .footer {
@@ -411,6 +423,9 @@ h3 {
   }
 }
 @media (max-width: 640px) {
+  .topbar-inner {
+    min-height: 63px;
+  }
   .hero {
     padding: 36px 0 28px;
   }
@@ -423,6 +438,10 @@ h3 {
   }
 }
 @media (max-width: 420px) {
+  .brand {
+    font-size: 1rem;
+    white-space: nowrap;
+  }
   .wrap {
     padding: 0 16px;
   }

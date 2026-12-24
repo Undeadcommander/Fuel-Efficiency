@@ -1,0 +1,94 @@
+.select-menu {
+  position: relative;
+}
+.select-menu-button {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+.select-menu-button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.select-menu-button > svg {
+  flex: none;
+  transition: transform 0.2s ease;
+}
+.select-menu-button[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+.select-menu-list {
+  position: absolute;
+  /* More than the opening animation moves it, so the end of the list is not cut off. */
+  scroll-margin-block: 36px;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(330px, calc(100vw - 2 * var(--space-4)));
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  list-style: none;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(-8px) scale(0.97);
+  transform-origin: top left;
+  transition:
+    opacity 0.14s ease,
+    transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s 0.18s;
+}
+.select-menu-list.is-open {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition-delay: 0s;
+}
+.select-menu-list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.select-menu-list > li.is-active {
+  background: var(--surface-2);
+}
+.select-menu-list > li[aria-selected='true'] {
+  background: var(--selected);
+}
+.select-menu-list > li[aria-selected='true'].is-active {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.select-menu-list > li > svg {
+  flex: none;
+  color: var(--eco);
+}
+.select-menu-text {
+  display: flex;
+  flex-direction: column;
+}
+.select-menu-text > span {
+  color: var(--text-2);
+  font-size: 0.875rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .select-menu-button > svg,
+  .select-menu-list {
+    transition: none;
+  }
+}

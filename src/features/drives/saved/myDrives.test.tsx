@@ -6,13 +6,33 @@ import type { MyDrive } from '../../../shared/api';
 import { SAMPLE_TWISTY_DRIVE } from '../../../shared/fixtures/drives';
 import { driveKey, MY_DRIVE_MAX_POINTS } from '../../../shared/myDrive';
 import { useSessionStore } from '../../account/sessionStore';
-import { MyDriveActions } from './MyDriveActions';
-import { MyDrivesPanel } from './MyDrivesPanel';
+import type { SpiritedDrive } from '../../../shared/types';
+import { useAppStore } from '../../../state/store';
+import { DroveItButton, SaveButton } from './MyDriveActions';
 import { snapshotDrive, useMyDrives } from './myDrivesStore';
+import { RatePlannedDrive } from './RatePlannedDrive';
+import { useYourDrives, YourDrives, yourDrivesSummary } from './YourDrives';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const SESSION = { token: 'tok_'.padEnd(43, 'x'), expiresAt: Date.now() + 86_400_000, user: { id: 'u1', email: 'dana@example.com', name: 'Dana' } };
 const KEY = driveKey(SAMPLE_TWISTY_DRIVE);
+
+const MyDriveActions = ({ drive }: { drive: SpiritedDrive }) => (
+  <>
+    <SaveButton drive={drive} />
+    <DroveItButton drive={drive} />
+  </>
+);
+/** The tab as SpiritedDrives shows it, with the only drive picked. */
+function Tab({ onPlan = () => {} }: { onPlan?: (drive: SpiritedDrive, id?: string) => void }) {
+  const list = useYourDrives();
+  return (
+    <>
+      <p>{yourDrivesSummary(list)}</p>
+      <YourDrives list={list} selectedId={list[0]?.id} onSelect={() => {}} onPlan={onPlan} />
+    </>
+  );
+}
 
 let server: Map<string, MyDrive>;
 let failPuts = false;
@@ -125,11 +145,11 @@ describe('saved drives', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('button', { name: 'Save rating' })).toBeDisabled();
     fireEvent.click(within(dialog).getByLabelText(/4 stars/));
-    fireEvent.click(within(dialog).getByLabelText('Too busy'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Too busy' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save rating' }));
     await waitFor(() => expect(server.get(KEY)?.rating).toMatchObject({ stars: 4, tags: ['too-busy'] }));
     expect(server.get(KEY)).toMatchObject({ saved: false, drivenCount: 1 });
-    expect(await screen.findByText(/you rated it 4★/)).toBeInTheDocument();
+    expect(await screen.findByText('Driven once, rated 4 of 5')).toBeInTheDocument();
   });
 
   it('undoes a change the server refuses and says why', async () => {
@@ -138,6 +158,14 @@ describe('saved drives', () => {
     await act(() => useMyDrives.getState().toggleSave(SAMPLE_TWISTY_DRIVE));
     expect(useMyDrives.getState().drives[KEY]).toBeUndefined();
     expect(useMyDrives.getState().error).toMatch(/Couldn’t save this drive/);
+    // Also on the plan screen, for the drive planned there.
+    useMyDrives.setState({ lastPlanned: { id: KEY, drive: SAMPLE_TWISTY_DRIVE } });
+    useAppStore.setState({ fixedPath: SAMPLE_TWISTY_DRIVE.route.points });
+    render(<RatePlannedDrive />);
+    expect(screen.getByRole('alert')).toHaveTextContent(/Couldn’t save this drive/);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    useAppStore.setState({ fixedPath: undefined });
   });
 
   it('unsaving a never-driven drive removes it from the account', async () => {
@@ -148,19 +176,58 @@ describe('saved drives', () => {
     expect(server.has(KEY)).toBe(false);
   });
 
-  it('lists saved and driven drives and plans one with its stored id', async () => {
+  it('lists saved and driven drives, plans one with its stored id, and asks before deleting', async () => {
     useSessionStore.setState({ session: SESSION });
     await act(() => useMyDrives.getState().markDriven(SAMPLE_TWISTY_DRIVE, { stars: 5, tags: ['great-roads'] }));
     const onPlan = vi.fn();
-    render(<MyDrivesPanel taste={undefined} onPlan={onPlan} />);
-    fireEvent.click(screen.getByText('Your drives'));
-    expect(screen.getByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
-    expect(screen.getByText(/Great roads/)).toBeInTheDocument();
-    expect(screen.getByText(/rate 2 more drives to start/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: `Plan this drive: ${SAMPLE_TWISTY_DRIVE.name}` }));
+    render(<Tab onPlan={onPlan} />);
+    expect(screen.getByText('1 driven.')).toBeInTheDocument();
+    const drive = within(screen.getByRole('article', { name: SAMPLE_TWISTY_DRIVE.name }));
+    expect(drive.getByText(/driven once/)).toBeInTheDocument();
+    expect(drive.getByRole('button', { name: 'Great roads' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Rate 2 more drives to start')).toBeInTheDocument();
+    fireEvent.click(drive.getByRole('button', { name: `Plan this drive: ${SAMPLE_TWISTY_DRIVE.name}` }));
     expect(onPlan).toHaveBeenCalledWith(expect.objectContaining({ name: SAMPLE_TWISTY_DRIVE.name }), KEY);
-    fireEvent.click(screen.getByRole('button', { name: `Remove ${SAMPLE_TWISTY_DRIVE.name}` }));
+    fireEvent.click(drive.getByRole('button', { name: `Delete ${SAMPLE_TWISTY_DRIVE.name}` }));
+    expect(drive.getByText('Delete this drive and its rating from your list?')).toBeInTheDocument();
+    fireEvent.click(drive.getByRole('button', { name: 'Keep it' }));
+    expect(server.size).toBe(1);
+    fireEvent.click(drive.getByRole('button', { name: `Delete ${SAMPLE_TWISTY_DRIVE.name}` }));
+    fireEvent.click(drive.getByRole('button', { name: 'Delete it' }));
     await waitFor(() => expect(server.size).toBe(0));
+    expect(screen.getByText(/^Nothing here yet/)).toBeInTheDocument();
+  });
+
+  it('takes back an unanswered delete question when another drive is picked', async () => {
+    useSessionStore.setState({ session: SESSION });
+    await act(() => useMyDrives.getState().markDriven(SAMPLE_TWISTY_DRIVE, { stars: 5, tags: [] }));
+    const list = Object.values(useMyDrives.getState().drives);
+    const props = { list, onSelect: vi.fn(), onPlan: vi.fn() };
+    const { rerender } = render(<YourDrives {...props} selectedId={list[0].id} />);
+    fireEvent.click(screen.getByRole('button', { name: `Delete ${SAMPLE_TWISTY_DRIVE.name}` }));
+    expect(screen.getByRole('button', { name: 'Delete it' })).toBeInTheDocument();
+    rerender(<YourDrives {...props} selectedId="another" />);
+    rerender(<YourDrives {...props} selectedId={list[0].id} />);
+    expect(screen.queryByRole('button', { name: 'Delete it' })).toBeNull();
+  });
+
+  it('changes a rating in the list without counting another drive', async () => {
+    useSessionStore.setState({ session: SESSION });
+    await act(() => useMyDrives.getState().markDriven(SAMPLE_TWISTY_DRIVE, { stars: 3, tags: ['scenic'] }));
+    render(<Tab />);
+    fireEvent.click(screen.getByLabelText(/5 stars/));
+    await waitFor(() => expect(server.get(KEY)?.rating).toMatchObject({ stars: 5, tags: ['scenic'] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Too busy' }));
+    await waitFor(() => expect(server.get(KEY)?.rating?.tags).toEqual(['scenic', 'too-busy']));
+    expect(server.get(KEY)?.drivenCount).toBe(1);
+    fireEvent.click(screen.getByRole('button', { name: /^Drove it again/ }));
+    await waitFor(() => expect(server.get(KEY)?.drivenCount).toBe(2));
+  });
+
+  it('signed out, the tab offers to sign in', () => {
+    render(<Tab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(useSessionStore.getState().panelOpen).toBe(true);
   });
 
   it('forgets this device’s copy at sign-out', async () => {

@@ -10,7 +10,7 @@ export const HOUR_MS = 3_600_000;
 
 /** Models asked for in one request: GFS (with HRRR over the US), ECMWF and ICON. */
 export const WEATHER_MODELS = ['gfs_seamless', 'ecmwf_ifs025', 'icon_seamless'] as const;
-export const MODEL_LABEL: Record<string, string> = { gfs_seamless: 'GFS/HRRR', ecmwf_ifs025: 'ECMWF', icon_seamless: 'ICON' };
+export const MODEL_LABEL: Record<string, string> = { gfs_seamless: 'GFS/HRRR', ecmwf_ifs025: 'ECMWF', icon_seamless: 'ICON', nws: 'National Weather Service' };
 export const HOURLY_VARS = [
   'temperature_2m',
   'dew_point_2m',

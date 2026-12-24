@@ -39,6 +39,8 @@ interface MyDrivesState extends TasteSettings {
   /** `id` defaults to driveKey(drive); pass the MyDrive id for a stored copy (its thinned path has another key). */
   toggleSave: (drive: SpiritedDrive, id?: string) => Promise<void>;
   markDriven: (drive: SpiritedDrive, rating: { stars: DriveRating['stars']; tags: DriveTag[] }, id?: string) => Promise<void>;
+  /** Changes the rating of a drive already driven (not another time driving it). */
+  rate: (id: string, rating: { stars: DriveRating['stars']; tags: DriveTag[] }) => Promise<void>;
   /** Forget a drive entirely (saved flag, history and rating). */
   remove: (id: string) => Promise<void>;
   setLearning: (on: boolean) => void;
@@ -251,6 +253,19 @@ export const useMyDrives = create<MyDrivesState>()((set, get) => {
           const now = stamp(cur);
           const base: MyDrive = cur ?? { id, drive: snapshotDrive(drive), saved: false, drivenCount: 0, updatedAt: now };
           return { ...base, drivenCount: base.drivenCount + 1, lastDrivenAt: now, rating: { ...rating, at: now }, updatedAt: now };
+        },
+        'Couldn’t save your rating. Please try again.',
+      );
+    },
+    rate: async (id, r) => {
+      const rating = { stars: r.stars, tags: [...new Set(r.tags)] };
+      await commit(
+        id,
+        (cur) => {
+          // Forgotten on another device meanwhile: a changed star doesn't bring it back.
+          if (!cur) return undefined;
+          const now = stamp(cur);
+          return { ...cur, rating: { ...rating, at: now }, updatedAt: now };
         },
         'Couldn’t save your rating. Please try again.',
       );

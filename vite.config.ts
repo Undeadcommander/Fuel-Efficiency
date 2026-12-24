@@ -2,7 +2,7 @@ import { loadEnv, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { buildVersion } from './scripts/buildVersion.ts';
-import { startupSizeLimit } from './scripts/startupSize.ts';
+import { firstScreenPreload, startupSizeLimit } from './scripts/startupSize.ts';
 
 const API_PORT = Number(process.env.API_PORT ?? 8787);
 
@@ -29,43 +29,13 @@ function apiPreconnect(apiBase: string): Plugin {
   };
 }
 
-/** Same as VEHICLE_CATALOG_DIR in src/shared/vehicleCatalog.ts (kept literal: the config loads without app sources). */
-const CATALOG_DIR = 'vehicles/v1';
-
-/**
- * Production builds start downloading the static vehicle catalog index (`vehicles/v1/index.json`, built at deploy time)
- * from the HTML, in parallel with the app's JS: the year menu is then filled on first render instead of one round trip
- * after it (about 0.3 s sooner on a slow phone). `crossorigin` matches fetch()'s default credentials mode, so the app's
- * own request reuses this download. Low priority keeps it from competing with the CSS and entry chunks. The dev server
- * has no catalog, so it gets no hint.
- */
-function catalogPreload(): Plugin {
-  let base = '/';
-  return {
-    name: 'throttle-catalog-preload',
-    apply: 'build',
-    configResolved(config) {
-      base = config.base.endsWith('/') ? config.base : `${config.base}/`;
-    },
-    transformIndexHtml() {
-      return [
-        {
-          tag: 'link',
-          attrs: { rel: 'preload', href: `${base}${CATALOG_DIR}/index.json`, as: 'fetch', crossorigin: '', fetchpriority: 'low' },
-          injectTo: 'head',
-        },
-      ];
-    },
-  };
-}
-
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_');
   const apiBase = process.env.VITE_API_BASE ?? env.VITE_API_BASE ?? '';
   return {
     // Root by default (Cloudflare Pages). Set PAGES_BASE only to host under a subpath, e.g. /Fuel-Efficiency/.
     base: process.env.PAGES_BASE ?? '/',
-    plugins: [react(), apiPreconnect(apiBase), catalogPreload(), buildVersion(), startupSizeLimit(170)],
+    plugins: [react(), apiPreconnect(apiBase), firstScreenPreload(), buildVersion(), startupSizeLimit(170, 237)],
     build: {
       rolldownOptions: {
         output: {

@@ -465,7 +465,8 @@ export function modeRuns(plan: SpeedPlan, grid: RouteGrid, minM = 60): ModeRun[]
       prev.endIdx = r.endIdx;
       continue;
     }
-    if (prev && prev.mode === r.mode) {
+    // Two pull-aways with a standstill between them stay two: merged, the wait would count as acceleration time.
+    if (prev && prev.mode === r.mode && (r.mode === M_STOP || !standstill)) {
       prev.endIdx = r.endIdx;
       continue;
     }

@@ -23,7 +23,7 @@ import type { DrivePlan, RouteCandidate, SignalSettings, TrafficControl, Vehicle
 import { accelRpm, coastDecelMs2, getPhysicsModel, maxAccelMs2, stepFuel, stoppedFuel, type PhysicsModel } from '../physics';
 import { isElectric, modelUnitsToRealWorld, round } from './estimate';
 import { maneuverConstraints, turnSpeedFor, validControls, type ControlSite, type PlannedStop } from './features';
-import { stepDecelSpeed, type DriverConfig, type SpeedPlan } from './profile';
+import { M_ACCEL, M_BRAKE, M_COAST, M_CRUISE, M_STOP, stepDecelSpeed, type DriverConfig, type SpeedPlan } from './profile';
 import type { RouteGrid } from './sampling';
 
 /**
@@ -478,6 +478,53 @@ export function siteWaitS(site: ControlSite, signals: SignalSettings): number {
   let w = 0;
   for (const c of site.members) w = Math.max(w, waitOf(c, signals));
   return w;
+}
+
+/**
+ * Whether the drive is planned as a stop at a light with this red chance: more often red than green. The advice and the
+ * drawn speeds (withLikelyStops) both use it, so they always agree.
+ */
+export const plansToStop = (redChance: number): boolean => redChance > 0.5;
+
+/**
+ * The plan's speeds and modes with a full stop drawn at every light that plansToStop(). Display only: the fuel and time
+ * of lights stay expected values (siteExpectation), so nothing is counted twice. Cheap enough for every slider change:
+ * only the slow-down and pull-away of the lights drawn are walked.
+ */
+export function withLikelyStops(
+  grid: RouteGrid,
+  plan: SpeedPlan,
+  model: PhysicsModel,
+  deltas: readonly ControlStopDelta[],
+  signals: SignalSettings,
+): Pick<SpeedPlan, 'v' | 'mode'> {
+  let v: Float64Array | undefined;
+  const windows: StopEnvelope[] = [];
+  for (const d of deltas) {
+    const { idx } = d.site;
+    if (d.drawnAsStop || idx <= 0 || idx >= grid.n - 1 || plan.v[idx] < 0.3 || !plansToStop(siteStopChance(d.site, signals))) continue;
+    const env = stopEnvelope(grid, plan, model, idx);
+    v ??= plan.v.slice();
+    for (let i = env.iStart; i <= env.iEnd; i++) v[i] = Math.min(v[i], env.v[i - env.iStart]);
+    windows.push(env);
+  }
+  if (!v) return plan;
+  const mode = plan.mode.slice();
+  for (const { iStart, iEnd } of windows) {
+    for (let i = iStart; i < iEnd; i++) {
+      const v0 = v[i];
+      const v1 = v[i + 1];
+      if (v0 === plan.v[i] && v1 === plan.v[i + 1]) continue;
+      const ds = grid.dist[i + 1] - grid.dist[i];
+      const a = ds > 0 ? (v1 * v1 - v0 * v0) / (2 * ds) : 0;
+      const coast = coastDecelMs2(model, Math.max(Math.min(v0, v1), 0.5), grid.grade[i]);
+      if (v0 < 0.3 && v1 < 0.3) mode[i] = M_STOP;
+      else if (a >= 0.02) mode[i] = a <= -coast + 1e-3 ? M_COAST : M_ACCEL;
+      else if (a > -1e-3) mode[i] = M_CRUISE;
+      else mode[i] = -a > coast + 0.1 ? M_BRAKE : -a >= coast - 0.1 ? M_COAST : M_CRUISE;
+    }
+  }
+  return { v, mode };
 }
 
 export interface SiteExpectation {

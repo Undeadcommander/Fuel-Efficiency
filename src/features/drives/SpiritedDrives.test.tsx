@@ -6,7 +6,8 @@ import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE, SAMPLE_OPEN_ROAD_DRIVE, SAM
 import { MX5_2020 } from '../../shared/fixtures/vehicles';
 import { boundsHalfDiagonalM } from '../../shared/geo';
 import { milesToMeters } from '../../shared/units';
-import type { DriveDiscoveryResponse, DriveFit, DrivingCue, GeoBounds, LatLng, RouteCandidate, SpiritedDrive } from '../../shared/types';
+import { DRIVE_PRESETS } from '../../engine/drives/preferences';
+import type { DriveDiscoveryResponse, DriveFit, GeoBounds, LatLng, RouteCandidate, SpiritedDrive } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
@@ -22,7 +23,7 @@ interface MapProps {
   onSelectRoute?: (id: string) => void;
   routes?: RouteCandidate[];
   selectedRouteId?: string;
-  cues?: DrivingCue[];
+  startPins?: { id: string; label: string; lat: number; lng: number }[];
   waypoints?: { id?: string; kind: string; label?: string; lat: number; lng: number }[];
   area?: { center: LatLng; radiusM: number; bounds?: GeoBounds };
   onAreaDraw?: (b: GeoBounds) => void;
@@ -87,26 +88,32 @@ const weatherApi = await import('./conditions/weatherApi');
 // personalizeDrives (mock) ranks the response in reverse: open road, sweepers, twisty.
 const BEST_FIRST = [SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE];
 
-const findButton = () => screen.getByRole('button', { name: /find spirited drives/i });
+const findButton = () => screen.getByRole('button', { name: 'Find drives' });
 const chooseCenter = () => fireEvent.click(screen.getByText('map-click-los-gatos'));
-/** After a search the area form folds into the sticky bar; Edit area opens it again. */
+/** After a search the area form folds away; Change area opens it again. */
 const editArea = () => {
-  const edit = screen.queryByRole('button', { name: 'Edit area' });
+  const edit = screen.queryByRole('button', { name: 'Change area' });
   if (edit) fireEvent.click(edit);
 };
-/** Opens the selected card's collapsed "Conditions & best time to go" section (its panel mounts only when open). */
-const openConditions = (card: HTMLElement) => {
-  const details = within(card).getByText('Conditions & best time to go').closest('details')!;
+/** The rows of the list, by the button that opens each. */
+const row = (d: SpiritedDrive) => within(screen.getByRole('article', { name: d.name })).getByRole('button', { name: new RegExp(`^\\d*${d.name}`.replace(/[()]/g, '\\$&')) });
+/** Opens a closed section of the picked drive (its content mounts only while open). */
+const openMore = (title: string | RegExp) => {
+  const details = screen.getByText(title, { selector: 'summary' }).closest('details')!;
   act(() => {
     details.open = true;
     details.dispatchEvent(new Event('toggle'));
   });
   return details;
 };
-const openPrefs = (tab?: 'Roads' | 'Safety') => {
-  fireEvent.click(screen.getByRole('button', { name: /^Preferences/ }));
-  if (tab) fireEvent.click(screen.getByRole('tab', { name: tab }));
+const WEATHER = 'Weather, traffic and best times';
+const pickMix = (id: string) => {
+  fireEvent.click(screen.getByRole('combobox', { name: 'Mix of roads' }));
+  const label = id === 'custom' ? 'Your own mix' : DRIVE_PRESETS.find((p) => p.id === id)!.label;
+  fireEvent.click(screen.getByRole('option', { name: new RegExp(`^${label}`) }));
 };
+const openPrefs = () => fireEvent.click(screen.getByRole('button', { name: 'Road preferences' }));
+const closePrefs = () => fireEvent.click(screen.getByRole('button', { name: /^Show \d+ drives?$/ }));
 const primaryCalls = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls.filter((c) => c[2]?.priority !== 'background');
 const bgCalls = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls.filter((c) => c[2]?.priority === 'background');
 const lastPrimaryRequest = (spy: MockInstance<typeof api.discoverDrives>) => {
@@ -169,23 +176,23 @@ describe('SpiritedDrives', () => {
   it('asks for a car first when none is chosen', () => {
     useAppStore.setState({ vehicle: undefined });
     render(<SpiritedDrives />);
+    expect(screen.getByRole('heading', { level: 1, name: 'Go for a drive' })).toBeInTheDocument();
     expect(screen.getByText(/Pick your car first/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /pick your car/i }));
     expect(useAppStore.getState().setStep).toHaveBeenCalledWith('vehicle');
-    expect(screen.queryByRole('button', { name: /find spirited drives/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Find drives' })).toBeNull();
   });
 
-  it('names the car and style, and sends the user to adjust the style', () => {
+  it('names the car the drives are ranked for', () => {
     render(<SpiritedDrives />);
-    expect(screen.getByRole('heading', { name: 'Spirited drives' })).toBeInTheDocument();
-    expect(screen.getByText(/MX-5/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /adjust style/i }));
-    expect(useAppStore.getState().setStep).toHaveBeenCalledWith('style');
+    expect(screen.getByRole('heading', { level: 1, name: 'Go for a drive' })).toBeInTheDocument();
+    expect(screen.getByText('Loops on good roads near a place, ranked for your MX-5 Miata.')).toBeInTheDocument();
   });
 
-  it('gives each drive card an Open in Google Maps link', async () => {
+  it('gives the picked drive an Open in Google Maps link', async () => {
     await search();
     const first = BEST_FIRST[0];
+    openMore('Open in a maps app');
     expect(screen.getByRole('link', { name: `Open ${first.name} in Google Maps (opens in a new tab)` })).toHaveAttribute('href');
   });
 
@@ -201,7 +208,7 @@ describe('SpiritedDrives', () => {
   it('shows an inline error and disables Find when the center is outside the US', () => {
     render(<SpiritedDrives />);
     fireEvent.click(screen.getByText('map-click-windsor'));
-    expect(screen.getByText('Spirited-drive search works only inside the United States.')).toBeInTheDocument();
+    expect(screen.getByText('Finding drives works only inside the United States.')).toBeInTheDocument();
     expect(findButton()).toBeDisabled();
     fireEvent.click(findButton());
     expect(discover).not.toHaveBeenCalled();
@@ -210,7 +217,7 @@ describe('SpiritedDrives', () => {
   it('uses the typed-in place and labels map clicks', async () => {
     render(<SpiritedDrives />);
     chooseCenter();
-    await waitFor(() => expect(screen.getByRole('combobox', { name: /center of the area/i })).toHaveValue('Street near 37.24'));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Around' })).toHaveValue('Street near 37.24'));
   });
 
   it('sets the center from "Use my location"', async () => {
@@ -221,31 +228,38 @@ describe('SpiritedDrives', () => {
     try {
       render(<SpiritedDrives />);
       fireEvent.click(screen.getByRole('button', { name: /use my location/i }));
-      await waitFor(() => expect(screen.getByRole('combobox', { name: /center of the area/i })).toHaveValue('Current location'));
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Around' })).toHaveValue('Current location'));
       expect(findButton()).toBeEnabled();
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('searches and renders cards in fit-rank order with verdicts, KPIs and the data source', async () => {
+  it('lists the drives best fit first, with the best one open', async () => {
     await search();
+    expect(screen.getByRole('heading', { level: 1, name: 'Three good drives' })).toBeInTheDocument();
     const cards = screen.getAllByRole('article');
-    expect(cards).toHaveLength(3);
-    expect(cards.map((c) => within(c).getByRole('heading', { level: 3 }).textContent)).toEqual(BEST_FIRST.map((d) => d.name).map((n) => expect.stringContaining(n)));
-    BEST_FIRST.forEach((d, i) => expect(within(cards[i]).getByText(`Verdict for ${d.name}`)).toBeInTheDocument());
-    expect(within(cards[0]).getByText('90 fit')).toBeInTheDocument();
-    expect(within(cards[0]).getByText((_, el) => el?.classList.contains('kpi-value') === true && el.textContent === '0.49-0.57 gal')).toBeInTheDocument();
-    expect(within(cards[0]).getByText('$6.90-$8.10')).toBeInTheDocument();
-    expect(within(cards[0]).getByText('1 h')).toBeInTheDocument();
-    expect(within(cards[0]).getByText('Mind the long descent')).toBeInTheDocument();
-    expect(within(cards[0]).getByText(/How to drive it in your/)).toBeInTheDocument();
-    expect(screen.getByText(/OpenStreetMap routing/)).toBeInTheDocument();
+    expect(cards.map((c) => within(c).getByRole('heading', { level: 2 }).textContent)).toEqual(BEST_FIRST.map((d) => expect.stringContaining(d.name)));
+    expect(row(BEST_FIRST[0])).toHaveAttribute('aria-expanded', 'true');
+    expect(row(BEST_FIRST[1])).toHaveAttribute('aria-expanded', 'false');
+    const best = within(cards[0]);
+    expect(best.getByText(`Verdict for ${BEST_FIRST[0].name}`)).toBeInTheDocument();
+    expect(best.getByText('fit of 100').nextElementSibling).toHaveTextContent('90');
+    expect(best.getByText('in fuel').nextElementSibling).toHaveTextContent('$6.90-$8.10');
+    expect(best.getByText(/ mi, 1 h$/)).toBeInTheDocument();
+    expect(best.getByText('Mind the long descent')).toBeInTheDocument();
+    expect(openMore(/^How to drive it/)).toHaveTextContent('Tip 1');
+    expect(screen.getByText(/Roads found with OpenStreetMap/)).toBeInTheDocument();
     expect(screen.getByText(/within the posted limit/)).toBeInTheDocument();
+    // Only the open drive shows its details.
+    expect(screen.queryByText(`Verdict for ${BEST_FIRST[2].name}`)).toBeNull();
+    fireEvent.click(row(BEST_FIRST[2]));
+    expect(screen.getByText(`Verdict for ${BEST_FIRST[2].name}`)).toBeInTheDocument();
+    expect(screen.queryByText(`Verdict for ${BEST_FIRST[0].name}`)).toBeNull();
     // The twisty fixture has tight corners and a big climb.
-    const twisty = cards[2];
-    expect(within(twisty).getByText('Tight corners')).toBeInTheDocument();
-    expect(within(twisty).getByText('Big climbs')).toBeInTheDocument();
+    const why = within(openMore(/^Why it suits your/));
+    expect(why.getByText('Tight corners')).toBeInTheDocument();
+    expect(why.getByText('Big climbs')).toBeInTheDocument();
   });
 
   it('sends the area, vehicle, style and avoidUnpaved in the request', async () => {
@@ -269,7 +283,7 @@ describe('SpiritedDrives', () => {
     render(<SpiritedDrives />);
     expect(screen.getByRole('radio', { name: '20 mi' })).toBeChecked();
     fireEvent.click(screen.getByRole('radio', { name: '35 mi' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /avoid unpaved roads/i }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Paved roads only' }));
     chooseCenter();
     expect(mapProps.area?.radiusM).toBeCloseTo(milesToMeters(35), 3);
     fireEvent.click(findButton());
@@ -290,11 +304,13 @@ describe('SpiritedDrives', () => {
     fireEvent.click(findButton());
     expect(await screen.findByText(/Scouting roads/)).toBeInTheDocument();
     expect(findButton()).toBeDisabled();
+    for (const name of ['Paved roads only', 'Start right here']) expect(screen.getByRole('switch', { name })).toBeDisabled();
     expect(signal?.aborted).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
     expect(signal?.aborted).toBe(true);
     expect(screen.queryByText(/Scouting roads/)).toBeNull();
     expect(findButton()).toBeEnabled();
+    expect(screen.getByRole('switch', { name: 'Paved roads only' })).toBeEnabled();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -316,7 +332,7 @@ describe('SpiritedDrives', () => {
     render(<SpiritedDrives />);
     chooseCenter();
     fireEvent.click(findButton());
-    expect(await screen.findByText(/No spirited drives found/)).toBeInTheDocument();
+    expect(await screen.findByText(/No good drives found/)).toBeInTheDocument();
     expect(screen.getByText('Only a few roads were found nearby.')).toBeInTheDocument();
     expect(screen.getByText(/Try a bigger radius/)).toBeInTheDocument();
     expect(screen.queryAllByRole('article')).toHaveLength(0);
@@ -326,13 +342,13 @@ describe('SpiritedDrives', () => {
     discover.mockResolvedValue({ ...SAMPLE_DRIVE_RESPONSE, dataSource: 'tomtom', warnings: ['Elevation data was unavailable.'] });
     await search();
     expect(screen.getByText('Elevation data was unavailable.')).toBeInTheDocument();
-    expect(screen.getByText(/TomTom "thrilling"/)).toBeInTheDocument();
+    expect(screen.getByText(/Roads found with TomTom\./)).toBeInTheDocument();
   });
 
   it('plans the chosen drive', async () => {
     await search();
-    const cards = screen.getAllByRole('article');
-    fireEvent.click(within(cards[1]).getByRole('button', { name: /plan this drive/i }));
+    fireEvent.click(row(BEST_FIRST[1]));
+    fireEvent.click(screen.getByRole('button', { name: `Plan this drive: ${BEST_FIRST[1].name}` }));
     expect(useAppStore.getState().planDrive).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().planDrive).toHaveBeenCalledWith(BEST_FIRST[1]);
   });
@@ -344,18 +360,23 @@ describe('SpiritedDrives', () => {
     const cards = screen.getAllByRole('article');
     fireEvent.click(within(cards[0]).getByRole('button', { name: /plan this drive/i }));
     expect(within(cards[0]).getByText(/Planning/)).toBeInTheDocument();
-    screen.getAllByRole('button', { name: /plan this drive/i }).forEach((b) => expect(b).toBeDisabled());
+    // Another drive can't be planned over it either.
+    fireEvent.click(row(BEST_FIRST[1]));
+    expect(screen.getByRole('button', { name: /plan this drive/i })).toBeDisabled();
     await act(async () => finish(true));
-    screen.getAllByRole('button', { name: /plan this drive/i }).forEach((b) => expect(b).toBeEnabled());
+    expect(screen.getByRole('button', { name: /plan this drive/i })).toBeEnabled();
   });
 
-  it('passes the area, routes, selected route and highlights to the map and keeps selection in sync', async () => {
+  it('passes the area, routes, numbered starts and selected route to the map and keeps selection in sync', async () => {
     await search();
     expect(mapProps.area?.center).toMatchObject(LOS_GATOS);
     expect(mapProps.routes?.map((r) => r.id)).toEqual(BEST_FIRST.map((d) => d.route.id));
-    // The best fit is selected by default, with its highlights as map cues.
+    expect(mapProps.startPins?.map((p) => p.label)).toEqual(BEST_FIRST.map((d) => d.name));
+    // The numbered starts stand in for the search center once there are drives.
+    expect(mapProps.waypoints).toEqual([]);
+    // The best fit is selected by default, and the strip under the map shows its shape.
     expect(mapProps.selectedRouteId).toBe(BEST_FIRST[0].route.id);
-    expect(mapProps.cues).toHaveLength(BEST_FIRST[0].highlights.length);
+    expect(screen.getByRole('region', { name: BEST_FIRST[0].name })).toBeInTheDocument();
     const cards = screen.getAllByRole('article');
     expect(cards[0]).toHaveAttribute('aria-current', 'true');
 
@@ -365,10 +386,10 @@ describe('SpiritedDrives', () => {
     expect(screen.getAllByRole('article')[2]).toHaveAttribute('aria-current', 'true');
     expect(screen.getAllByRole('article')[0]).not.toHaveAttribute('aria-current');
 
-    // "Show on map" selects the card's route.
-    fireEvent.click(within(screen.getAllByRole('article')[1]).getByRole('button', { name: /show .* on map/i }));
+    // Picking a row selects its route on the map.
+    fireEvent.click(row(BEST_FIRST[1]));
     expect(mapProps.selectedRouteId).toBe(BEST_FIRST[1].route.id);
-    expect(within(screen.getAllByRole('article')[1]).getByRole('button', { name: /show .* on map/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('region', { name: BEST_FIRST[1].name })).toBeInTheDocument();
   });
 
   it('keeps earlier results on screen (dimmed, busy) while a new search loads, and renders a repeat search instantly', async () => {
@@ -404,7 +425,7 @@ describe('SpiritedDrives', () => {
   });
 
   describe('draw an area', () => {
-    const drawButton = () => screen.getByRole('button', { name: /draw area on map|cancel drawing/i });
+    const drawButton = () => screen.getByRole('button', { name: /^Draw an? .*area$|^Cancel drawing$/ });
 
     it('puts the map in draw mode, with a hint, and cancels it again', () => {
       render(<SpiritedDrives />);
@@ -417,7 +438,7 @@ describe('SpiritedDrives', () => {
       act(() => mapProps.onAreaDrawCancel?.());
       expect(mapProps.onAreaDraw).toBeUndefined();
       expect(mapProps.onMapClick).toBeDefined();
-      expect(drawButton()).toHaveTextContent('Draw area on map');
+      expect(drawButton()).toHaveTextContent('Draw an area');
     });
 
     it('searches the drawn box (adjusted bounds, half-diagonal radius) and shows a summary', async () => {
@@ -440,8 +461,9 @@ describe('SpiritedDrives', () => {
       expect(mapProps.area?.radiusM).toBeCloseTo(area.radiusM, 3);
       // Back out of draw mode, radius presets replaced by the summary.
       expect(mapProps.onAreaDraw).toBeUndefined();
-      // The drawn box's size is in the sticky bar (and in the area form, open while the results are for another area).
-      expect(within(screen.getByRole('region', { name: 'Search area and preferences' })).getByText(/about \d+ × \d+ mi/)).toBeInTheDocument();
+      expect(screen.getByText(/in the area you drew/)).toBeInTheDocument();
+      // The box's size is in the area form (open here: the fixture answers for another area).
+      expect(screen.getByText(/about \d+ × \d+ mi/)).toBeInTheDocument();
       expect(screen.queryByRole('radiogroup')).toBeNull();
     });
 
@@ -496,12 +518,12 @@ describe('SpiritedDrives', () => {
       // London, Ontario: no US land anywhere in the box.
       act(() => mapProps.onAreaDraw?.({ south: 43.0, west: -81.5, north: 43.3, east: -81.2 }));
       expect(discover).not.toHaveBeenCalled();
-      expect(screen.getByText('Spirited-drive search works only inside the United States.')).toBeInTheDocument();
+      expect(screen.getByText('Finding drives works only inside the United States.')).toBeInTheDocument();
     });
   });
 
   describe('remote loop starts and startAtCenter', () => {
-    const startAtCenterBox = () => screen.getByRole('checkbox', { name: /start loops at this location/i });
+    const startAtCenterBox = () => screen.getByRole('switch', { name: /^Start right here/ });
 
     it('defaults startAtCenter to false, sends true when checked, and marks results stale until re-searched', async () => {
       discover.mockImplementation(async (body) => ({ ...SAMPLE_DRIVE_RESPONSE, area: body.area }));
@@ -531,17 +553,17 @@ describe('SpiritedDrives', () => {
       expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
     });
 
-    it('hides the startAtCenter checkbox in drawn-box mode and always sends startAtCenter: false', async () => {
+    it('hides Start right here in drawn-box mode and always sends startAtCenter: false', async () => {
       discover.mockImplementation(async (body) => ({ ...SAMPLE_DRIVE_RESPONSE, area: body.area }));
       render(<SpiritedDrives />);
       // Even if the user previously checked startAtCenter in radius mode, a drawn box sends false.
       fireEvent.click(startAtCenterBox());
       expect(startAtCenterBox()).toBeChecked();
 
-      fireEvent.click(screen.getByRole('button', { name: /draw area on map/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^Draw an? .*area$/ }));
       fireEvent.click(screen.getByText('map-draw-box'));
       await screen.findAllByRole('article');
-      expect(screen.queryByRole('checkbox', { name: /start loops at this location/i })).toBeNull();
+      expect(screen.queryByRole('switch', { name: /^Start right here/ })).toBeNull();
       expect(lastPrimaryRequest(discover).startAtCenter).toBe(false);
       expect(screen.queryByText(/You changed the area/)).toBeNull();
 
@@ -552,7 +574,7 @@ describe('SpiritedDrives', () => {
       expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
     });
 
-    it('shows remote start notes and moves the start map pin when the selected drive starts away from center', async () => {
+    it('says where a drive starts when that is away from the center, and pins every start on the map', async () => {
       const neStart = { lat: 37.34, lng: -121.84 };
       const swStart = { lat: 37.16, lng: -122.05 };
       const shiftStart = (drive: SpiritedDrive, start: LatLng, startRoad?: string): SpiritedDrive => ({
@@ -573,40 +595,17 @@ describe('SpiritedDrives', () => {
       });
 
       await search();
-      const cards = screen.getAllByRole('article');
-      expect(cards).toHaveLength(3);
-
-      // Rank 1 (NE remote start with startRoad) shows compass direction and road name, and places map start pin at neStart.
-      expect(within(cards[0]).getByText(/Starts .* NE on Skyline Blvd/)).toBeInTheDocument();
-      expect(mapProps.waypoints).toHaveLength(1);
-      expect(mapProps.waypoints?.[0]).toMatchObject({
-        id: `drive-start-${remoteNeDrive.id}`,
-        kind: 'start',
-        label: `${remoteNeDrive.name} (Skyline Blvd)`,
-        lat: neStart.lat,
-        lng: neStart.lng,
-      });
-
-      // Rank 2 (SW remote start without startRoad) shows SW bearing without "on ...", and updates map pin on select.
-      expect(within(cards[1]).getByText(/^Starts .* SW$/)).toBeInTheDocument();
-      fireEvent.click(within(cards[1]).getByRole('button', { name: /show .* on map/i }));
-      expect(mapProps.waypoints?.[0]).toMatchObject({
-        id: `drive-start-${remoteSwDrive.id}`,
-        kind: 'start',
-        label: `${remoteSwDrive.name} start`,
-        lat: swStart.lat,
-        lng: swStart.lng,
-      });
-
-      // Rank 3 (starts at center) renders no remote start note and returns the map pin to center.
-      expect(within(cards[2]).queryByText(/^Starts /)).toBeNull();
-      fireEvent.click(within(cards[2]).getByRole('button', { name: /show .* on map/i }));
-      expect(mapProps.waypoints?.[0]).toMatchObject({
-        id: 'drive-center',
-        kind: 'start',
-        lat: LOS_GATOS.lat,
-        lng: LOS_GATOS.lng,
-      });
+      expect(mapProps.startPins?.map(({ lat, lng }) => ({ lat, lng })).slice(0, 2)).toEqual([neStart, swStart]);
+      const strip = (d: SpiritedDrive) => screen.getByRole('region', { name: d.name });
+      expect(strip(remoteNeDrive)).toHaveTextContent(/starts .* northeast on Skyline Blvd/i);
+      expect(openMore(/^Why it suits your/)).toHaveTextContent(/starts .* northeast on Skyline Blvd/);
+      // Without a road name: the direction alone.
+      fireEvent.click(row(remoteSwDrive));
+      expect(strip(remoteSwDrive)).toHaveTextContent(/starts .* southwest/i);
+      expect(strip(remoteSwDrive)).not.toHaveTextContent(/southwest on /i);
+      // Starts at the center: nothing to say.
+      fireEvent.click(row(SAMPLE_TWISTY_DRIVE));
+      expect(strip(SAMPLE_TWISTY_DRIVE)).not.toHaveTextContent(/starts/i);
     });
   });
 
@@ -635,7 +634,7 @@ describe('SpiritedDrives', () => {
 
       await act(async () => primary.resolve(ALL_RES));
       expect(await screen.findAllByRole('article')).toHaveLength(2);
-      expect(screen.getByText(SAMPLE_OPEN_ROAD_DRIVE.name)).toBeInTheDocument();
+      expect(screen.getByRole('article', { name: SAMPLE_OPEN_ROAD_DRIVE.name })).toBeInTheDocument();
 
       // Now background prefetch starts with priority: 'background'.
       await waitFor(() => expect(bgCalls(discover)).toHaveLength(1));
@@ -643,7 +642,7 @@ describe('SpiritedDrives', () => {
       expect(mapProps.routes).toHaveLength(2);
     });
 
-    it('keeps map route selection, Show on map, and cards interactive while background prefetch is pending', async () => {
+    it('keeps map route selection and the list interactive while background prefetch is pending', async () => {
       const bg = deferred<DriveDiscoveryResponse>();
       discover.mockImplementation((_body, _sig, opts) => (opts?.priority === 'background' ? bg.promise : Promise.resolve(ALL_RES)));
 
@@ -664,7 +663,7 @@ describe('SpiritedDrives', () => {
       expect(mapProps.selectedRouteId).toBe(SAMPLE_OPEN_ROAD_DRIVE.route.id);
       expect(screen.getAllByRole('article')[1]).toHaveAttribute('aria-current', 'true');
 
-      fireEvent.click(within(screen.getAllByRole('article')[0]).getByRole('button', { name: /show .* on map/i }));
+      fireEvent.click(row(SAMPLE_SWEEPER_DRIVE));
       expect(mapProps.selectedRouteId).toBe(SAMPLE_SWEEPER_DRIVE.route.id);
     });
 
@@ -678,23 +677,23 @@ describe('SpiritedDrives', () => {
       await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
 
       // Switch preset Balanced (allowPopulated: true) -> Twisties (allowPopulated: false).
-      fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
-      expect(screen.queryByText(/Search again/i)).toBeNull();
+      pickMix('twisties');
+      expect(screen.queryByText(/You changed the area/)).toBeNull();
       expect(screen.getAllByRole('article')).toHaveLength(1);
-      expect(screen.getByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
+      expect(screen.getByRole('article', { name: SAMPLE_TWISTY_DRIVE.name })).toBeInTheDocument();
       expect(discover).toHaveBeenCalledTimes(2);
 
       // Switch back to Balanced -> swaps instantly back with zero extra API calls.
-      fireEvent.click(screen.getByRole('button', { name: 'Balanced' }));
+      pickMix('balanced');
       expect(screen.getAllByRole('article')).toHaveLength(2);
-      expect(screen.getByText(SAMPLE_OPEN_ROAD_DRIVE.name)).toBeInTheDocument();
+      expect(screen.getByRole('article', { name: SAMPLE_OPEN_ROAD_DRIVE.name })).toBeInTheDocument();
       expect(discover).toHaveBeenCalledTimes(2);
 
-      // Toggling Allow moderately populated areas in Preferences also swaps instantly.
-      openPrefs('Roads');
-      fireEvent.click(screen.getByRole('checkbox', { name: /moderately populated/i }));
-      expect(screen.queryByText(/Search again/i)).toBeNull();
-      expect(screen.getByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
+      // So does Roads through towns in the road preferences.
+      openPrefs();
+      fireEvent.click(screen.getByRole('switch', { name: /^Roads through towns/ }));
+      closePrefs();
+      expect(screen.getByRole('article', { name: SAMPLE_TWISTY_DRIVE.name })).toBeInTheDocument();
       expect(discover).toHaveBeenCalledTimes(2);
     });
 
@@ -709,15 +708,15 @@ describe('SpiritedDrives', () => {
       await waitFor(() => expect(bgCalls(discover)).toHaveLength(1));
 
       // Switch to Twisties before background resolves.
-      fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
-      expect(screen.getByText(/Loading quieter roads away from towns/)).toBeInTheDocument();
+      pickMix('twisties');
+      expect(screen.getByText(/Finding quieter roads away from towns/)).toBeInTheDocument();
       expect(screen.queryAllByRole('article')).toHaveLength(0);
       expect(mapProps.onMapClick).toBeDefined();
 
       // Background resolves -> new drives render automatically.
       await act(async () => bg.resolve(QUIET_RES));
-      expect(await screen.findByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
-      expect(screen.queryByText(/Loading quieter roads away from towns/)).toBeNull();
+      expect(await screen.findByRole('article', { name: SAMPLE_TWISTY_DRIVE.name })).toBeInTheDocument();
+      expect(screen.queryByText(/Finding quieter roads away from towns/)).toBeNull();
     });
 
     it('does not show error on primary when background fails, and lets user retry when switching to it', async () => {
@@ -734,16 +733,16 @@ describe('SpiritedDrives', () => {
 
       // Primary preference view shows NO error.
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.getByText(SAMPLE_OPEN_ROAD_DRIVE.name)).toBeInTheDocument();
+      expect(screen.getByRole('article', { name: SAMPLE_OPEN_ROAD_DRIVE.name })).toBeInTheDocument();
 
       // Switch to failed preference -> shows retry banner.
-      fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
+      pickMix('twisties');
       const alert = screen.getByRole('alert');
       expect(alert).toHaveTextContent('Background busy');
 
       // Clicking Retry loads the preference cleanly (foreground priority).
       fireEvent.click(within(alert).getByRole('button', { name: /retry/i }));
-      expect(await screen.findByText(SAMPLE_TWISTY_DRIVE.name)).toBeInTheDocument();
+      expect(await screen.findByRole('article', { name: SAMPLE_TWISTY_DRIVE.name })).toBeInTheDocument();
       expect(screen.queryByRole('alert')).toBeNull();
       expect(discover).toHaveBeenCalledTimes(3);
       expect(discover.mock.calls[2][2]).toBeUndefined();
@@ -798,11 +797,11 @@ describe('SpiritedDrives', () => {
 
       // Toggling Avoid unpaved roads marks results stale and aborts prefetch without triggering a phantom retry.
       editArea();
-      fireEvent.click(screen.getByRole('checkbox', { name: /avoid unpaved roads/i }));
+      fireEvent.click(screen.getByRole('switch', { name: 'Paved roads only' }));
       expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
       // Toggle back to match searchedAvoidUnpaved so stale clears, switch to Twisties, start a search, then Cancel.
-      fireEvent.click(screen.getByRole('checkbox', { name: /avoid unpaved roads/i }));
-      fireEvent.click(screen.getByRole('button', { name: 'Twisties' }));
+      fireEvent.click(screen.getByRole('switch', { name: 'Paved roads only' }));
+      pickMix('twisties');
       editArea();
       fireEvent.click(findButton());
       expect(await screen.findByText(/Scouting roads/)).toBeInTheDocument();
@@ -819,14 +818,13 @@ describe('SpiritedDrives', () => {
       syntheticWeather(SAMPLE_DRIVE_CENTER, Date.now() - 48 * 3_600_000, 100, () => ({ condition: 'thunder', precipMm: 5 })),
     );
     await search();
-    await waitFor(() => expect(screen.getAllByText(/^Risk \d+ · High$/).length).toBe(3));
-    openConditions(screen.getAllByRole('article')[0]);
+    await waitFor(() => expect(screen.getAllByText('Not now').length).toBe(3));
+    openMore(WEATHER);
     expect(await screen.findByText(/Right now: Not advised/)).toBeInTheDocument();
-    expect(screen.getAllByText(/^Risk \d+ · High$/).length).toBe(3);
-    openPrefs('Safety');
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Hide high-risk drives' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Close preferences' }));
-    expect(await screen.findByText(/Every drive here is high risk right now/)).toBeInTheDocument();
+    openPrefs();
+    fireEvent.click(screen.getByRole('switch', { name: /^Hide risky drives/ }));
+    closePrefs();
+    expect(await screen.findByText('Now is a bad time for every drive here')).toBeInTheDocument();
     expect(screen.queryAllByRole('article')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Show them' }));
     expect(await screen.findAllByRole('article')).toHaveLength(3);
@@ -852,7 +850,7 @@ describe('SpiritedDrives', () => {
       ...SAMPLE_DRIVE_RESPONSE,
       conditions: { trafficSource: 'tomtom-live', fetchedAt: new Date().toISOString(), hourStart, busyness: {}, traffic: [], incidents: [], warnings: [], pendingLive: true },
     });
-    expect((await screen.findAllByText(/^Risk \d+ · High$/)).length).toBe(3);
+    expect((await screen.findAllByText('Not now')).length).toBe(3);
     expect(weatherApi.fetchWeather).toHaveBeenCalledTimes(1);
     expect(vi.mocked(api.driveConditions).mock.calls.at(-1)![0]).toMatchObject({ liveOnly: true });
   });
@@ -865,48 +863,46 @@ describe('SpiritedDrives', () => {
       hideMostlyDriven: false,
     });
     await search();
-    expect(screen.getByText("100% roads you've driven")).toBeInTheDocument();
-    const beforeCount = screen.getAllByRole('article').length;
-    expect(beforeCount).toBe(3);
+    fireEvent.click(row(SAMPLE_TWISTY_DRIVE));
+    expect(openMore(/^Why it suits your/)).toHaveTextContent('You’ve driven 100% of it.');
+    expect(screen.getAllByRole('article')).toHaveLength(3);
 
-    openPrefs('Roads');
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Hide mostly-driven drives' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Close preferences' }));
+    openPrefs();
+    fireEvent.click(screen.getByRole('switch', { name: /^Only new roads/ }));
+    closePrefs();
+    expect(screen.getByText(/1 more hidden/)).toHaveTextContent('on roads you’ve mostly driven');
+    expect(screen.getAllByRole('article')).toHaveLength(2);
 
-    expect(screen.getByText(/1 mostly-driven drive hidden/)).toBeInTheDocument();
-    expect(screen.getAllByRole('article').length).toBe(beforeCount - 1);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
-    expect(screen.getAllByRole('article').length).toBe(beforeCount);
+    fireEvent.click(screen.getByRole('button', { name: 'Show it' }));
+    expect(screen.getAllByRole('article')).toHaveLength(3);
     useMyDrives.setState({ drives: {}, hideMostlyDriven: false });
   });
 
-  describe('layout: sticky bar, area form and Preferences drawer', () => {
-    const bar = () => within(screen.getByRole('region', { name: 'Search area and preferences' }));
-
-    it('folds the area form into the bar after a search, and opens it again with Edit area or a moved center', async () => {
+  describe('the area form', () => {
+    it('folds away after a search, and opens again with Change area or a moved center', async () => {
+      discover.mockImplementation(async (body) => ({ ...SAMPLE_DRIVE_RESPONSE, area: body.area }));
       render(<SpiritedDrives />);
-      expect(screen.queryByRole('button', { name: 'Edit area' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Change area' })).toBeNull();
       chooseCenter();
       fireEvent.click(findButton());
       await screen.findAllByRole('article');
-      await waitFor(() => expect(bar().getByText(/20 mi radius/)).toBeInTheDocument());
-      expect(screen.queryByRole('button', { name: /find spirited drives/i })).toBeNull();
+      expect(screen.getByText(/within 20 mi of/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Find drives' })).toBeNull();
 
-      const edit = bar().getByRole('button', { name: 'Edit area' });
-      expect(edit).toHaveAttribute('aria-expanded', 'false');
-      fireEvent.click(edit);
+      const change = screen.getByRole('button', { name: 'Change area' });
+      expect(change).toHaveAttribute('aria-expanded', 'false');
+      fireEvent.click(change);
       expect(findButton()).toBeEnabled();
-      const hide = bar().getByRole('button', { name: 'Hide area' });
-      expect(hide).toHaveAttribute('aria-expanded', 'true');
-      fireEvent.click(hide);
-      expect(screen.queryByRole('button', { name: /find spirited drives/i })).toBeNull();
+      const keep = screen.getByRole('button', { name: 'Keep this area' });
+      expect(keep).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.click(keep);
+      expect(screen.queryByRole('button', { name: 'Find drives' })).toBeNull();
 
       // A new center on the map opens the form by itself (it stays open until the area is searched).
       act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
       expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
       expect(findButton()).toBeEnabled();
-      expect(bar().queryByRole('button', { name: /edit area|hide area/i })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^(Change|Keep this) area$/ })).toBeNull();
     });
 
     it('asks before a touch tap moves the center only once there are results, and Undo puts the searched area back', async () => {
@@ -920,9 +916,10 @@ describe('SpiritedDrives', () => {
 
       // Two taps: Undo goes back to the searched area, not to the first tap.
       act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
-      act(() => mapProps.onMapClick?.({ lat: 37.6, lng: -122.2 }));
+      act(() => mapProps.onMapClick?.({ lat: 37.6, lng: -122.0 }));
       expect(screen.getByText('Search center moved.')).toBeInTheDocument();
       expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Find drives here' })).toBeEnabled();
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
       expect(useDrivesStore.getState().center).toMatchObject({ lat: searched.lat, lng: searched.lng, label: searched.label });
       expect(screen.queryByText('Search center moved.')).toBeNull();
@@ -944,7 +941,7 @@ describe('SpiritedDrives', () => {
       fireEvent.click(findButton());
       await screen.findAllByRole('article');
       editArea();
-      fireEvent.click(screen.getByRole('button', { name: /draw area on map/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^Draw an? .*area$/ }));
       fireEvent.click(screen.getByText('map-draw-box'));
       await waitFor(() => expect(primaryCalls(discover)).toHaveLength(2));
       await waitFor(() => expect(useDrivesStore.getState().status).toBe('ready'));
@@ -959,44 +956,57 @@ describe('SpiritedDrives', () => {
       expect(after.center).toEqual(before.center);
     });
 
-    it('opens Preferences as a side drawer: tabs by click or arrow keys, Escape closes it and focus goes back', async () => {
-      await search();
-      const btn = screen.getByRole('button', { name: 'Preferences' });
-      fireEvent.click(btn);
-      const dialog = screen.getByRole('dialog', { name: 'Preferences' });
-      expect(btn).toHaveAttribute('aria-expanded', 'true');
-      const roads = within(dialog).getByRole('tab', { name: 'Roads' });
-      expect(roads).toHaveAttribute('aria-selected', 'true');
-      fireEvent.keyDown(roads, { key: 'ArrowRight' });
-      expect(within(dialog).getByRole('tab', { name: 'Safety' })).toHaveAttribute('aria-selected', 'true');
-      expect(within(dialog).getByRole('checkbox', { name: 'Hide high-risk drives' })).toBeInTheDocument();
-      // Desktop: the drawer sits beside the list, with no phone footer; the cards stay in view.
-      expect(within(dialog).queryByRole('button', { name: /^Show \d+ drive/ })).toBeNull();
-      expect(screen.getAllByRole('article')).toHaveLength(3);
+  });
 
-      fireEvent.keyDown(dialog, { key: 'Escape' });
-      expect(dialog).not.toHaveAttribute('open');
-      expect(btn).toHaveAttribute('aria-expanded', 'false');
-      expect(document.activeElement).toBe(btn);
+  describe('the panel', () => {
+    it('shows the road preferences in place of the list, and gives focus back when they close', async () => {
+      await search();
+      openPrefs();
+      expect(screen.getByRole('heading', { level: 1, name: 'Roads you like' })).toHaveFocus();
+      expect(screen.queryAllByRole('article')).toHaveLength(0);
+      // The map keeps the drives.
+      expect(mapProps.routes).toHaveLength(3);
+      fireEvent.click(screen.getByRole('button', { name: 'Three good drives' }));
+      expect(screen.getAllByRole('article')).toHaveLength(3);
+      expect(screen.getByRole('button', { name: 'Road preferences' })).toHaveFocus();
+      openPrefs();
+      fireEvent.keyDown(screen.getByRole('heading', { name: 'Roads you like' }), { key: 'Escape' });
+      expect(screen.getAllByRole('article')).toHaveLength(3);
     });
 
-    it("shows the selected drive's conditions inside its card, collapsed", async () => {
+    it('picks a mix from the list, and marks changes that are not saved', () => {
+      render(<SpiritedDrives />);
+      const mix = screen.getByRole('combobox', { name: 'Mix of roads' });
+      expect(mix).toHaveTextContent('Balanced');
+      pickMix('twisties');
+      expect(usePreferencesStore.getState().presetId).toBe('twisties');
+      act(() => usePreferencesStore.getState().update({ hills: 'flat' }));
+      expect(mix).toHaveTextContent('Changed mix');
+    });
+
+    it("shows the picked drive's conditions closed, and closed again on the next one", async () => {
       await search();
-      const cards = screen.getAllByRole('article');
-      const section = within(cards[0]).getByText('Conditions & best time to go').closest('details')!;
-      expect(section).not.toHaveAttribute('open');
+      const panel = () => screen.queryByRole('region', { name: 'Conditions and risk' });
       // Closed, the panel isn't mounted at all.
-      expect(within(section).queryByRole('heading', { name: /Conditions & risk/ })).toBeNull();
-      openConditions(cards[0]);
-      expect(within(section).getByRole('heading', { name: /Conditions & risk/ })).toBeInTheDocument();
-      expect(within(cards[1]).queryByText('Conditions & best time to go')).toBeNull();
-      fireEvent.click(within(cards[1]).getByRole('button', { name: /show .* on map/i }));
-      expect(within(screen.getAllByRole('article')[1]).getByText('Conditions & best time to go')).toBeInTheDocument();
-      // Back on the first drive the section returns closed, and so does its panel (not mounted behind a closed summary).
-      fireEvent.click(within(screen.getAllByRole('article')[0]).getByRole('button', { name: /show .* on map/i }));
-      const again = within(screen.getAllByRole('article')[0]).getByText('Conditions & best time to go').closest('details')!;
-      expect(again).not.toHaveAttribute('open');
-      expect(within(again).queryByRole('heading', { name: /Conditions & risk/ })).toBeNull();
+      expect(screen.getByText(WEATHER)).toBeInTheDocument();
+      expect(panel()).toBeNull();
+      openMore(WEATHER);
+      expect(panel()).toBeInTheDocument();
+      fireEvent.click(row(BEST_FIRST[1]));
+      expect(panel()).toBeNull();
+      expect(within(screen.getAllByRole('article')[1]).getByText(WEATHER)).toBeInTheDocument();
+    });
+
+    it('switches to your drives: their own map, and nothing to draw', async () => {
+      await search();
+      fireEvent.click(screen.getByRole('button', { name: 'Your drives' }));
+      expect(screen.getByRole('heading', { level: 1, name: 'Your drives' })).toBeInTheDocument();
+      expect(mapProps.routes).toEqual([]);
+      expect(mapProps.area).toBeUndefined();
+      expect(mapProps.onMapClick).toBeUndefined();
+      expect(screen.queryByRole('button', { name: /^Draw/ })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Nearby' }));
+      expect(screen.getAllByRole('article')).toHaveLength(3);
     });
   });
 
@@ -1009,82 +1019,30 @@ describe('SpiritedDrives', () => {
         removeEventListener: () => undefined,
       }));
     });
-    const section = () => screen.getByRole('region', { name: 'Spirited drives' });
 
-    it('stacks form and map before a search, then switches between the list and a full map with a mini card', async () => {
-      render(<SpiritedDrives />);
-      expect(section()).not.toHaveAttribute('data-view');
-      expect(screen.queryByRole('button', { name: 'Map' })).toBeNull();
-      chooseCenter();
-      fireEvent.click(findButton());
-      await screen.findAllByRole('article');
-      expect(section()).toHaveAttribute('data-view', 'list');
-
-      fireEvent.click(screen.getByRole('button', { name: 'Map' }));
-      expect(section()).toHaveAttribute('data-view', 'map');
-      const mini = within(screen.getByRole('group', { name: 'Selected drive' }));
-      expect(mini.getByText(BEST_FIRST[0].name)).toBeInTheDocument();
-      fireEvent.click(mini.getByRole('button', { name: 'Next drive' }));
-      expect(mapProps.selectedRouteId).toBe(BEST_FIRST[1].route.id);
-      fireEvent.click(mini.getByRole('button', { name: 'Previous drive' }));
-      fireEvent.click(mini.getByRole('button', { name: 'Previous drive' }));
-      expect(mapProps.selectedRouteId).toBe(BEST_FIRST[2].route.id);
-      fireEvent.click(mini.getByRole('button', { name: `Plan this drive: ${BEST_FIRST[2].name}` }));
-      expect(useAppStore.getState().planDrive).toHaveBeenCalledWith(BEST_FIRST[2]);
-
-      fireEvent.click(mini.getByRole('button', { name: 'Details' }));
-      expect(section()).toHaveAttribute('data-view', 'list');
-      fireEvent.click(within(screen.getAllByRole('article')[1]).getByRole('button', { name: /show .* on map/i }));
-      expect(section()).toHaveAttribute('data-view', 'map');
-      expect(mapProps.selectedRouteId).toBe(BEST_FIRST[1].route.id);
-      fireEvent.click(screen.getByRole('button', { name: 'List' }));
-      expect(section()).toHaveAttribute('data-view', 'list');
+    it('opens a drive as a page of its own, from the list or the map, and goes back to the list', async () => {
+      await search();
+      const names = () => screen.getAllByRole('article').map((a) => a.getAttribute('aria-label') ?? a.textContent);
+      expect(names()).toHaveLength(3);
+      fireEvent.click(row(BEST_FIRST[1]));
+      expect(names()).toHaveLength(1);
+      expect(screen.getByRole('heading', { level: 1, name: BEST_FIRST[1].name })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Three good drives' }));
+      expect(names()).toHaveLength(3);
+      act(() => mapProps.onSelectRoute?.(BEST_FIRST[2].route.id));
+      expect(screen.getByRole('heading', { level: 1, name: BEST_FIRST[2].name })).toBeInTheDocument();
     });
 
-    it('asks to search a moved area from the map view, and drawing switches to the map', async () => {
+    it('drawing takes the big map, and a moved area can be searched from it', async () => {
       await search();
-      editArea();
-      fireEvent.click(screen.getByRole('button', { name: /draw area on map/i }));
-      expect(section()).toHaveAttribute('data-view', 'map');
-      expect(screen.getByText('Drag on the map to draw the area.')).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole('group', { name: 'Selected drive' })).getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Draw an area' }));
+      expect(document.querySelector('.sd')).toHaveClass('is-drawing');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel drawing' }));
+      expect(document.querySelector('.sd')).not.toHaveClass('is-drawing');
       act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
-      const mini = within(screen.getByRole('group', { name: 'Selected drive' }));
-      expect(mini.getByText(/You moved the area/)).toBeInTheDocument();
-      fireEvent.click(mini.getByRole('button', { name: 'Find drives here' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Find drives here' }));
       await waitFor(() => expect(primaryCalls(discover)).toHaveLength(2));
       expect(lastPrimaryRequest(discover).area.lat).toBe(37.5);
     });
-
-    it('offers Undo on the mini card after a map tap moved the center', async () => {
-      await search();
-      fireEvent.click(screen.getByRole('button', { name: 'Map' }));
-      const searched = { ...useDrivesStore.getState().center! };
-      act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
-      const mini = within(screen.getByRole('group', { name: 'Selected drive' }));
-      expect(mini.getByText(/You moved the area/)).toBeInTheDocument();
-      fireEvent.click(mini.getByRole('button', { name: 'Undo' }));
-      expect(useDrivesStore.getState().center).toMatchObject({ lat: searched.lat, lng: searched.lng });
-      expect(within(screen.getByRole('group', { name: 'Selected drive' })).queryByText(/You moved the area/)).toBeNull();
-    });
-
-    it('keeps the hidden map still behind the list and catches it up when the map view opens', async () => {
-      await search();
-      expect(section()).toHaveAttribute('data-view', 'list');
-      const shown = mapProps.selectedRouteId;
-      act(() => useDrivesStore.getState().select(BEST_FIRST[2].id));
-      expect(mapProps.selectedRouteId).toBe(shown);
-      fireEvent.click(screen.getByRole('button', { name: 'Map' }));
-      expect(mapProps.selectedRouteId).toBe(BEST_FIRST[2].route.id);
-    });
-
-    it('shows Preferences as a bottom sheet whose footer counts the drives and closes it', async () => {
-      await search();
-      fireEvent.click(screen.getByRole('button', { name: 'Preferences' }));
-      const dialog = screen.getByRole('dialog', { name: 'Preferences' });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Show 3 drives' }));
-      expect(dialog).not.toHaveAttribute('open');
-    });
   });
 });
-

@@ -24,10 +24,17 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+# Not hashed, so not immutable: a replaced font file gets a new name.
+/fonts/*
+  Cache-Control: public, max-age=2592000
+
 /vehicles/v1/*
   Cache-Control: public, max-age=86400
 
 /road-tiles/v1/*
+  Cache-Control: public, max-age=86400
+
+/control-tiles/v1/*
   Cache-Control: public, max-age=86400
 
 /

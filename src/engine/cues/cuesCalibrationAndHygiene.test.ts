@@ -23,6 +23,7 @@ function straight(opts: {
   id: string;
   lengthM?: number;
   mph?: number;
+  limits?: Array<{ untilM: number; mph: number }>;
   controls?: Ctl[];
   maneuvers?: RouteCandidate['maneuvers'];
   hills?: Array<{ atM: number; widthM: number; heightM: number }>;
@@ -36,7 +37,7 @@ function straight(opts: {
     anchors: [start, destination(start, 90, lengthM)],
     hills: opts.hills ?? [],
     baseElevationM: 20,
-    speedLimitsMph: [{ untilM: lengthM, mph: opts.mph ?? 35 }],
+    speedLimitsMph: opts.limits ?? [{ untilM: lengthM, mph: opts.mph ?? 35 }],
     roads: [{ untilM: lengthM, kind: 'urban' }],
     traffic: [],
     maneuvers: opts.maneuvers ?? [
@@ -134,8 +135,8 @@ describe('2. red-chance & wait-length sensitivity', () => {
     }
   });
 
-  it('medium red chance (0.15..0.7): a decision-point lift-off cue', () => {
-    for (const rc of [0.3, 0.4, 0.6]) {
+  it('medium red chance (0.15..0.5): a decision-point lift-off cue', () => {
+    for (const rc of [0.3, 0.4, 0.5]) {
       const cue = cueFor(plan(route, CIVIC_2020, 25, settings({ redChance: rc })), light)!;
       expect(cue.title).toMatch(/if it isn't green by ~.+ out, lift off/);
       expect(cue.title).not.toMatch(/usually/);
@@ -143,13 +144,64 @@ describe('2. red-chance & wait-length sensitivity', () => {
     }
   });
 
-  it('high red chance (>= 0.7): a “usually red” planned-stop cue', () => {
-    for (const rc of [0.7, 0.85, 1]) {
+  it('more likely red than green (> 0.5): a planned-stop cue that ends with pulling away', () => {
+    for (const [rc, often] of [[0.55, 'red more often than not (~55%)'], [0.7, 'usually red (~70%)'], [0.85, 'usually red (~85%)'], [1, 'almost always red']] as const) {
       const cue = cueFor(plan(route, CIVIC_2020, 25, settings({ redChance: rc })), light)!;
-      expect(cue.title).toMatch(/usually red/);
+      expect(cue.title).toContain(often);
       expect(cue.detail).toMatch(/plan to stop/);
       expect(cue.detail).toMatch(/Lift off at ~.+ and coast to the line/);
+      expect(cue.detail).toMatch(/On green, pull away smoothly back to 3\d mph\./);
     }
+  });
+
+  it('never tells you to pull away faster than the limit at or just past the light', () => {
+    for (const dropAtM of [2450, 2500, 2600]) {
+      const r = straight({
+        id: `limit-drop-${dropAtM}`,
+        limits: [{ untilM: dropAtM, mph: 55 }, { untilM: 5000, mph: 35 }],
+        controls: [{ atM: 2500, kind: 'signal', crossStreet: 'Elm St' }],
+      });
+      const cue = cueFor(plan(r, CIVIC_2020, 25, settings({ redChance: 0.7 })), r.trafficControls![0])!;
+      const to = /pull away smoothly (?:back )?to (\d+) mph/.exec(cue.detail);
+      expect(to, cue.detail).not.toBeNull();
+      expect(Number(to![1]), `drop at ${dropAtM}: ${cue.detail}`).toBeLessThanOrEqual(35);
+    }
+  });
+
+  describe('the drawn speeds follow each light’s red chance', () => {
+    const two = straight({
+      id: 'two-lights-strip',
+      controls: [1500, 3500].map((atM, i) => ({ atM, kind: 'signal' as const, crossStreet: `${i + 1}th Ave` })),
+    });
+    const [first, second] = two.trafficControls!;
+    const slowest = (p: DrivePlan, atM: number) => Math.min(...p.profile.filter((x) => Math.abs(x.distanceM - atM) <= 30).map((x) => x.speedMs));
+    const at = (overrides: Record<string, number>, v = CIVIC_2020) => plan(two, v, 25, settings({ redChance: 0.4, overrides }));
+
+    it('cruises through at 50% or less and stops above it, at that light only', () => {
+      for (const v of [CIVIC_2020, PRIUS_2021, MODEL3_2022]) {
+        for (const p of [0, 0.5]) expect(slowest(at({ [signalKey(first)]: p }, v), first.distanceM), v.id).toBeGreaterThan(mphToMs(30));
+        for (const p of [0.55, 1]) {
+          const stop = at({ [signalKey(first)]: p }, v);
+          expect(slowest(stop, first.distanceM), v.id).toBe(0);
+          expect(slowest(stop, second.distanceM), v.id).toBeGreaterThan(mphToMs(30));
+        }
+      }
+    });
+
+    it('draws slowing down before the light and pulling away after it, within the limit', () => {
+      const stop = at({ [signalKey(first)]: 1 });
+      const modes = (a: number, b: number) => new Set(stop.profile.filter((x) => x.distanceM > a && x.distanceM < b).map((x) => x.mode));
+      expect(modes(first.distanceM - 150, first.distanceM - 5)).toContain('coast');
+      expect(modes(first.distanceM - 60, first.distanceM - 5)).toContain('brake');
+      expect(modes(first.distanceM + 5, first.distanceM + 60)).toEqual(new Set(['accelerate']));
+      for (const x of stop.profile) expect(x.speedMs).toBeLessThanOrEqual((x.limitMs ?? Infinity) + 0.05);
+    });
+
+    it('is a picture of the likely drive: fuel and time still count the chance once', () => {
+      const [low, high] = [at({ [signalKey(first)]: 0.5 }), at({ [signalKey(first)]: 0.51 })];
+      expect(Math.abs(high.travelTimeS - low.travelTimeS)).toBeLessThanOrEqual(1);
+      expect(high.estimate.liters! - low.estimate.liters!).toBeLessThan(0.001);
+    });
   });
 
   describe('per-light overrides change only that light’s cue text', () => {
@@ -167,7 +219,7 @@ describe('2. red-chance & wait-length sensitivity', () => {
         const b = cueFor(over, c)!;
         if (signalKey(c) === signalKey(target)) {
           expect(b.title).not.toBe(a.title);
-          expect(b.title).toMatch(/usually red/);
+          expect(b.title).toMatch(/almost always red/);
         } else {
           expect(b.title).toBe(a.title);
           expect(b.detail).toBe(a.detail);

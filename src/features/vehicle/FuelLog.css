@@ -1,56 +1,66 @@
-/* Fuel log (personalization phase 4). Tokens only; shares .owner-panel with TuneMyCar.css. */
-
+/* Fuel log (personalization phase 4). Tokens only; shares .car-columns with CarPage.css. */
 .fl-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: var(--space-3) var(--space-4);
-}
-.fl-status {
-  margin: 0;
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  color: var(--text);
 }
 .fl-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+  border-top: 1px solid var(--border);
 }
 .fl-entry {
-  display: flex;
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) auto 44px;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  min-width: 0;
-}
-.fl-entry.left-out {
-  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
-  background: var(--warn-soft);
+  gap: 0 var(--space-3);
+  min-height: 61px;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
 }
 .fl-entry-main {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
-  align-items: baseline;
-  min-width: 0;
-  flex: 1 1 auto;
+  flex-direction: column;
+  font-size: 0.875rem;
 }
 .fl-date {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  font-weight: 600;
+  font-size: 1rem;
+}
+.fl-bar {
+  position: relative;
+  height: 14px;
+}
+.fl-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 0 4px 4px 0;
+  background: var(--eco);
+}
+.fl-bar > i {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+  box-shadow: 0 0 0 1px var(--surface);
+}
+.fl-entry.left-out .fl-bar > span {
+  max-width: 100%;
+  background: var(--border-strong);
+}
+.fl-mpg {
+  font-size: 1.05rem;
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 .fl-flag {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
+  font-size: 0.875rem;
 }
 .fl-confirm {
   align-items: center;

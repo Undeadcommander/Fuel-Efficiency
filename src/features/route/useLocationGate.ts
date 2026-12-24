@@ -14,18 +14,8 @@
 import { useCallback, useEffect } from 'react';
 import { whenOnlineWithin } from '../../lazyImport';
 import type { LatLng } from '../../shared/types';
+import { loadUsBoundary, usBoundaryStarted } from '../../shared/usBoundaryLazy';
 import { useAppStore } from '../../state/store';
-
-let usBoundaryPromise: Promise<(p: LatLng) => boolean> | undefined;
-function loadIsInUs(): Promise<(p: LatLng) => boolean> {
-  return (usBoundaryPromise ??= import('../../shared/usBoundary').then(
-    (m) => m.isInUnitedStates,
-    (err) => {
-      usBoundaryPromise = undefined;
-      throw err;
-    },
-  ));
-}
 
 /** How long a location check waits for a connection before the first US-boundary import (see safeIsInUs). */
 const US_CHECK_CONNECTION_WAIT_MS = 3000;
@@ -34,8 +24,8 @@ async function safeIsInUs(p: LatLng): Promise<boolean | undefined> {
   try {
     // A failed import would stay failed until a reload (see lazyImport.ts), so the first one waits briefly for a
     // connection. Someone is waiting on this check: without one it answers "unknown" instead of hanging.
-    if (!usBoundaryPromise && !(await whenOnlineWithin(US_CHECK_CONNECTION_WAIT_MS))) return undefined;
-    return (await loadIsInUs())(p);
+    if (!usBoundaryStarted() && !(await whenOnlineWithin(US_CHECK_CONNECTION_WAIT_MS))) return undefined;
+    return (await loadUsBoundary())(p);
   } catch {
     return undefined;
   }

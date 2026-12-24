@@ -5,7 +5,7 @@
  * original prop keeps its meaning; new props are optional.
  *
  * - Basemap via the /api/tiles proxy (TomTom; night style in dark mode) or
- *   OpenStreetMap tiles when the server has no TomTom key.
+ *   OpenStreetMap tiles when the server has no TomTom key, with shaded hills on top (ReliefLayer).
  * - Optional TomTom traffic-flow overlay (toggle), hidden without a key; then
  *   the selected route line itself shows (simulated) traffic severity.
  * - Selected route thick, alternatives thin and clickable, traffic sections
@@ -14,10 +14,11 @@
  */
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
-import { createContext, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { Circle, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
+import { createContext, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { Circle, CircleMarker, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
 import { validControls } from '../../engine/cues/features';
+import type { DistanceCursor } from '../../shared/distanceCursor';
 import { boundsFromCorners, isValidBounds } from '../../shared/geo';
 import { SCENIC_KIND_LABEL, type ScenicKind, type ScenicPoint } from '../../shared/roadTiles';
 import { isLight, signalKey } from '../../shared/signals';
@@ -30,6 +31,7 @@ import type {
   Maneuver,
   RouteCandidate,
   SignalSettings,
+  SpeedMode,
   TrafficControl,
   TrafficControlKind,
   TrafficSeverity,
@@ -55,11 +57,14 @@ import {
   selectControlsForDisplay,
   selectCuesForDisplay,
   sliceRoute,
+  roadKey,
   stableCueKeys,
   thinForDisplay,
   type Bounds,
 } from './geometry';
 import { prefersReducedMotion, useIsDark, useMapProviders } from './mapEnv';
+import { markMapDrawn } from './mapDrawn';
+import { ReliefLayer } from './ReliefLayer';
 import { SmoothWheelZoom } from './SmoothWheelZoom';
 import './RouteMap.css';
 
@@ -121,6 +126,30 @@ export interface RouteMapProps {
    * button) and reports the point only once confirmed. Mouse and pen clicks report at once, as without it.
    */
   touchClickConfirm?: TouchClickConfirm; // added by D (spirited drives: accidental taps on phones)
+  /** What to do along the selected route: draws it in the cue colors instead of one color. */
+  modeBands?: ReadonlyArray<{ mode: SpeedMode; startM: number; endM: number }>;
+  /** Stretches of the selected route to mark (where the picked tip applies). */
+  highlight?: ReadonlyArray<{ startM: number; endM: number }>;
+  /** A dot on the selected route that follows the profile chart. */
+  cursor?: DistanceCursor;
+  /** Width (px) covered by a panel floating over the map's right side: fitted content stays clear of it. */
+  insetRight?: number;
+  /** Where the zoom buttons sit; `topleft` keeps them clear of a card that folds away on the right. */
+  zoomPosition?: 'bottomright' | 'topleft' | 'topright';
+  /** The same for a panel over its left side. */
+  insetLeft?: number;
+  /** For a map that fills the screen under floating cards: how much of each side they cover (px; the right: `insetRight`). What is on the map is
+      fitted between them, and again when they fold or open (unless the user has moved the map). */
+  covered?: { left: number; top: number; bottom: number };
+  /** Set (as a new object) when the user picks a route from a list: the map moves to that route. */
+  focusRoute?: { id: string };
+  /** Which screen shows the map: the app has one map that is handed on (mapHost.ts). On another screen it glides to what
+      is there to see, or stays where it is if that is already in view or there is nothing. */
+  screen?: string;
+  /** The screen is not about the map: where its cards leave only a strip of it, the map stays as the last screen left it. */
+  backdrop?: boolean;
+  /** Numbered start pins for a list of routes (Go for a drive), in list order. */
+  startPins?: ReadonlyArray<{ id: string; label: string; lat: number; lng: number }>;
 }
 
 export interface TouchClickConfirm {
@@ -145,6 +174,8 @@ const EMPTY_WAYPOINTS: Waypoint[] = [];
 
 /** Without a first tile load, the traffic overlay still starts after this long (basemap tiles get connections first). */
 const TRAFFIC_LAYER_FALLBACK_MS = 800;
+/** Live traffic fades in and out over this long (RouteMap.css). */
+const TRAFFIC_FADE_MS = 300;
 
 const US_CENTER: LatLng = { lat: 39.5, lng: -98.35 };
 
@@ -318,7 +349,23 @@ function RouteMapImpl({
   hazards = EMPTY_HAZARDS,
   scenicStops = EMPTY_SCENIC,
   touchClickConfirm,
+  modeBands,
+  highlight,
+  cursor,
+  insetRight = 0,
+  zoomPosition = 'bottomright',
+  insetLeft = 0,
+  covered,
+  focusRoute,
+  screen,
+  backdrop,
+  startPins,
 }: RouteMapProps) {
+  const inset: Inset = { left: covered?.left ?? insetLeft, right: insetRight, top: covered?.top, bottom: covered?.bottom ?? 0 };
+  const roomPoints = useRef({ autoPanPaddingTopLeft: L.point(0, 0), autoPanPaddingBottomRight: L.point(0, 0) }).current;
+  Object.assign(roomPoints.autoPanPaddingTopLeft, { x: inset.left + 16, y: inset.top ?? 0 });
+  Object.assign(roomPoints.autoPanPaddingBottomRight, { x: inset.right + 16, y: inset.bottom });
+  const popupRoom = covered && roomPoints;
   const storeSignals = useAppStore((s) => s.signals);
   const storeSetOverride = useAppStore((s) => s.setSignalOverride);
   const storeSetWaitOverride = useAppStore((s) => s.setSignalWaitOverride);
@@ -349,6 +396,19 @@ function RouteMapImpl({
     const t = window.setTimeout(() => setBasemapLoaded(true), TRAFFIC_LAYER_FALLBACK_MS);
     return () => window.clearTimeout(t);
   }, [basemapLoaded, basemapMounted]);
+  // Switched off, the traffic stays until it has faded; after that it is gone, so it loads nothing while hidden.
+  useEffect(() => {
+    if (basemapLoaded) markMapDrawn();
+  }, [basemapLoaded]);
+
+  const flowOn = providers.tomtom && trafficOn && basemapLoaded;
+  const [flowLeft, setFlowLeft] = useState<'dark' | 'light'>();
+  const flow = flowOn ? (dark ? 'dark' : 'light') : flowLeft; // what fades keeps its colors: others would be downloaded
+  useEffect(() => {
+    if (flowOn) return setFlowLeft(dark ? 'dark' : 'light');
+    const t = window.setTimeout(() => setFlowLeft(undefined), TRAFFIC_FADE_MS + 50);
+    return () => window.clearTimeout(t);
+  }, [flowOn, dark]);
 
   const placed = useMemo(() => waypoints.filter(isFiniteLatLng), [waypoints]);
   const selected = routes.find((r) => r.id === selectedRouteId) ?? routes[0];
@@ -376,10 +436,13 @@ function RouteMapImpl({
     [areaBounds, areaCircle],
   );
 
-  const start = useMemo(() => {
+  // Once routes are drawn the search area is only context: no tint over the map.
+  const areaClass = routes.length ? 'rm-area rm-area--done' : 'rm-area';
+
+  const start = useMemo((): { bounds?: L.LatLngBounds; center?: L.LatLng; zoom?: number } => {
     const b = boundsOf(routes, [...placed, ...(guidePath ?? []), ...(!routes.length && areaFit ? areaFit : [])]);
     if (b) return { bounds: L.latLngBounds([b.south, b.west], [b.north, b.east]) };
-    return { center: toLL(initialCenter ?? US_CENTER), zoom: initialCenter ? 11 : 4 };
+    return emptyView(initialCenter, inset);
     // Only for the first render; later changes are handled by <FitView>.
   }, []);
 
@@ -401,167 +464,192 @@ function RouteMapImpl({
 
   return (
     <div className={classes} style={style}>
-      <MapContainer
-        className="rm-map"
-        {...(start.bounds ? { bounds: start.bounds, boundsOptions: { padding: [28, 28], maxZoom: 15 } } : { center: start.center, zoom: start.zoom })}
-        scrollWheelZoom={false}
-        zoomSnap={0}
-        zoomDelta={1}
-        zoomAnimation={!reduceMotion}
-        markerZoomAnimation={!reduceMotion}
-        fadeAnimation={!reduceMotion}
-        worldCopyJump
-        minZoom={2}
-        aria-label={ariaLabel}
-      >
-        <SmoothWheelZoom />
-        <AutoResize />
-        <MapillaryAttribution active={usesMapillary} />
-        {/* No basemap until /api/health has answered: the map background shows, and no tiles are requested
-            from a provider that is about to be replaced. */}
-        {providers.status === 'ready' &&
-          (providers.tomtom ? (
-            <TileLayer
-              key={dark ? 'tt-night' : 'tt-day'}
-              url={api.tileUrl(dark ? 'basemap-night' : 'basemap')}
-              attribution='&copy; <a href="https://www.tomtom.com/" target="_blank" rel="noopener noreferrer">TomTom</a>'
-              maxZoom={19}
-              keepBuffer={4}
-              updateWhenZooming={false}
-              eventHandlers={basemapHandlers}
-            />
-          ) : (
-            <TileLayer
-              key="osm"
-              url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-              attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
-              maxZoom={19}
-              keepBuffer={4}
-              updateWhenZooming={false}
-            />
-          ))}
-        {providers.tomtom && trafficOn && basemapLoaded && (
-          <TileLayer
-            key={`flow-${dark}`}
-            url={`${api.tileUrl('traffic-flow')}?theme=${dark ? 'dark' : 'light'}`}
-            opacity={0.85}
-            zIndex={5}
-            maxZoom={19}
-            keepBuffer={4}
-            updateWhenZooming={false}
-            attribution="Traffic &copy; TomTom"
-          />
-        )}
-
-        <Pane name="rm-area" style={{ zIndex: 405 }}>
-          {areaBounds ? (
-            <Rectangle
-              bounds={[
-                [areaBounds.south, areaBounds.west],
-                [areaBounds.north, areaBounds.east],
-              ]}
-              {...{ className: 'rm-area' }}
-              interactive={false}
-            />
-          ) : (
-            areaCircle && <Circle center={toLL(areaCircle.center)} radius={areaCircle.radiusM} {...{ className: 'rm-area' }} interactive={false} />
-          )}
-          {onAreaDraw && <AreaDrawer onDraw={onAreaDraw} onCancel={onAreaDrawCancel} />}
-        </Pane>
-        <Pane name="rm-alt" style={{ zIndex: 410 }}>
-          {alternatives.map((r) => (
-            <AltRoute key={`${r.id}-${Boolean(onSelectRoute)}`} route={r} onSelect={onSelectRoute} />
-          ))}
-        </Pane>
-        <Pane name="rm-guide" style={{ zIndex: 415 }}>
-          {guidePath && guidePath.length > 1 && (
-            <Polyline positions={thinForDisplay(guidePath).map(toLL)} {...{ className: 'rm-guide', weight: 4, dashArray: '6 8' }} interactive={false} />
-          )}
-        </Pane>
-        <Pane name="rm-sel" style={{ zIndex: 420 }}>
-          {selected && <SelectedRoute key={selected.id} route={selected} hazards={hazards} />}
-        </Pane>
-
-        <ViewportProvider>
-          <Pane name="rm-controls" style={{ zIndex: 580 }}>
-            {selected && selectedControls && selectedControls.length > 0 && (
-              <ControlMarkers
-                key={selected.id}
-                routeId={selected.id}
-                controls={selectedControls}
-                maneuvers={selected.maneuvers}
-                cues={cues}
-                signals={signals}
-                onCueClick={onCueClick}
-                onSignalOverride={setOverride}
-                onSignalWaitOverride={setWaitOverride}
+      <PopupRoom.Provider value={popupRoom}>
+        <MapContainer
+          className="rm-map"
+          {...(start.bounds ? { bounds: start.bounds, boundsOptions: { ...fitPadding(28, inset), maxZoom: 15 } } : { center: start.center, zoom: start.zoom })}
+          scrollWheelZoom={false}
+          zoomControl={false}
+          zoomSnap={0}
+          zoomDelta={1}
+          zoomAnimation={!reduceMotion}
+          markerZoomAnimation={!reduceMotion}
+          fadeAnimation={!reduceMotion}
+          worldCopyJump
+          minZoom={2}
+          aria-label={ariaLabel}
+        >
+          <MapButtons position={zoomPosition} />
+          <SmoothWheelZoom />
+          <AutoResize />
+          <MapillaryAttribution active={usesMapillary} />
+          {/* No basemap until /api/health has answered: the map background shows, and no tiles are requested
+              from a provider that is about to be replaced. */}
+          {providers.status === 'ready' &&
+            (providers.tomtom ? (
+              <TileLayer
+                key={dark ? 'tt-night' : 'tt-day'}
+                url={api.tileUrl(dark ? 'basemap-night' : 'basemap')}
+                attribution='&copy; <a href="https://www.tomtom.com/" target="_blank" rel="noopener noreferrer">TomTom</a>'
+                maxZoom={19}
+                keepBuffer={4}
+                updateWhenZooming={false}
+                eventHandlers={basemapHandlers}
               />
+            ) : (
+              <TileLayer
+                key="osm"
+                className="rm-osm"
+                url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+                attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
+                maxZoom={19}
+                keepBuffer={4}
+                updateWhenZooming={false}
+                eventHandlers={basemapHandlers}
+              />
+            ))}
+          {/* Like the traffic overlay, the hills wait for the basemap. */}
+          {basemapMounted && basemapLoaded && <ReliefLayer dark={dark} />}
+          {flow && (
+            <TileLayer
+              key={`flow-${flow}`}
+              url={`${api.tileUrl('traffic-flow')}?theme=${flow}`}
+              className="rm-flow"
+              opacity={flowOn ? 0.85 : 0}
+              zIndex={5}
+              maxZoom={19}
+              keepBuffer={4}
+              updateWhenZooming={false}
+              attribution="Traffic &copy; TomTom"
+            />
+          )}
+
+          <Pane name="rm-area" style={{ zIndex: 405 }}>
+            {areaBounds ? (
+              <Rectangle
+                key={areaClass}
+                bounds={[
+                  [areaBounds.south, areaBounds.west],
+                  [areaBounds.north, areaBounds.east],
+                ]}
+                {...{ className: areaClass }}
+                interactive={false}
+              />
+            ) : (
+              areaCircle && <Circle key={areaClass} center={toLL(areaCircle.center)} radius={areaCircle.radiusM} {...{ className: areaClass }} interactive={false} />
+            )}
+            {onAreaDraw && <AreaDrawer onDraw={onAreaDraw} onCancel={onAreaDrawCancel} />}
+          </Pane>
+          <Pane name="rm-alt-casing" style={{ zIndex: 408 }} />
+          <Pane name="rm-alt" style={{ zIndex: 410 }}>
+            {/* All outlines first, so none cuts across another route's line. */}
+            {alternatives.map((r) => (
+              <AltCasing key={`casing-${r.id}`} route={r} />
+            ))}
+            {alternatives.map((r) => (
+              <AltRoute key={`${r.id}-${Boolean(onSelectRoute)}`} route={r} onSelect={onSelectRoute} />
+            ))}
+          </Pane>
+          <Pane name="rm-guide" style={{ zIndex: 415 }}>
+            {guidePath && guidePath.length > 1 && (
+              <Polyline positions={thinForDisplay(guidePath).map(toLL)} {...{ className: 'rm-guide', weight: 4, dashArray: '6 8' }} interactive={false} />
             )}
           </Pane>
+          <Pane name="rm-sel" style={{ zIndex: 420 }}>
+            {selected && <SelectedRoute key={roadKey(selected)} route={selected} hazards={hazards} modeBands={modeBands} highlight={highlight} />}
+          </Pane>
 
-          {placed.map((w) => (
-            <WaypointPin
-              key={w.id}
-              waypoint={w}
-              // Numbered from the full slot list so a pin matches its "Stop N" form row even when an earlier stop is empty.
-              index={waypoints.indexOf(w)}
-              waypoints={waypoints}
-              onMove={onWaypointMove}
-              onDragActivity={onDragActivity}
-            />
-          ))}
-          <CueMarkers cues={cues} activeCueId={activeCueId} onCueClick={onCueClick} />
-          {scenicStops.map((stop, i) => {
-            if (!isFiniteLatLng(stop)) return null;
-            const kindLabel = SCENIC_KIND_LABEL[stop.kind];
-            const label = stop.name ? `${stop.name} (${kindLabel})` : kindLabel;
-            return (
-              <Marker
-                key={`scenic-${stop.kind}-${stop.lat.toFixed(5)}-${stop.lng.toFixed(5)}-${i}`}
-                position={[stop.lat, stop.lng]}
-                icon={scenicIcon(stop.kind)}
-                title={label}
-                keyboard={false}
-                zIndexOffset={540}
-              >
-                <Tooltip direction="top" offset={[0, -10]}>
-                  <strong>{stop.name || kindLabel}</strong>
-                  {stop.name ? ` · ${kindLabel}` : ''}
-                </Tooltip>
-                <Popup>
-                  <div className="rm-popup">
-                    <div className="rm-popup-kind">{kindLabel}</div>
+          <ViewportProvider>
+            <Pane name="rm-controls" style={{ zIndex: 580 }}>
+              {selected && selectedControls && selectedControls.length > 0 && (
+                <ControlMarkers
+                  key={selected.id}
+                  routeId={selected.id}
+                  controls={selectedControls}
+                  maneuvers={selected.maneuvers}
+                  cues={cues}
+                  signals={signals}
+                  onCueClick={onCueClick}
+                  onSignalOverride={setOverride}
+                  onSignalWaitOverride={setWaitOverride}
+                />
+              )}
+            </Pane>
+
+            {placed.map((w) => (
+              <WaypointPin
+                key={`${screen}-${w.id}`} // a popup reads its room once
+                waypoint={w}
+                // Numbered from the full slot list so a pin matches its "Stop N" form row even when an earlier stop is empty.
+                index={waypoints.indexOf(w)}
+                waypoints={waypoints}
+                onMove={onWaypointMove}
+                onDragActivity={onDragActivity}
+              />
+            ))}
+            <CueMarkers cues={cues} activeCueId={activeCueId} onCueClick={onCueClick} minZoom={modeBands ? BANDS_CUE_ZOOM : 0} shift={covered && coveredShift(inset)} />
+            {cursor && selected && <CursorDot cursor={cursor} route={selected} />}
+            {startPins?.map((p, i) => (
+              <StartPin key={p.id} pin={p} n={i + 1} selected={p.id === selected?.id} onSelect={onSelectRoute} />
+            ))}
+            {scenicStops.map((stop, i) => {
+              if (!isFiniteLatLng(stop)) return null;
+              const kindLabel = SCENIC_KIND_LABEL[stop.kind];
+              const label = stop.name ? `${stop.name} (${kindLabel})` : kindLabel;
+              return (
+                <Marker
+                  key={`scenic-${stop.kind}-${stop.lat.toFixed(5)}-${stop.lng.toFixed(5)}-${i}`}
+                  position={[stop.lat, stop.lng]}
+                  icon={scenicIcon(stop.kind)}
+                  title={label}
+                  keyboard={false}
+                  zIndexOffset={540}
+                >
+                  <Tooltip direction="top" offset={[0, -10]}>
                     <strong>{stop.name || kindLabel}</strong>
-                    <p className="subtle">Scenic stop near this drive</p>
-                  </div>
-                </Popup>
-              </Marker>
-            );
-          })}
-        </ViewportProvider>
+                    {stop.name ? ` · ${kindLabel}` : ''}
+                  </Tooltip>
+                  <Popup {...popupRoom}>
+                    <div className="rm-popup">
+                      <div className="rm-popup-kind">{kindLabel}</div>
+                      <strong>{stop.name || kindLabel}</strong>
+                      <p className="subtle">Scenic stop near this drive</p>
+                    </div>
+                  </Popup>
+                </Marker>
+              );
+            })}
+          </ViewportProvider>
 
-        <FitView routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} />
-        {(onMapClick || onSelectRoute) && !onAreaDraw && (
-          <MapTapHandler
-            onMapClick={onMapClick}
-            onSelectRoute={onSelectRoute}
-            routes={routes}
-            selectedId={selected?.id}
-            ignoreUntil={ignoreClicksUntil}
-            touchConfirm={onMapClick ? touchClickConfirm : undefined}
-          />
-        )}
-      </MapContainer>
+          <FitView routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} focus={focusRoute} inset={inset} initialCenter={initialCenter} screen={screen} backdrop={backdrop} hold={activeCueId !== undefined} />
+          {(onMapClick || onSelectRoute) && !onAreaDraw && (
+            <MapTapHandler
+              key={screen}
+              onMapClick={onMapClick}
+              onSelectRoute={onSelectRoute}
+              routes={routes}
+              selectedId={selected?.id}
+              ignoreUntil={ignoreClicksUntil}
+              touchConfirm={onMapClick ? touchClickConfirm : undefined}
+            />
+          )}
+        </MapContainer>
+      </PopupRoom.Provider>
 
       {providers.tomtom && (
         <button
           type="button"
           className={`rm-ctl ${trafficOn ? 'is-on' : ''}`}
           aria-pressed={trafficOn}
+          aria-label="Live traffic"
           onClick={() => setTrafficOn((v) => !v)}
           title="Show live traffic flow on the map"
         >
-          <span className="rm-ctl-dot" aria-hidden /> Live traffic
+          <span className="rm-ctl-dot" aria-hidden />
+          <span>
+            <span className="rm-ctl-live">Live </span>
+            <span className="rm-ctl-word">traffic</span>
+          </span>
         </button>
       )}
 
@@ -651,6 +739,11 @@ export const RouteMap = memo(RouteMapImpl);
 // Style options (className especially) are passed as creation-time props: Leaflet only
 // applies `className` when it creates the SVG path, and react-leaflet applies `pathOptions`
 // after the layer is added. Components are keyed so a style change re-creates the path.
+function AltCasing({ route }: { route: RouteCandidate }) {
+  const positions = useMemo(() => thinForDisplay(route.points).map(toLL), [route.points]);
+  return <Polyline positions={positions} pane="rm-alt-casing" {...{ className: 'rm-route-casing rm-route-casing--alt', weight: 9, lineCap: 'round' }} interactive={false} />;
+}
+
 function AltRoute({ route, onSelect }: { route: RouteCandidate; onSelect?: (id: string) => void }) {
   const positions = useMemo(() => thinForDisplay(route.points).map(toLL), [route.points]);
   const handlers = useMemo(() => (onSelect ? { click: () => onSelect(route.id) } : {}), [onSelect, route.id]);
@@ -666,13 +759,47 @@ function AltRoute({ route, onSelect }: { route: RouteCandidate; onSelect?: (id: 
         bubblingMouseEvents={!onSelect}
         eventHandlers={handlers}
       >
-        <Tooltip sticky>{onSelect ? `${tip} · click to pick` : tip}</Tooltip>
+        <Tooltip sticky className="rm-name-tip">{onSelect ? `${tip} · click to pick` : tip}</Tooltip>
       </Polyline>
     </>
   );
 }
 
-function SelectedRoute({ route, hazards }: { route: RouteCandidate; hazards: RouteHazard[] }) {
+interface DistanceRange {
+  startM: number;
+  endM: number;
+}
+
+/** A newly picked route is drawn from start to end, then takes its colors. */
+function drawIn(container: HTMLElement) {
+  if (prefersReducedMotion()) return;
+  for (const el of container.querySelectorAll<SVGPathElement>('.rm-route--selected, .rm-route-casing:not(.rm-route-casing--alt)')) {
+    if (typeof el.animate !== 'function') return;
+    el.setAttribute('pathLength', '1');
+    el.animate(
+      [
+        { strokeDasharray: '1 2', strokeDashoffset: 1 },
+        { strokeDasharray: '1 2', strokeDashoffset: 0 },
+      ],
+      { duration: 900, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' },
+    );
+  }
+  for (const el of container.querySelectorAll<SVGPathElement>('.rm-mode, .rm-traffic, .rm-hazard, .rm-tip')) {
+    el.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 400, delay: 760, fill: 'backwards' });
+  }
+}
+
+function SelectedRoute({
+  route,
+  hazards,
+  modeBands,
+  highlight,
+}: {
+  route: RouteCandidate;
+  hazards: RouteHazard[];
+  modeBands?: RouteMapProps['modeBands'];
+  highlight?: readonly DistanceRange[];
+}) {
   // Slices come from the thinned points too, so no overlay exceeds the display cap on a long route.
   const thin = useMemo(() => thinForDisplay(route.points), [route.points]);
   const positions = useMemo(() => thin.map(toLL), [thin]);
@@ -684,17 +811,56 @@ function SelectedRoute({ route, hazards }: { route: RouteCandidate; hazards: Rou
     () => hazards.map((h) => ({ h, line: sliceRoute(thin, h.startDistanceM, h.endDistanceM).map(toLL) })),
     [thin, hazards],
   );
+  // One path per mode (not per stretch: a long drive changes mode thousands of times).
+  const byMode = useMemo(() => {
+    const out = new Map<SpeedMode, Array<Array<[number, number]>>>();
+    for (const b of modeBands ?? []) {
+      const line = sliceRoute(thin, b.startM, b.endM).map(toLL);
+      if (line.length > 1) out.set(b.mode, [...(out.get(b.mode) ?? []), line]);
+    }
+    return [...out];
+  }, [thin, modeBands]);
+  const tipLines = useMemo(
+    () => (highlight ?? []).map((h) => sliceRoute(thin, h.startM, h.endM).map(toLL)).filter((l) => l.length > 1),
+    [thin, highlight],
+  );
+  const banded = byMode.length > 0;
+  // Runs after the lines below are on the map (children's effects come first), before the browser paints them.
+  const map = useMap();
+  useEffect(() => drawIn(map.getContainer()), [map]);
   return (
     <>
-      <Polyline positions={positions} {...{ className: 'rm-route-casing', weight: 10, lineCap: 'round' }} interactive={false} />
+      {tipLines.length > 0 && (
+        <Polyline positions={tipLines} {...{ className: 'rm-tip', weight: 20, lineCap: 'round' }} interactive={false} />
+      )}
+      {/* On a banded route traffic is an edge around the line, so both can be read. */}
+      {banded &&
+        traffic.map(({ t, line }, i) =>
+          line.length > 1 ? (
+            <Polyline key={`edge-${i}-${t.severity}`} positions={line} {...{ className: `rm-traffic rm-traffic--${t.severity}`, weight: 16, lineCap: 'butt' }} interactive={false} />
+          ) : null,
+        )}
+      <Polyline
+        key={banded ? 'casing-dark' : 'casing'}
+        positions={positions}
+        {...{ className: `rm-route-casing${banded ? ' is-dark' : ''}`, weight: 10, lineCap: 'round' }}
+        interactive={false}
+      />
       <Polyline positions={positions} {...{ className: 'rm-route rm-route--selected', weight: 6, lineCap: 'round' }}>
-        <Tooltip sticky>
+        <Tooltip sticky className="rm-name-tip">
           {route.label} · {formatDuration(route.travelTimeS)}
         </Tooltip>
       </Polyline>
+      {byMode.map(([mode, lines]) => (
+        <Polyline key={`mode-${mode}`} positions={lines} {...{ className: `rm-mode rm-mode--${mode}`, weight: 6, lineCap: 'butt' }} interactive={false} />
+      ))}
       {traffic.map(({ t, line }, i) =>
         line.length > 1 ? (
-          <Polyline key={`${i}-${t.severity}`} positions={line} {...{ className: `rm-traffic rm-traffic--${t.severity}`, weight: 6, lineCap: 'butt' }}>
+          <Polyline
+            key={`${i}-${t.severity}-${banded}`}
+            positions={line}
+            {...{ className: banded ? 'rm-traffic-hit' : `rm-traffic rm-traffic--${t.severity}`, weight: banded ? 16 : 6, lineCap: 'butt' }}
+          >
             <Tooltip sticky>
               {t.description ?? SEVERITY_NAME[t.severity]}
               {t.delaySeconds >= 30 && !t.description?.includes(' min') ? ` · +${formatDuration(t.delaySeconds)}` : ''}
@@ -711,6 +877,29 @@ function SelectedRoute({ route, hazards }: { route: RouteCandidate; hazards: Rou
         ) : null,
       )}
     </>
+  );
+}
+
+/** The dot that follows the profile chart. Subscribes on its own, so moving it re-renders nothing else on the map. */
+function CursorDot({ cursor, route }: { cursor: DistanceCursor; route: RouteCandidate }) {
+  const at = useSyncExternalStore(cursor.subscribe, cursor.get, () => undefined);
+  if (at === undefined) return null;
+  const line = sliceRoute(route.points, at, at + 1);
+  const p = line[0];
+  return p ? <CircleMarker center={toLL(p)} radius={9} {...{ className: 'rm-cursor' }} interactive={false} /> : null;
+}
+
+/** A numbered start point that picks its route. */
+function StartPin({ pin, n, selected, onSelect }: { pin: { id: string; label: string; lat: number; lng: number }; n: number; selected: boolean; onSelect?: (id: string) => void }) {
+  const handlers = useMemo(() => (onSelect ? { click: () => onSelect(pin.id) } : {}), [onSelect, pin.id]);
+  return (
+    <Marker
+      position={[pin.lat, pin.lng]}
+      icon={divIcon(`start-${n}-${selected}`, `<span class="rm-start${selected ? ' is-on' : ''}" aria-hidden="true">${n}</span>`, selected ? 38 : 32)}
+      eventHandlers={handlers}
+      title={`${n}. ${pin.label}`}
+      zIndexOffset={selected ? 1200 : 1100}
+    />
   );
 }
 
@@ -812,7 +1001,24 @@ function useMarkerTitle(ref: RefObject<L.Marker | null>, title: string) {
   }, [ref, title]);
 }
 
-function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; activeCueId?: string; onCueClick?: (id: string) => void }) {
+/** On a route already colored by what to do (modeBands), cue markers only help once zoomed in on a stretch. */
+const BANDS_CUE_ZOOM = 12.5;
+
+function CueMarkers({
+  cues,
+  activeCueId,
+  onCueClick,
+  minZoom,
+  shift,
+}: {
+  cues: DrivingCue[];
+  activeCueId?: string;
+  onCueClick?: (id: string) => void;
+  /** Below this zoom only the active cue is drawn. */
+  minZoom: number;
+  /** Under floating cards: how far the middle of the map is from the middle of its open part. */
+  shift?: L.Point;
+}) {
   const map = useMap();
   const view = useViewport();
   const refs = useRef(new Map<string, L.Marker>());
@@ -820,8 +1026,8 @@ function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; act
 
   // A long route has thousands of cues; draw a thinned, viewport-aware subset (the active cue always).
   const displayed = useMemo(
-    () => selectCuesForDisplay(cues, view.zoom, view.bounds, activeCueId),
-    [cues, view.zoom, view.bounds, activeCueId],
+    () => (view.zoom < minZoom ? cues.filter((c) => c.id === activeCueId) : selectCuesForDisplay(cues, view.zoom, view.bounds, activeCueId)),
+    [cues, view.zoom, view.bounds, activeCueId, minZoom],
   );
   const keys = useMemo(() => {
     const k = stableCueKeys(cues);
@@ -834,9 +1040,11 @@ function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; act
 
   useEffect(() => {
     if (!active) return;
-    const target = L.latLng(active.lat, active.lng);
     const currentZoom = map.getZoom();
     const zoom = Math.max(currentZoom, 13);
+    const at = L.latLng(active.lat, active.lng);
+    /** The map's middle that puts the cue in the middle of what is not covered. */
+    const target = shift ? map.unproject(map.project(at, zoom).add(shift), zoom) : at;
     // Open the popup when the move ends (not on a fixed timer); a fallback timer covers a move that never fires.
     let opened = false;
     const timers: number[] = [];
@@ -852,12 +1060,19 @@ function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; act
       if (!opened) timers.push(window.setTimeout(open, 60));
     };
     map.once('moveend', onEnd);
+    // Once the user moves the map (or recenters it) the view is theirs: a popup now would pull it back here.
+    const el = map.getContainer();
+    const theirs = () => {
+      opened = true;
+    };
+    const taking = ['pointerdown', 'wheel', 'keydown'] as const;
+    for (const type of taking) el.addEventListener(type, theirs, { passive: true });
     if (prefersReducedMotion()) {
       timers.push(window.setTimeout(open, 700));
       map.setView(target, zoom, { animate: false });
     } else {
       const size = map.getSize();
-      const inView = size.x > 0 && size.y > 0 && map.getBounds().contains(target);
+      const inView = size.x > 0 && size.y > 0 && map.getBounds().contains(at);
       if (currentZoom >= 13 && inView) {
         // Already zoomed in and visible: pan smoothly without a zoom-out/zoom-in fly arc.
         timers.push(window.setTimeout(open, 700));
@@ -867,10 +1082,12 @@ function CueMarkers({ cues, activeCueId, onCueClick }: { cues: DrivingCue[]; act
         const duration = Math.min(0.95, Math.max(0.55, 0.5 + zoomDiff * 0.08));
         timers.push(window.setTimeout(open, Math.round(duration * 1000) + 300));
         map.flyTo(target, zoom, { duration });
+        settleIfStopped(map);
       }
     }
     return () => {
       map.off('moveend', onEnd);
+      for (const type of taking) el.removeEventListener(type, theirs);
       timers.forEach((t) => window.clearTimeout(t));
     };
     // Re-run only when the active cue changes.
@@ -912,6 +1129,7 @@ const CueMarker = memo(
     onCueClick?: (id: string) => void;
     register: (id: string, m: L.Marker | null) => void;
   }) {
+    const room = useContext(PopupRoom);
     const markerRef = useRef<L.Marker | null>(null);
     const position = useMemo<[number, number]>(() => [c.lat, c.lng], [c.lat, c.lng]);
     const handlers = useMemo(() => (onCueClick ? { click: () => onCueClick(c.id) } : undefined), [onCueClick, c.id]);
@@ -934,7 +1152,7 @@ const CueMarker = memo(
         ref={setRef}
         eventHandlers={handlers}
       >
-        <Popup>
+        <Popup {...room}>
           <div className="rm-popup">
             <div className="rm-popup-kind">
               <span className={`rm-cue rm-cue--${c.kind} rm-cue--legend`} aria-hidden>
@@ -960,15 +1178,21 @@ function AutoResize() {
     const el = map.getContainer();
     let lastW = el.clientWidth;
     let lastH = el.clientHeight;
+    let lastLeft = el.getBoundingClientRect().left;
     const t = window.setTimeout(() => map.invalidateSize(), 0);
     if (typeof ResizeObserver === 'undefined') return () => window.clearTimeout(t);
     const ro = new ResizeObserver(() => {
       const w = el.clientWidth;
       const h = el.clientHeight;
+      if (!w || !h) return; // off the page for a moment, between two screens
       if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
       lastW = w;
       lastH = h;
       map.invalidateSize({ pan: false });
+      // A panel folding away moves the map's left edge: what is on the map stays where it was on the screen.
+      const left = el.getBoundingClientRect().left;
+      if (Math.abs(left - lastLeft) >= 1) map.panBy([left - lastLeft, 0], { animate: false });
+      lastLeft = left;
     });
     ro.observe(el);
     return () => {
@@ -993,21 +1217,194 @@ function quantizeExtentKey(b: Bounds | undefined): string {
 function fitBoundsSmooth(
   map: L.Map,
   bounds: L.LatLngBounds,
-  options: { padding: [number, number]; maxZoom: number; animate: boolean },
+  { pad, inset, maxZoom, animate }: { pad: number; inset: Inset; maxZoom: number; animate: boolean },
 ) {
-  if (options.animate) {
+  const padding = fitPadding(pad, inset);
+  if (animate) {
     const size = map.getSize();
     if (size.x > 0 && size.y > 0) {
       const currentZoom = map.getZoom();
-      const targetZoom = Math.min(options.maxZoom, map.getBoundsZoom(bounds, false, L.point(options.padding)));
+      const targetZoom = Math.min(maxZoom, map.getBoundsZoom(bounds, false, L.point(pad + inset.left + inset.right, topPad(pad, inset) + inset.bottom)));
       const threshold = map.options.zoomAnimationThreshold ?? 4;
       if (Number.isFinite(targetZoom) && Math.abs(targetZoom - currentZoom) > threshold) {
-        map.flyToBounds(bounds, { padding: options.padding, maxZoom: options.maxZoom, duration: 0.85 });
+        map.flyToBounds(bounds, { ...padding, maxZoom, duration: 0.85 });
+        settleIfStopped(map);
         return;
       }
     }
   }
-  map.fitBounds(bounds, options);
+  map.fitBounds(bounds, { ...padding, maxZoom, animate });
+}
+
+type Movable = L.Map & {
+  _animatingZoom?: boolean;
+  _onZoomTransitionEnd: () => void;
+  _flyToFrame?: number;
+  _stop: () => Movable;
+  _containerId?: number;
+  _rawPanBy: (offset: L.Point) => void;
+  _moveStart: (zoomChanged: boolean) => L.Map;
+  _move: (center: L.LatLng, zoom: number, data?: Record<string, unknown>) => Movable;
+  _moveEnd: (zoomChanged: boolean) => L.Map;
+  _getBoundsCenterZoom: (bounds: L.LatLngBounds, options: L.FitBoundsOptions) => { center: L.LatLng; zoom: number };
+};
+const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (2 - 2 * t) ** 3 / 2);
+/** A little longer than the cards take to change places (TopBar.css). */
+const GLIDE_MS = 900;
+/** Up to this much smaller than it could be, what comes into view is only moved: panning is calmer than zooming too. */
+const SAME_ZOOM = 0.75;
+
+/**
+ * Call it once a flight with a change of zoom has begun. A drag, a pinch or the wheel stops the flight wherever it is, and
+ * Leaflet then leaves the roads and tiles at the size they had when it began: this draws them for where the map is.
+ */
+function settleIfStopped(map: L.Map): void {
+  const m = map as Movable;
+  const release = () => {
+    delete (m as Partial<Movable>)._stop; // back to Leaflet's own
+    m.off('zoomend', release);
+  };
+  release();
+  m._stop = () => {
+    release();
+    m._stop();
+    if (m._containerId === undefined) return m; // it is being removed
+    m._move(m.getCenter(), m.getZoom());
+    m.fire('zoom'); // the tiles of this zoom, not the ones it left from
+    m._moveEnd(true);
+    return m;
+  };
+  m.on('zoomend', release); // it arrived
+}
+
+/**
+ * Moves the map in one even motion, with an equally soft start and end. A change of zoom happens around the one point that
+ * stays where it is, so the map never swoops out and back in as `flyTo` does.
+ */
+function glideTo(map: L.Map, center: L.LatLng, zoom: number): void {
+  const m = map as Movable;
+  const size = m.getSize();
+  if (prefersReducedMotion() || size.x <= 0 || size.y <= 0) {
+    m.setView(center, zoom, { animate: false });
+    return;
+  }
+  m._stop();
+  if (m._animatingZoom) m._onZoomTransitionEnd();
+  const z0 = m.getZoom();
+  const from = m.getCenter();
+  const a = m.project(from, z0);
+  const b = m.project(center, z0);
+  const zooms = Math.abs(zoom - z0) > 0.01;
+  if (!zooms && a.distanceTo(b) < 2) return;
+  // Too far to follow with the eye.
+  if (a.distanceTo(b) > 3 * Math.max(size.x, size.y) && Math.abs(zoom - z0) < 3) {
+    m.flyTo(center, zoom, { duration: 1.4 });
+    settleIfStopped(m);
+    return;
+  }
+  const ms = GLIDE_MS + 120 * Math.abs(zoom - z0);
+  const full = 1 - 2 ** (z0 - zoom);
+  const way = b.subtract(a);
+  let begun = 0;
+  let gone = L.point(0, 0);
+  const frame = (now: number) => {
+    begun ||= now;
+    const t = Math.min(1, (now - begun) / ms);
+    const k = easeInOut(t);
+    if (zooms) {
+      const z = z0 + (zoom - z0) * k;
+      if (t < 1) m._move(m.unproject(a.add(way.multiplyBy((1 - 2 ** (z0 - z)) / full)), z0), z, { flyTo: true });
+      else m._move(center, zoom);
+    } else {
+      const to = way.multiplyBy(k).round();
+      m._rawPanBy(to.subtract(gone));
+      gone = to;
+      m.fire('move');
+    }
+    if (t < 1) m._flyToFrame = L.Util.requestAnimFrame(frame);
+    else m._moveEnd(zooms);
+  };
+  m._moveStart(zooms);
+  // What comes into view loads now, not on arrival: no empty edges on the way. (Zooming in, all of it is in view already.)
+  if (zoom - z0 < 0.01) {
+    const at = m as unknown as { _zoom: number };
+    at._zoom = zoom; // a layer works out what is in view from the map's zoom
+    m.eachLayer((l) => {
+      if (!(l instanceof L.GridLayer)) return;
+      const g = l as L.GridLayer & { _update: (c: L.LatLng) => void; _setView: (c: L.LatLng, z: number, noPrune: boolean, noUpdate: boolean) => void };
+      if (zooms) g._setView(center, zoom, true, false);
+      else g._update(center); // `_setView` would also move the tiles there
+    });
+    at._zoom = z0;
+    if (zooms) m._move(from, z0, { flyTo: true, pinch: true }); // back to the size and place they have now
+  }
+  m._flyToFrame = L.Util.requestAnimFrame(frame);
+  if (zooms) settleIfStopped(m);
+}
+
+/** Under floating cards: how far a popup keeps from each edge of the map (it pans the map to fit). Leaflet reads a popup's
+    options once, when it is made, so these two points stay the same objects and change in place. */
+const PopupRoom = createContext<{ autoPanPaddingTopLeft: L.Point; autoPanPaddingBottomRight: L.Point } | undefined>(undefined);
+
+/** What floating cards cover of the map, px. `top`: only when more than the usual room is needed there. */
+interface Inset {
+  left: number;
+  right: number;
+  top?: number;
+  bottom: number;
+}
+
+/** From the middle of the open part of the map to the middle of the whole map. */
+/** With nothing to fit: around `near`, else the whole country (58° wide), in the middle of what the cards leave open. */
+function emptyView(near: LatLng | undefined, inset: Inset): { center: L.LatLng; zoom: number } {
+  const open = typeof window === 'undefined' ? 1000 : Math.max(280, window.innerWidth - inset.left - inset.right);
+  const zoom = near ? 11 : Math.min(4, Math.log2((open * 360) / (256 * 58)));
+  const crs = L.CRS.EPSG3857;
+  const middle = L.latLng(toLL(near ?? US_CENTER));
+  return { center: inset.top === undefined ? middle : crs.pointToLatLng(crs.latLngToPoint(middle, zoom).add(coveredShift(inset)), zoom), zoom };
+}
+
+const coveredShift = (inset: Inset) => L.point((inset.right - inset.left) / 2, inset.top === undefined ? 0 : (inset.bottom - inset.top) / 2);
+
+/**
+ * How far fitted content keeps from the top: clear of the app's top bar or the map's own buttons up there, with room for
+ * the pin that stands on the point. A small map (in a dialog on a phone) gives up less.
+ */
+const topPad = (px: number, inset: Inset) =>
+  inset.top ? inset.top : inset.right || typeof window === 'undefined' || window.innerWidth > 860 ? 104 : Math.max(px, 72);
+
+/** Room around fitted content, clear of a panel floating over a side of the map (and the bar above it). */
+const fitPadding = (px: number, inset: Inset): L.FitBoundsOptions => ({
+  paddingTopLeft: [px + inset.left, topPad(px, inset)],
+  paddingBottomRight: [px + inset.right, px + inset.bottom],
+});
+
+/** Whether all of `lb` is on screen and, on a map under floating cards, clear of them. */
+function inView(map: L.Map, lb: L.LatLngBounds, inset: Inset): boolean {
+  if (!map.getBounds().contains(lb)) return false;
+  if (inset.top === undefined && !inset.right) return true;
+  const size = map.getSize();
+  const nw = map.latLngToContainerPoint(lb.getNorthWest());
+  const se = map.latLngToContainerPoint(lb.getSouthEast());
+  return nw.x >= inset.left && nw.y >= (inset.top ?? 0) && se.x <= size.x - inset.right && se.y <= size.y - inset.bottom;
+}
+
+/** Leaflet's zoom buttons with one more: back to what the map is about (`FitView` knows what that is). */
+function MapButtons({ position }: { position: L.ControlPosition }) {
+  const map = useMap();
+  useEffect(() => {
+    const zoom = L.control.zoom({ position }).addTo(map);
+    const button = L.DomUtil.create('button', 'rm-recenter', zoom.getContainer());
+    button.type = 'button';
+    button.title = 'Recenter the map';
+    button.setAttribute('aria-label', button.title);
+    button.innerHTML =
+      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg>';
+    L.DomEvent.disableClickPropagation(button);
+    L.DomEvent.on(button, 'click', () => void map.fire('recenter'));
+    return () => void zoom.remove();
+  }, [map, position]);
+  return null;
 }
 
 /** Fits the view when the visible target extent changes; with only waypoints, moves only if one is off screen or the view is far wider than the points. */
@@ -1016,28 +1413,37 @@ function FitView({
   waypoints,
   guidePath,
   areaCorners: area,
+  focus,
+  inset,
+  initialCenter,
+  screen,
+  backdrop,
+  hold,
 }: {
   routes: RouteCandidate[];
   waypoints: Waypoint[];
   guidePath?: LatLng[];
   /** Two opposite corners of the area to fit when there are no routes. */
   areaCorners?: LatLng[];
+  /** The route the user just picked: fitted once per object, and again when the map changes size. */
+  focus?: { id: string };
+  inset: Inset;
+  /** Where the map started when it had nothing to fit. */
+  initialCenter?: LatLng;
+  screen?: string;
+  backdrop?: boolean;
+  /** True while something else (the active cue) owns the view, so a resize must not refit. */
+  hold: boolean;
 }) {
   const map = useMap();
   // Leaving the step mid-animation used to throw "_leaflet_pos" from Leaflet's zoom-transition handler.
-  // Finish any running animation before the map is torn down (the late timer then no-ops).
-  useEffect(
-    () => () => {
-      const m = map as L.Map & { _animatingZoom?: boolean; _onZoomTransitionEnd?: () => void };
-      try {
-        m.stop();
-        if (m._animatingZoom) m._onZoomTransitionEnd?.();
-      } catch {
-        /* map already removed */
-      }
-    },
-    [map],
-  );
+  // The map is removed before this component's own cleanup runs, so call the animation off as it goes (the late timer then no-ops).
+  useEffect(() => {
+    const m = map as L.Map & { _animatingZoom?: boolean };
+    m.on('unload', () => {
+      m._animatingZoom = false;
+    });
+  }, [map]);
   const routeBounds = useMemo(
     () => (routes.length || guidePath?.length ? boundsOf(routes, guidePath ?? []) : undefined),
     [routes, guidePath],
@@ -1051,11 +1457,134 @@ function FitView({
         : `w:${waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('|')}`;
   const prevFitKey = useRef(fitKey);
   const prevMode = useRef(mode);
+  // A panel or strip opening beside the map changes its size after the fit. Fit again then, unless the user has
+  // moved the map since.
+  const moved = useRef(false);
+  const refit = useRef<() => void>(() => {});
+  const near = useRef(initialCenter);
+  /** Nothing has been fitted yet: the map shows the country, or the surroundings of `near`. */
+  const untouched = useRef(mode === 'waypoints' && !waypoints.length);
+  /** The picked route still on screen, until the whole set changes. */
+  const focused = useRef<string | undefined>(undefined);
+  const focusBounds = () => {
+    const r = routes.find((x) => x.id === focused.current);
+    return r && boundsOf([r], []);
+  };
+  refit.current = () => {
+    if (moved.current || hold) return;
+    if (mode === 'waypoints') {
+      // Nothing on the map yet: keep the country in the middle of the room there is.
+      if (waypoints.length || inset.top === undefined || !untouched.current) return;
+      const { center, zoom } = emptyView(near.current, inset);
+      map.setView(center, zoom, { animate: !prefersReducedMotion() });
+      return;
+    }
+    const b = mode === 'routes' ? (focusBounds() ?? routeBounds) : boundsOf([], area!);
+    if (!b) return;
+    const options = { ...fitPadding(28, inset), maxZoom: mode === 'routes' ? 15 : 14, animate: !prefersReducedMotion() };
+    map.fitBounds(L.latLngBounds([b.south, b.west], [b.north, b.east]), options);
+  };
+  useEffect(() => {
+    const el = map.getContainer();
+    const onMoved = () => {
+      moved.current = true;
+    };
+    let timer = 0;
+    const onResize = () => {
+      window.clearTimeout(timer);
+      // After any running zoom animation (0.25 s), which would otherwise end on the old view.
+      timer = window.setTimeout(() => refit.current(), 300);
+    };
+    el.addEventListener('pointerdown', onMoved);
+    el.addEventListener('wheel', onMoved, { passive: true });
+    el.addEventListener('keydown', onMoved);
+    map.on('resize', onResize);
+    return () => {
+      window.clearTimeout(timer);
+      el.removeEventListener('pointerdown', onMoved);
+      el.removeEventListener('wheel', onMoved);
+      el.removeEventListener('keydown', onMoved);
+      map.off('resize', onResize);
+    };
+  }, [map]);
+  // Cards over the map folding or opening leave its size alone, but not the room between them.
+  const cover = inset.top === undefined ? '' : `${inset.left},${inset.top},${inset.right},${inset.bottom}`;
+  const lastCover = useRef(cover);
+  const lastScreen = useRef(screen);
+  const arriving = useRef(false);
+  useEffect(() => {
+    if (lastCover.current === cover) return;
+    lastCover.current = cover;
+    if (arriving.current || lastScreen.current !== screen) return; // see `arrive`
+    const timer = window.setTimeout(() => refit.current(), 600); // once they are in place
+    return () => window.clearTimeout(timer);
+  }, [cover]);
+  /** Another screen shows the map now: what it has to show comes into view, unless it is already. */
+  const arrive = useRef<(asked?: boolean) => void>(() => {});
+  /** `asked`: with the recenter button, so to exactly there, however little that is. */
+  arrive.current = (asked = false) => {
+    if (backdrop && !asked) return;
+    const show = (b: Bounds | undefined, pad: number, maxZoom: number) => {
+      if (!b) return;
+      untouched.current = false;
+      moved.current = false;
+      const lb = L.latLngBounds([b.south, b.west], [b.north, b.east]);
+      const to = (map as Movable)._getBoundsCenterZoom(lb, { ...fitPadding(pad, inset), maxZoom });
+      const spare = to.zoom - map.getZoom();
+      if (!asked && spare > -0.05 && spare < SAME_ZOOM) {
+        if (inView(map, lb, inset)) return;
+        to.center = map.unproject(map.project(lb.getCenter(), map.getZoom()).add(coveredShift(inset)), map.getZoom());
+        to.zoom = map.getZoom();
+      }
+      glideTo(map, to.center, to.zoom);
+    };
+    if (mode === 'routes') return show(focusBounds() ?? routeBounds, 28, 15);
+    if (mode === 'area') return show(boundsOf([], area!), 28, 14);
+    if (waypoints.length) return show(boundsOf([], waypoints), 40, waypoints.length > 1 ? 14 : 12);
+    // Nothing of its own: the map stays where it is, only the country moves to the middle of the room there is.
+    if (!asked && (moved.current || !untouched.current)) {
+      moved.current = true;
+      return;
+    }
+    const placed = near.current;
+    near.current ??= initialCenter;
+    if (asked) {
+      near.current = initialCenter ?? near.current;
+      moved.current = false;
+      untouched.current = true;
+    }
+    const { center, zoom } = emptyView(near.current, inset);
+    if (asked || near.current !== placed) return glideTo(map, center, zoom);
+    const z = map.getZoom();
+    glideTo(map, map.unproject(map.project(toLL(near.current ?? US_CENTER), z).add(coveredShift(inset)), z), z);
+  };
+  useEffect(() => {
+    const recenter = () => arrive.current(true);
+    map.on('recenter', recenter);
+    return () => void map.off('recenter', recenter);
+  }, [map]);
+  useEffect(() => {
+    if (lastScreen.current === screen) return;
+    lastScreen.current = screen;
+    prevFitKey.current = fitKey;
+    prevMode.current = mode;
+    focused.current = undefined;
+    // Once the new screen's cards have been measured.
+    arriving.current = true;
+    const timer = window.setTimeout(() => {
+      arriving.current = false;
+      arrive.current();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [screen]);
   useEffect(() => {
     if (prevFitKey.current === fitKey) return; // MapContainer already started at these bounds (also StrictMode-safe).
     const wasMode = prevMode.current;
+    if (mode !== 'waypoints' || waypoints.length) untouched.current = false;
     prevFitKey.current = fitKey;
     prevMode.current = mode;
+    moved.current = false;
+    focused.current = undefined;
     const animate = !prefersReducedMotion();
     if (mode === 'routes') {
       if (!routeBounds) return;
@@ -1063,14 +1592,14 @@ function FitView({
       const size = map.getSize();
       if (wasMode === 'routes' && size.x > 0 && size.y > 0) {
         const targetZoom = Math.min(15, map.getBoundsZoom(lb, false, L.point(28, 28)));
-        if (map.getBounds().contains(lb) && Math.abs(targetZoom - map.getZoom()) <= 1) return;
+        if (inView(map, lb, inset) && Math.abs(targetZoom - map.getZoom()) <= 1) return;
       }
-      fitBoundsSmooth(map, lb, { padding: [28, 28], maxZoom: 15, animate });
+      fitBoundsSmooth(map, lb, { pad: 28, inset, maxZoom: 15, animate });
       return;
     }
     if (mode === 'area') {
       const ab = boundsOf([], area!);
-      if (ab) fitBoundsSmooth(map, L.latLngBounds([ab.south, ab.west], [ab.north, ab.east]), { padding: [28, 28], maxZoom: 14, animate });
+      if (ab) fitBoundsSmooth(map, L.latLngBounds([ab.south, ab.west], [ab.north, ab.east]), { pad: 28, inset, maxZoom: 14, animate });
       return;
     }
     const b = boundsOf([], waypoints);
@@ -1085,10 +1614,42 @@ function FitView({
         : size.x > 0 && size.y > 0
           ? Math.min(14, map.getBoundsZoom(lb, false, L.point(40, 40))) - zoom <= 1
           : true;
-    if (map.getBounds().contains(lb) && closeEnough) return;
-    if (waypoints.length === 1) map.setView(lb.getCenter(), Math.max(zoom, 12), { animate });
-    else fitBoundsSmooth(map, lb, { padding: [40, 40], maxZoom: 14, animate });
+    const covered =
+      inset.right > 0 &&
+      waypoints.some((w) => {
+        const at = map.latLngToContainerPoint(toLL(w));
+        return at.x > map.getSize().x - inset.right - 16 || at.y < topPad(0, inset);
+      });
+    if (inView(map, lb, inset) && closeEnough && !covered) return;
+    if (waypoints.length === 1) {
+      const z = Math.max(zoom, 12);
+      const by = coveredShift(inset);
+      map.setView(by.x || by.y ? map.unproject(map.project(lb.getCenter(), z).add(by), z) : lb.getCenter(), z, { animate });
+    } else fitBoundsSmooth(map, lb, { pad: 40, inset, maxZoom: 14, animate });
   }, [fitKey]);
+  // After the effect above, which forgets the old pick. Later changes to the routes keep the view the user has.
+  useEffect(() => {
+    if (!focus) return;
+    focused.current = focus.id;
+    const b = focusBounds();
+    if (!b) return;
+    moved.current = false;
+    const lb = L.latLngBounds([b.south, b.west], [b.north, b.east]);
+    const options = { ...fitPadding(28, inset), maxZoom: 15 };
+    const size = map.getSize();
+    if (prefersReducedMotion() || size.x <= 0 || size.y <= 0) map.fitBounds(lb, { ...options, animate: false });
+    else {
+      const fit = Math.min(15, map.getBoundsZoom(lb, false, L.point(56 + inset.left + inset.right, topPad(28, inset) + 28 + inset.bottom)));
+      // Already about as big as it gets: glide over without zooming out and in, which is hard on the eyes.
+      if (inView(map, lb, inset) && Math.abs(fit - map.getZoom()) < 0.75) {
+        const middle = map.project(lb.getCenter(), map.getZoom()).add(coveredShift(inset));
+        map.panTo(map.unproject(middle, map.getZoom()), { animate: true, duration: 0.9, easeLinearity: 0.5 });
+      } else {
+        map.flyToBounds(lb, { ...options, duration: 1 });
+        settleIfStopped(map);
+      }
+    }
+  }, [focus]);
   return null;
 }
 
@@ -1173,7 +1734,8 @@ function AreaDrawer({ onDraw, onCancel }: { onDraw: (b: GeoBounds) => void; onCa
       if (bounds && isValidBounds(bounds)) onDrawRef.current(bounds);
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      // An open dialog takes it; `defaultPrevented`: one that has just closed.
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
       release();
       onCancelRef.current?.();
     };
@@ -1274,6 +1836,7 @@ function MapTapHandler(props: MapTapHandlerProps) {
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
   const popupRef = useRef<L.Popup>(null);
+  const room = useContext(PopupRoom);
   /** The input that started the current click: Leaflet's click event does not say whether it came from a finger. */
   const lastPointer = useRef('mouse');
   /** Set in `preclick`, before the open popup closes itself on that same tap. */
@@ -1362,8 +1925,7 @@ function MapTapHandler(props: MapTapHandlerProps) {
       closeButton={false}
       className="rm-confirm-popup"
       // Clear of the zoom buttons (top left) and Live traffic (top right): map controls sit above popups.
-      autoPanPaddingTopLeft={[60, 60]}
-      autoPanPaddingBottomRight={[16, 16]}
+      {...(room ?? { autoPanPaddingTopLeft: [60, 60], autoPanPaddingBottomRight: [16, 16] })}
     >
       <div className="rm-confirm stack gap-sm">
         <p className="rm-confirm-text">{ask.prompt}</p>
@@ -1633,6 +2195,7 @@ const ControlMarker = memo(
     onSignalWaitOverride,
     onPopup,
   }: ControlMarkerProps) {
+    const room = useContext(PopupRoom);
     const markerRef = useRef<L.Marker | null>(null);
     const position = useMemo<[number, number]>(() => [c.lat, c.lng], [c.lat, c.lng]);
     const label = CONTROL_NAME[c.kind];
@@ -1671,7 +2234,7 @@ const ControlMarker = memo(
           {values ? ` · ${status}` : ''}
         </Tooltip>
         {/* Leaflet's popup pane: inheriting the marker's rm-controls pane (z 580) put cue markers (z 600) on top of it. */}
-        <Popup pane="popupPane" autoPanPadding={[24, 24]} minWidth={values ? 220 : 50}>
+        <Popup pane="popupPane" {...(room ?? { autoPanPadding: [24, 24] })} minWidth={values ? 220 : 50}>
           {popupOpen && (
             <div className="rm-popup">
               <div className="rm-popup-kind">{label}</div>

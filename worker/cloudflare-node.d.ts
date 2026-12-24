@@ -19,6 +19,7 @@ interface WorkerEnv {
   VEHICLE_CACHE?: KvNamespaceLike;
   USER_DB?: import('../server/lib/userDb').D1Like;
   VEHICLE_CATALOG_URL?: string;
+  CONTROL_TILES_URL?: string;
   /** Secret: Cloudflare Pages deploy hook URL (starts a production build of `main`). */
   PAGES_DEPLOY_HOOK_URL?: string;
   [key: string]: unknown;

@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { searchAddresses } from './geocodeApi';
 import type { GeocodeResult } from '../../shared/api';
 import type { LatLng, Waypoint } from '../../shared/types';
-import { isInUnitedStates } from '../../shared/usBoundary';
+import { knownOutsideUs, useUsBoundary } from '../../shared/usBoundaryLazy';
 import { isFilled } from './waypoints';
 
 export interface AddressInputProps {
@@ -65,6 +65,9 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
     if (!editing || movedElsewhere) setText(value.label);
   }, [value.label, value.lat, value.lng, editing]);
 
+  const typedCoords = editing && COORDS_RE.test(text.trim());
+  const usBorder = useUsBoundary(typedCoords);
+  const waitForBorder = typedCoords && usBorder === 'loading';
   useEffect(() => {
     const q = text.trim();
     if (!editing || q.length < 2) {
@@ -73,10 +76,14 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
       return;
     }
     const coordMatch = q.match(COORDS_RE);
-    if (coordMatch) {
+    if (waitForBorder) {
+      setStatus('loading');
+      return;
+    }
+    if (coordMatch && usBorder === 'ready') {
       const lat = Number(coordMatch[1]);
       const lng = Number(coordMatch[2]);
-      if (isInUnitedStates({ lat, lng })) {
+      if (!knownOutsideUs({ lat, lng })) {
         const label = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
         setResults([{ id: `coords-${label}`, label, kind: 'Coordinates', lat, lng }]);
         setStatus('ready');
@@ -109,7 +116,7 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
       window.clearTimeout(t);
     };
     // `near` only biases ranking; don't re-search when it moves.
-  }, [text, editing]);
+  }, [text, editing, waitForBorder]);
 
   useEffect(() => () => window.clearTimeout(blurTimer.current), []);
 
@@ -210,8 +217,8 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
           {open && (status === 'error' || (status === 'ready' && results.length === 0)) && (
             <div className="ai-list ai-msg" role="status">
               {status === 'error'
-                ? 'Address search is unavailable. Click the map to place this point.'
-                : 'No US matches. Try a fuller address or click the map.'}
+                ? 'Address search is unavailable. Pick this point on the map.'
+                : 'No US matches. Try a fuller address or pick the point on the map.'}
             </div>
           )}
           <ul id={listId} role="listbox" aria-label={`${label} suggestions`} className="ai-list" hidden={!open || results.length === 0}>

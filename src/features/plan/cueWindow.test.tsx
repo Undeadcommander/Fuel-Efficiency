@@ -28,8 +28,8 @@ beforeAll(() => {
 afterEach(cleanup);
 
 describe('CueTimeline expanded window', () => {
-  const ui = (cues: DrivingCue[], routeId: string) => (
-    <CueTimeline cues={cues} vehicle={CIVIC_2020} onSelect={() => undefined} signals={DEFAULT_SIGNAL_SETTINGS} route={{ ...SAMPLE_ECO_ROUTE, id: routeId }} />
+  const ui = (cues: DrivingCue[], routeId: string, lengthM = SAMPLE_ECO_ROUTE.lengthM) => (
+    <CueTimeline cues={cues} vehicle={CIVIC_2020} onSelect={() => undefined} signals={DEFAULT_SIGNAL_SETTINGS} route={{ ...SAMPLE_ECO_ROUTE, id: routeId, lengthM }} />
   );
 
   it('keeps the expanded page count when the same route is re-planned (new cues array)', () => {
@@ -42,11 +42,19 @@ describe('CueTimeline expanded window', () => {
     expect(rendered()).toBe(expanded);
   });
 
+  it('keeps it when a traffic refresh gives the same road another id', () => {
+    const { rerender } = render(ui(makeCues(350), 'r1'));
+    fireEvent.click(screen.getByRole('button', { name: /show more cues/i }));
+    const expanded = rendered();
+    rerender(ui(makeCues(350), 'r2'));
+    expect(rendered()).toBe(expanded);
+  });
+
   it('starts over at the first page for a different route', () => {
     const { rerender } = render(ui(makeCues(350), 'r1'));
     const first = rendered();
     fireEvent.click(screen.getByRole('button', { name: /show more cues/i }));
-    rerender(ui(makeCues(350), 'r2'));
+    rerender(ui(makeCues(350), 'r2', SAMPLE_ECO_ROUTE.lengthM + 900));
     expect(rendered()).toBe(first);
   });
 });

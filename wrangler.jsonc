@@ -22,6 +22,9 @@
     // Static EPA vehicle catalog published by the frontend deploy: answers vehicle menus/records when fueleconomy.gov
     // is down and KV has nothing (server/lib/vehicleCatalogSource.ts).
     "VEHICLE_CATALOG_URL": "https://throttle-coach.pages.dev/vehicles/v1",
+    // Our own stop signs and traffic lights, published by the frontend deploy (server/lib/controlPacks.ts). Areas the
+    // files do not cover fall back to the public Overpass servers.
+    "CONTROL_TILES_URL": "https://throttle-coach.pages.dev/control-tiles/v1",
     // Synced account data is encrypted at rest with the USER_DATA_KEY secret (server/lib/userDataCrypto.ts). Without
     // a valid key, accounts turn off instead of storing plaintext: set the secret before deploying. NEVER roll this
     // Worker back to a version from before encryption (2026-12-17): it can't read the encrypted rows. See AGENTS.md.

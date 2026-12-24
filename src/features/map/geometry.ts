@@ -279,3 +279,11 @@ export function stableCueKeys(cues: readonly Pick<DrivingCue, 'kind' | 'atDistan
     return n === 0 ? base : `${base}#${n}`;
   });
 }
+
+/** Names the road a route takes: the same after a traffic refresh or a light edit, another one for another trip. */
+export function roadKey(route: Pick<RouteCandidate, 'lengthM' | 'points'>): string {
+  const at = (p?: LatLng) => (p ? `${p.lat.toFixed(4)},${p.lng.toFixed(4)}` : '');
+  const { points } = route;
+  // Not the id: providers hand out a new one for the same road on every request.
+  return `${Math.round(route.lengthM)}|${at(points[0])}|${at(points[points.length >> 1])}|${at(points[points.length - 1])}`;
+}

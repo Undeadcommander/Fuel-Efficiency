@@ -1,29 +1,35 @@
 /**
- * Spirited drives UI chrome state (WORKSTREAM D): whether the Preferences drawer is open and which tab it shows.
- * Kept out of SpiritedDrives so opening the drawer or switching tabs re-renders only the bar and the drawer, not the
- * map and the card list.
+ * Go for a drive: which part of the left panel is showing. Shared by the panel and the top bar's Area and Mix items
+ * (DrivesSummary), and kept out of SpiritedDrives so opening the preferences doesn't re-render the map.
  */
 import { create } from 'zustand';
 
-export type PrefsTab = 'roads' | 'safety';
+export type DrivesTab = 'nearby' | 'mine';
 
 interface DrivesUiState {
+  tab: DrivesTab;
+  /** The road preferences are showing in place of the list. */
   prefsOpen: boolean;
-  prefsTab: PrefsTab;
-  openPrefs: (tab?: PrefsTab) => void;
-  togglePrefs: () => void;
+  /** The area form was opened again after a search (it is always open before the first one). */
+  areaOpen: boolean;
+  setTab: (tab: DrivesTab) => void;
+  openPrefs: () => void;
   closePrefs: () => void;
-  setPrefsTab: (tab: PrefsTab) => void;
-  /** Closed, on the Roads tab: leaving the page starts it fresh next time. */
+  /** Shows the area form, wherever the panel was. */
+  openArea: () => void;
+  closeArea: () => void;
+  /** Leaving the page starts it fresh next time. */
   reset: () => void;
 }
 
+const FRESH = { tab: 'nearby' as DrivesTab, prefsOpen: false, areaOpen: false };
+
 export const useDrivesUi = create<DrivesUiState>()((set) => ({
-  prefsOpen: false,
-  prefsTab: 'roads',
-  openPrefs: (tab) => set((s) => ({ prefsOpen: true, prefsTab: tab ?? s.prefsTab })),
-  togglePrefs: () => set((s) => ({ prefsOpen: !s.prefsOpen })),
+  ...FRESH,
+  setTab: (tab) => set({ tab, prefsOpen: false }),
+  openPrefs: () => set({ prefsOpen: true, tab: 'nearby' }),
   closePrefs: () => set({ prefsOpen: false }),
-  setPrefsTab: (prefsTab) => set({ prefsTab }),
-  reset: () => set({ prefsOpen: false, prefsTab: 'roads' }),
+  openArea: () => set({ areaOpen: true, prefsOpen: false, tab: 'nearby' }),
+  closeArea: () => set({ areaOpen: false }),
+  reset: () => set(FRESH),
 }));

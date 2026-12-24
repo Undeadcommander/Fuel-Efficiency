@@ -90,8 +90,12 @@ export function stopWaitS(c: ControlLike, s: SignalSettings = DEFAULT_SIGNAL_SET
   return Number.isFinite(w) ? Math.min(RED_WAIT_RANGE_S.max, Math.max(RED_WAIT_RANGE_S.min, w)) : STOP_DWELL_S.signal;
 }
 
-/** Validate settings from storage or input; anything malformed falls back to the defaults. */
+/** Settings this has already checked: the engine asks again for every route, and there can be thousands of overrides. */
+const checked = new WeakSet<object>();
+
+/** Validate settings from storage or input; anything malformed falls back to the defaults. (Settings are never mutated.) */
 export function sanitizeSignalSettings(v: unknown): SignalSettings {
+  if (v && typeof v === 'object' && checked.has(v)) return v as SignalSettings;
   const o = (v && typeof v === 'object' ? v : {}) as Partial<SignalSettings>;
   // Finite numbers are clamped into range; anything else (NaN, strings, missing) falls back.
   const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
@@ -99,15 +103,18 @@ export function sanitizeSignalSettings(v: unknown): SignalSettings {
   const wait = (x: unknown, dflt: number) => (num(x) ? Math.min(RED_WAIT_RANGE_S.max, Math.max(RED_WAIT_RANGE_S.min, x)) : dflt);
   const keyed = (src: unknown, clamp: (x: number) => number) => {
     const out: Record<string, number> = {};
+    let kept = 0;
     if (src && typeof src === 'object') {
       for (const [k, x] of Object.entries(src)) {
-        if (Object.keys(out).length >= MAX_OVERRIDES) break;
-        if (/^-?\d+\.\d{4},-?\d+\.\d{4}$/.test(k) && num(x)) out[k] = clamp(x);
+        if (kept >= MAX_OVERRIDES) break;
+        if (!/^-?\d+\.\d{4},-?\d+\.\d{4}$/.test(k) || !num(x)) continue;
+        out[k] = clamp(x);
+        kept++;
       }
     }
     return out;
   };
-  return {
+  const clean: SignalSettings = {
     redChance: chance(o.redChance, DEFAULT_SIGNAL_SETTINGS.redChance),
     pedestrianRedChance: chance(o.pedestrianRedChance, DEFAULT_SIGNAL_SETTINGS.pedestrianRedChance),
     overrides: keyed(o.overrides, (x) => chance(x, 0)),
@@ -115,4 +122,6 @@ export function sanitizeSignalSettings(v: unknown): SignalSettings {
     waitOverrides: keyed(o.waitOverrides, (x) => wait(x, 0)),
     smartDefaults: typeof o.smartDefaults === 'boolean' ? o.smartDefaults : DEFAULT_SIGNAL_SETTINGS.smartDefaults,
   };
+  checked.add(clean);
+  return clean;
 }

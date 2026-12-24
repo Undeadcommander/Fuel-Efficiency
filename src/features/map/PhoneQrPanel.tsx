@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { encode } from 'uqr';
+import { useDismiss } from '../../shell/useDismiss';
 import './PhoneQrPanel.css';
 
 export interface PhoneQrPanelProps {
@@ -12,6 +13,8 @@ export interface PhoneQrPanelProps {
   size?: 'sm';
   /** Optional callback fired when the panel is opened (lets OpenInMaps trigger a route check). */
   onOpen?: () => void;
+  /** The main action of its row: a filled button, with the code in a popover that closes on a press outside. */
+  primary?: boolean;
 }
 
 type MapApp = 'google' | 'apple';
@@ -43,12 +46,15 @@ function buildQr(text: string): { total: number; d: string } | null {
   }
 }
 
-export function PhoneQrPanel({ googleUrl, appleUrl, routeName, statusNote, size, onOpen }: PhoneQrPanelProps) {
+export function PhoneQrPanel({ googleUrl, appleUrl, routeName, statusNote, size, onOpen, primary = false }: PhoneQrPanelProps) {
   const [open, setOpen] = useState(false);
   const [app, setApp] = useState<MapApp>('google');
   const [copyMsg, setCopyMsg] = useState('');
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const dismiss = useCallback(() => setOpen(false), []);
+  useDismiss(open && primary, dismiss, root, triggerRef);
 
   const activeUrl = app === 'google' ? googleUrl : appleUrl;
   const appLabel = app === 'google' ? 'Google Maps' : 'Apple Maps';
@@ -85,7 +91,8 @@ export function PhoneQrPanel({ googleUrl, appleUrl, routeName, statusNote, size,
 
   return (
     <div
-      className="phone-qr"
+      ref={root}
+      className={`phone-qr ${primary ? 'is-popover' : ''}`}
       onKeyDown={(e) => {
         if (open && e.key === 'Escape') {
           e.stopPropagation();
@@ -96,7 +103,7 @@ export function PhoneQrPanel({ googleUrl, appleUrl, routeName, statusNote, size,
       <button
         type="button"
         ref={triggerRef}
-        className={`btn${size === 'sm' ? ' sm' : ''}`}
+        className={`btn${size === 'sm' ? ' sm' : ''}${primary ? ' primary' : ''}`}
         aria-expanded={open}
         aria-controls={panelId}
         onClick={toggle}

@@ -1,13 +1,18 @@
-/** WORKSTREAM C: driving cues grouped by mile; click to focus a cue on the map and chart. */
-import { memo, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+/**
+ * WORKSTREAM C: driving cues in the drive's named stretches (or by mile without them); click to focus a cue on the map
+ * and chart.
+ */
+import { Fragment, memo, type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { validControls } from '../../engine/cues/features';
 import { isLight, signalKey } from '../../shared/signals';
 import type { CueKind, DrivingCue, RouteCandidate, SignalEstimate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
 import { formatMiles, formatMph, metersToMiles } from '../../shared/units';
+import { ChevronDown } from '../../shell/icons';
 import { useAppStore } from '../../state/store';
 import { ControlGlyph } from './ControlGlyph';
 import { CONTROL_META, CUE_META, CUE_ORDER, cueColor } from './cueMeta';
-import { stableCueKeys } from '../map/geometry';
+import { roadKey, stableCueKeys } from '../map/geometry';
+import { prefersReducedMotion } from '../map/mapEnv';
 import {
   controlForCue,
   hasEstimatedPart,
@@ -20,7 +25,8 @@ import {
   sameLightValues,
   type LightValues,
 } from './LightEditor';
-import { cueSavingText } from './planFormat';
+import type { Leg } from './legs';
+import { cueSavingText, mileText } from './planFormat';
 
 const CUE_PAGE_SIZE = 100;
 
@@ -35,6 +41,16 @@ export interface CueTimelineProps {
   onSignalWaitOverride?: (key: string, waitS: number | undefined) => void;
   /** Selected route for per-light estimates and turn-on-red context (defaults to app store). */
   route?: RouteCandidate;
+  /** Named stretches to group by, each one collapsible (the first starts open). Without them cues are grouped by mile. */
+  legs?: readonly Leg[];
+  /** Something to show at the top of an open stretch (a tip for the car). */
+  legNote?: (leg: Leg) => ReactNode;
+}
+
+/** The nearest ancestor that scrolls the list (the drive panel on a desktop); undefined when the page itself does. */
+function scrollerOf(el: HTMLElement | null): HTMLElement | undefined {
+  const panel = el?.closest<HTMLElement>('.ws-panel');
+  return panel && panel.scrollHeight > panel.clientHeight && getComputedStyle(panel).overflowY !== 'visible' ? panel : undefined;
 }
 
 export function CueTimeline({
@@ -46,6 +62,8 @@ export function CueTimeline({
   onSignalOverride,
   onSignalWaitOverride,
   route: routeProp,
+  legs,
+  legNote,
 }: CueTimelineProps) {
   const storeSignals = useAppStore((s) => s.signals);
   const storeSetOverride = useAppStore((s) => s.setSignalOverride);
@@ -75,7 +93,8 @@ export function CueTimeline({
   const [hidden, setHidden] = useState<Set<CueKind>>(() => new Set());
   // How many cues are rendered, per route: a re-plan of the same route (e.g. editing one light) hands over a new
   // cues array, and must not collapse the list back to the first page (that would unmount an open light editor).
-  const routeKey = route?.id;
+  // By road: a traffic refresh can hand out other ids.
+  const routeKey = useMemo(() => route && roadKey(route), [route]);
   const [windowState, setWindowState] = useState<{ routeKey: string | undefined; count: number }>(() => ({
     routeKey,
     count: CUE_PAGE_SIZE,
@@ -96,7 +115,38 @@ export function CueTimeline({
     const k = stableCueKeys(cues);
     return new Map(cues.map((c, i) => [c, k[i]] as const));
   }, [cues]);
-  const visible = useMemo(() => cues.filter((c) => !hidden.has(c.kind)), [cues, hidden]);
+  // Which stretches are open, per route. Closed ones render no cues at all.
+  const [openLegs, setOpenLegs] = useState<{ routeKey: string | undefined; ids: ReadonlySet<string> }>(() => ({ routeKey, ids: new Set(['leg-0']) }));
+  const openIds = useMemo(() => (openLegs.routeKey === routeKey ? openLegs.ids : new Set(['leg-0'])), [openLegs, routeKey]);
+  const legOf = useCallback((c: DrivingCue) => legs?.find((l) => c.atDistanceM < l.endM), [legs]);
+  const setLeg = useCallback(
+    (id: string, open: boolean) =>
+      setOpenLegs((prev) => {
+        const ids = new Set(prev.routeKey === routeKey ? prev.ids : ['leg-0']);
+        if (open) ids.add(id);
+        else ids.delete(id);
+        return { routeKey, ids };
+      }),
+    [routeKey],
+  );
+  const shown = useMemo(() => cues.filter((c) => !hidden.has(c.kind)), [cues, hidden]);
+  const visible = useMemo(
+    () =>
+      legs?.length
+        ? shown.filter((c) => {
+            const leg = legOf(c);
+            return !leg || openIds.has(leg.id);
+          })
+        : shown,
+    [shown, legs, legOf, openIds],
+  );
+  // A cue picked on the map or chart opens the stretch it is in.
+  useEffect(() => {
+    const cue = activeCueId ? cues.find((c) => c.id === activeCueId) : undefined;
+    const leg = cue && legOf(cue);
+    if (leg) setLeg(leg.id, true);
+    // Only when the pick changes: the user may close that stretch again.
+  }, [activeCueId]);
   const baseCount = windowState.routeKey === routeKey ? windowState.count : CUE_PAGE_SIZE;
   const activeIndex = useMemo(() => (activeCueId ? visible.findIndex((c) => c.id === activeCueId) : -1), [visible, activeCueId]);
   const effectiveCount = activeIndex >= baseCount ? activeIndex + 1 : baseCount;
@@ -119,7 +169,7 @@ export function CueTimeline({
       pendingFocusIdRef.current = null;
       el.focus({ preventScroll: true });
     }
-  }, [effectiveCount]);
+  }, [effectiveCount, openIds]);
 
   const showMore = useCallback(() => {
     setWindowState((prev) => {
@@ -130,47 +180,47 @@ export function CueTimeline({
 
   useEffect(() => {
     if (remainingCount <= 0 || typeof IntersectionObserver === 'undefined') return;
-    const root = listRef.current;
     const target = loadMoreRef.current;
-    if (!root || !target) return;
+    if (!target) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (root.clientHeight > 0 && entries.some((e) => e.isIntersecting)) {
-          showMore();
-        }
+        if (entries.some((e) => e.isIntersecting && e.boundingClientRect.height > 0)) showMore();
       },
-      { root, rootMargin: '200px 0px' },
+      { root: scrollerOf(target) ?? null, rootMargin: '200px 0px' },
     );
     observer.observe(target);
     return () => observer.disconnect();
   }, [remainingCount, showMore]);
 
   const groups = useMemo(() => {
-    const out: Array<{ mile: number; cues: DrivingCue[] }> = [];
+    if (legs?.length) return legs.map((leg) => ({ id: leg.id, leg, mile: 0, cues: rendered.filter((c) => legOf(c) === leg) }));
+    const out: Array<{ id: string; leg?: Leg; mile: number; cues: DrivingCue[] }> = [];
     for (const c of rendered) {
       const mile = Math.floor(metersToMiles(c.atDistanceM));
       const last = out[out.length - 1];
       if (last && last.mile === mile) last.cues.push(c);
-      else out.push({ mile, cues: [c] });
+      else out.push({ id: String(mile), mile, cues: [c] });
     }
     return out;
-  }, [rendered]);
+  }, [rendered, legs, legOf]);
+  /** The group the next unrendered cue belongs to: "Show more" goes at its end. */
+  const moreIn = remainingCount > 0 ? (legs?.length ? legOf(visible[rendered.length])?.id : groups[groups.length - 1]?.id) : undefined;
 
   // Bring the active cue into view when it is picked on the map or chart.
   useEffect(() => {
     if (!activeCueId || !listRef.current) return;
     const list = listRef.current;
     const el = list.querySelector<HTMLElement>(`[data-cue-id="${CSS.escape(activeCueId)}"]`);
-    if (!el) return;
-    // Scroll only the timeline's own scroller, never the page (the map must stay in view).
-    const listBox = list.getBoundingClientRect();
+    const scroller = scrollerOf(list);
+    // On a phone this would pull the sheet up over the map it was picked on (Sheet.tsx).
+    if (!el || !scroller || scroller.dataset.sheet === 'peek' || scroller.dataset.sheet === 'half') return;
+    const view = scroller.getBoundingClientRect();
     const box = el.getBoundingClientRect();
-    if (box.top < listBox.top || box.bottom > listBox.bottom) {
-      const top = list.scrollTop + (box.top - listBox.top) - (list.clientHeight - box.height) / 2;
-      if (typeof list.scrollTo === 'function') list.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-      else list.scrollTop = Math.max(0, top);
+    if (box.top < view.top || box.bottom > view.bottom) {
+      const top = scroller.scrollTop + (box.top - view.top) - (scroller.clientHeight - box.height) / 2;
+      scroller.scrollTo?.({ top: Math.max(0, top), behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
     }
-  }, [activeCueId]);
+  }, [activeCueId, openIds]);
 
   // Arrow keys step the selection by one cue; preventDefault keeps the page/list from scrolling instead.
   const onListKeyDown = (e: KeyboardEvent<HTMLOListElement>) => {
@@ -178,14 +228,20 @@ export function CueTimeline({
     const target = e.target as HTMLElement;
     if (!target.matches('button.cue-item')) return;
     e.preventDefault();
-    let base = visible.findIndex((c) => c.id === activeCueId);
-    if (base < 0) base = visible.findIndex((c) => c.id === target.dataset.cueId);
+    let base = shown.findIndex((c) => c.id === activeCueId);
+    if (base < 0) base = shown.findIndex((c) => c.id === target.dataset.cueId);
     if (base < 0) return;
-    const next = Math.min(visible.length - 1, Math.max(0, base + (e.key === 'ArrowDown' ? 1 : -1)));
+    const next = Math.min(shown.length - 1, Math.max(0, base + (e.key === 'ArrowDown' ? 1 : -1)));
     if (next === base) return;
-    const id = visible[next].id;
-    if (next >= effectiveCount) {
-      setWindowState({ routeKey, count: Math.max(effectiveCount, next + 1) });
+    const { id } = shown[next];
+    const leg = legOf(shown[next]);
+    if (leg && !openIds.has(leg.id)) {
+      setLeg(leg.id, true);
+      pendingFocusIdRef.current = id;
+    }
+    const at = visible.indexOf(shown[next]);
+    if (at >= effectiveCount) {
+      setWindowState({ routeKey, count: Math.max(effectiveCount, at + 1) });
       pendingFocusIdRef.current = id;
     }
     onSelect(id);
@@ -204,7 +260,9 @@ export function CueTimeline({
 
   return (
     <div className="cue-timeline stack">
-      <div className="row wrap gap-sm cue-filters" role="group" aria-label="Show cue types">
+      <details className="cue-filters">
+        <summary>{hidden.size ? `Showing ${shown.length} of ${cues.length} cues` : 'Filter cues'}</summary>
+        <div className="row wrap gap-sm" role="group" aria-label="Show cue types">
         {kindsPresent.map((k) => {
           const on = !hidden.has(k);
           const n = kindCounts.get(k) ?? 0;
@@ -224,45 +282,65 @@ export function CueTimeline({
             </button>
           );
         })}
-      </div>
+        </div>
+      </details>
 
-      {visible.length === 0 ? (
+      {shown.length === 0 ? (
         <p className="subtle">All cue types are hidden. Turn one back on above.</p>
       ) : (
         <ol className="cue-groups" ref={listRef} onKeyDown={onListKeyDown}>
-          {groups.map((g) => (
-            <li key={g.mile} className="cue-group">
-              <div className="eyebrow cue-mile">{g.mile === 0 ? 'Start · mile 0' : `Mile ${g.mile}`}</div>
-              <ol className="cue-list">
-                {g.cues.map((c) => {
-                  const control = c.controlKey ? controlForCue(c, lightsByKey) : undefined;
-                  const estimate = signals.smartDefaults ? control?.estimate : undefined;
-                  const noTurnOnRed = Boolean(control?.turnOnRed === 'prohibited' && isRightTurnAtControl(control, route?.maneuvers));
-                  return (
-                    <CueRow
-                      key={keys.get(c)}
-                      cue={c}
-                      active={c.id === activeCueId}
-                      saving={cueSavingText(vehicle, c.savedFuel)}
-                      light={c.controlKey ? lightValues(c.controlKey, c.control, signals, estimate) : undefined}
-                      estimate={estimate}
-                      noTurnOnRed={noTurnOnRed}
-                      onSelect={onSelect}
-                      onOverride={setOverride}
-                      onWaitOverride={setWaitOverride}
-                    />
-                  );
-                })}
-              </ol>
-            </li>
-          ))}
-          {remainingCount > 0 && (
-            <li ref={loadMoreRef} className="cue-more" style={{ flexShrink: 0 }}>
-              <button type="button" className="btn sm" onClick={showMore}>
-                Show more cues ({remainingCount} remaining)
-              </button>
-            </li>
-          )}
+          {groups.map((g) => {
+            const open = !g.leg || openIds.has(g.leg.id);
+            const { leg } = g;
+            return (
+              <li key={g.id} className={`cue-group ${leg ? 'is-leg' : ''}`}>
+                {leg ? (
+                  <button type="button" className="cue-leg" aria-expanded={open} onClick={() => setLeg(leg.id, !open)}>
+                    <span className="cue-leg-text">
+                      <strong>{leg.name}</strong>
+                      <span className="muted">{leg.detail}</span>
+                    </span>
+                    <ChevronDown />
+                  </button>
+                ) : (
+                  <div className="eyebrow cue-mile">{g.mile === 0 ? 'Start · mile 0' : `Mile ${g.mile}`}</div>
+                )}
+                {open && (
+                  <Fragment>
+                    {leg && legNote?.(leg)}
+                    <ol className="cue-list">
+                      {g.cues.map((c) => {
+                        const control = c.controlKey ? controlForCue(c, lightsByKey) : undefined;
+                        const estimate = signals.smartDefaults ? control?.estimate : undefined;
+                        const noTurnOnRed = Boolean(control?.turnOnRed === 'prohibited' && isRightTurnAtControl(control, route?.maneuvers));
+                        return (
+                          <CueRow
+                            key={keys.get(c)}
+                            cue={c}
+                            active={c.id === activeCueId}
+                            saving={cueSavingText(vehicle, c.savedFuel)}
+                            light={c.controlKey ? lightValues(c.controlKey, c.control, signals, estimate) : undefined}
+                            estimate={estimate}
+                            noTurnOnRed={noTurnOnRed}
+                            onSelect={onSelect}
+                            onOverride={setOverride}
+                            onWaitOverride={setWaitOverride}
+                          />
+                        );
+                      })}
+                      {g.id === moreIn && (
+                        <li ref={loadMoreRef} className="cue-more">
+                          <button type="button" className="btn sm" onClick={showMore}>
+                            Show more cues ({remainingCount} remaining)
+                          </button>
+                        </li>
+                      )}
+                    </ol>
+                  </Fragment>
+                )}
+              </li>
+            );
+          })}
         </ol>
       )}
     </div>
@@ -314,17 +392,21 @@ const CueRow = memo(
             {c.control ? <ControlGlyph kind={c.control} /> : CUE_META[c.kind].glyph}
           </span>
           <span className="cue-body">
-            <span className="cue-title">{c.title}</span>
-            <span className="cue-meta subtle">
-              <span className="sr-only">
-                {CUE_META[c.kind].label} cue{c.control ? ` (${CONTROL_META[c.control].label})` : ''},{' '}
-              </span>
-              at mile {metersToMiles(c.atDistanceM).toFixed(1)}
-              {span ? ` · for ${formatMiles(span)}` : ''}
-              {c.targetSpeedMs !== undefined && c.kind !== 'stop' ? ` · ${formatMph(c.targetSpeedMs)}` : ''}
-              {saving ? <span className="badge eco cue-saving">{saving}</span> : null}
+            <span className="cue-head">
+              <span className="cue-title">{c.title}</span>
+              <span className="cue-at">{mileText(c.atDistanceM)}</span>
             </span>
             <span className="cue-detail">{c.detail}</span>
+            <span className="cue-meta">
+              <span className="sr-only">
+                {CUE_META[c.kind].label} cue{c.control ? ` (${CONTROL_META[c.control].label})` : ''}
+              </span>
+              {[span ? `for ${formatMiles(span)}` : '', c.targetSpeedMs !== undefined && c.kind !== 'stop' ? formatMph(c.targetSpeedMs) : '', saving ?? '']
+                .filter(Boolean)
+                .map((t) => (
+                  <span key={t}>{t}</span>
+                ))}
+            </span>
           </span>
         </button>
         {c.controlKey && light && (

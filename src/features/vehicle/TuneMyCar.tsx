@@ -4,9 +4,11 @@
  * the car on screen. Blank / "Not sure" means not answered, and only typed numbers count as the owner's.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { type SpecSource, canRetune, carKey, estimatesFor } from '../../engine/vehicleData/tuning';
 import { isPlugInGasElectric } from '../../shared/powertrain';
 import type { OwnerTuning, VehicleProfile } from '../../shared/types';
+import { RadioSeg } from '../../shell/RadioSeg';
 import { unsavedNote, useOwnerData } from '../../state/ownerData';
 import './TuneMyCar.css';
 
@@ -78,62 +80,26 @@ function parseField(text: string, [lo, hi]: readonly [number, number], unit: str
   return { value: n };
 }
 
-interface Props {
-  vehicle: VehicleProfile;
-  /** Changes each time something asks for the panel to open and take focus (the vehicle card's prompt). */
-  openRequest?: number;
-}
-
-export function TuneMyCar({ vehicle, openRequest = 0 }: Props) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDetailsElement>(null);
-  const firstRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!openRequest) return;
-    setOpen(true);
-    const id = requestAnimationFrame(() => {
-      const el = rootRef.current;
-      // React may not have re-rendered it open yet, and nothing inside a closed <details> can take focus.
-      if (el) el.open = true;
-      if (el && typeof el.scrollIntoView === 'function') {
-        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-        el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-      }
-      // A saved car that can't be rebuilt has the weight field disabled; a database-locked field is readOnly: start at the first editable control.
-      const first =
-        firstRef.current && !firstRef.current.disabled && !firstRef.current.readOnly
-          ? firstRef.current
-          : el?.querySelector<HTMLElement>('input:not(:disabled):not([readonly]), select');
-      first?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(id);
-  }, [openRequest]);
-
+export function TuneMyCar({ vehicle }: { vehicle: VehicleProfile }) {
   const key = carKey(vehicle);
-  return (
-    <details ref={rootRef} className="owner-panel" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>
-        <span className="owner-panel-title">Tune for my car</span>
-        <span className="subtle">Optional: weight, power, features, tires</span>
-      </summary>
-      {/* Remounted per car so the form always shows that car's stored answers. */}
-      <TuneForm key={key} vehicle={vehicle} carId={key} firstRef={firstRef} />
-    </details>
-  );
+  // Remounted per car so the form always shows that car's stored answers.
+  return <TuneForm key={key} vehicle={vehicle} carId={key} />;
 }
 
-function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId: string; firstRef: React.RefObject<HTMLInputElement | null> }) {
+function TuneForm({ vehicle, carId }: { vehicle: VehicleProfile; carId: string }) {
   const stored = useOwnerData((s) => s.tuning[carId]);
   const saveTuning = useOwnerData((s) => s.saveTuning);
   const ids = {
+    title: useId(),
     weight: useId(),
     power: useId(),
     weightErr: useId(),
     powerErr: useId(),
+    tires: useId(),
     dialogTitle: useId(),
     dialogBody: useId(),
   };
+  const firstRef = useRef<HTMLInputElement>(null);
   const powerRef = useRef<HTMLInputElement>(null);
   const keepBtnRef = useRef<HTMLButtonElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -240,15 +206,33 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
     setMessage('Answers cleared.');
   };
 
+  const features: Array<[BoolKey, string, string?]> = [
+    ['ecoMode', 'Eco drive mode', 'A button or drive-mode setting'],
+    ['sportMode', 'Sport drive mode', 'Holds gears longer'],
+    ...(showManualShift ? ([['manualShift', 'Manual gear selection', 'Paddles or a +/- gate']] as Array<[BoolKey, string, string?]>) : []),
+    ['adaptiveCruise', 'Adaptive cruise control', 'Keeps a gap to the car ahead'],
+    ...(isPlugInGasElectric(vehicle.powertrain) ? ([['chargeHold', 'Battery hold or save mode']] as Array<[BoolKey, string, string?]>) : []),
+    ['autoHold', 'Auto Hold', 'Stays stopped without the pedal'],
+  ];
+  const answered =
+    (weightLocked || weight.trim() ? 1 : 0) + (powerLocked || power.trim() ? 1 : 0) + (tires ? 1 : 0) + (vehicle.regenCapable && regen ? 1 : 0) + features.filter(([k]) => flags[k]).length;
+  const questions = 3 + (vehicle.regenCapable ? 1 : 0) + features.length;
   const tri = (k: BoolKey, label: string, hint?: string) => (
     <TriField key={k} label={label} hint={hint} value={flags[k]} onChange={(v) => setFlag(k, v)} />
   );
 
   return (
-    <form className="stack tm-form" onSubmit={save} noValidate aria-label="Tune for my car">
-      <p className="muted">Answer what you know and skip the rest. Every field is optional.</p>
+    <form className="tm-form" onSubmit={save} noValidate aria-labelledby={ids.title}>
+      <div className="tm-head">
+        <h2 id={ids.title} className="ws-title" tabIndex={-1}>
+          Tune for my car
+        </h2>
+        <p className="muted">
+          Answer what you know and skip the rest. {answered} of {questions} answered.
+        </p>
+      </div>
 
-      <fieldset className="tm-group">
+      <fieldset className="tm-group tm-numbers-group">
         <legend>Weight and power</legend>
         {!retune && <p className="subtle">Weight and horsepower can’t be applied to this saved car. Pick it again to use them.</p>}
         <div className="grid-2 tm-numbers">
@@ -361,7 +345,7 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
         </div>
       </fieldset>
 
-      <fieldset className="tm-group">
+      <fieldset className="tm-group tm-has">
         <legend>What your car has</legend>
         <div className="tm-features">
           {vehicle.regenCapable && (
@@ -375,37 +359,41 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
               }}
             />
           )}
-          {tri('ecoMode', 'Eco drive mode')}
-          {tri('sportMode', 'Sport drive mode')}
-          {showManualShift && tri('manualShift', 'Manual gear selection', 'Paddles or a +/- gate')}
-          {tri('adaptiveCruise', 'Adaptive cruise control')}
-          {isPlugInGasElectric(vehicle.powertrain) && tri('chargeHold', 'Battery hold or save mode')}
-          {tri('autoHold', 'Auto Hold', 'Holds the car at a stop without the brake pedal')}
+          {features.map(([k, label, hint]) => tri(k, label, hint))}
         </div>
       </fieldset>
 
-      <fieldset className="tm-group">
-        <legend>Tires</legend>
-        <SelectField
-          label="Tires on the car now"
-          value={tires}
-          options={TIRE_OPTIONS}
-          onChange={(v) => {
-            setTires(v);
-            setMessage('');
-          }}
-        />
+      <fieldset className="tm-group tm-tires">
+        <legend>Tires on the car now</legend>
+        <div>
+          {TIRE_OPTIONS.map(([v, l]) => (
+            <label key={v} className="tm-radio">
+              <input
+                type="radio"
+                name={ids.tires}
+                value={v}
+                checked={tires === v}
+                onChange={() => {
+                  setTires(v);
+                  setMessage('');
+                }}
+              />
+              {l}
+            </label>
+          ))}
+        </div>
         <p className="subtle">
-          Tires matter more than anything else for grip. Spirited-drive risk scores use this to judge cold, wet and snowy roads; stock tires
-          are assumed to be performance tires on sports cars and all-season on everything else.
+          Tires matter most for grip, so they shape the cold, wet and snow warnings on spirited drives. Stock tires count as performance tires
+          on sports cars and all-season on everything else.
         </p>
       </fieldset>
 
+      <div className="tm-actions stack gap-sm">
       <div className="row wrap gap-sm">
         <button type="submit" className="btn primary">
           Save
         </button>
-        <button type="button" className="btn ghost" onClick={clear}>
+        <button type="button" className="btn" onClick={clear}>
           Clear my answers
         </button>
       </div>
@@ -415,6 +403,7 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
       <p className="subtle">
         Your answers raise how closely the advice fits your car and turn “If your car has…” tips into direct instructions. They stay on this device.
       </p>
+      </div>
 
       {confirmField && (() => {
         const isWeight = confirmField === 'weight';
@@ -422,7 +411,8 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
         if (!isDatabaseSource(src)) return null;
         const db = databaseName(src);
         const value = isWeight ? `${fmt(estimate.curbWeightLb)} lb` : `${fmt(estimate.horsepower)} hp`;
-        return (
+        // Out of its card, like `Dialog`.
+        return createPortal(
           <div
             className="tm-dialog-backdrop"
             onClick={(e) => {
@@ -447,7 +437,8 @@ function TuneForm({ vehicle, carId, firstRef }: { vehicle: VehicleProfile; carId
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body,
         );
       })()}
     </form>
@@ -475,22 +466,26 @@ function SelectField({ label, value, options, onChange }: { label: string; value
   );
 }
 
+const TRI_OPTIONS = [
+  ['yes', 'Yes'],
+  ['no', 'No'],
+  ['', 'Not sure'],
+] as const;
+
 function TriField({ label, hint, value, onChange }: { label: string; hint?: string; value: Tri; onChange: (v: Tri) => void }) {
   const id = useId();
   const hintId = useId();
   return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <select id={id} className="select" value={value} aria-describedby={hint ? hintId : undefined} onChange={(e) => onChange(e.target.value as Tri)}>
-        <option value="">Not sure</option>
-        <option value="yes">Yes</option>
-        <option value="no">No</option>
-      </select>
-      {hint && (
-        <span id={hintId} className="subtle">
-          {hint}
-        </span>
-      )}
+    <div className="tm-tri">
+      <div className="tm-tri-text">
+        <strong id={id}>{label}</strong>
+        {hint && (
+          <span id={hintId} className="muted">
+            {hint}
+          </span>
+        )}
+      </div>
+      <RadioSeg<Tri> labelledBy={id} describedBy={hint ? hintId : undefined} options={TRI_OPTIONS} value={value} onChange={onChange} />
     </div>
   );
 }

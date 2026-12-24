@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** The sidebar price inputs keep typed text locally and commit (a full re-score) after a 250 ms pause, or on blur/Enter. */
+/** The Style popover's price inputs keep typed text locally and commit (a full re-score) after a 250 ms pause, or on blur/Enter. */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CIVIC_2020 } from './shared/fixtures/vehicles';
@@ -13,7 +13,7 @@ vi.mock('./api/client', () => ({
   getHealth: () => new Promise(() => {}),
 }));
 vi.mock('./features/route/useLocationGate', () => ({ prewarmLocation: () => undefined }));
-vi.mock('./features/vehicle/VehiclePicker', () => ({ VehiclePicker: () => <h2>Your car</h2> }));
+vi.mock('./features/vehicle/CarPage', () => ({ CarPage: () => <h1>Your car</h1> }));
 
 const { App } = await import('./App');
 const { useAppStore } = await import('./state/store');
@@ -28,12 +28,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const openPrice = () => {
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: /^Style/ }));
+  return screen.getByLabelText(/Gasoline/);
+};
 const price = () => useAppStore.getState().prices.gasUsdPerGal;
 
-describe('sidebar price input', () => {
+describe('price input in the Style popover', () => {
   it('commits only after 250 ms without typing', () => {
-    render(<App />);
-    const input = screen.getByLabelText(/Gasoline/);
+    const input = openPrice();
     fireEvent.change(input, { target: { value: '4' } });
     fireEvent.change(input, { target: { value: '4.2' } });
     expect(input).toHaveValue(4.2);
@@ -43,9 +47,17 @@ describe('sidebar price input', () => {
     expect(price()).toBe(4.2);
   });
 
+  it('keeps a price typed just before the popover is closed', () => {
+    const input = openPrice();
+    fireEvent.change(input, { target: { value: '4.75' } });
+    fireEvent.pointerDown(document.body);
+    act(() => void vi.advanceTimersByTime(120)); // the closing animation
+    expect(screen.queryByLabelText(/Gasoline/)).toBeNull();
+    expect(price()).toBe(4.75);
+  });
+
   it('commits at once on blur and on Enter, and ignores empty or negative text', () => {
-    render(<App />);
-    const input = screen.getByLabelText(/Gasoline/);
+    const input = openPrice();
     fireEvent.change(input, { target: { value: '5' } });
     fireEvent.blur(input);
     expect(price()).toBe(5);
@@ -56,5 +68,32 @@ describe('sidebar price input', () => {
     fireEvent.blur(input);
     act(() => void vi.advanceTimersByTime(500));
     expect(price()).toBe(6.1);
+    expect(input).toHaveValue(6.1); // shows the price still in use
+    fireEvent.change(input, { target: { value: '-2' } });
+    fireEvent.blur(input);
+    expect(price()).toBe(6.1);
+    expect(input).toHaveValue(6.1);
+  });
+
+  it('drops half-typed text when a newer price arrives (account sync)', () => {
+    const input = openPrice();
+    fireEvent.change(input, { target: { value: '4' } });
+    act(() => useAppStore.getState().setPrices({ gasUsdPerGal: 3.9 }));
+    expect(input).toHaveValue(3.9);
+    act(() => void vi.advanceTimersByTime(500));
+    expect(price()).toBe(3.9);
+    fireEvent.pointerDown(document.body);
+    expect(price()).toBe(3.9);
+  });
+
+  it('never saves a gas price as the diesel price when the car changes', () => {
+    const input = openPrice();
+    const diesel = useAppStore.getState().prices.dieselUsdPerGal;
+    fireEvent.change(input, { target: { value: '4.4' } });
+    act(() => useAppStore.setState({ vehicle: { ...CIVIC_2020, fuel: { ...CIVIC_2020.fuel, kind: 'diesel' } } }));
+    expect(screen.getByLabelText(/Diesel/)).toHaveValue(diesel);
+    act(() => void vi.advanceTimersByTime(500));
+    expect(useAppStore.getState().prices.dieselUsdPerGal).toBe(diesel);
+    expect(price()).toBe(4.4);
   });
 });

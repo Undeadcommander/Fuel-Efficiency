@@ -94,10 +94,28 @@ describe('DrivePlanView', () => {
     expect(mapProps.last?.routes).toHaveLength(scored.length);
   });
 
+  it('compares the routes on a screen of their own on a phone, and a tap there picks one', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      const { scored, selectRoute } = loadPlan();
+      render(<DrivePlanView />);
+      fireEvent.click(screen.getByRole('button', { name: /ways there$/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Compare in detail' }));
+      const dialog = screen.getByRole('dialog', { name: /ways there$/ });
+      expect(dialog).toHaveClass('is-full');
+      fireEvent.click(within(dialog).getAllByRole('radio')[1]);
+      expect(selectRoute).toHaveBeenCalledWith(scored[1].route.id);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('offers Google and Apple Maps links for the selected route', () => {
     const { scored } = loadPlan();
     render(<DrivePlanView />);
     const label = scored[0].route.label;
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Maps' }));
     expect(screen.getByRole('link', { name: `Open ${label} in Google Maps (opens in a new tab)` })).toHaveAttribute('href');
     expect(screen.getByRole('link', { name: `Open ${label} in Apple Maps (opens in a new tab)` })).toHaveAttribute('href');
   });
@@ -152,6 +170,18 @@ describe('DrivePlanView', () => {
     expect(screen.getByText(/Live traffic updated .* auto-refresh on/)).toBeInTheDocument();
     expect(screen.getByText('Elevation unavailable')).toBeInTheDocument();
     expect(mapProps.last?.showTraffic).toBe(true);
+  });
+
+  it('opens the lights in place of the drive, and comes back to the row that opened them', () => {
+    loadPlan();
+    render(<DrivePlanView />);
+    const opener = () => screen.getByRole('button', { name: /Tell us about the ones you know/ });
+    fireEvent.click(opener());
+    expect(screen.getByRole('heading', { level: 1, name: /^(Expect|Traffic lights)/ })).toHaveFocus();
+    expect(screen.queryByRole('region', { name: 'Where and how to drive' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'The drive' }));
+    expect(opener()).toHaveFocus();
+    expect(screen.getByRole('region', { name: 'Where and how to drive' })).toBeInTheDocument();
   });
 
   it('uses MPGe and kWh for an EV', () => {

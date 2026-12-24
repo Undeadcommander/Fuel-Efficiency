@@ -16,22 +16,36 @@ const isDarkTheme = () => {
 
 const initialOf = (name: string | undefined, email: string) => (name?.trim() || email).charAt(0).toUpperCase();
 
+/** The control and its dialogs together, for places that need only one of each. */
 export function AccountMenu() {
+  return (
+    <>
+      <AccountControl />
+      <AccountDialogs />
+    </>
+  );
+}
+
+/** "Sign in" or the signed-in menu. Shows nothing when the server has accounts off, and holds its place until it says. */
+export function AccountControl() {
   const session = useSessionStore((s) => s.session);
   const config = useSessionStore((s) => s.config);
-  const loadConfig = useSessionStore((s) => s.loadConfig);
   const openPanel = useSessionStore((s) => s.openPanel);
-
-  useEffect(() => {
-    void loadConfig();
-  }, [loadConfig]);
-
   const accountsOn = Boolean(config?.googleClientId || config?.devLogin);
+  if (!session && config === undefined)
+    return (
+      <div className="account">
+        <span className="btn account-signin account-pending" aria-hidden="true">
+          Sign in
+        </span>
+      </div>
+    );
+  if (!session && !accountsOn) return null;
   return (
     <div className="account">
       {session ? (
         <SignedInMenu />
-      ) : accountsOn ? (
+      ) : (
         <button
           type="button"
           className="btn account-signin"
@@ -41,14 +55,22 @@ export function AccountMenu() {
         >
           Sign in
         </button>
-      ) : config === undefined ? (
-        <span className="btn account-signin account-pending" aria-hidden="true">
-          Sign in
-        </span>
-      ) : null}
+      )}
+    </div>
+  );
+}
+
+/** The sign-in dialog and account notices. Mounted once: any screen can open the dialog through the session store. */
+export function AccountDialogs() {
+  const loadConfig = useSessionStore((s) => s.loadConfig);
+  useEffect(() => {
+    void loadConfig();
+  }, [loadConfig]);
+  return (
+    <>
       <SignInDialog />
       <AccountNotice />
-    </div>
+    </>
   );
 }
 
@@ -162,6 +184,7 @@ function SignedInMenu() {
               </button>
             </div>
           )}
+          <PrivacyLink>Privacy</PrivacyLink>
         </div>
       )}
     </div>
@@ -222,9 +245,9 @@ function SignInDialog() {
         <div className="account-dialog-hero">
           <img className="account-dialog-mark" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={48} height={48} />
           <h2 id={titleId} ref={heading} tabIndex={-1}>
-            Sign in
+            {reason ? reason.replace(/\.$/, '') : 'Sign in'}
           </h2>
-          <p className="account-dialog-lede">{reason ?? 'Free and optional. Your Throttle Coach, on every device.'}</p>
+          <p className="account-dialog-lede">Free and optional. Your Throttle Coach, on every device.</p>
         </div>
         <div className="account-dialog-body">
           <ul className="account-perks">
@@ -242,6 +265,7 @@ function SignInDialog() {
           </ul>
           {config === undefined && <p className="subtle account-dialog-status">Loading…</p>}
           {config === null && <p className="alert warn">Couldn’t reach the server. Please try again in a moment.</p>}
+          {config && !clientId && !config.devLogin && <p className="alert info">Signing in isn’t available right now. Everything else works without an account.</p>}
           {clientId && !gisError && (
             <div className="account-google-slot">
               {!gisReady && <div className="account-google-skeleton" aria-hidden="true" />}
@@ -260,14 +284,23 @@ function SignInDialog() {
             </p>
           )}
           {error && <p className="alert danger">{error}</p>}
-          <button type="button" className="btn ghost account-dialog-dismiss" onClick={close}>
-            Not now
-          </button>
+          <div className="account-dialog-end">
+            <button type="button" className="btn ghost account-dialog-dismiss" onClick={close}>
+              Not now
+            </button>
+            <PrivacyLink>How we handle your data</PrivacyLink>
+          </div>
         </div>
       </div>
     </div>
   );
 }
+
+const PrivacyLink = ({ children }: { children: string }) => (
+  <a className="account-privacy" href={`${import.meta.env.BASE_URL}privacy.html`}>
+    {children}
+  </a>
+);
 
 const iconProps = {
   viewBox: '0 0 24 24',

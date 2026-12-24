@@ -4,7 +4,7 @@
  *   POST /api/routes                      RouteRequest -> RouteResponse
  *   GET  /api/geocode/search?q=&lat=&lng= -> GeocodeResult[] (US only)
  *   GET  /api/geocode/reverse?lat=&lng=   -> ReverseGeocodeResult
- *   GET  /api/tiles/:layer/:z/:x/:y.png   -> image/png (TomTom; 404 without a key)
+ *   GET  /api/tiles/:layer/:z/:x/:y.png   -> image/png (TomTom; 404 without a key. `terrain`: open elevation data, no key)
  *
  * Provider chain for routes: TomTom (live/predicted traffic, eco/fastest/
  * thrilling) -> public OSRM + simulated traffic -> synthetic straight-line
@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { compactRouteCandidate, compactRouteResponse, expandRouteCandidate, type WireRouteCandidate } from '../../src/shared/compactRoute';
 import { downsamplePath, pathLengthM } from '../../src/features/route/gpx';
-import type { ApiError, ExportStopsResponseBody, GeocodeResult, ReverseGeocodeResult, TileLayer, TimeZoneResult } from '../../src/shared/api';
+import { TERRAIN_MAX_ZOOM, type ApiError, type ExportStopsResponseBody, type GeocodeResult, type ReverseGeocodeResult, type TileLayer, type TimeZoneResult } from '../../src/shared/api';
 import { makeSyntheticRoute } from '../../src/shared/fixtures/routes';
 import { haversineM, withCumulativeDistance } from '../../src/shared/geo';
 import { refineExportStops } from '../../src/shared/mapLinks';
@@ -61,6 +61,7 @@ import {
   type RoadStretch,
 } from '../lib/routingShared';
 import { simulateTraffic } from '../lib/simulatedTraffic';
+import { fetchTerrainTile } from '../lib/terrarium';
 import {
   buildRouteQuery,
   calculateRoute,
@@ -1384,13 +1385,13 @@ routingRouter.get('/geocode/timezone', (req: Request, res: Response) => {
 // Tiles
 // ---------------------------------------------------------------------------
 
-const TILE_LAYERS: readonly TileLayer[] = ['basemap', 'basemap-night', 'traffic-flow', 'traffic-incidents'];
+const TILE_LAYERS: readonly TileLayer[] = ['basemap', 'basemap-night', 'traffic-flow', 'traffic-incidents', 'terrain'];
 
 export function parseTile(params: Record<string, string | undefined>): { layer: TileLayer; z: number; x: number; y: number } | undefined {
   const layer = params.layer as TileLayer;
   if (!TILE_LAYERS.includes(layer)) return undefined;
   const [z, x, y] = [params.z, params.x, params.y].map((s) => (s !== undefined && /^\d{1,8}$/.test(s) ? Number(s) : NaN));
-  if (![z, x, y].every(Number.isInteger) || z < 0 || z > 22) return undefined;
+  if (![z, x, y].every(Number.isInteger) || z < 0 || z > (layer === 'terrain' ? TERRAIN_MAX_ZOOM : 22)) return undefined;
   const n = 2 ** z;
   if (x < 0 || y < 0 || x >= n || y >= n) return undefined;
   return { layer, z, x, y };
@@ -1399,6 +1400,22 @@ export function parseTile(params: Record<string, string | undefined>): { layer: 
 routingRouter.get('/tiles/:layer/:z/:x/:y.png', async (req: Request, res: Response) => {
   const t = parseTile(req.params as Record<string, string>);
   if (!t) return sendError(res, 400, 'BAD_REQUEST', 'Invalid tile address.');
+  if (t.layer === 'terrain') {
+    // The map drops tiles it has moved past: stop fetching those.
+    const signal = clientAbort(res);
+    try {
+      const png = await fetchTerrainTile(t.z, t.x, t.y, signal);
+      if (signal.aborted) return;
+      // Public elevation data that never changes: any cache may keep it.
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return void res.end(png);
+    } catch (err) {
+      if (signal.aborted) return;
+      const status = err instanceof UpstreamError && err.status === 404 ? 404 : 502;
+      return sendError(res, status, 'UPSTREAM_FAILED', 'Terrain tile unavailable.');
+    }
+  }
   if (!tomtomKey()) return sendError(res, 404, 'TILES_UNAVAILABLE', 'Map tiles need a TomTom API key; use OpenStreetMap tiles instead.');
   const traffic = t.layer.startsWith('traffic');
   // Basemaps have their own night layer; `theme` only changes traffic overlays.

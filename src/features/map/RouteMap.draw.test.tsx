@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GeoBounds } from '../../shared/types';
+import { Dialog } from '../../shell/Dialog';
 
 vi.mock('./mapEnv', async (orig) => ({
   ...(await orig<typeof import('./mapEnv')>()),
@@ -217,6 +218,20 @@ describe('RouteMap draw mode', () => {
 
     pointer(el, 'pointerup', 220, 190); // the cancelled drag must not complete
     expect(onAreaDraw).not.toHaveBeenCalled();
+  });
+
+  it('leaves Escape to a dialog that is open over the map', async () => {
+    const onAreaDrawCancel = vi.fn();
+    const onClose = vi.fn();
+    await mountMap(<RouteMap onAreaDraw={vi.fn()} onAreaDrawCancel={onAreaDrawCancel} height={300} />);
+    const dialog = render(<Dialog title="Rate this drive" onClose={onClose}>Text</Dialog>);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onAreaDrawCancel).not.toHaveBeenCalled();
+
+    dialog.unmount();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onAreaDrawCancel).toHaveBeenCalledTimes(1);
   });
 
   it('ignores Escape outside draw mode', async () => {

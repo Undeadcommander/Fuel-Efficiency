@@ -163,6 +163,9 @@ describe('utilities', () => {
     expect(c.get('b')).toBeUndefined();
     c.set('d', 'dddddddd'); // over the byte budget -> evicts older entries
     expect(c.get('a')).toBeUndefined();
+    c.set('f', 'far too big for it'); // never fits: kept out, and nothing is thrown out for it
+    expect(c.get('f')).toBeUndefined();
+    expect(c.get('d')).toBe('dddddddd');
     c.set('e', 'e', -1);
     expect(c.get('e')).toBeUndefined();
   });

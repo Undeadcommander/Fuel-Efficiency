@@ -5,5 +5,5 @@
  */
 export { buildDrivePlan } from '../engine/routePlan';
 export { scoreRoutes } from '../engine/routeScoring';
-export { computePlan, computePlanSync, planWorkerAvailable, type PlanComputeInput, type PlanComputeResult } from '../engine/planWorker/client';
+export { computePlan, computePlanSync, planWorkerAvailable, planWorkerReady, warmPlanWorker, type PlanComputeInput, type PlanComputeResult } from '../engine/planWorker/client';
 export { isInUnitedStates } from '../shared/usBoundary';

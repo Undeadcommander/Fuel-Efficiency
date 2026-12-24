@@ -1,8 +1,8 @@
-/** True on phone-sized screens, where Spirited drives switches between a list view and a map view (WORKSTREAM D). */
+/** True on phone-sized screens, where the panel is a sheet over the map (src/shell/Sheet.tsx) and the top bar folds up. */
 import { useSyncExternalStore } from 'react';
 
-/** Keep in step with the `max-width: 860px` blocks in drives.css. */
-export const NARROW_QUERY = '(max-width: 860px)';
+/** Also a big phone on its side. Keep in step with the `max-width: 860px` blocks in the CSS. */
+export const NARROW_QUERY = '(max-width: 860px), (max-width: 1000px) and (max-height: 500px)';
 
 // useSyncExternalStore reads the snapshot on every render, so reuse one MediaQueryList instead of building a new
 // one each time. Keyed by the matchMedia function so a stubbed matchMedia (tests) gets a fresh list.

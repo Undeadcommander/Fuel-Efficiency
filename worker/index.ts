@@ -2,7 +2,7 @@
  * Cloudflare Worker entry: runs the same Express API (server/app.ts) through
  * Workers' Node.js HTTP server support. The frontend is served by Cloudflare Pages.
  * Secrets: TOMTOM_API_KEY, MAPILLARY_TOKEN, optional VALHALLA_API_KEY (wrangler secret).
- * Vars: ALLOWED_ORIGINS, ELEVATION_PROVIDER, VEHICLE_CATALOG_URL, optional VALHALLA_BASE_URL, TOMTOM_QPS_LIMIT.
+ * Vars: ALLOWED_ORIGINS, ELEVATION_PROVIDER, VEHICLE_CATALOG_URL, CONTROL_TILES_URL (stop signs and lights), optional VALHALLA_BASE_URL, TOMTOM_QPS_LIMIT.
  * Optional R2 bindings: CONTROLS_BUCKET (static US OSM traffic-control tiles), CACHE_BUCKET (edge cache).
  * KV binding: VEHICLE_CACHE (persistent fueleconomy.gov menu/record cache).
  * D1 binding: USER_DB (accounts; schema in migrations/, applied by `npm run worker:deploy`). Var: GOOGLE_CLIENT_ID.
@@ -16,6 +16,7 @@ import { httpServerHandler } from 'cloudflare:node';
 import { waitUntil } from 'cloudflare:workers';
 import { createApp } from '../server/app';
 import { runCatalogRefresh } from '../server/lib/catalogRefresh';
+import { httpPackTileReader } from '../server/lib/controlPacks';
 import { setEdgeCacheStore } from '../server/lib/edgeCache';
 import { setVehicleCacheStore } from '../server/lib/fueleconomy';
 import { setKeepAlive } from '../server/lib/keepAlive';
@@ -30,6 +31,7 @@ createApp().listen(8080);
 const handler = httpServerHandler({ port: 8080 });
 
 let boundControlsBucket: R2BucketLike | undefined;
+let boundControlsUrl: string | undefined;
 let boundCacheBucket: R2BucketLike | undefined;
 let boundVehicleKv: KvNamespaceLike | undefined;
 let boundUserDb: unknown;
@@ -56,6 +58,10 @@ function bindEdgeEnv(env: WorkerEnv | undefined): void {
         await kv.put(key, value, ttlSeconds ? { expirationTtl: Math.max(KV_MIN_TTL_S, Math.round(ttlSeconds)) } : undefined);
       },
     });
+  }
+  if (!env.CONTROLS_BUCKET && env.CONTROL_TILES_URL && env.CONTROL_TILES_URL !== boundControlsUrl) {
+    boundControlsUrl = env.CONTROL_TILES_URL;
+    setControlsTileReader(httpPackTileReader(boundControlsUrl));
   }
   if (env.CONTROLS_BUCKET && env.CONTROLS_BUCKET !== boundControlsBucket) {
     const bucket = env.CONTROLS_BUCKET;

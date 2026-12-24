@@ -124,7 +124,18 @@ export function exportStops(route: ExportableRoute, max = MAX_EXPORT_STOPS): Exp
   const turns = exportTurnsM(route);
   const lo = origin.distanceM + CLEAR_OF_TURN_M;
   const hi = destination.distanceM - CLEAR_OF_TURN_M;
-  const clear = (d: number) => d >= lo && d <= hi && turns.every((t) => Math.abs(t - d) >= CLEAR_OF_TURN_M);
+  turns.sort((a, b) => a - b);
+  const clear = (d: number) => {
+    if (d < lo || d > hi) return false;
+    // The first turn that is not too far back to matter: the only one that can be too close.
+    let [a, b] = [0, turns.length];
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (turns[mid]! <= d - CLEAR_OF_TURN_M) a = mid + 1;
+      else b = mid;
+    }
+    return a === turns.length || turns[a]! >= d + CLEAR_OF_TURN_M;
+  };
 
   const spacing = length / (n + 1);
   const reach = Math.max(NUDGE_STEP_M, spacing / 3);

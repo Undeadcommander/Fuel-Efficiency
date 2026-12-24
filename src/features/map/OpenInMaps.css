@@ -14,7 +14,7 @@
 
 .open-in-maps-note {
   margin: 0;
-  font-size: 0.8rem;
+  font-size: 0.875rem;
   /* Room for the "Checking…" prefix so the text swap does not shift the layout. */
   min-height: 4.2em;
 }
@@ -42,6 +42,48 @@
   margin-left: auto;
 }
 
+/* "Open in Maps" opens the other choices in a popover. */
+.open-in-maps-more {
+  position: relative;
+}
+.open-in-maps-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: -148px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(360px, calc(100vw - 32px));
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+/* In the narrower panel of a small window (MapToggle.css): no wider than its content. */
+@media (min-width: 861px) and (max-width: 1080px) {
+  .open-in-maps-menu {
+    width: calc(var(--ws-panel-w, 372px) - 2 * var(--space-5));
+  }
+}
+.open-in-maps.is-menu .open-in-maps-status:empty,
+.open-in-maps.is-bar .open-in-maps-status:empty {
+  display: none;
+}
+/* On a phone: the two filling the row */
+.open-in-maps.is-bar > .open-in-maps-links {
+  flex-wrap: nowrap;
+}
+.open-in-maps.is-bar > .open-in-maps-links > * {
+  flex: 1;
+}
+.open-in-maps.is-bar .open-in-maps-more > .btn {
+  width: 100%;
+}
+.open-in-maps.is-bar .open-in-maps-menu {
+  left: 0;
+}
+
 @media print {
   .open-in-maps {
     display: none;
@@ -49,6 +91,6 @@
 }
 
 .open-in-maps-status {
-  font-size: 0.8rem;
+  font-size: 0.875rem;
   overflow-wrap: anywhere;
 }

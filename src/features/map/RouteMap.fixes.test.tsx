@@ -96,3 +96,70 @@ describe('RouteMap: pin numbering', () => {
     expect(container.querySelector('[title^="Stop 1:"]')).toBeNull();
   });
 });
+
+describe('RouteMap: leaving the screen', () => {
+  it('calls off a zoom that is still running, so its late timer does not touch the removed map', async () => {
+    const { container, unmount } = render(<RouteMap height={300} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const map = lastMap as unknown as { _animatingZoom: boolean; _onZoomTransitionEnd: () => void };
+    map._animatingZoom = true;
+    unmount();
+    expect(map._animatingZoom).toBe(false);
+    expect(() => map._onZoomTransitionEnd()).not.toThrow();
+  });
+});
+
+describe('RouteMap: handed to another screen', () => {
+  const covered = { left: 400, top: 80, bottom: 16 };
+  async function onPlan() {
+    const view = render(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" covered={covered} screen="plan" height={300} />);
+    await waitFor(() => expect(view.container.querySelector('.leaflet-container')).not.toBeNull());
+    const map = lastMap!;
+    const set = vi.spyOn(map, 'setView');
+    const fit = vi.spyOn(map, 'fitBounds');
+    return { ...view, map, set, fit };
+  }
+  const pause = () => new Promise((r) => setTimeout(r, 90));
+
+  it('stays where it is when that screen has nothing to show on it', async () => {
+    const { rerender, set, fit } = await onPlan();
+    rerender(<RouteMap covered={{ ...covered, left: 300 }} screen="drives" height={300} />);
+    await pause();
+    expect(set).not.toHaveBeenCalled();
+    expect(fit).not.toHaveBeenCalled();
+  });
+
+  it('goes to what that screen shows, unless the map is only a backdrop there', async () => {
+    const { rerender, set } = await onPlan();
+    rerender(<RouteMap waypoints={wps} covered={covered} backdrop screen="car" height={300} />);
+    await pause();
+    expect(set).not.toHaveBeenCalled();
+    rerender(<RouteMap area={{ center: { lat: 41, lng: -100 }, radiusM: 20_000 }} covered={covered} screen="drives" height={300} />);
+    await pause();
+    expect(set).toHaveBeenCalledTimes(1);
+  });
+
+  it('draws the roads and tiles for where it is when a drag stops it on the way', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800);
+    const { rerender, map, unmount } = await onPlan();
+    const own = (map as unknown as { _stop: () => void })._stop;
+    const settled = vi.fn();
+    map.on('zoomend', settled);
+    rerender(<RouteMap area={{ center: { lat: 38, lng: -121 }, radiusM: 200_000 }} covered={covered} screen="drives" height={300} />);
+    const from = map.getZoom();
+    await waitFor(() => expect(Math.abs(map.getZoom() - from)).toBeGreaterThan(0.02));
+    expect(settled).not.toHaveBeenCalled();
+    const stop = () => (map as unknown as { _stop: () => void })._stop();
+    stop(); // what Leaflet calls when a drag begins
+    const at = map.getZoom();
+    expect(settled).toHaveBeenCalledTimes(1);
+    await pause();
+    stop();
+    expect(map.getZoom()).toBe(at);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect((map as unknown as { _stop: () => void })._stop).toBe(own);
+    unmount();
+    vi.restoreAllMocks();
+  });
+});

@@ -189,6 +189,11 @@ export class TtlLru<V> {
     this.delete(key);
     this.sweepExpired();
     const size = this.sizeOf(value);
+    if (size > this.maxBytes) {
+      // Never fits: keeping it would throw out everything else, and then itself.
+      this.onEvict?.(key, value);
+      return;
+    }
     this.map.set(key, { value, expires: Date.now() + ttlMs, size });
     this.bytes += size;
     while (this.map.size > this.maxEntries || this.bytes > this.maxBytes) {

@@ -131,6 +131,23 @@ describe('api client CORS-safe compact negotiation', () => {
     });
   });
 
+  it.each([
+    ['a dropped connection', () => Promise.reject(new TypeError('Failed to fetch')), 'NETWORK', /check your connection/i],
+    ['an answer that is not JSON', () => Promise.resolve(new Response('<html>', { status: 200 })), 'BAD_RESPONSE', /could not be read/i],
+  ])('explains %s in plain words', async (_name, answer, code, message) => {
+    for (const call of [() => api.years(), () => api.routes(SAMPLE_ROUTE_REQ, undefined, { onCandidate: () => undefined })]) {
+      vi.spyOn(globalThis, 'fetch').mockImplementationOnce(answer);
+      await expect(call()).rejects.toMatchObject({ name: 'ApiRequestError', code, status: 0, message: expect.stringMatching(message) });
+    }
+  });
+
+  it('leaves the caller’s own abort as it is', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+    await expect(api.years(abort.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('throws ApiRequestError with server error message on non-2xx responses', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       jsonResponse({ error: 'The routing service is busy right now.', code: 'UPSTREAM_FAILED' }, 502),

@@ -1,862 +1,541 @@
-/* Spirited drives (WORKSTREAM D). Tokens + global utilities only. */
-.sd {
-  --sd-pad: var(--space-5);
-  --sd-bar-h: 0px; /* measured from the sticky bar */
-  --sd-map-h: clamp(320px, calc(100vh - var(--sd-bar-h) - 96px), 760px);
-  position: relative;
-}
-.card.sd {
-  padding: var(--sd-pad);
-}
-/* An inline text action: no side padding, so on a phone, where it wraps, it lines up with the sentence above. */
-.sd-intro .btn {
-  vertical-align: baseline;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  text-underline-offset: 3px;
-}
-.sd-intro .btn:hover {
-  background: none;
-  text-decoration: underline;
-}
+/* Go for a drive (WORKSTREAM D). Tokens + global utilities only. */
 
-/* ---------- Sticky bar: area summary, preset chips, Preferences ---------- */
-.sd-bar {
-  position: sticky;
-  top: 0;
-  z-index: 1050; /* above Leaflet panes and controls */
-  margin-inline: calc(-1 * var(--sd-pad));
-  padding: var(--space-2) var(--sd-pad);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  background: var(--surface);
-  border-block: 1px solid var(--border);
+/* ---------- Panel head: title, tabs, mix, area form, notices ---------- */
+.sd-head {
+  gap: var(--space-3);
 }
-.sd-bar-area {
+.sd-mixrow {
   display: flex;
-  align-items: center;
   gap: var(--space-2);
+}
+.sd-mixrow > .select-menu {
+  flex: 1 1 0;
   min-width: 0;
 }
-.sd-bar-pin {
-  flex: none;
-  color: var(--fun);
-}
-.sd-bar-place {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
+.sd-mixrow > .btn {
+  flex: 1 1 0;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
-.sd-bar-edit {
-  flex: none;
+.sd-formbox {
+  padding-top: var(--space-2);
 }
-.sd-bar-prefs {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
+.sd-form .label {
+  margin-bottom: var(--space-1);
+  font-size: 0.875rem;
+  font-weight: 650;
 }
-.sd-bar-chips {
-  position: relative; /* contains the chips' hidden descriptions, which would otherwise widen the page */
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-  /* Room for focus rings inside the scrolling row, and a fade where chips run off the edge. */
-  padding: 3px;
-  margin: -3px;
-  mask-image: linear-gradient(to right, var(--text) calc(100% - 28px), transparent);
-}
-.sd-bar-chips::-webkit-scrollbar {
-  display: none;
-}
-.sd-presets.sd-presets--bar {
-  flex-wrap: nowrap;
-  padding-right: 28px; /* the last chip can scroll clear of the fade */
-}
-.sd-preset-slot {
-  display: inline-flex;
-  flex: none;
-}
-.sd-presets--bar .sd-preset {
-  min-height: 36px;
-}
-.sd-prefs-btn {
-  flex: none;
-  gap: var(--space-2);
-  min-height: 36px;
-}
-.sd-prefs-btn[aria-expanded='true'] {
-  background: var(--surface-2);
-  border-color: var(--text-2);
-}
-.sd-prefs-count {
-  display: inline-grid;
-  place-items: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--fun);
-  color: var(--surface);
-  font-size: 0.75rem;
-  font-weight: 750;
-}
-@media (pointer: coarse) {
-  .sd-presets--bar .sd-preset,
-  .sd-prefs-btn,
-  .sd-bar-edit {
-    min-height: 44px;
-  }
-}
-
-/* ---------- Layout: list + sticky map ---------- */
-.sd-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 1.15fr);
-  grid-template-areas:
-    'form map'
-    'results map';
-  grid-template-rows: auto 1fr;
-  gap: var(--space-5);
-  align-items: start;
-}
-.sd-layout:not(:has(> .sd-form-area)) {
-  grid-template-areas: 'results map';
-  grid-template-rows: auto;
-}
-.sd-form-area {
-  grid-area: form;
-  min-width: 0;
-}
-.sd-map {
-  grid-area: map;
-  position: sticky;
-  top: calc(var(--sd-bar-h) + var(--space-3));
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.sd-form-area,
-.sd-map,
-.sd-card {
-  scroll-margin-top: calc(var(--sd-bar-h) + var(--space-3));
-}
-.sd-map-hint {
-  margin: 0;
-}
-.sd-results {
-  grid-area: results;
-  min-width: 0;
-}
-.sd-fieldset {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-.sd-fieldset > legend {
-  padding: 0;
-  margin-bottom: var(--space-2);
+.sd-form .radio-seg > label {
+  flex: 1 1 0;
+  padding: 0 var(--space-1);
 }
 .sd-go {
-  width: 100%;
-  min-height: 44px;
-  font-size: 1rem;
+  min-height: 50px;
+  font-size: 1.05rem;
 }
-.sd-grow {
-  flex: 1;
-  min-width: 0;
-}
-.sd-loading,
-.sd-error {
+.sd-status {
   align-items: center;
+}
+.sd-suggest {
+  flex-direction: column;
+}
+.sd-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding-left: 1.25em;
 }
 /* Previous results kept on screen while a new search loads. */
 .sd-updating {
   opacity: 0.55;
   pointer-events: none;
-  transition: opacity 0.15s ease;
 }
-@media (prefers-reduced-motion: reduce) {
-  .sd-updating {
-    transition: none;
-  }
+.sd-empty {
+  border-top: 1px solid var(--border);
 }
-
-/* Draw-an-area toggle and the drawn-area summary */
-.sd-draw {
-  align-self: flex-start;
-  min-height: 40px;
+.sd-empty h2 {
+  font-size: 1.25rem;
 }
-.sd-draw[aria-pressed='true'] {
-  border-color: var(--focus);
-}
-.sd-drawn {
-  align-items: center;
-  flex-wrap: wrap;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-}
-.sd-drawn p {
+.sd-hidden {
   margin: 0;
-}
-
-/* Segmented radius control */
-.sd-seg {
-  display: inline-flex;
-  flex-wrap: wrap;
-  padding: 3px;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  gap: 3px;
-  align-self: flex-start;
-  max-width: 100%;
-}
-.sd-seg-opt {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  min-height: 34px;
-  padding: 0 var(--space-3);
-  border-radius: calc(var(--radius-md) - 3px);
-  font-weight: 600;
-  font-size: 0.875rem;
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--border);
   color: var(--text-2);
-  cursor: pointer;
 }
-/* Options wrapped in a tooltip (Tip): the pill fills the wrapper, so a stretched slot is all clickable and centered. */
-.sd-seg > .sd-hint > .sd-seg-opt {
-  flex: 1 1 auto;
-  justify-content: center;
+.sd-notes {
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 0.875rem;
 }
-.sd-seg-opt input {
-  position: absolute;
-  opacity: 0;
-  inset: 0;
+.sd-notes > p {
   margin: 0;
-  cursor: pointer;
-}
-.sd-seg-opt.is-on {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
-}
-.sd-seg-opt:focus-within {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-.sd-fieldset:disabled .sd-seg-opt {
-  opacity: 0.6;
-  cursor: default;
 }
 
-/* Result cards */
-.sd-cards {
-  gap: var(--space-4);
+/* ---------- One drive: a row that opens in place ---------- */
+.dr {
+  border-top: 1px solid var(--border);
 }
-.sd-card {
-  border-left: 3px solid var(--border);
+.dr[aria-current] {
+  background: var(--surface-2);
 }
-.sd-card.is-selected {
-  border-left-color: var(--fun);
-  box-shadow: var(--shadow-md);
-}
-.sd-card-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+.dr-head {
   margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  font: inherit;
 }
-.sd-rank {
-  display: inline-grid;
+.dr-row {
+  appearance: none;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 66px;
+  padding: var(--space-3) var(--space-5);
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dr:not([aria-current]) > .dr-head > .dr-row:hover {
+  background: var(--surface-2);
+}
+.dr-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+/* The same number as the drive's start on the map. */
+.dr-num {
+  display: grid;
   place-items: center;
   flex: none;
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
+  margin-top: 2px;
   border-radius: 50%;
-  background: var(--fun);
+  background: var(--text-2);
   color: var(--surface);
-  font-size: 0.8rem;
   font-weight: 750;
 }
-.sd-start-note {
-  margin: 0;
+.dr[aria-current] .dr-num {
+  background: var(--fun);
+  color: var(--on-fun);
+}
+.dr-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.dr-name {
+  font-size: 1.0625rem;
+  font-weight: 700;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
-.sd-verdict {
+.dr-meta {
+  color: var(--text-3);
+}
+.dr-word {
+  flex: none;
+  font-weight: 700;
+}
+.dr-body {
+  padding: 0 var(--space-5) var(--space-5);
+}
+.dr-body p {
   margin: 0;
+}
+.dr-cautions {
+  margin: calc(-1 * var(--space-2)) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--warn);
   font-weight: 600;
 }
-.sd-kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  gap: var(--space-3);
-  margin: 0;
+.dr-best {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
 }
-.sd-kpis dd,
-.sd-kpis dt {
-  margin: 0;
+.dr-best-when {
+  font-size: 1.15rem;
+  font-weight: 750;
 }
-.sd-kpis .kpi-value {
-  font-size: 1.2rem;
+.dr-best ul {
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
 }
-.sd-kpi-num {
-  white-space: nowrap;
-}
-.sd-kpi-unit {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  letter-spacing: 0;
-  color: var(--text-2);
-}
-.sd-chips {
+.dr-figures {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
-  list-style: none;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
   margin: 0;
-  padding: 0;
 }
-.sd-list {
-  margin: 0;
-  padding-left: var(--space-4);
-  display: grid;
-  gap: var(--space-1);
+.dr-figures > div {
+  display: flex;
+  flex-direction: column-reverse;
+}
+.dr-figures dt {
+  color: var(--text-3);
   font-size: 0.9rem;
 }
-.sd-card .alert .sd-list {
-  padding-left: var(--space-4);
-}
-.sd-tips > summary {
-  cursor: pointer;
-  font-weight: 600;
-  padding: var(--space-1) 0;
-}
-.sd-tips > summary:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-.sd-tip-list {
-  list-style: none;
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  display: grid;
-  gap: var(--space-3);
-}
-.sd-tip {
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--fun);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-}
-.sd-tip p {
-  margin: var(--space-1) 0 0;
-  color: var(--text-2);
-}
-.sd-fineprint {
-  font-size: 0.8125rem;
-}
-
-@media (max-width: 480px) {
-  .sd-seg-opt {
-    padding: 0 var(--space-2);
-  }
-}
-
-/* Section heads inside the drawer (Safety weights) */
-.sd-prefs-head {
-  align-items: center;
-}
-
-/* "Use my location" beside the area's address box: a square the input's height, so the crosshair lines up with it. */
-.sd-form .ai-row > .sd-hint {
-  flex: none;
-}
-.btn.icon.sd-locate {
-  width: 38px;
-  height: 38px;
-  min-height: 38px;
-}
-
-/* Tooltips (rest the mouse or keyboard focus for 0.5 s; Escape hides): see Tip in PreferencesPanel.tsx. The bubble is
-   position: fixed and placed by script inside the viewport, so it never widens the scrolling drawer around it. */
-.sd-hint {
-  position: relative;
-  display: inline-flex;
-}
-.sd-hint-text {
-  position: fixed;
-  top: 0;
-  left: 0;
-  z-index: 1300; /* above Leaflet panes and the Preferences drawer */
-  padding-bottom: 6px; /* hover bridge: the pointer can move onto the bubble without it closing */
-  width: max-content;
-  max-width: min(260px, calc(100vw - 16px));
-  animation: sd-hint-in 0.12s ease-out;
-}
-.sd-hint-text[hidden] {
-  display: none;
-}
-.sd-hint-text.is-below {
-  padding-bottom: 0;
-  padding-top: 6px;
-}
-@keyframes sd-hint-in {
-  from {
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .sd-hint-text {
-    animation: none;
-  }
-}
-.sd-hint-bubble {
-  display: block;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
-  background: var(--text);
-  color: var(--bg);
-  box-shadow: var(--shadow-md);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  line-height: 1.35;
-  white-space: normal;
-  text-align: left;
-}
-.sd-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.sd-preset {
-  min-height: 44px;
-  cursor: pointer;
-}
-.sd-preset--custom {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  border-style: dashed;
-}
-.sd-preset--custom.is-on {
-  border-style: solid;
-}
-.sd-custom-save {
-  align-items: center;
-}
-/* Greyed out until there is something to save (aria-disabled, so it stays focusable and keeps its tooltip). */
-.sd-custom-save .btn.is-inactive,
-.sd-custom-save .btn.is-inactive:hover {
-  background: var(--surface-2);
-  color: var(--text-3);
-  cursor: not-allowed;
-}
-.sd-custom-save .btn.is-inactive:active {
-  transform: none;
-}
-.sd-preset.is-on {
-  background: var(--fun-soft);
-  border-color: var(--fun);
-  color: var(--text);
-}
-.sd-preset:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-.sd-roads .sd-seg-opt {
-  min-height: 44px;
-}
-.sd-roads .toggle {
-  min-height: 44px;
-  align-items: center;
-}
-.sd-range {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-.sd-roads .range {
-  min-height: 44px;
-}
-.sd-helper {
+.dr-figures dd {
   margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 750;
+  white-space: nowrap;
 }
-.sd-drawer .btn.sm,
-.sd-empty .btn.sm,
-.sd-filter-line .btn.sm {
-  min-height: 44px;
-}
-.sd-filter-line {
+.dr-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: var(--space-2);
 }
-
-/* ---------- Conditions inside the selected card ---------- */
-.sd-cond > summary {
-  cursor: pointer;
-  font-weight: 600;
-  padding: var(--space-2) 0;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
+.dr-actions > .btn.primary,
+.dr-actions > .btn.danger {
+  flex: 1 1 auto;
 }
-.sd-cond > summary::before {
-  content: '';
-  width: 0.5em;
-  height: 0.5em;
-  margin-right: var(--space-2);
-  border-right: 2px solid currentColor;
-  border-bottom: 2px solid currentColor;
-  transform: rotate(-45deg);
-  transition: transform 0.15s;
-}
-.sd-cond[open] > summary::before {
-  transform: rotate(45deg);
-}
-.sd-cond > summary::-webkit-details-marker {
-  display: none;
-}
-.sd-cond > summary:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-.sd-cond-body .sd-conditions {
-  box-shadow: none;
-  background: var(--surface-2);
-  padding: var(--space-4);
-}
-
-/* ---------- Preferences drawer (side panel) / bottom sheet ---------- */
-.sd-drawer {
-  position: fixed;
-  z-index: 1200;
-  margin: 0;
-  padding: 0;
-  max-width: none;
-  max-height: none;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-md);
-}
-.sd-drawer:not([open]) {
-  display: none;
-}
-.sd-drawer.is-side {
-  inset: 0 0 0 auto;
-  width: min(420px, 100vw);
-  height: 100dvh;
-  border-width: 0 0 0 1px;
-  animation: sd-slide-in 0.2s ease-out;
-}
-.sd-drawer.is-sheet {
-  inset: auto 0 0 0;
-  width: 100%;
-  max-height: 88dvh;
-  border-width: 1px 0 0;
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  animation: sd-slide-up 0.22s ease-out;
-}
-.sd-drawer::backdrop {
-  background: var(--scrim);
-}
-@keyframes sd-slide-in {
-  from {
-    transform: translateX(100%);
-  }
-}
-@keyframes sd-slide-up {
-  from {
-    transform: translateY(100%);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .sd-drawer.is-side,
-  .sd-drawer.is-sheet {
-    animation: none;
-  }
-  .sd-cond > summary::before {
-    transition: none;
-  }
-}
-.sd-drawer-inner {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-.sd-drawer.is-sheet .sd-drawer-inner {
-  max-height: 88dvh;
-}
-.sd-drawer-head {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+.dr-mores {
   border-bottom: 1px solid var(--border);
 }
-.is-sheet .sd-drawer-head {
-  padding-top: var(--space-4);
+.dr-more {
+  border-top: 1px solid var(--border);
 }
-.sd-drawer-grip {
-  position: absolute;
-  top: 6px;
-  left: 50%;
-  width: 40px;
-  height: 4px;
-  margin-left: -20px;
-  border-radius: 999px;
-  background: var(--border);
+.dr-more > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 46px;
+  font-weight: 650;
+  cursor: pointer;
+  list-style: none;
 }
-.sd-drawer-title {
-  flex: 1;
+.dr-more > summary::-webkit-details-marker {
+  display: none;
+}
+.dr-more > summary::after {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 var(--space-1) 4px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+.dr-more[open] > summary::after {
+  margin-bottom: -4px;
+  transform: rotate(225deg);
+}
+.dr-more-body {
+  padding-bottom: var(--space-4);
+}
+.dr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
   margin: 0;
-  font-size: 1.125rem;
+  padding: 0;
+  list-style: none;
 }
-.sd-drawer-head .btn.icon {
-  width: 44px;
-  min-height: 44px;
+.dr-tips {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.sd-drawer-body {
+.dr-tips p {
+  color: var(--text-2);
+}
+
+/* ---------- Map ---------- */
+.sd-map .rm .rm-route--selected {
+  stroke: var(--fun);
+}
+.sd-map-tools {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  z-index: 1000; /* above Leaflet's controls */
+  display: flex;
+  gap: var(--space-2);
+}
+.sd-map-note {
+  position: absolute;
+  bottom: 40px; /* clear of the strip's tab */
+  left: 50%;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: max-content;
+  max-width: calc(100% - 2 * var(--space-4));
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  transform: translateX(-50%);
+}
+
+/* ---------- Desktop: this screen's own controls over the map (the floating layout is in MapToggle.css) ---------- */
+@media screen and (min-width: 861px) and (min-height: 501px), screen and (min-width: 1001px) {
+  .sd-map .sd-map-tools {
+    top: var(--ws-top);
+    right: calc(var(--ctl-w) + 2 * var(--space-4));
+  }
+  .sd-map-tools > .btn {
+    min-height: var(--chip-h);
+    border-radius: var(--radius-lg);
+  }
+  .sd-map .sd-map-note {
+    top: calc(var(--ws-top) + var(--chip-h) + var(--space-4));
+    right: var(--space-4);
+    bottom: auto;
+    left: auto;
+    max-width: calc(100% - var(--ws-panel-w) - 3 * var(--space-4));
+    transform: none;
+  }
+}
+/* ---------- The strip: the picked drive's shape ---------- */
+.ds {
+  padding: var(--space-4) var(--space-5) var(--space-3);
+}
+.ds-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-5);
+}
+.ds-head h2 {
+  font-size: 1.25rem;
+  font-weight: 750;
+}
+.ds-head p {
+  margin: 0;
+}
+.ds-chart {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  gap: 2px var(--space-1);
+  margin-top: var(--space-2);
+}
+.ds-row {
+  display: contents;
+}
+.ds-label {
+  color: var(--text-2);
+  font-size: 0.875rem;
+  line-height: 1.15;
+}
+.ds-label--land {
+  align-self: end;
+}
+.ds-track {
+  position: relative;
+  align-self: stretch;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.ds-track svg {
+  display: block;
+  width: 100%;
+  height: 72px;
+}
+.ds-track path {
+  fill: var(--elevation);
+}
+.ds-bar {
+  position: absolute;
+  top: 3px;
+  height: 10px;
+  border-radius: 3px;
+}
+.ds-bar--twisty {
+  background: var(--fun);
+}
+.ds-bar--sweepers {
+  background: var(--cue-cruise);
+}
+.ds-bar--hills {
+  background: var(--cue-hill-climb);
+}
+.ds-bar--open {
+  background: var(--eco);
+}
+.ds-axis {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--space-1);
+  color: var(--text-3);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Roads you like ---------- */
+.pf {
+  min-height: 100%;
+}
+.pf-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.pf-about {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 40px;
+}
+.pf-about > p {
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-gutter: stable; /* the scrollbar coming and going never re-wraps the drawer */
-  overscroll-behavior: contain;
-  padding: var(--space-4);
 }
-.sd-drawer-foot {
-  padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+.pf-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5) var(--space-5);
+  border-top: 1px solid var(--border);
+}
+.pf-section > h2 {
+  font-size: 1.0625rem;
+  font-weight: 750;
+}
+.pf-section p {
+  margin: 0;
+}
+.pf-slider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--space-3);
+}
+.pf-slider .pf-value {
+  font-weight: 700;
+}
+.pf-slider .range {
+  grid-column: 1 / -1;
+  height: 44px;
+}
+/* One kind of risk: its share, how much it matters, what it covers */
+.pf-risk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.pf-risk + .pf-risk {
+  margin-top: var(--space-2);
+}
+.pf-risk-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-weight: 650;
+}
+.pf-risk-head > strong {
+  font-variant-numeric: tabular-nums;
+}
+.pf-split {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+.pf-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border);
   background: var(--surface);
 }
-.sd-drawer .sd-safety {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
-}
-.sd-tabs {
-  display: flex;
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-}
-.sd-tab {
+.pf-foot > .primary {
   flex: 1;
-  min-height: 40px;
-  border: 0;
-  border-radius: calc(var(--radius-md) - 3px);
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.sd-tab.is-on {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
-}
-.sd-tab:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
 }
 
-/* ---------- Phones: list view / map view ---------- */
-.sd-view-toggle {
-  gap: var(--space-2);
-  min-height: 44px;
-  padding: 0 var(--space-4);
-  border-radius: 999px;
-  border-color: transparent;
-  background: var(--text);
-  color: var(--bg);
-  box-shadow: var(--shadow-md);
+/* ---------- Phones: the picked drive as a page of the sheet ---------- */
+.dr-page-back {
+  padding: var(--space-2) var(--space-4) 0;
 }
-.sd-view-toggle:hover {
-  background: var(--text-2);
+.dr-page-back + .dr-page {
+  padding-top: 0;
 }
-.sd-view-fab {
-  position: fixed;
-  left: 50%;
-  bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
-  z-index: 1040;
-  transform: translateX(-50%);
-}
-.sd-view-fab:active {
-  transform: translateX(-50%) translateY(1px);
-}
-.sd-map-overlay {
-  position: absolute;
-  left: var(--space-3);
-  right: var(--space-3);
-  bottom: 28px; /* clear of the map attribution */
-  z-index: 1001;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
-  pointer-events: none;
-}
-.sd-map-overlay > * {
-  pointer-events: auto;
-}
-.sd-mini {
-  width: 100%;
-  max-width: 520px;
-  padding: var(--space-3);
-  gap: var(--space-2);
-  box-shadow: var(--shadow-md);
-}
-.sd-mini-row {
-  align-items: center;
-  flex-wrap: nowrap;
-}
-.sd-mini-text {
+.dr-page > p {
   margin: 0;
 }
-.sd-mini-head {
-  min-width: 0;
-}
-.sd-mini-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0;
-  font-weight: 650;
-  min-width: 0;
-}
-.sd-mini-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sd-mini-meta {
-  margin: 0;
-  font-size: 0.875rem;
-}
-.sd-mini .btn {
-  min-height: 44px;
-}
-.sd-mini .btn.icon {
-  width: 44px;
-  font-size: 1.25rem;
-}
-/* One drive: nothing to step through, so the ‹ › arrows recede further than an ordinary disabled button. */
-.sd-mini .btn.icon:disabled {
-  opacity: 0.35;
-  background: var(--surface-2);
-  border-color: var(--surface-2);
-  color: var(--text-3);
-  box-shadow: none;
-}
-
-@media (max-width: 860px) {
-  .sd {
-    --sd-map-h: clamp(260px, 50vh, 420px);
-  }
-  .sd-layout,
-  .sd-layout:not(:has(> .sd-form-area)) {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      'form'
-      'map'
-      'results';
-    grid-template-rows: auto;
-    gap: var(--space-4);
-  }
-  .sd-map {
-    position: static;
-  }
-  /*
-   * List view: the map stays laid out but off screen and out of reach, at exactly its map-view size (the section's
-   * padding box, full height under the bar), so switching views never resizes Leaflet or refetches tiles.
-   */
-  .sd[data-view] {
-    --sd-map-h: calc(100dvh - var(--sd-bar-h) - var(--space-3));
-  }
-  .sd[data-view='list'] .sd-map {
-    position: absolute;
-    top: 0;
-    left: -10000px;
-    width: 100%;
-    visibility: hidden;
-  }
-  .sd[data-view='list'] .sd-results {
-    padding-bottom: 72px; /* the floating Map button never covers the last card */
-  }
-  /* The off-screen map takes no row, so no empty row (and its gap) opens above the results. */
-  .sd[data-view='list'] .sd-layout {
-    grid-template-areas:
-      'form'
-      'results';
-  }
-  .sd[data-view='list'] .sd-layout:not(:has(> .sd-form-area)) {
-    grid-template-areas: 'results';
-  }
-  /* Map view: the map fills the screen under the sticky bar. */
-  .sd[data-view='map'] .sd-form-area,
-  .sd[data-view='map'] .sd-results {
-    display: none;
-  }
-  .sd[data-view='map'] .sd-map {
-    position: relative;
-    margin-inline: calc(-1 * var(--sd-pad));
-    scroll-margin-top: var(--sd-bar-h);
-  }
-}
-@media (max-width: 480px) {
-  .sd {
-    --sd-pad: var(--space-4);
-  }
-}
-@media (max-width: 420px) {
-  .sd-prefs-label {
-    display: none;
-  }
-}
-
-/* ---------- Scenic stops & driven overlap (Spirited drives V2) ---------- */
-.sd-scenic {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.dr-page-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.sd-scenic-item {
-  display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  font-size: 0.85rem;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
   color: var(--text-2);
 }
-.sd-driven-note {
-  margin: 0;
-  font-size: 0.82rem;
+.dr-page .dr-cautions {
+  margin-top: calc(-1 * var(--space-2));
+}
+.dr-page .ds {
+  padding: var(--space-1) 0 0;
+}
+.dr-page .ds-head h2 {
+  display: none; /* the page's title */
 }
 
-/* Undo after a map tap moved the search center (desktop and the phone list layout; phones' map view uses the mini card). */
-.sd-map-undo {
-  align-items: center;
+@media (max-width: 860px), (max-width: 1000px) and (max-height: 500px) {
+  .dr-row,
+  .sd-hidden {
+    padding-inline: var(--space-4);
+  }
+  .dr-body {
+    padding-inline: var(--space-4);
+  }
+  .pf-section,
+  .pf-foot {
+    padding-inline: var(--space-4);
+  }
+  .sd-map-tools,
+  .sd-map-note {
+    z-index: 900; /* a raised sheet covers them */
+  }
+  .sd-map-tools {
+    top: calc(var(--chip-h) + 2 * var(--edge));
+    right: auto;
+    left: var(--chip-left, var(--edge));
+  }
+  .sd-map-tools > .btn {
+    min-height: var(--chip-h);
+    padding-inline: var(--space-3);
+    border-radius: var(--radius-lg);
+  }
+  .sd-map-note {
+    top: calc(2 * var(--chip-h) + 3 * var(--edge));
+    bottom: auto;
+    flex-wrap: wrap;
+    max-width: calc(100% - 2 * var(--edge));
+  }
+  /* The whole screen to draw on: the sheet slides out of the way. */
+  .sd > .sheet {
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .sd.is-drawing > .sheet {
+    transform: translateY(100%);
+    visibility: hidden;
+    transition:
+      transform 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+      visibility 0s 0.3s;
+  }
+  .sd.is-drawing .leaflet-control-attribution {
+    transform: none !important; /* set by Sheet.tsx */
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd > .sheet {
+    transition: none !important;
+  }
 }

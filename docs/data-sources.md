@@ -7,9 +7,11 @@
 | Fallback routing | OSRM public demo (or Valhalla via `VALHALLA_BASE_URL`) + simulated traffic | none (`VALHALLA_API_KEY` optional) |
 | Address search and reverse geocoding (fallback when TomTom is off or fails) | Photon (komoot) with Nominatim fallback | none |
 | Basemap without a TomTom key | OpenStreetMap tile server | none |
-| Stop signs, traffic lights & yields | Overpass API (OpenStreetMap); prebuilt Cloudflare R2 tiles once R2 is enabled on the account (currently off) | none |
+| Stop signs, traffic lights & yields | Our own US files built from OpenStreetMap (see Control tiles below); the public Overpass API where they have nothing | none |
 | "No turn on red" sign detection | Mapillary Graph API v4 | `MAPILLARY_TOKEN` (optional; see `.env.example`) |
-| Elevation | AWS Mapzen Terrarium DEM tiles when `ELEVATION_PROVIDER=terrarium` (set in production), falling back to Open-Meteo, then OpenTopoData. Without it: Open-Meteo, then OpenTopoData | none |
+| Elevation | AWS Mapzen Terrarium DEM tiles (`ELEVATION_PROVIDER=terrarium`, set on the Worker and by default locally), then Open-Meteo, then OpenTopoData | none |
+| Weather for Go for a drive | Open-Meteo (three models, from the browser: its free limit counts per connection); the National Weather Service gridded forecast when that fails, is slow or is over its limit. Alerts always from the National Weather Service | none |
+| Hills shaded on the map | AWS Open Data / Mapzen Terrarium elevation tiles, passed through `/api/tiles/terrain` and shaded in the browser; credited on the map ("Terrain: USGS, Mapzen") | none |
 | Time zones | Offline lookup (`@photostructure/tz-lookup`) | none |
 | US boundary (US-only check) | Natural Earth 1:10m, bundled offline | none |
 | Population density (Spirited drives quieter-road filter) | Offline grid built from 2020 US Census block-group centers of population (`scripts/build-population-grid.mjs`) | none |
@@ -29,6 +31,21 @@
 - If the build can't fetch the dataset it writes an empty index and the app uses the live API for every year.
 - Display names are tidied from EPA's (`src/engine/vehicleData/modelNames.ts`): "3 5-Door 2WD" shows as
   "Mazda3 Hatchback"; the raw EPA name stays the key everywhere.
+
+## Control tiles (stop signs and traffic lights)
+
+- Why our own: the public Overpass servers went down together on 2026-12-23, and every plan lost its stop signs and
+  lights (missing on the map, MPG and cost too good).
+- Built offline from OpenStreetMap US state extracts via `scripts/build-control-tiles.ts` (`extract` per state, then
+  `packs --complete`): 0.1° tiles of controls and the pieces of road around them, packed into one file per 0.5° cell plus
+  one `control-tiles-v1.bin.gz` release bundle. Data © OpenStreetMap contributors, ODbL 1.0.
+- `npm run control-tiles` (`scripts/fetch-control-tiles.ts`, also part of the Pages `npm run build`) unpacks the
+  `control-tiles-v1` GitHub Release asset, checked against a pinned SHA-256, into `public/control-tiles/v1/<cell>.bin`
+  (gitignored). A failed download logs a warning and never fails the build.
+- The API reads them (`server/lib/controlPacks.ts`): the Worker from the live site (`CONTROL_TILES_URL` in
+  `wrangler.jsonc`), the local server from `public/control-tiles/v1`. A cell without a file falls back to Overpass.
+- If some still can't be loaded, the plan says so, asks again after 15 s, 45 s and 2 min, and has a Try again button.
+- Refresh: a few times a year, rebuild, upload to the release and update the SHA-256.
 
 ## Road tiles (Spirited drives V2)
 

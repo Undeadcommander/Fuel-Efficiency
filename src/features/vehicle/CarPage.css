@@ -1,0 +1,363 @@
+/* "Your car" (workstream A). Tokens from src/styles/tokens.css only. */
+/* On a desktop two cards side by side over the map, and one tab on the edge of the outer one that folds both. */
+@media screen and (min-width: 861px) and (min-height: 501px), screen and (min-width: 1001px) {
+  .carpage {
+    --car-main-at: calc(var(--ws-panel-w) + 2 * var(--space-4));
+    --car-main-w: min(640px, 100vw - var(--car-main-at) - var(--space-4) - 24px); /* and room for the tab */
+    --cards-w: calc(var(--car-main-at) + var(--car-main-w));
+  }
+  .carpage > .car-main {
+    position: absolute;
+    top: var(--ws-top);
+    left: var(--car-main-at);
+    z-index: 1000;
+    width: var(--car-main-w);
+    max-height: calc(100% - var(--ws-top) - var(--space-4));
+    border-radius: var(--radius-xl);
+    background: var(--surface);
+    box-shadow: var(--shadow-md);
+    transition: transform var(--fold) var(--label-first);
+  }
+  .ws.ws-float.carpage.is-map-only > :is(.ws-panel, .car-main) {
+    visibility: hidden;
+    transform: translateX(calc(-1 * var(--cards-w)));
+    transition:
+      transform var(--fold),
+      visibility 0s 0.45s;
+  }
+  .carpage:not(.is-map-only) > .edge-tab.is-left {
+    transform: translate(var(--cards-w), -50%);
+  }
+  .carpage.is-empty {
+    --ws-panel-w: min(660px, 100vw - 2 * var(--space-4));
+  }
+}
+/* No room beside the cards: the map's controls would peek out from under them. */
+@media screen and (min-width: 861px) and (min-height: 501px) and (max-width: 1388px), screen and (min-width: 1001px) and (max-width: 1388px) {
+  .carpage:not(.is-map-only, .is-empty) .rm :is(.leaflet-top.leaflet-right, .rm-ctl) {
+    visibility: hidden;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .carpage > .car-main {
+    transition: none !important;
+  }
+}
+.car-nav {
+  border-bottom: 1px solid var(--border);
+}
+.car-nav + .car-block {
+  border-top: 0;
+}
+.car-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  border-top: 1px solid var(--border);
+}
+.car-block.is-first {
+  border-top: 0;
+}
+.car-block h2 {
+  font-size: 1.25rem;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+}
+.car-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.car-actions > .btn {
+  flex: 1 1 0;
+  padding-inline: var(--space-2);
+  white-space: nowrap;
+}
+.car-actions > p {
+  flex-basis: 100%;
+}
+.car-more > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--eco);
+  font-weight: 650;
+  cursor: pointer;
+  list-style: none;
+}
+.car-more > summary::-webkit-details-marker {
+  display: none;
+}
+.car-more > summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.car-more > p + p {
+  margin-top: var(--space-2);
+}
+.car-block:has(> .car-more) {
+  padding-bottom: var(--space-3);
+}
+
+/* The five styles */
+.level-bars {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -12px;
+}
+.level-bar {
+  appearance: none;
+  display: grid;
+  grid-template-columns: 98px minmax(0, 1fr) 84px;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+/* Estimates read as ranges, which need more room. */
+.level-bar:hover {
+  background: var(--surface-2);
+}
+.level-bar[aria-checked='true'] {
+  background: var(--selected);
+}
+.level-bar[aria-checked='true'] .level-bar-name {
+  font-weight: 800;
+}
+.level-bar-track > span {
+  display: block;
+  height: 14px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--eco) 32%, var(--surface));
+}
+.level-bar[aria-checked='true'] .level-bar-track > span {
+  background: var(--eco);
+}
+.level-bar-track > span {
+  transition: background 0.2s ease;
+}
+.level-bar-value {
+  color: var(--text-2);
+  font-size: 0.875rem;
+  text-align: right;
+}
+.level-bar[aria-checked='true'] .level-bar-value {
+  color: var(--text);
+  font-weight: 700;
+}
+.car-style-feel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.car-style-feel h3 {
+  font-size: 1rem;
+}
+.level-table {
+  width: 100%;
+  margin-block: var(--space-2) var(--space-4);
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+}
+.level-table :is(th, td) {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-weight: 500;
+  text-align: right;
+}
+.level-table :is(th, td):first-child {
+  text-align: left;
+}
+.level-table thead th {
+  color: var(--text-2);
+  font-size: 0.8125rem;
+}
+.level-table .is-on :is(th, td) {
+  font-weight: 750;
+}
+
+/* Rev range */
+.revs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.8125rem;
+}
+.revs-names,
+.revs-ticks {
+  position: relative;
+  height: 1.3em;
+  font-variant-numeric: tabular-nums;
+}
+.revs-names {
+  font-weight: 650;
+}
+.revs-ticks {
+  color: var(--text-3);
+}
+.revs-names > span,
+.revs-ticks > span {
+  position: absolute;
+  white-space: nowrap;
+}
+.revs-ticks > span:not(:first-child, .is-end) {
+  transform: translateX(-50%);
+}
+.revs-ticks > .is-end {
+  right: 0;
+}
+.revs-track {
+  position: relative;
+  height: 30px;
+  border-radius: 7px;
+  background: var(--surface-3);
+}
+.revs-track > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.revs-thrifty {
+  background: color-mix(in srgb, var(--eco) 55%, var(--surface));
+}
+.revs-strong {
+  background: color-mix(in srgb, var(--fun) 45%, var(--surface));
+}
+.revs-track > .revs-shift {
+  top: -4px;
+  bottom: -4px;
+  border: 3px solid var(--text);
+  border-radius: 7px;
+}
+
+/* The picked section */
+/* Positioned: what it holds that is placed absolutely (screen-reader text) scrolls with it instead of making the page taller. */
+.car-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-5) var(--space-5) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.car-main > * {
+  flex: none;
+}
+.car-main > * + * {
+  margin-top: var(--space-5);
+}
+/* At the card's edge, not inside its padding, and without a gap of its own. */
+.car-main > .scroll-rail {
+  margin: calc(-1 * var(--space-5)) calc(-1 * var(--space-5)) 0 0;
+}
+.car-main > .scroll-rail + * {
+  margin-top: var(--space-5);
+}
+.car-main > .scroll-rail[hidden] + * {
+  margin-top: 0;
+}
+.car-main > .ws-back {
+  align-self: flex-start;
+  margin: 0;
+}
+.car-main > .ws-back + * {
+  margin-top: 0;
+}
+.car-main > .ws-title + p {
+  margin-top: var(--space-1);
+}
+.car-main > .app-footer {
+  margin-top: var(--space-6);
+  padding-inline: 0;
+}
+.car-prose {
+  max-width: 75ch;
+}
+.car-main h3 {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+.car-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  gap: var(--space-5) 48px;
+  align-items: start;
+}
+
+/* Tips */
+.cp-group h3 {
+  margin-bottom: var(--space-2);
+}
+.cp-tips {
+  margin: 0;
+  padding: 0;
+  columns: 360px 2;
+  column-gap: 48px;
+  list-style: none;
+}
+.cp-tip {
+  display: grid;
+  grid-template-columns: 66px minmax(0, 1fr);
+  gap: var(--space-4);
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--border);
+  break-inside: avoid;
+}
+.cp-tip-save > strong {
+  font-size: 1.15rem;
+  letter-spacing: -0.02em;
+}
+.cp-tip-bar {
+  display: block;
+  height: 6px;
+  margin-top: var(--space-1);
+  border-radius: 3px;
+  background: var(--eco);
+}
+.cp-tip.is-fun .cp-tip-save {
+  color: var(--fun);
+}
+.cp-tip-title {
+  font-size: 1.05rem;
+}
+.cp-tip-link {
+  appearance: none;
+  min-height: 32px;
+  margin: 0;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: none;
+  color: var(--eco);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 650;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+@media (max-width: 860px), (max-width: 1000px) and (max-height: 500px) {
+  .car-block {
+    padding: var(--space-4);
+  }
+  .car-block.is-first {
+    padding-top: var(--space-1);
+  }
+  .car-main.is-page {
+    padding: var(--space-2) var(--space-4) 0;
+    overflow: visible;
+  }
+}

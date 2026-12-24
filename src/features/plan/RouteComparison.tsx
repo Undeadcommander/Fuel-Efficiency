@@ -1,4 +1,4 @@
-/** WORKSTREAM C: one card per candidate route, best for the user's style first. */
+/** WORKSTREAM C: the candidate routes as a radio list, best for the user's style first. */
 import type { KeyboardEvent } from 'react';
 import { unknownControlSpans, validControls } from '../../engine/cues/features';
 import { isLight } from '../../shared/signals';
@@ -13,10 +13,10 @@ export interface RouteComparisonProps {
   onSelect: (routeId: string) => void;
 }
 
-function delayBadge(delayS: number) {
-  if (delayS < 60) return <span className="badge ok">No delays</span>;
+function delayText(delayS: number) {
+  if (delayS < 60) return <span>No delays</span>;
   const min = Math.round(delayS / 60);
-  return <span className={`badge ${min >= 10 ? 'danger' : 'warn'}`}>+{min} min traffic</span>;
+  return <span className={min >= 10 ? 'route-delay is-long' : 'route-delay'}>+{min} min traffic</span>;
 }
 
 function summarizeRouteControls(controls: TrafficControl[]): string {
@@ -66,45 +66,45 @@ export function RouteComparison({ scored, selectedRouteId, vehicle, onSelect }: 
             onClick={() => onSelect(s.route.id)}
             onKeyDown={(e) => onKey(e, i)}
           >
-            <div className="row between wrap gap-sm">
-              <span className="row gap-sm">
-                <span className="rank" aria-label={`Rank ${s.rank}`}>
-                  {s.rank}
-                </span>
-                {s.rank === 1 && <span className="badge eco">Best for your style</span>}
-              </span>
-              {delayBadge(s.route.trafficDelayS)}
-            </div>
-            <strong className="route-label">{s.route.label}</strong>
-            <div className="route-stats">
-              <span>
-                <span className="stat-value">{formatDuration(s.timeS)}</span>
-                <span className="subtle">time</span>
-              </span>
-              <span>
-                <span className="stat-value">{formatMiles(s.route.lengthM)}</span>
-                <span className="subtle">distance</span>
-              </span>
-              <span>
-                <span className="stat-value">{fuelBandText(vehicle, s.fuel)}</span>
-                <span className="subtle">
-                  {costBandText(vehicle, s.fuel.costUsd)} · {mpgBandText(vehicle, s.fuel.mpg)}
-                </span>
-              </span>
-            </div>
-            <Meter label="Fun" value={s.funScore} kind="fun" />
-            <Meter label="Efficiency" value={s.efficiencyScore} kind="eco" />
-            {validControls(s.route) !== undefined && (
-              <div className="route-controls subtle">
-                {summarizeRouteControls(validControls(s.route)!)}
-                {unknownControlSpans(s.route).length > 0 && ' · part of route not loaded'}
+            <span className="route-radio" aria-hidden />
+            <div className="route-main">
+              <div className="route-top">
+                <strong className="route-label">{s.route.label}</strong>
+                <strong className="route-time">{formatDuration(s.timeS)}</strong>
               </div>
-            )}
-            <ul className="route-reasons">
-              {s.reasons.slice(0, 4).map((r) => (
-                <li key={r}>{r}</li>
-              ))}
-            </ul>
+              <div className="route-line muted">
+                <span>
+                  {mpgBandText(vehicle, s.fuel.mpg)}, fun {Math.round(s.funScore)}
+                </span>
+                {delayText(s.route.trafficDelayS)}
+              </div>
+              {s.rank === 1 && <span className="route-best">Best for your style</span>}
+              <div className="route-more">
+                <div className="route-stats">
+                  <span>
+                    <span className="stat-value">{formatMiles(s.route.lengthM)}</span>
+                    <span className="subtle">distance</span>
+                  </span>
+                  <span>
+                    <span className="stat-value">{fuelBandText(vehicle, s.fuel)}</span>
+                    <span className="subtle">{costBandText(vehicle, s.fuel.costUsd)}</span>
+                  </span>
+                </div>
+                <Meter label="Fun" value={s.funScore} kind="fun" />
+                <Meter label="Efficiency" value={s.efficiencyScore} kind="eco" />
+                {validControls(s.route) !== undefined && (
+                  <div className="route-controls subtle">
+                    {summarizeRouteControls(validControls(s.route)!)}
+                    {unknownControlSpans(s.route).length > 0 && ' · part of route not loaded'}
+                  </div>
+                )}
+                <ul className="route-reasons">
+                  {s.reasons.slice(0, 4).map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
           </div>
         );
       })}

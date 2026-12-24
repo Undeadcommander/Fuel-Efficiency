@@ -1056,7 +1056,9 @@ describe('avoiding populated areas in discovery', () => {
   const deps = (routeLoop: LoopRouter, isPopulated: (p: LatLng) => boolean) => ({ useTomTom: false, routeLoop, addElevation: noElevation, isPopulated });
   const never = () => false;
   const always = () => true;
-  const nearRoute = (r: RouteCandidate) => (p: LatLng) => r.points.some((q) => haversineM(p, q) < 400);
+  /** Asked for thousands of points: 0.004° of latitude is already over 400 m, so most need no exact distance. */
+  const near = (points: LatLng[]) => (p: LatLng) => points.some((q) => Math.abs(p.lat - q.lat) < 0.004 && haversineM(p, q) < 400);
+  const nearRoute = (r: RouteCandidate) => near(r.points);
 
   it('records populatedShare on every drive, with the toggle on or off', async () => {
     const r = SAMPLE_TWISTY_DRIVE.route;
@@ -1100,8 +1102,8 @@ describe('avoiding populated areas in discovery', () => {
     const a = SAMPLE_SWEEPER_DRIVE.route;
     const b = SAMPLE_TWISTY_DRIVE.route;
     // Everything is populated except near the twisty loop's first half.
-    const half = b.points.slice(0, Math.floor(b.points.length / 2));
-    const test = (p: LatLng) => !half.some((q) => haversineM(p, q) < 400);
+    const nearHalf = near(b.points.slice(0, Math.floor(b.points.length / 2)));
+    const test = (p: LatLng) => !nearHalf(p);
     const res = await discoverDrives(req({ avoidPopulated: true }), signal(), deps(cycling([a, b]), test));
     expect(res.warnings.join(' ')).toMatch(/mostly towns and suburbs/);
     expect(res.drives[0].route.points).toEqual(b.points);

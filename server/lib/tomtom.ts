@@ -899,8 +899,10 @@ export async function tomtomIncidentDetails(bbox: [number, number, number, numbe
 // Tiles
 // ---------------------------------------------------------------------------
 
+export type TomTomTileLayer = Exclude<TileLayer, 'terrain'>;
+
 /** Upstream tile URL (with key) for a layer; `dark` picks the night/dark styles of traffic overlays. */
-export function tomtomTileUrl(layer: TileLayer, z: number, x: number, y: number, dark = false): string {
+export function tomtomTileUrl(layer: TomTomTileLayer, z: number, x: number, y: number, dark = false): string {
   const key = tomtomKey();
   if (!key) throw new Error('TomTom is not configured');
   switch (layer) {
@@ -915,7 +917,7 @@ export function tomtomTileUrl(layer: TileLayer, z: number, x: number, y: number,
   }
 }
 
-export async function fetchTomTomTile(layer: TileLayer, z: number, x: number, y: number, dark: boolean) {
+export async function fetchTomTomTile(layer: TomTomTileLayer, z: number, x: number, y: number, dark: boolean) {
   const url = tomtomTileUrl(layer, z, x, y, dark);
   recordTomTomCall('tiles');
   return fetchBinary(url, { provider: 'TomTom tiles', timeoutMs: 8000 });

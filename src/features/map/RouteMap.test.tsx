@@ -526,8 +526,10 @@ describe('RouteMap tile layers', () => {
     const { container } = render(<RouteMap showTraffic height={200} />);
     await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
     expect(tileLayers(container)).toBe(1); // basemap first
-    // jsdom never loads tiles, so the ~800 ms fallback starts the overlay.
-    await waitFor(() => expect(tileLayers(container)).toBe(2), { timeout: 3000 });
+    expect(container.querySelector('.rm-relief')).toBeNull();
+    // jsdom never loads tiles, so the ~800 ms fallback starts the hills and the traffic overlay.
+    await waitFor(() => expect(tileLayers(container)).toBe(3), { timeout: 3000 });
+    expect(container.querySelector('.rm-relief')).not.toBeNull();
   });
 });
 
@@ -566,6 +568,92 @@ describe('RouteMap smooth zoom and camera', () => {
     };
     rerender(<RouteMap routes={[shifted]} selectedRouteId="shifted" height={300} />);
     await waitFor(() => expect(fit).toHaveBeenCalledTimes(1));
+  });
+
+  it('moves to a route picked from the list, each time it is picked, clear of the card on the left', async () => {
+    const routes = [SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE];
+    const { container, rerender } = render(<RouteMap routes={routes} selectedRouteId="sample-eco" insetLeft={336} height={300} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const map = mapOf();
+    vi.spyOn(map, 'getSize').mockReturnValue(Leaflet.point(800, 500));
+    const fly = vi.spyOn(map, 'flyToBounds').mockReturnValue(map);
+
+    // Picked on the map itself: the user is already looking at it.
+    rerender(<RouteMap routes={routes} selectedRouteId="sample-fastest" insetLeft={336} height={300} />);
+    expect(fly).not.toHaveBeenCalled();
+    for (const times of [1, 2]) {
+      const focusRoute = { id: 'sample-fastest' };
+      rerender(<RouteMap routes={routes} selectedRouteId="sample-fastest" focusRoute={focusRoute} insetLeft={336} height={300} />);
+      // New route objects (a re-score) for the same pick leave the view alone.
+      rerender(<RouteMap routes={[...routes]} selectedRouteId="sample-fastest" focusRoute={focusRoute} insetLeft={336} height={300} />);
+      expect(fly).toHaveBeenCalledTimes(times);
+    }
+    const [bounds, options] = fly.mock.calls[0] as [import('leaflet').LatLngBounds, import('leaflet').FitBoundsOptions];
+    const lats = SAMPLE_FASTEST_ROUTE.points.map((q) => q.lat);
+    expect(bounds.getNorth()).toBeCloseTo(Math.max(...lats), 6);
+    expect(bounds.getSouth()).toBeCloseTo(Math.min(...lats), 6);
+    expect((options.paddingTopLeft as [number, number])[0]).toBeGreaterThan(336);
+  });
+
+  it('fades live traffic out before it is gone, and back in if it is switched on again meanwhile', async () => {
+    providers.value = { status: 'ready', tomtom: true };
+    const { container } = render(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" showTraffic height={300} />);
+    const flow = () => container.querySelector<HTMLElement>('.rm-flow');
+    // It waits for the basemap (or 0.8 s).
+    await waitFor(() => expect(flow()).not.toBeNull(), { timeout: 2000 });
+    const button = screen.getByRole('button', { name: 'Live traffic' });
+    const layer = flow();
+    fireEvent.click(button);
+    expect(flow()).toBe(layer);
+    expect(layer!.style.opacity).toBe('0');
+    fireEvent.click(button);
+    expect(flow()).toBe(layer);
+    expect(layer!.style.opacity).toBe('0.85');
+    fireEvent.click(button);
+    await waitFor(() => expect(flow()).toBeNull());
+  });
+
+  it("leaves a cue's popup closed when the user takes the map over on the way there", async () => {
+    const routes = [SAMPLE_ECO_ROUTE];
+    const { container, rerender } = render(<RouteMap routes={routes} selectedRouteId="sample-eco" cues={cues} height={300} />);
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const map = mapOf();
+    vi.spyOn(map, 'flyTo').mockReturnValue(map);
+    vi.spyOn(map, 'panTo').mockReturnValue(map);
+    const open = vi.spyOn(Leaflet.Marker.prototype, 'openPopup');
+    rerender(<RouteMap routes={routes} selectedRouteId="sample-eco" cues={cues} activeCueId="c1" height={300} />);
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Recenter the map' }));
+    act(() => void map.fire('moveend'));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(open).not.toHaveBeenCalled();
+    rerender(<RouteMap routes={routes} selectedRouteId="sample-eco" cues={cues} activeCueId="c2" height={300} />);
+    act(() => void map.fire('moveend'));
+    await waitFor(() => expect(open).toHaveBeenCalled());
+  });
+
+  it('goes back to the route, or to the picked one, with the recenter button, without setting a point there', async () => {
+    const onMapClick = vi.fn();
+    const routes = [SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE];
+    const { rerender } = render(<RouteMap routes={routes} selectedRouteId="sample-eco" onMapClick={onMapClick} height={300} />);
+    const button = await screen.findByRole('button', { name: 'Recenter the map' });
+    const map = mapOf();
+    vi.spyOn(map, 'getSize').mockImplementation(() => Leaflet.point(800, 500)); // Leaflet changes the one it gets
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }));
+    const middle = (r: RouteCandidate) => Leaflet.latLngBounds(r.points.map((p) => [p.lat, p.lng])).getCenter();
+    const awayAndBack = () => {
+      map.setView([45, -110], 9, { animate: false });
+      fireEvent.pointerDown(button);
+      fireEvent.click(button);
+      return map.getBounds();
+    };
+    const all = awayAndBack();
+    for (const r of routes) for (const p of r.points) expect(all.contains([p.lat, p.lng])).toBe(true);
+    rerender(<RouteMap routes={routes} selectedRouteId="sample-fastest" focusRoute={{ id: 'sample-fastest' }} onMapClick={onMapClick} height={300} />);
+    const picked = awayAndBack();
+    expect(picked.getCenter().lng).toBeCloseTo(middle(SAMPLE_FASTEST_ROUTE).lng, 1);
+    for (const p of SAMPLE_FASTEST_ROUTE.points) expect(picked.contains([p.lat, p.lng])).toBe(true);
+    expect(onMapClick).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it('uses flyToBounds when a fit jumps more than zoomAnimationThreshold levels', async () => {

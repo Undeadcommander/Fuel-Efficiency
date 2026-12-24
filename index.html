@@ -11,53 +11,41 @@
     <link rel="stylesheet" href="/src/styles/tokens.css" />
     <link rel="stylesheet" href="/src/styles/global.css" />
     <link rel="stylesheet" href="/src/App.css" />
+    <link rel="stylesheet" href="/src/shell/TopBar.css" />
     <link rel="stylesheet" href="/src/features/account/account.css" />
     <title>Throttle Coach</title>
   </head>
   <body>
-    <!-- The page's header and steps, on screen while the JavaScript downloads. React replaces them on its first render,
-         so they must match App.tsx's first render (src/appShell.test.tsx checks). inert: nothing works yet. -->
+    <!-- The start screen's top bar, on screen while the JavaScript downloads: the desktop one and the phone one (App.css
+         shows one). React replaces them on its first render, so each must match TopBar.tsx's first render
+         (src/appShell.test.tsx checks). inert: nothing works yet. -->
     <div id="root">
       <div class="app" aria-busy="true" inert>
-        <header class="app-header">
-          <div class="brand">
-            <img src="%BASE_URL%favicon.svg" alt="" width="32" height="32" />
-            <div>
-              <div class="brand-name">Throttle Coach</div>
-              <div class="brand-tag">Drive your car smarter, as efficient or as fun as you like</div>
-            </div>
-          </div>
-          <div class="app-header-end">
-            <span class="chip">Checking data sources…</span>
-            <div class="account"><span class="btn account-signin account-pending" aria-hidden="true">Sign in</span></div>
-          </div>
+        <header class="topbar boot-wide">
+          <button type="button" class="tb-brand" aria-label="Throttle Coach, start">
+            <img src="%BASE_URL%favicon.svg" alt="" width="36" height="36" />
+            <span class="tb-brand-name">Throttle Coach</span>
+          </button>
+          <span class="tb-fill"></span>
+          <nav class="tb-nav" aria-label="Main">
+            <button type="button" class="tb-nav-item" aria-current="page">Plan a trip</button>
+            <button type="button" class="tb-nav-item">Go for a drive</button>
+            <button type="button" class="tb-nav-item">Your car</button>
+          </nav>
+          <div class="account"><span class="btn account-signin account-pending" aria-hidden="true">Sign in</span></div>
         </header>
-        <nav class="stepper" aria-label="Steps">
-          <button class="step active " aria-current="step">
-            <span class="step-num">1</span>
-            <span class="step-text"><span class="step-label">Your car</span><span class="step-hint">Any year, make &amp; model</span></span>
+        <header class="topbar is-narrow boot-narrow">
+          <button type="button" class="tb-brand" aria-label="Throttle Coach, start">
+            <img src="%BASE_URL%favicon.svg" alt="" width="36" height="36" />
+            <span class="tb-brand-name">Throttle Coach</span>
           </button>
-          <button class="step  " disabled>
-            <span class="step-num">2</span>
-            <span class="step-text"><span class="step-label">Driving style</span><span class="step-hint">Efficiency ↔ exhilaration</span></span>
+          <span class="tb-fill"></span>
+          <button type="button" class="tb-menu" aria-label="Menu" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
           </button>
-          <button class="step  " disabled>
-            <span class="step-num">3</span>
-            <span class="step-text"><span class="step-label">Route</span><span class="step-hint">US roads, live traffic</span></span>
-          </button>
-          <button class="step  " disabled>
-            <span class="step-num">4</span>
-            <span class="step-text"><span class="step-label">Drive plan</span><span class="step-hint">Where to accelerate &amp; coast</span></span>
-          </button>
-          <button class="step step-drives " disabled title="Pick your car first">
-            <span class="step-num" aria-hidden="true">★</span>
-            <span class="step-text"><span class="step-label">Spirited drives</span><span class="step-hint">Fun roads near you, for your car</span></span>
-          </button>
-        </nav>
-        <div class="app-body">
-          <div class="app-main">
-            <div class="card app-boot"><div class="row gap-sm muted"><span class="spinner"></span> Loading…</div></div>
-          </div>
+        </header>
+        <div class="app-main">
+          <div class="app-message app-boot"><div class="row gap-sm muted"><span class="spinner"></span> Loading…</div></div>
         </div>
       </div>
     </div>

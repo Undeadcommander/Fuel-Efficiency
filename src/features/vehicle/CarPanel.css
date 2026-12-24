@@ -1,0 +1,26 @@
+/* The car dropdown is narrower than the dialog the same form opens in. */
+.car-drop h2 {
+  font-size: 1.15rem;
+}
+.car-drop h3 {
+  font-size: 1rem;
+}
+.car-drop .vp-cascade {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.car-drop .vp-tab {
+  align-items: center;
+  justify-content: center;
+  padding-inline: var(--space-2);
+}
+.car-drop .vp-tab-hint {
+  display: none;
+}
+.car-drop-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.car-drop-actions .btn[aria-expanded='true'] {
+  background: var(--selected);
+}

@@ -1,18 +1,26 @@
 /**
- * The risk part of one drive card: the score for leaving now, the verdict, the best time to go, and a breakdown
+ * The risk part of one drive: whether now is a good moment (the badge on its row), the best time to go, and a breakdown
  * that shows exactly how the score is built (category risk x weight = points) with the reasons.
  */
-import { BAND_LABEL, VERDICT_TEXT, type DriveRisk as Risk } from '../../../engine/drives/safety/risk';
+import { BAND_LABEL, type DriveRisk as Risk, type RiskVerdict } from '../../../engine/drives/safety/risk';
 import { CATEGORY_LABEL } from '../../../engine/drives/safety/weights';
-import { BAND_BADGE, capitalize, formatWhen, formatWindow } from './conditionsFormat';
+import { capitalize, formatWhen, formatWindow } from './conditionsFormat';
 import type { DriveRiskView } from './useDriveRisks';
 
-export function RiskBadge({ risk }: { risk: Risk }) {
+const NOW: Record<RiskVerdict, { text: string; badge: string }> = {
+  go: { text: 'Fine now', badge: 'ok' },
+  care: { text: 'Take care', badge: 'warn' },
+  'not-advised': { text: 'Not now', badge: 'danger' },
+  unknown: { text: 'Can’t tell', badge: '' },
+};
+
+export function NowBadge({ risk, loading = [] }: { risk: Risk; loading?: readonly string[] }) {
+  if (risk.verdict === 'unknown' && risk.missing.some((m) => loading.includes(m))) return <span className="badge">Checking…</span>;
   const incomplete = risk.missing.some((m) => m === 'weather' || m === 'traffic');
+  const now = NOW[risk.verdict];
   return (
-    <span className={`badge ${BAND_BADGE[risk.band]}`} title={incomplete ? 'Incomplete: some conditions could not be loaded' : undefined}>
-      Risk {risk.score}
-      {incomplete ? '*' : ''} · {BAND_LABEL[risk.band]}
+    <span className={`badge ${now.badge}`} title={`Risk ${risk.score} of 100, ${BAND_LABEL[risk.band].toLowerCase()}${incomplete ? ' (some conditions could not be loaded)' : ''}`}>
+      {now.text}
     </span>
   );
 }
@@ -64,9 +72,9 @@ export function RiskBreakdown({ risk }: { risk: Risk }) {
       </table>
       {risk.categories.map((c) => (
         <div key={c.category} className="stack gap-xs">
-          <h5 className="eyebrow">
+          <h4>
             {CATEGORY_LABEL[c.category]} ({c.available ? c.risk : 'unknown'})
-          </h5>
+          </h4>
           <ul className="sd-list">
             {c.reasons.slice(0, 4).map((r, i) => (
               <li key={i}>{r}</li>
@@ -78,40 +86,44 @@ export function RiskBreakdown({ risk }: { risk: Risk }) {
   );
 }
 
-export function DriveRiskSection({ view, now, timeZone }: { view: DriveRiskView; now: number; timeZone?: string }) {
+/** The best time to go, and what is in the way right now. */
+export function BestTime({ view, now, timeZone }: { view: DriveRiskView; now: number; timeZone?: string }) {
   const risk = view.timeline[0];
   if (!risk) return null;
-  const best = view.best;
-  const leaveLabel = risk.verdict === 'go' ? 'Leaving now is fine' : `Now: ${VERDICT_TEXT[risk.verdict]}`;
-  let bestText: string | undefined;
-  if (best?.today) bestText = `Safest today: ${formatWindow(best.today, now, timeZone)} (risk ${best.today.score})`;
-  else if (best?.next48h) bestText = `Safest: ${formatWindow(best.next48h, now, timeZone)} (risk ${best.next48h.score})`;
-  else if (best?.leastRisky) bestText = `No low-risk time in the next 48 h. Least risky: ${formatWhen(best.leastRisky.startT, now, timeZone)} (risk ${best.leastRisky.score})`;
-
+  const { best, loading = [] } = view;
+  const failed = risk.missing.filter((m) => !loading.includes(m));
+  let label = 'Best time to go';
+  let when: string;
+  if (risk.verdict === 'go') when = 'Now is fine';
+  else if (best?.today) when = capitalize(formatWindow(best.today, now, timeZone));
+  else if (best?.next48h) when = capitalize(formatWindow(best.next48h, now, timeZone));
+  else if (best?.leastRisky) {
+    label = 'No low-risk time in the next 2 days';
+    when = `Least risky: ${formatWhen(best.leastRisky.startT, now, timeZone)}`;
+  } else if (loading.includes('weather')) when = 'Checking the weather…';
+  else {
+    label = 'Can’t pick a time without the weather';
+    when = 'Check conditions yourself first';
+  }
+  // What makes now a bad moment: every severe hazard, else the biggest single reason.
+  const why =
+    risk.overrides.length > 0
+      ? risk.overrides.map((o) => o.text)
+      : risk.verdict === 'go' || (risk.verdict === 'unknown' && risk.band === 'low')
+        ? []
+        : [...risk.categories].sort((a, b) => b.points - a.points).flatMap((c) => c.reasons.slice(0, 1)).slice(0, 1);
   return (
-    <div className="sd-risk stack gap-xs">
-      <p className="sd-risk-line">
-        <strong>{leaveLabel}</strong>
-        {bestText ? <span className="subtle"> · {bestText}</span> : null}
-      </p>
-      {risk.overrides.length > 0 && (
-        <div className="alert danger" role="note">
-          <ul className="sd-list">
-            {risk.overrides.map((o) => (
-              <li key={o.key}>{o.text}</li>
-            ))}
-          </ul>
-        </div>
+    <div className="dr-best">
+      <p className="muted">{label}</p>
+      <p className="dr-best-when">{when}</p>
+      {why.length > 0 && (
+        <ul>
+          {why.map((w) => (
+            <li key={w}>Right now: {w}</li>
+          ))}
+        </ul>
       )}
-      {risk.missing.length > 0 && (
-        <p className="subtle sd-helper">
-          {capitalize(risk.missing.join(' and '))} couldn't be loaded, so this score is incomplete{risk.verdict === 'unknown' ? ': check conditions yourself before you go' : ''}.
-        </p>
-      )}
-      <details className="sd-tips">
-        <summary>Why risk {risk.score}?</summary>
-        <RiskBreakdown risk={risk} />
-      </details>
+      {failed.length > 0 && <p className="muted">{capitalize(failed.join(' and '))} couldn’t be loaded, so this may be off.</p>}
     </div>
   );
 }

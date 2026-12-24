@@ -1,0 +1,686 @@
+/* The row across the top: no bar, just chips over the map that fills the window, all as tall as each other and as far from
+   the edges. On the start screen the map's own controls join it after the logo (RouteMap.css), so the logo's width is
+   fixed. Tokens only. */
+:root {
+  --chip-h: 54px;
+  --chip-brand-w: 196px;
+  --edge: var(--space-4); /* between the cards, and to the window's edges */
+}
+.topbar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1200; /* above Leaflet's panes and controls */
+  display: flex;
+  align-items: center;
+  gap: var(--edge);
+  padding: var(--edge) var(--edge) 0;
+  pointer-events: none;
+}
+.topbar > * {
+  pointer-events: auto;
+}
+.topbar > :is(.tb-fill, .tb-summary-wrap) {
+  pointer-events: none;
+}
+.tb-summary-wrap > * {
+  pointer-events: auto;
+}
+.topbar > .account {
+  flex: none;
+}
+.topbar > .account :is(.account-signin, .account-trigger) {
+  min-height: var(--chip-h);
+  white-space: nowrap;
+  border-color: transparent;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+.tb-fill {
+  flex: 1;
+}
+.tb-brand {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: var(--chip-brand-w);
+  height: var(--chip-h);
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  font: inherit;
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* The joined summary box */
+.tb-summary-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+}
+.tb-summary {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--chip-h);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+.tb-item {
+  appearance: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 72px;
+  flex: 0 1 auto;
+  min-height: 50px;
+  padding: 3px var(--space-3);
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+}
+.tb-item:first-child {
+  border-left: 0;
+  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+}
+.tb-item:last-child {
+  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+}
+.tb-item:hover,
+.tb-item[aria-expanded='true'] {
+  background: var(--surface-2);
+}
+.tb-item-label {
+  color: var(--text-3);
+  font-size: 0.8125rem;
+}
+.tb-item-value {
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Takes the width of the longest value, unseen. */
+.tb-item-room {
+  height: 0;
+  overflow: hidden;
+  font-weight: 700;
+  white-space: nowrap;
+  visibility: hidden;
+}
+.tb-item-room > span {
+  display: block;
+}
+.tb-item > svg {
+  position: absolute;
+  right: 10px;
+  bottom: 7px;
+  transition: transform 0.2s ease;
+}
+.tb-item[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+.tb-item:has(> svg) {
+  flex-shrink: 0;
+  padding-right: 32px;
+}
+/* A long trip or car name shortens; the other values are never cut. */
+.tb-item:is(.is-wide, :first-child):has(> svg) {
+  flex-shrink: 1;
+}
+/* Opens under its button; it may reach a little left of the summary where the bar is short. */
+.tb-popover {
+  --tb-w: min(380px, calc(100vw - 2 * var(--space-4)));
+  position: absolute;
+  top: calc(100% + var(--edge)); /* level with the cards below the row */
+  left: clamp(-56px, var(--tb-at), calc(100% - var(--tb-w)));
+  width: var(--tb-w);
+  max-height: calc(100dvh - 110px);
+  overflow-y: auto;
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+.tb-popover:is(.is-trip, .is-car) {
+  --tb-w: min(460px, calc(100vw - 2 * var(--space-4)));
+}
+/* The address suggestions may hang below the panel, unless its own list is long enough to scroll. */
+.tb-popover.is-trip:not(:has(.ai:nth-of-type(5))) {
+  overflow: visible;
+}
+.tb-popover {
+  transform-origin: 48px 0;
+  animation: tb-drop-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.tb-sheet {
+  transform-origin: 50% 0;
+  animation: tb-drop-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.tb-row-panel {
+  padding: var(--space-3);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  animation: tb-drop-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.tb-popover.is-closing,
+.tb-sheet.is-closing {
+  animation: tb-drop-out 0.12s ease-in forwards;
+}
+@keyframes tb-drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+  }
+}
+@keyframes tb-drop-out {
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+@media (max-height: 700px) {
+  .tb-popover.is-trip:not(:has(.ai:nth-of-type(5))) {
+    overflow-y: auto;
+  }
+}
+
+/* Changing screens (morph.ts): the main card turns into the next one, the other cards ease in and out. Only what is named
+   here is captured; the map and the top row stay live under it. On a phone the main card is the sheet: its scroller when
+   it is all the way up (the card itself may be scrolled past the top then). */
+html[data-morph] {
+  view-transition-name: none;
+}
+::view-transition {
+  pointer-events: none;
+}
+html:is([data-morph='screen'], [data-morph='trip']) {
+  :is(.start-card, .ws-panel) {
+    view-transition-name: main-card;
+  }
+  .ws-strip {
+    view-transition-name: strip-card;
+  }
+  .carpage > .car-main {
+    view-transition-name: side-card;
+  }
+  /* Folded away: only its tab is there. */
+  .is-map-only > :is(.start-card, .ws-panel, .car-main),
+  .is-strip-closed > .ws-strip {
+    view-transition-name: none;
+  }
+  .is-strip-closed > .ws-strip > .edge-tab {
+    view-transition-name: strip-tab;
+  }
+  .edge-tab:is(.is-left, .is-right) {
+    view-transition-name: card-tab;
+  }
+  /* Without its card a tab fades where it is instead of crossing the map. */
+  .is-map-only > .edge-tab.is-left {
+    view-transition-name: folded-left;
+  }
+  .is-map-only > .edge-tab.is-right {
+    view-transition-name: folded-right;
+  }
+  :is(.tb-compact, .topbar:not(.is-narrow) .tb-summary) {
+    view-transition-name: bar-summary;
+  }
+  .tb-brand {
+    view-transition-name: bar-brand;
+  }
+  :is(.tb-popover, .tb-sheet):not(.is-closing) {
+    view-transition-name: bar-panel;
+  }
+  /* Its picture fades already. */
+  :is(.tb-popover, .tb-sheet).is-closing {
+    visibility: hidden;
+  }
+  .rm .leaflet-control-zoom {
+    view-transition-name: map-zoom;
+  }
+  .rm-ctl {
+    view-transition-name: map-traffic;
+  }
+  .start-hint {
+    view-transition-name: chip-hint;
+  }
+  .sd-map-tools {
+    view-transition-name: chip-draw;
+  }
+  .plan-routes {
+    view-transition-name: chip-routes;
+  }
+}
+@media (min-width: 861px) and (min-height: 501px), (min-width: 1001px) {
+  /* In another place on the start screen: they fade there instead of flying across the map. */
+  html[data-morph] .start .leaflet-control-zoom {
+    view-transition-name: start-zoom;
+  }
+  html[data-morph] .start .rm-ctl {
+    view-transition-name: start-traffic;
+  }
+  html[data-morph='trip'] .ws-panel {
+    view-transition-name: old-card;
+  }
+  html[data-morph='trip'] .tb-popover.is-trip {
+    view-transition-name: main-card;
+  }
+}
+@media screen and (max-width: 860px), screen and (max-width: 1000px) and (max-height: 500px) {
+  html:is([data-morph='screen'], [data-morph='trip']) {
+    .sheet:not([data-sheet='full']) {
+      view-transition-name: none;
+    }
+    .sheet:not([data-sheet='full']) > .sheet-card {
+      view-transition-name: main-card;
+    }
+    .ws-strip {
+      view-transition-name: none;
+    }
+  }
+}
+::view-transition-group(*) {
+  animation-duration: 0.55s;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+::view-transition-old(*) {
+  animation: vt-fade-out 0.26s ease-in-out both;
+}
+::view-transition-new(*) {
+  animation: vt-fade-in 0.36s 0.14s ease-in-out both;
+}
+/* One card all the way: its text goes, it takes its new place and size, the new text comes. Nothing is stretched. */
+::view-transition-group(main-card) {
+  z-index: 1;
+  overflow: clip;
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+::view-transition-old(main-card),
+::view-transition-new(main-card) {
+  width: auto;
+  height: auto;
+  mix-blend-mode: normal;
+}
+html[data-morph-solo]::view-transition-group(main-card) {
+  overflow: visible;
+  background: none;
+  box-shadow: none;
+}
+/* On both screens: what is the same in both stays still (the two fades add up to one). */
+::view-transition-old(map-zoom),
+::view-transition-old(map-traffic),
+::view-transition-old(bar-summary),
+::view-transition-old(bar-brand),
+::view-transition-old(card-tab) {
+  animation: vt-fade-out 0.3s linear both;
+}
+::view-transition-new(map-zoom),
+::view-transition-new(map-traffic),
+::view-transition-new(bar-summary),
+::view-transition-new(bar-brand),
+::view-transition-new(card-tab) {
+  animation: vt-fade-in 0.3s linear both;
+}
+::view-transition-group(bar-summary),
+::view-transition-group(bar-brand) {
+  z-index: 2;
+  overflow: clip;
+  border-radius: var(--radius-lg);
+}
+::view-transition-old(bar-summary),
+::view-transition-new(bar-summary),
+::view-transition-old(bar-brand),
+::view-transition-new(bar-brand) {
+  width: auto;
+  height: 100%;
+}
+/* Only on one of the two screens: on a phone it stands where the app's name was, so one goes before the other comes. */
+::view-transition-old(bar-summary):only-child {
+  animation-duration: 0.16s;
+}
+::view-transition-new(bar-summary):only-child {
+  animation-delay: 0.24s;
+}
+::view-transition-group(bar-panel) {
+  z-index: 3;
+}
+::view-transition-old(bar-panel) {
+  animation-duration: 0.16s;
+}
+/* Cards that only one of the two screens has */
+::view-transition-new(main-card):only-child,
+::view-transition-new(strip-card):only-child,
+::view-transition-new(side-card):only-child {
+  animation: vt-rise 0.45s 0.15s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+::view-transition-old(main-card):only-child,
+::view-transition-old(strip-card):only-child,
+::view-transition-old(side-card):only-child {
+  animation: vt-sink 0.26s ease-in both;
+}
+@keyframes vt-rise {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+}
+@keyframes vt-sink {
+  to {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+}
+@keyframes vt-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes vt-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.tb-item, .tb-compact) > svg {
+    transition: none;
+  }
+  .tb-popover,
+  .tb-sheet,
+  .tb-row-panel {
+    animation: none;
+  }
+  .tb-popover.is-closing,
+  .tb-sheet.is-closing {
+    display: none;
+    animation: none;
+  }
+}
+.style-settings-title {
+  font-size: 1.15rem;
+}
+.style-settings-prices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--space-3);
+}
+.style-settings-note {
+  display: block;
+}
+
+/* The three places. The highlight is one piece that slides to the place picked (useNavMark.ts). */
+.tb-nav {
+  position: relative;
+  flex: none;
+  display: flex;
+  gap: var(--space-1);
+  height: var(--chip-h);
+  padding: 4px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+.tb-nav[data-mark]::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--mark-w);
+  height: var(--mark-h);
+  border: 1px solid var(--eco);
+  border-radius: var(--radius-md);
+  background: var(--selected);
+  transform: translate(var(--mark-x), var(--mark-y));
+}
+.tb-nav[data-mark='moves']::before {
+  transition:
+    transform 0.4s cubic-bezier(0.4, 0, 0.2, 1),
+    width 0.4s cubic-bezier(0.4, 0, 0.2, 1),
+    height 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+}
+/* In the phone's menu, which closes once it is there (TAP_MS in TopBar.tsx). */
+.tb-sheet .tb-nav[data-mark='moves']::before {
+  transition-duration: 0.22s;
+}
+.tb-nav-item {
+  appearance: none;
+  position: relative; /* over the highlight */
+  min-height: 46px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--text-3) 70%, var(--surface));
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    transform 0.2s ease-out,
+    border-color 0.25s ease,
+    background-color 0.15s ease;
+}
+.tb-nav-item:hover {
+  background: var(--surface-2);
+}
+.tb-nav-item[aria-current] {
+  border-color: transparent;
+  background: transparent;
+}
+/* Until the highlight is placed. */
+.tb-nav:not([data-mark]) .tb-nav-item[aria-current] {
+  border-color: var(--eco);
+  background: var(--selected);
+}
+.tb-nav-item:active {
+  transform: scale(0.95);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tb-nav[data-mark]::before,
+  .tb-nav-item {
+    transition: none;
+  }
+  .tb-nav-item:active {
+    transform: none;
+  }
+}
+
+@media (max-width: 1240px) {
+  .topbar:not(.is-narrow) .tb-brand:not(:has(+ .tb-fill)) {
+    width: var(--chip-h);
+  }
+  .topbar:not(.is-narrow) .tb-brand:not(:has(+ .tb-fill)) .tb-brand-name {
+    display: none;
+  }
+}
+@media (max-width: 1080px) {
+  :root {
+    --chip-brand-w: 54px; /* only the icon */
+  }
+  .topbar:not(.is-narrow) .tb-brand-name {
+    display: none;
+  }
+  /* Go for a drive's mix is in its panel too. */
+  .topbar:not(.is-narrow) .tb-item.is-extra {
+    display: none;
+  }
+  .tb-nav-item {
+    padding: 0 10px;
+  }
+  .topbar:not(.is-narrow) .account-trigger-name {
+    display: none;
+  }
+  .topbar:not(.is-narrow) > .account .account-trigger {
+    padding: 0 9px;
+  }
+}
+
+/* Phones and small tablets: the logo, the setup in one chip and the menu. Both open a card below the row. */
+@media (max-width: 860px), (max-width: 1000px) and (max-height: 500px) {
+  :root {
+    --chip-h: 48px;
+    --edge: var(--space-3);
+  }
+}
+.topbar.is-narrow .tb-brand {
+  width: var(--chip-h);
+}
+.topbar.is-narrow .tb-brand:has(+ .tb-fill) {
+  width: auto;
+  padding-inline: 6px 14px;
+}
+.topbar.is-narrow .tb-brand:not(:has(+ .tb-fill)) .tb-brand-name {
+  display: none;
+}
+:is(.tb-compact, .tb-menu) {
+  appearance: none;
+  height: var(--chip-h);
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  font: inherit;
+  cursor: pointer;
+}
+.tb-compact {
+  flex: 0 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  align-items: center;
+  column-gap: var(--space-2);
+  min-width: 0;
+  padding: 0 var(--space-3);
+  line-height: 1.25;
+  text-align: left;
+}
+.tb-compact > span {
+  grid-column: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tb-compact > svg {
+  grid-area: 1 / 2 / span 2;
+  transition: transform 0.2s ease;
+}
+.tb-compact[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+.tb-compact-main {
+  font-weight: 700;
+}
+.tb-compact-sub {
+  color: var(--text-3);
+  font-size: 0.8125rem;
+}
+.tb-menu {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--chip-h);
+  margin-left: auto;
+}
+.tb-sheet {
+  position: absolute;
+  inset: calc(100% + var(--edge)) var(--edge) auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 440px;
+  max-height: calc(100dvh - var(--chip-h) - 3 * var(--edge));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+/* As wide as the sheet's column below it (Sheet.css), so it leaves the chip beside that alone. */
+@media (min-width: 600px) {
+  .tb-sheet {
+    max-width: 400px;
+  }
+}
+/* Under its button, at the right */
+.tb-sheet.is-menu {
+  left: auto;
+  width: min(280px, calc(100vw - 2 * var(--edge)));
+  gap: var(--space-2);
+  padding: var(--space-2);
+  transform-origin: calc(100% - 24px) 0;
+}
+.tb-sheet .tb-nav {
+  flex-direction: column;
+  height: auto;
+  padding: 0;
+  box-shadow: none;
+}
+.tb-sheet .tb-nav-item {
+  min-height: 50px;
+  font-size: 1.05rem;
+  text-align: left;
+}
+.tb-sheet-account {
+  display: flex;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+/* Nothing in it when the server has accounts off. */
+.tb-sheet-account:empty {
+  display: none;
+}
+.tb-sheet-account .account,
+.tb-sheet-account .account-signin {
+  flex: 1;
+}
+.tb-summary.is-rows {
+  flex-direction: column;
+  height: auto;
+  border: 1px solid var(--border-strong);
+  box-shadow: none;
+}
+.tb-summary.is-rows .tb-item {
+  flex: none;
+  min-height: 56px;
+  border-left: 0;
+  border-radius: 0;
+}
+.tb-summary.is-rows > :first-child {
+  border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
+}
+.tb-summary.is-rows > :last-child {
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
+}
+.tb-summary.is-rows .tb-item + .tb-item,
+.tb-summary.is-rows .tb-row-panel + .tb-item {
+  border-top: 1px solid var(--border);
+}
+
+@media print {
+  .topbar {
+    display: none;
+  }
+}

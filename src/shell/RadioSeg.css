@@ -1,0 +1,55 @@
+.radio-seg {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-3);
+}
+.radio-seg > label {
+  position: relative;
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-md);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.radio-seg > label.is-on {
+  background: var(--seg-on);
+  box-shadow: var(--shadow-sm);
+  font-weight: 700;
+}
+.radio-seg input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.radio-seg > label:focus-within:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+/* The raised choice is the sliding `.seg-thumb` of global.css. */
+.radio-seg.is-equal {
+  position: relative;
+  padding: 4px;
+}
+.radio-seg.is-equal > label {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+}
+.radio-seg.is-equal > label.is-on {
+  background: none;
+  box-shadow: none;
+}
+@media (max-width: 420px) {
+  .radio-seg:not(.is-equal) > label {
+    padding: 0 var(--space-3);
+  }
+}

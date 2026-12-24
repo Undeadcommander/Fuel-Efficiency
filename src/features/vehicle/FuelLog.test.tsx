@@ -20,7 +20,7 @@ const specifiedManual = () =>
 
 function Harness() {
   const v = useAppStore((s) => s.vehicle);
-  return v ? <FuelLog vehicle={v} openRequest={1} /> : null;
+  return v ? <FuelLog vehicle={v} /> : null;
 }
 const current = () => useAppStore.getState().vehicle!;
 const show = (v = specifiedManual()) => {
@@ -34,7 +34,7 @@ const expected = (v = current()) => v.ratedCombinedMpg;
 function addFill(mpg: number, miles = 300, date = '2026-12-01') {
   const unitLabel = screen.queryByLabelText('kWh added') ? 'kWh added' : 'Gallons added';
   fireEvent.change(screen.getByLabelText('Date'), { target: { value: date } });
-  fireEvent.change(screen.getByLabelText('Miles since the last fill'), { target: { value: String(miles) } });
+  fireEvent.change(screen.getByLabelText('Miles driven'), { target: { value: String(miles) } });
   fireEvent.change(screen.getByLabelText(unitLabel), { target: { value: String(Number((miles / mpg).toFixed(3))) } });
   fireEvent.click(screen.getByRole('button', { name: 'Add fill-up' }));
 }
@@ -69,8 +69,8 @@ describe('FuelLog', () => {
     expect(vehicleConfidence(current()).tier).toBe(3);
     // Newest first.
     const rows = screen.getAllByRole('listitem');
-    expect(rows[0]).toHaveTextContent('2026-12-05');
-    expect(rows[2]).toHaveTextContent('2026-12-01');
+    expect(rows[0].querySelector('time')).toHaveAttribute('datetime', '2026-12-05');
+    expect(rows[2].querySelector('time')).toHaveAttribute('datetime', '2026-12-01');
   });
 
   it('compares fill-ups with the combined rating, not the style slider', () => {
@@ -102,7 +102,7 @@ describe('FuelLog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add fill-up' }));
     expect(screen.getByText(/Enter the miles driven since the last fill/)).toBeInTheDocument();
     expect(screen.getByText(/Enter the gallons added/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Miles since the last fill'), { target: { value: '99999' } });
+    fireEvent.change(screen.getByLabelText('Miles driven'), { target: { value: '99999' } });
     fireEvent.change(screen.getByLabelText('Gallons added'), { target: { value: '10' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add fill-up' }));
     expect(screen.getByText(/between 0.1 and 5,000/)).toBeInTheDocument();

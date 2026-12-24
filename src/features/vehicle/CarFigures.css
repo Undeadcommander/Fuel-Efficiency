@@ -1,0 +1,25 @@
+.car-figures {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0;
+}
+.car-figures > div {
+  display: flex;
+  flex-direction: column-reverse;
+}
+.car-figures dt {
+  color: var(--text-3);
+  font-size: 0.875rem;
+}
+.car-figures dd {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 750;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.car-figures.is-large dd {
+  font-size: 1.85rem;
+}

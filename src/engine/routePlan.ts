@@ -13,7 +13,7 @@
 import { formatDuration, formatUsd, litersToGallons, metersToMiles, msToMph } from '../shared/units';
 import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import type { DrivePlan, DrivingCue, DrivingStyle, Prices, RouteCandidate, SignalSettings, SpeedProfilePoint, VehicleProfile } from '../shared/types';
-import { computeControlDeltas, summarizeControlCosts, type ControlStopDelta } from './cues/controls';
+import { computeControlDeltas, summarizeControlCosts, withLikelyStops, type ControlStopDelta } from './cues/controls';
 import type { ControlSite } from './cues/features';
 import { detectHills, detectTwisty, maneuverConstraints, mergePoints, validControls, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './cues/features';
 import { displayQuantity, fuelEstimate, isElectric, modelUnitsToRealWorld } from './cues/estimate';
@@ -285,7 +285,7 @@ export function buildDrivePlan(
   return {
     routeId: route.id,
     style,
-    profile: buildProfile(a),
+    profile: buildProfile(a, withLikelyStops(grid, a.plan, model, a.controlDeltas, signals)),
     cues: [infoCue, ...cues],
     estimate,
     baselineEstimate,
@@ -295,21 +295,46 @@ export function buildDrivePlan(
   };
 }
 
-function buildProfile(a: RouteAnalysis): SpeedProfilePoint[] {
+/** Points the plan shows at most in full: roughly 150 to 250 miles. A longer trip's are thinned, to about this many plus what must stay. */
+const MAX_FULL_PROFILE = 12_000;
+
+/**
+ * Which of the `n` points to keep. All on an ordinary trip; on a long one those where the mode or the limit changes (so
+ * stretches and their lengths stay exact) and, of each short run between, its highest and lowest speed and ground.
+ */
+export function profilePoints(n: number, speed: ArrayLike<number>, elev: ArrayLike<number>, mode: ArrayLike<number>, limit: ArrayLike<number>): number[] {
+  if (n <= MAX_FULL_PROFILE) return Array.from({ length: n }, (_, i) => i);
+  const run = Math.ceil((4 * n) / MAX_FULL_PROFILE);
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  for (let a = 0; a < n; a += run) {
+    let [vLo, vHi, eLo, eHi] = [a, a, a, a];
+    for (let i = a; i < Math.min(n, a + run); i++) {
+      if (i && (mode[i] !== mode[i - 1] || !Object.is(limit[i], limit[i - 1]))) keep[i] = 1;
+      if (speed[i]! < speed[vLo]!) vLo = i;
+      if (speed[i]! > speed[vHi]!) vHi = i;
+      if (elev[i]! < elev[eLo]!) eLo = i;
+      if (elev[i]! > elev[eHi]!) eHi = i;
+    }
+    keep[vLo] = keep[vHi] = keep[eLo] = keep[eHi] = 1;
+  }
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) if (keep[i]) out.push(i);
+  return out;
+}
+
+function buildProfile(a: RouteAnalysis, { v, mode }: Pick<SpeedPlan, 'v' | 'mode'>): SpeedProfilePoint[] {
   const { grid } = a.features;
-  const { v, mode } = a.plan;
-  const out: SpeedProfilePoint[] = new Array(grid.n);
-  for (let i = 0; i < grid.n; i++) {
+  return profilePoints(grid.n, v, grid.elev, mode, grid.limit).map((i) => {
     const e = grid.elev[i];
-    out[i] = {
+    return {
       distanceM: Math.round(grid.dist[i] * 10) / 10,
       speedMs: Math.round(v[i] * 100) / 100,
       limitMs: Math.round(grid.limit[i] * 100) / 100,
       ...(Number.isFinite(e) ? { elevationM: Math.round(e * 10) / 10 } : {}),
       mode: MODES[mode[i]],
     };
-  }
-  return out;
+  });
 }
 
 function controlsSummaryBullet(

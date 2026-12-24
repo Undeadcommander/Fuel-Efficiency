@@ -98,6 +98,7 @@
  * never throw, and controls matched before a later failure are kept; the caller
  * gets a single warning instead.
  */
+import { TRAFFIC_CONTROLS_PARTIAL_WARNING, TRAFFIC_CONTROLS_SKIPPED_WARNING, TRAFFIC_CONTROLS_WARNING } from '../../src/shared/trafficWarnings';
 import { bearingDeg, haversineM, pointAtDistance } from '../../src/shared/geo';
 import type {
   LatLng,
@@ -122,6 +123,7 @@ import { edgeCacheGetJson, edgeCachePutJson, getEdgeCacheStore } from './edgeCac
 import {
   evictControlsTiles,
   getControlsTileReader,
+  NearRoutes,
   readControlsTiles,
   resetR2ControlsCache,
   tilesForSpans,
@@ -236,13 +238,7 @@ const PASS_SEPARATION_M = 40;
 const TURN_STOP_RADIUS_M = 30;
 const APPROACH_LOOKBACK_M = 30;
 
-export const TRAFFIC_CONTROLS_WARNING =
-  'Stop signs and traffic lights could not be loaded for this route; stop estimates use turn data only.';
-/** Some candidates have their stop signs and lights, others don't: don't make it sound like the shown route failed. */
-export const TRAFFIC_CONTROLS_PARTIAL_WARNING =
-  'Stop signs and traffic lights could not be loaded for part of the route or some route options; stop estimates there use turn data only. Refresh to try again.';
-export const TRAFFIC_CONTROLS_SKIPPED_WARNING =
-  'Stop signs and traffic lights were skipped on some long stretches to keep planning fast; stop estimates there use turn data only. Refresh to load more.';
+export { TRAFFIC_CONTROLS_PARTIAL_WARNING, TRAFFIC_CONTROLS_SKIPPED_WARNING, TRAFFIC_CONTROLS_WARNING };
 
 /** `traffic_signals=*` values that are not a stop-and-wait intersection light. */
 const NON_INTERSECTION_SIGNALS = new Set(['level_crossing', 'emergency', 'ramp_meter', 'blinker']);
@@ -1298,7 +1294,7 @@ const EDGE_TTL_S = CACHE_TTL_MS / 1000;
 /** A slow edge-cache read must never delay the Overpass call it tries to save. */
 const EDGE_LOOKUP_BUDGET_MS = 600;
 /** Cap on how long R2 tile reads may hold up the stage; the stage hard cap is extended by the time actually spent (up to this). */
-const R2_READ_CAP_MS = 1_500;
+const R2_READ_CAP_MS = 3_000;
 
 interface EdgeChunkPayload {
   v: 1;
@@ -2618,6 +2614,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
     if (tileReader && !opts.signal?.aborted) {
       const uniqueTiles: Array<{ key: string; latIdx: number; lngIdx: number }> = [];
       const seenTileKeys = new Set<string>();
+      const near = new NearRoutes();
       for (let ri = 0; ri < routes.length; ri++) {
         const route = routes[ri];
         try {
@@ -2625,6 +2622,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
           precomputedSpans[ri] = spans;
           if (!spans.length || route.points.length < 2) continue;
           if (spans.reduce((s, x) => s + (x.end - x.start), 0) > MAX_CANDIDATE_QUERY_M) continue;
+          near.add(route.points);
           for (const t of tilesForSpans(route.points, spans)) {
             if (!seenTileKeys.has(t.key)) {
               seenTileKeys.add(t.key);
@@ -2641,7 +2639,7 @@ export async function addTrafficControls(routes: RouteCandidate[], opts: Traffic
         opts.signal?.addEventListener('abort', onClientAbort, { once: true });
         const r2Timer = setTimeout(() => r2Ac.abort(), Math.max(1, Math.min(hardMs, R2_READ_CAP_MS) - (Date.now() - stageStart)));
         try {
-          loadedTiles = await readControlsTiles(uniqueTiles, r2Ac.signal);
+          loadedTiles = await readControlsTiles(uniqueTiles, r2Ac.signal, near);
         } catch {
           loadedTiles = new Map();
         } finally {

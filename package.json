@@ -6,7 +6,7 @@
     "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:server\" \"npm:dev:client\"",
     "dev:server": "tsx watch server/index.ts",
     "dev:client": "vite",
-    "build": "tsx scripts/fetch-road-tiles.ts --if-cf-pages && tsc -p tsconfig.json --noEmit && vite build",
+    "build": "tsx scripts/fetch-road-tiles.ts --if-cf-pages && tsx scripts/fetch-control-tiles.ts --if-cf-pages && tsc -p tsconfig.json --noEmit && vite build",
     "start": "tsx server/index.ts",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -14,6 +14,7 @@
     "catalog": "tsx scripts/build-vehicle-catalog.ts",
     "catalog:refit": "tsx scripts/build-vehicle-catalog.ts --refit-only",
     "road-tiles": "tsx scripts/fetch-road-tiles.ts",
+    "control-tiles": "tsx scripts/fetch-control-tiles.ts",
     "worker:dev": "wrangler dev",
     "worker:deploy": "node scripts/check-worker-secrets.mjs && wrangler d1 migrations apply USER_DB --remote && wrangler deploy"
   },

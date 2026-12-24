@@ -764,7 +764,7 @@ export interface BestTimes {
   today?: RiskWindow;
   /** Best acceptable window in the next 48 h, if any. */
   next48h?: RiskWindow;
-  /** When nothing is acceptable: the lowest-risk start time anyway. */
+  /** When nothing is acceptable: the lowest-risk start time that has a forecast (none when the weather is missing). */
   leastRisky?: DriveRisk;
 }
 
@@ -792,6 +792,8 @@ export function localDay(t: number, timeZone?: string): string {
 export function bestTimes(timeline: DriveRisk[], timeZone?: string): BestTimes | undefined {
   if (!timeline.length) return undefined;
   const now = timeline[0];
+  // Without weather a score is only low because half of it is unknown.
+  const forecast = timeline.filter((r) => !r.missing.includes('weather'));
   const ok = (r: DriveRisk) => acceptable(r) && !r.missing.includes('weather');
   const pick = (xs: DriveRisk[]) => xs.reduce<DriveRisk | undefined>((m, r) => (ok(r) && (!m || r.score < m.score) ? r : m), undefined);
   // Start times only increase, so "today" is a prefix of the timeline: find where it ends once.
@@ -806,6 +808,6 @@ export function bestTimes(timeline: DriveRisk[], timeZone?: string): BestTimes |
     now,
     ...(bestToday ? { today: runAround(timeline, timeline.indexOf(bestToday), isToday) } : {}),
     ...(bestAll ? { next48h: runAround(timeline, timeline.indexOf(bestAll)) } : {}),
-    ...(!bestAll ? { leastRisky: timeline.reduce((m, r) => (r.score < m.score ? r : m), now) } : {}),
+    ...(!bestAll && forecast.length ? { leastRisky: forecast.reduce((m, r) => (r.score < m.score ? r : m)) } : {}),
   };
 }

@@ -8,6 +8,7 @@ import { CLASS_LABEL, DRIVETRAIN_LABEL, POWERTRAIN_LABEL, TRANSMISSION_LABEL, is
 interface Props {
   prefill?: Partial<ManualVehicleInput>;
   onPick: (profile: VehicleProfile) => void;
+  submitLabel?: string;
 }
 
 type Form = Record<
@@ -110,7 +111,7 @@ function validate(f: Form): Errors {
   return e;
 }
 
-export function ManualEntry({ prefill, onPick }: Props) {
+export function ManualEntry({ prefill, onPick, submitLabel = 'Model my car' }: Props) {
   const [form, setForm] = useState<Form>(() => initialForm(prefill));
   const [errors, setErrors] = useState<Errors>({});
   const [submitError, setSubmitError] = useState<string | undefined>();
@@ -251,7 +252,7 @@ export function ManualEntry({ prefill, onPick }: Props) {
       )}
       <div className="row">
         <button type="submit" className="btn primary">
-          Model my car
+          {submitLabel}
         </button>
       </div>
     </form>

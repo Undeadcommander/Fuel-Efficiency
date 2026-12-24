@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mapEpaRecord } from '../../../server/lib/fueleconomy';
 import { vehicleConfidence } from '../../engine/vehicleData/confidence';
@@ -19,13 +19,17 @@ const ratedManual = () =>
 
 function Harness() {
   const v = useAppStore((s) => s.vehicle);
-  return v ? <TuneMyCar vehicle={v} openRequest={1} /> : null;
+  return v ? <TuneMyCar vehicle={v} /> : null;
 }
 const current = () => useAppStore.getState().vehicle!;
 const show = (v = epa('gas-compact-cvt')) => {
   useAppStore.getState().setVehicle(v);
   return render(<Harness />);
 };
+
+/** Each feature is a Yes / No / Not sure choice; the tires are one list of radios. */
+const pick = (group: string, option: string) => fireEvent.click(within(screen.getByRole('radiogroup', { name: group })).getByRole('radio', { name: option }));
+const tire = (name: string) => screen.getByRole('radio', { name });
 
 beforeEach(() => {
   localStorage.clear();
@@ -64,8 +68,8 @@ describe('TuneMyCar', () => {
   it('a manual car with ratings and horsepower reaches tier 2 by answering features', () => {
     show(ratedManual());
     expect(vehicleConfidence(current()).tier).toBe(1);
-    fireEvent.change(screen.getByLabelText('Eco drive mode'), { target: { value: 'yes' } });
-    fireEvent.change(screen.getByLabelText('Adaptive cruise control'), { target: { value: 'no' } });
+    pick('Eco drive mode', 'Yes');
+    pick('Adaptive cruise control', 'No');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(useOwnerData.getState().tuning[carKey(current())]).toEqual({ ecoMode: true, adaptiveCruise: false });
     expect(vehicleConfidence(current()).tier).toBe(2);
@@ -97,25 +101,25 @@ describe('TuneMyCar', () => {
     show();
     const key = carKey(current());
     fireEvent.change(screen.getByLabelText('Horsepower (hp)'), { target: { value: '170' } });
-    fireEvent.change(screen.getByLabelText('Tires on the car now'), { target: { value: 'winter' } });
+    fireEvent.click(tire('Winter tires'));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(useOwnerData.getState().tuning[key]).toMatchObject({ horsepower: 170, tires: 'winter' });
     fireEvent.click(screen.getByRole('button', { name: 'Clear my answers' }));
     expect(useOwnerData.getState().tuning[key]).toBeUndefined();
     expect(current().tuning).toBeUndefined();
     expect(screen.getByLabelText('Horsepower (hp)')).toHaveValue('');
-    expect(screen.getByLabelText('Tires on the car now')).toHaveValue('');
+    expect(tire('Not sure / stock tires')).toBeChecked();
     expect(screen.getByText('Answers cleared.')).toBeInTheDocument();
   });
 
   it('offers all-season and performance (summer) tires', () => {
     show();
     const key = carKey(current());
-    fireEvent.change(screen.getByLabelText('Tires on the car now'), { target: { value: 'performance' } });
+    fireEvent.click(tire('Performance (summer) tires'));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(useOwnerData.getState().tuning[key]).toMatchObject({ tires: 'performance' });
     expect(current().tuning?.tires).toBe('performance');
-    expect(screen.getByRole('option', { name: 'All-season tires' })).toBeInTheDocument();
+    expect(tire('All-season tires')).toBeInTheDocument();
   });
 
   it('fills the form from stored answers when the car is shown', () => {
@@ -123,7 +127,7 @@ describe('TuneMyCar', () => {
     useOwnerData.getState().saveTuning(carKey(v), { curbWeightLb: 3000, sportMode: false });
     show(v);
     expect(screen.getByLabelText('Curb weight (lb)')).toHaveValue('3000');
-    expect(screen.getByLabelText('Sport drive mode')).toHaveValue('no');
+    expect(within(screen.getByRole('radiogroup', { name: 'Sport drive mode' })).getByRole('radio', { name: 'No' })).toBeChecked();
   });
 
   it('shows fields by powertrain', () => {
@@ -170,6 +174,8 @@ describe('TuneMyCar', () => {
     // Clicking Override opens the popup; keeping the database value leaves the field locked.
     fireEvent.click(screen.getByRole('button', { name: /Override horsepower from database/i }));
     const dialog = screen.getByRole('dialog', { name: 'Override database horsepower?' });
+    // Not inside the card, whose layer lies under the top bar.
+    expect(dialog.parentElement!.parentElement).toBe(document.body);
     expect(dialog).toHaveTextContent(/pulled directly from the EPA database/i);
     fireEvent.click(screen.getByRole('button', { name: 'Keep database value' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

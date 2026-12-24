@@ -277,6 +277,13 @@ describe('riskTimeline and bestTimes', () => {
     expect(best.next48h).toBeUndefined();
     expect(best.leastRisky).toBeDefined();
   });
+
+  it('names no time at all, not even a least risky one, without a forecast', () => {
+    const tl = riskTimeline(subject(), { ...conditions(DAY), weather: undefined }, WEIGHTS);
+    const best = bestTimes(tl, 'America/Los_Angeles')!;
+    expect(best.next48h).toBeUndefined();
+    expect(best.leastRisky).toBeUndefined();
+  });
 });
 
 describe('riskSegments', () => {

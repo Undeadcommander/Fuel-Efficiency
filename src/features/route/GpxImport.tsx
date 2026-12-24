@@ -66,7 +66,7 @@ export function GpxImport({
     try {
       onImport(importGpxText(await file.text(), file.name));
     } catch (e) {
-      setError(e instanceof GpxParseError || e instanceof Error ? e.message : 'Could not read that file.');
+      setError(e instanceof GpxParseError ? e.message : 'Could not read that file.');
     } finally {
       setBusy(false);
       if (fileRef.current) fileRef.current.value = '';

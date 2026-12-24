@@ -2,14 +2,16 @@
  * Main-thread client for the plan Web Worker. Falls back to computing synchronously when there is no Worker
  * (vitest/jsdom/node), when the worker fails, or when a request takes longer than REQUEST_TIMEOUT_MS.
  */
-import type { RouteCandidate, ScoredRoute } from '../../shared/types';
+import type { ScoredRoute } from '../../shared/types';
 import { computePlanSync, type PlanComputeInput, type PlanComputeResult } from './compute';
-import { WORKER_CACHE_KEYS, type WorkerRequest, type WorkerResponse } from './worker-core';
+import { unpackProfile } from './packProfile';
+import { trimKeys, type WorkerRequest, type WorkerResponse } from './worker-core';
 
 export type { PlanComputeInput, PlanComputeResult } from './compute';
 export { computePlanSync } from './compute';
 
-const REQUEST_TIMEOUT_MS = 5000;
+/** Long enough for a slow phone: giving up makes the main thread do the same work. */
+const REQUEST_TIMEOUT_MS = 12_000;
 const MAX_FAILURES = 3;
 
 /** The slice of the Worker API the client uses (lets tests inject an in-process fake). */
@@ -23,7 +25,9 @@ export interface WorkerLike {
 
 interface Pending {
   input: PlanComputeInput;
-  key: number;
+  keys: number[];
+  vehicle: number;
+  signals: number;
   resolve: (r: PlanComputeResult) => void;
   reject: (e: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -34,21 +38,27 @@ const defaultFactory = (): WorkerLike =>
   new Worker(new URL('./plan.worker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike;
 let workerFactory: () => WorkerLike = defaultFactory;
 let worker: WorkerLike | undefined;
+/** The current worker has loaded and answers without a download first. */
+let ready = false;
 let disabled = false;
 let injected = false;
 let failures = 0;
 let nextId = 1;
 let nextKey = 1;
-/** Keys the current worker instance holds (mirrors its LRU; oldest first). */
+/** Keys of the routes the current worker instance holds (mirrors its LRU; oldest first). */
 let sentKeys: number[] = [];
-const keyOf = new WeakMap<RouteCandidate[], number>();
+/** The car and the light settings it holds. */
+let sentVehicle: number | undefined;
+let sentSignals: number | undefined;
+const keyOf = new WeakMap<object, number>();
 const pending = new Map<number, Pending>();
 
-function candidatesKey(candidates: RouteCandidate[]): number {
-  let k = keyOf.get(candidates);
+/** Routes, cars and light settings are never changed in place, so the same object means the same content. */
+function identity(o: object): number {
+  let k = keyOf.get(o);
   if (k === undefined) {
     k = nextKey++;
-    keyOf.set(candidates, k);
+    keyOf.set(o, k);
   }
   return k;
 }
@@ -57,16 +67,25 @@ export function planWorkerAvailable(): boolean {
   return !disabled && (injected || typeof Worker !== 'undefined');
 }
 
-function noteSent(key: number): void {
-  sentKeys = sentKeys.filter((k) => k !== key);
-  sentKeys.push(key);
-  while (sentKeys.length > WORKER_CACHE_KEYS) sentKeys.shift();
+/** The worker is loaded: a plan it makes costs no waiting for its code. */
+export const planWorkerReady = (): boolean => ready && planWorkerAvailable();
+
+/** Starts the worker ahead of its first request. */
+export function warmPlanWorker(): void {
+  ensureWorker();
+}
+
+function forgetSent(): void {
+  sentKeys = [];
+  sentVehicle = undefined;
+  sentSignals = undefined;
 }
 
 function dropWorker(): void {
   const w = worker;
   worker = undefined;
-  sentKeys = [];
+  ready = false;
+  forgetSent();
   if (w) {
     w.onmessage = null;
     w.onerror = null;
@@ -113,7 +132,7 @@ function attach(r: Pending, w: WorkerResponse & { type: 'result' }): PlanCompute
     void _ignored;
     scored.push({ ...rest, route });
   }
-  return { scored, selectedRouteId: w.selectedRouteId, plan: w.plan };
+  return { scored, selectedRouteId: w.selectedRouteId, plan: w.plan && { ...w.plan, profile: unpackProfile(w.plan.profile) } };
 }
 
 function ensureWorker(): WorkerLike | undefined {
@@ -128,7 +147,7 @@ function ensureWorker(): WorkerLike | undefined {
     };
     w.onmessageerror = w.onerror;
     worker = w;
-    sentKeys = [];
+    forgetSent();
     return w;
   } catch {
     recordFailure();
@@ -136,20 +155,19 @@ function ensureWorker(): WorkerLike | undefined {
   }
 }
 
-function send(id: number, p: Pending, forceCandidates: boolean): boolean {
+function send(id: number, p: Pending, force: boolean): boolean {
   const w = ensureWorker();
   if (!w) return false;
   const inp = p.input;
-  const include = forceCandidates || !sentKeys.includes(p.key);
+  const { vehicle, signals } = p;
   const msg: WorkerRequest = {
     type: 'compute',
     id,
-    key: p.key,
-    ...(include && { candidates: inp.candidates }),
-    vehicle: inp.vehicle,
+    routes: inp.candidates.map((route, i) => ({ key: p.keys[i]!, ...(force || !sentKeys.includes(p.keys[i]!) ? { route } : {}) })),
+    vehicle: { key: vehicle, ...(force || sentVehicle !== vehicle ? { value: inp.vehicle } : {}) },
     style: inp.style,
     prices: inp.prices,
-    signals: inp.signals,
+    signals: { key: signals, ...(force || sentSignals !== signals ? { value: inp.signals } : {}) },
     preferRouteId: inp.preferRouteId,
   };
   try {
@@ -158,17 +176,22 @@ function send(id: number, p: Pending, forceCandidates: boolean): boolean {
     recordFailure();
     return false;
   }
-  noteSent(p.key);
+  sentKeys = trimKeys(sentKeys, p.keys).order;
+  sentVehicle = vehicle;
+  sentSignals = signals;
   return true;
 }
 
 function onMessage(msg: WorkerResponse): void {
+  if (msg.type === 'ready') {
+    ready = true;
+    return;
+  }
   const p = pending.get(msg.id);
   if (!p) return; // timed out or superseded: ignore the late answer
   if (msg.type === 'missing') {
     if (p.resent) return settleSync(msg.id);
     p.resent = true;
-    sentKeys = sentKeys.filter((k) => k !== p.key);
     if (!send(msg.id, p, true)) settleSync(msg.id);
     return;
   }
@@ -194,9 +217,15 @@ export function computePlan(input: PlanComputeInput): Promise<PlanComputeResult>
   if (!planWorkerAvailable()) return Promise.resolve().then(() => computePlanSync(input));
   return new Promise<PlanComputeResult>((resolve, reject) => {
     const id = nextId++;
+    // Broken input fails here, before anything is waiting on the worker for it.
+    const keys = input.candidates.map(identity);
+    const vehicle = identity(input.vehicle);
+    const signals = identity(input.signals);
     const p: Pending = {
       input,
-      key: candidatesKey(input.candidates),
+      keys,
+      vehicle,
+      signals,
       resolve,
       reject,
       resent: false,
@@ -225,4 +254,6 @@ export const __testing = {
     failures = 0;
   },
   isDisabled: () => disabled,
+  /** As if the worker had said its code has loaded. */
+  markReady: () => onMessage({ type: 'ready' }),
 };

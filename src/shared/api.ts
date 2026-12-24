@@ -99,7 +99,10 @@ export interface TimeZoneResult extends LatLng {
   timeZone: string;
 }
 
-export type TileLayer = 'basemap' | 'basemap-night' | 'traffic-flow' | 'traffic-incidents';
+/** `terrain` is elevation data (Terrarium PNG, zoom 0 to 12) for the map's relief shading, not a picture; it needs no key. */
+export type TileLayer = 'basemap' | 'basemap-night' | 'traffic-flow' | 'traffic-incidents' | 'terrain';
+/** Deepest `terrain` zoom served. */
+export const TERRAIN_MAX_ZOOM = 12;
 
 // ----- Spirited drives (workstream D: server/routes/drives.ts) ---------------
 // POST /api/drives/discover   body DriveDiscoveryRequest -> DriveDiscoveryResponse

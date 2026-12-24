@@ -65,6 +65,29 @@
   color: var(--text-2);
 }
 
+/* The main action on the drive plan: the code floats under its button. */
+.phone-qr.is-popover {
+  position: relative;
+}
+.phone-qr.is-popover .phone-qr-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  width: min(360px, calc(100vw - 32px));
+  max-width: none;
+  padding: var(--space-4);
+  border: 0;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+/* In the narrower panel of a small window (MapToggle.css): no wider than its content. */
+@media (min-width: 861px) and (max-width: 1080px) {
+  .phone-qr.is-popover .phone-qr-panel {
+    width: calc(var(--ws-panel-w, 372px) - 2 * var(--space-5));
+  }
+}
+
 @media print {
   .phone-qr-panel {
     display: none;

@@ -3,68 +3,85 @@
  * colors in feature CSS. Dark mode follows the OS unless data-theme is set.
  */
 :root {
-  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-sans: 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
 
   --radius-sm: 6px;
   --radius-md: 10px;
-  --radius-lg: 16px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
-  --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.06), 0 1px 3px rgb(15 23 42 / 0.08);
-  --shadow-md: 0 4px 12px rgb(15 23 42 / 0.08), 0 2px 4px rgb(15 23 42 / 0.06);
-  --scrim: rgb(15 23 42 / 0.45);
+  --shadow-sm: 0 1px 2px rgb(20 35 31 / 0.18);
+  --shadow-md: 0 1px 2px rgb(20 35 31 / 0.18), 0 8px 24px rgb(20 35 31 / 0.14);
+  --scrim: rgb(11 18 16 / 0.5);
 
   /* Surfaces & text */
-  --bg: #f4f6f5;
+  --bg: #ffffff;
   --surface: #ffffff;
-  --surface-2: #eef2f1;
-  --surface-3: #e2e8e6;
-  --border: #d5ddda;
-  --text: #0f1a17;
-  --text-2: #3e4f4a;
-  --text-3: #6b7c77;
+  --surface-2: #eef3f0;
+  --surface-3: #e1e8e4;
+  --border: #d6ded9;
+  /* Outlines of controls (buttons, inputs): stronger than a divider. */
+  --border-strong: #b9c5bf;
+  /* The selected row, tab or nav item. */
+  --selected: #e6ece8;
+  /* The raised option inside a segmented control. */
+  --seg-on: #ffffff;
+  --text: #14231f;
+  --text-2: #3f524c;
+  --text-3: #4c5f59;
   --focus: #2563eb;
 
   /* Brand: efficiency (teal) <-> exhilaration (ember) */
-  --eco: #0f766e;
-  --eco-strong: #0b5c56;
-  --eco-soft: #d5f0eb;
-  --fun: #d9480f;
-  --fun-strong: #b03a0b;
-  --fun-soft: #fde4d6;
-  --balance: #b7791f;
+  --eco: #0b5c56;
+  --eco-strong: #083f3b;
+  --eco-soft: #d8ebe6;
+  /* Text and icons on a filled --eco / --fun button. */
+  --on-eco: #ffffff;
+  --on-fun: #ffffff;
+  --fun: #b93a08;
+  --fun-strong: #8f2c05;
+  --fun-soft: #fbe4d9;
+  --balance: #7a5000;
   --style-gradient: linear-gradient(90deg, #0f766e 0%, #2f9e44 30%, #b7791f 60%, #e8590c 82%, #c92a2a 100%);
 
   /* Status */
-  --ok: #2b8a3e;
-  --ok-soft: #dcf5e3;
-  --warn: #b7791f;
-  --warn-soft: #fdf1d8;
-  --danger: #c92a2a;
-  --danger-soft: #fde2e2;
+  --ok: #0b5c2a;
+  --ok-soft: #dcefe0;
+  --warn: #7a5000;
+  --warn-soft: #fbeed0;
+  --danger: #a51d1d;
+  --danger-soft: #fbe3e1;
   --info: #1c64c4;
   --info-soft: #dde9fb;
 
   /* Driving-cue palette (map markers, cue list, chart bands share these).
-     Validated with the dataviz validator in CUE_ORDER (src/features/plan/cueMeta.ts):
-     adjacent pairs pass CVD + normal-vision floors in light (#fff) and dark (#121c19).
-     Climb/descent share violet and are told apart by glyph. Light-mode contrast
-     WARNs (coast, brake, traffic, fun) are relieved by glyphs, labels and the table view. */
+     Coast and brake are light hues: their glyphs use --on-cue-light, and every color is also named in text. */
   --cue-accelerate: #008a17;
-  --cue-cruise: #257de0;
-  --cue-coast: #00b894;
+  --cue-cruise: #1f6fd0;
+  --cue-coast: #00c2a0;
   --cue-brake: #f2a600;
-  --cue-stop: #ec4647;
+  --cue-stop: #c92a2a;
   --cue-hill-climb: #6a4ce2;
   --cue-hill-descent: #6a4ce2;
   --cue-traffic: #f47230;
   --cue-fun: #ee7fac;
-  --cue-info: #6b7c77;
+  --cue-info: #4c5f59;
+
+  /* Glyphs on a cue color: the light hues (coast, brake) take dark ink. */
+  --on-cue: #ffffff;
+  --on-cue-light: #14231f;
+
+  /* Where a tip applies (list row, chart band, route line) and the elevation fill. */
+  --tip-soft: #fff6d6;
+  --tip-line: #ffd34d;
+  --elevation: #dfe6e0;
+  --star: #f2a600;
 
   /* Traffic severity */
   --traffic-slow: #f59f00;
@@ -73,24 +90,27 @@
   --traffic-closed: #5c0a0a;
 
   /* Route lines */
-  --route-selected: #0f766e;
-  --route-alt: #8fa39d;
+  --route-selected: #0b5c56;
+  --route-alt: #6b4fd8;
 
   /* QR code: intentionally always dark-on-light so phone cameras scan reliably in dark mode. */
   --qr-bg: #ffffff;
-  --qr-fg: #0f1a17;
+  --qr-fg: #14231f;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     --bg: #0b1210;
     --surface: #121c19;
-    --surface-2: #18241f;
-    --surface-3: #22302b;
+    --surface-2: #1a2722;
+    --surface-3: #1f2c27;
     --border: #2c3b36;
+    --border-strong: #4c6058;
+    --selected: #25352f;
+    --seg-on: #3a4d46;
     --text: #e8f0ed;
     --text-2: #b4c4bf;
-    --text-3: #869892;
+    --text-3: #9fb1ab;
     --focus: #6ea8fe;
     --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
     --shadow-md: 0 6px 16px rgb(0 0 0 / 0.45);
@@ -98,73 +118,92 @@
 
     --eco: #2dd4bf;
     --eco-strong: #5eead4;
-    --eco-soft: #0f3a35;
+    --eco-soft: #12403a;
+    --on-eco: #0b1a16;
+    --on-fun: #0b1a16;
     --fun: #ff8a4c;
     --fun-strong: #ffa574;
     --fun-soft: #43220f;
     --balance: #e3b341;
-    --ok: #51cf66;
-    --ok-soft: #12301b;
+    --ok: #6fdc83;
+    --ok-soft: #143820;
     --warn: #fcc419;
     --warn-soft: #3a2e0b;
-    --danger: #ff6b6b;
-    --danger-soft: #3d1414;
+    --danger: #ff9b9b;
+    --danger-soft: #451a1a;
     --info: #74b0ff;
     --info-soft: #11264a;
 
     --cue-accelerate: #0aac23;
     --cue-cruise: #338ced;
-    --cue-coast: #00a888;
-    --cue-brake: #d28e05;
+    --cue-coast: #00b894;
+    --cue-brake: #e0a010;
     --cue-stop: #e5484d;
-    --cue-hill-climb: #9887ef;
-    --cue-hill-descent: #9887ef;
+    --cue-hill-climb: #8b78ea;
+    --cue-hill-descent: #8b78ea;
     --cue-traffic: #e76624;
     --cue-fun: #e24d8b;
-    --cue-info: #869892;
+    --cue-info: #9fb1ab;
+    --on-cue: #0b1a16;
+    --on-cue-light: #0b1a16;
+    --tip-soft: #3a2e0b;
+    --tip-line: #ffd34d;
+    --elevation: #24342d;
+    --star: #fcc419;
     --route-selected: #2dd4bf;
-    --route-alt: #5d716b;
+    --route-alt: #b7a4ff;
   }
 }
 
 :root[data-theme='dark'] {
   --bg: #0b1210;
   --surface: #121c19;
-  --surface-2: #18241f;
-  --surface-3: #22302b;
+  --surface-2: #1a2722;
+  --surface-3: #1f2c27;
   --border: #2c3b36;
+  --border-strong: #4c6058;
+  --selected: #25352f;
+  --seg-on: #3a4d46;
   --text: #e8f0ed;
   --text-2: #b4c4bf;
-  --text-3: #869892;
+  --text-3: #9fb1ab;
   --focus: #6ea8fe;
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
   --shadow-md: 0 6px 16px rgb(0 0 0 / 0.45);
   --scrim: rgb(0 0 0 / 0.65);
   --eco: #2dd4bf;
   --eco-strong: #5eead4;
-  --eco-soft: #0f3a35;
+  --eco-soft: #12403a;
+  --on-eco: #0b1a16;
+  --on-fun: #0b1a16;
   --fun: #ff8a4c;
   --fun-strong: #ffa574;
   --fun-soft: #43220f;
   --balance: #e3b341;
-  --ok: #51cf66;
-  --ok-soft: #12301b;
+  --ok: #6fdc83;
+  --ok-soft: #143820;
   --warn: #fcc419;
   --warn-soft: #3a2e0b;
-  --danger: #ff6b6b;
-  --danger-soft: #3d1414;
+  --danger: #ff9b9b;
+  --danger-soft: #451a1a;
   --info: #74b0ff;
   --info-soft: #11264a;
   --cue-accelerate: #0aac23;
   --cue-cruise: #338ced;
-  --cue-coast: #00a888;
-  --cue-brake: #d28e05;
+  --cue-coast: #00b894;
+  --cue-brake: #e0a010;
   --cue-stop: #e5484d;
-  --cue-hill-climb: #9887ef;
-  --cue-hill-descent: #9887ef;
+  --cue-hill-climb: #8b78ea;
+  --cue-hill-descent: #8b78ea;
   --cue-traffic: #e76624;
   --cue-fun: #e24d8b;
-  --cue-info: #869892;
+  --cue-info: #9fb1ab;
+  --on-cue: #0b1a16;
+  --on-cue-light: #0b1a16;
+  --tip-soft: #3a2e0b;
+  --tip-line: #ffd34d;
+  --elevation: #24342d;
+  --star: #fcc419;
   --route-selected: #2dd4bf;
-  --route-alt: #5d716b;
+  --route-alt: #b7a4ff;
 }

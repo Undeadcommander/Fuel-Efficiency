@@ -1,0 +1,49 @@
+/* The rail has no size of its own and stays at the top of the card; the thumb hangs from it at the card's edge. */
+.scroll-rail {
+  position: sticky;
+  top: 0;
+  z-index: 3; /* above a card's sticky foot */
+  flex: none;
+  height: 0;
+}
+.scroll-rail[hidden] {
+  display: none;
+}
+.scroll-thumb {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 16px; /* what the mouse can catch; the bar itself is thinner */
+  touch-action: none;
+}
+.scroll-thumb::before {
+  content: '';
+  position: absolute;
+  inset: 0 5px 0 auto;
+  width: 5px;
+  border-radius: 3px;
+  background: var(--border-strong);
+  transition:
+    width 0.15s ease,
+    background 0.15s ease;
+}
+.scroll-thumb:is(:hover, :active)::before {
+  width: 7px;
+  background: var(--text-3);
+}
+/* On a phone these cards are part of the page and the page scrolls. */
+@media (max-width: 860px), (max-width: 1000px) and (max-height: 500px), print {
+  .scroll-rail {
+    display: none;
+  }
+}
+@media (min-width: 861px) and (min-height: 501px), (min-width: 1001px) {
+  :has(> .scroll-rail) {
+    scrollbar-width: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scroll-thumb::before {
+    transition: none;
+  }
+}

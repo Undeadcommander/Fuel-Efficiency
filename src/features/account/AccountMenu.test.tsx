@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountMenu } from './AccountMenu';
 import { resetSessionConfig, SESSION_STORAGE_KEY, useSessionStore } from './sessionStore';
@@ -36,12 +36,20 @@ describe('AccountMenu', () => {
     expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
   });
 
+  it('holds its place only until the server answers, also when that fails', async () => {
+    fetchMock.mockImplementation(async () => json({ error: 'down' }, 500));
+    const { container } = render(<AccountMenu />);
+    expect(container.querySelector('.account-pending')).toBeInTheDocument();
+    await waitFor(() => expect(useSessionStore.getState().config).toBeNull());
+    expect(container.querySelector('.account')).toBeNull();
+  });
+
   it('signs in through the dialog and keeps the session on the device', async () => {
     render(<AccountMenu />);
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
     const dialog = screen.getByRole('dialog', { name: 'Sign in' });
     expect(dialog).toHaveTextContent('Sync every device');
-    expect(dialog).not.toHaveTextContent('Privacy');
+    expect(within(dialog).getByRole('link', { name: 'How we handle your data' })).toHaveAttribute('href', '/privacy.html');
     fireEvent.click(screen.getByRole('button', { name: /test user/ }));
     expect(await screen.findByRole('button', { name: 'Account: Dana Driver' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -51,7 +59,7 @@ describe('AccountMenu', () => {
   it('opens with the reason an action needs an account', async () => {
     render(<AccountMenu />);
     act(() => useSessionStore.getState().openPanel('Sign in to save this drive.'));
-    expect(screen.getByRole('dialog')).toHaveTextContent('Sign in to save this drive.');
+    expect(screen.getByRole('dialog', { name: 'Sign in to save this drive' })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
   });

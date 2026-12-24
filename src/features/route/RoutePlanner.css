@@ -1,26 +1,134 @@
-/* Route planner (WORKSTREAM B). Tokens + global utilities only. */
-.rp {
-  --rp-map-h: clamp(320px, 64vh, 600px);
+/* The start screen: a map under one card (WORKSTREAM B). Tokens + global utilities only. */
+.start {
+  position: relative;
+  height: 100%;
+  min-height: 0;
 }
-.rp-layout {
+.start-map {
+  position: absolute;
+  inset: 0;
+}
+/* Before the map has loaded. */
+.start-map-wait {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr);
-  gap: var(--space-5);
-  align-items: start;
+  place-items: center start;
+  height: 100%;
+  background: var(--surface-2);
 }
-.rp-map {
-  position: sticky;
-  top: var(--space-4);
+.start-map-wait p {
+  max-width: 300px;
+  margin: var(--space-4);
+  color: var(--text-2);
+}
+.start-map .leaflet-right {
+  right: auto;
+  left: 0;
+}
+.start-hint {
+  position: absolute;
+  left: var(--space-4);
+  bottom: 32px; /* over the map's credits */
+  z-index: 500;
+  max-width: 320px;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-2);
+  font-size: 0.875rem;
+  pointer-events: none;
+}
+.start-scroll {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  padding: var(--space-6) var(--space-6) var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.start-scroll > * {
+  flex: none;
+}
+/* At the card's edge, not inside its padding, and without a gap of its own. */
+.start-scroll > .scroll-rail {
+  margin: calc(-1 * var(--space-6)) calc(-1 * var(--space-6)) var(--space-4) 0;
+}
+.start-title {
+  font-size: 2.5rem;
+  font-weight: 800;
+  line-height: 1.06;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+.start-title:focus {
+  outline: none;
+}
+.start-card .field > .label,
+.start-card legend.label {
+  margin-bottom: var(--space-1);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.start-pick {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 46px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.start-pick:hover {
+  background: var(--surface-2);
+}
+.start-pick-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.start-pick-text.is-empty {
+  color: var(--eco);
+}
+.start-stops {
+  gap: var(--space-1);
+  margin-left: calc(-1 * var(--space-3));
+}
+.start-more > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+}
+.start-card .app-footer {
+  padding: var(--space-3) 0 0;
+}
+.start-foot {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  min-width: 0;
+  padding: var(--space-4) var(--space-6) var(--space-5);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
 }
-.rp-map-hint {
+.start-go {
+  min-height: 52px;
+  font-size: 1.05rem;
+}
+.start-foot > p {
   margin: 0;
-}
-.rp-form {
-  min-width: 0;
+  text-align: center;
 }
 .rp-fieldset {
   border: 0;
@@ -30,7 +138,6 @@
 }
 .rp-fieldset > legend {
   padding: 0;
-  margin-bottom: var(--space-2);
 }
 .rp-fieldset:disabled .ai-label {
   opacity: 0.85;
@@ -78,33 +185,30 @@
   gap: var(--space-1);
   flex: none;
 }
-.rp-actions .btn.icon.sm {
-  width: 32px;
-  min-height: 38px;
+.rp-actions .btn.icon {
+  width: 46px;
   padding: 0;
 }
 
 /* Segmented departure toggle */
 .rp-seg {
-  display: inline-flex;
-  padding: 3px;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  position: relative;
+  display: flex;
   gap: 3px;
-  align-self: flex-start;
-  max-width: 100%;
+  padding: 4px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-3);
 }
 .rp-seg-opt {
   position: relative;
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 0;
   align-items: center;
-  min-height: 32px;
+  justify-content: center;
+  min-height: 44px;
   padding: 0 var(--space-3);
-  border-radius: calc(var(--radius-md) - 3px);
-  font-weight: 600;
-  font-size: 0.875rem;
-  color: var(--text-2);
+  border-radius: var(--radius-md);
+  font-weight: 650;
   cursor: pointer;
 }
 .rp-seg-opt input {
@@ -114,27 +218,9 @@
   margin: 0;
   cursor: pointer;
 }
-.rp-seg-opt.is-on {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
-}
 .rp-seg-opt:focus-within {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
-}
-
-.rp-go {
-  width: 100%;
-  min-height: 44px;
-  font-size: 1rem;
-}
-.rp-warnings {
-  margin: 0;
-  padding-left: var(--space-4);
-  display: grid;
-  gap: var(--space-1);
-  font-size: 0.875rem;
 }
 
 /* ---------- Address typeahead ---------- */
@@ -154,7 +240,7 @@
   min-width: 0;
 }
 .ai-box .input {
-  padding-right: 34px;
+  padding-right: 44px;
   text-overflow: ellipsis;
 }
 .ai-box .input[aria-invalid='true'] {
@@ -162,18 +248,18 @@
 }
 .ai-spin {
   position: absolute;
-  right: 10px;
-  top: 10px;
+  right: 14px;
+  top: 15px;
   color: var(--text-3);
   width: 16px;
   height: 16px;
 }
 .ai-clear {
   position: absolute;
-  right: 4px;
-  top: 4px;
-  width: 30px;
-  height: 30px;
+  right: 1px;
+  top: 1px;
+  width: 44px;
+  height: 44px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -239,23 +325,95 @@
   font-weight: 600;
 }
 
-@media (max-width: 960px) {
-  .rp {
-    --rp-map-h: clamp(260px, 48vh, 420px);
+@media screen and (min-width: 861px) and (min-height: 501px), screen and (min-width: 1001px) {
+  .start-card {
+    position: absolute;
+    top: calc(var(--chip-h) + 2 * var(--space-4));
+    right: var(--space-4);
+    bottom: var(--space-4);
+    z-index: 600;
+    display: flex;
+    flex-direction: column;
+    width: 520px;
+    max-height: 860px;
+    margin-block: auto;
+    border-radius: var(--radius-xl);
+    background: var(--surface);
+    box-shadow: var(--shadow-md);
+    overflow: hidden;
   }
-  .rp-layout {
-    grid-template-columns: minmax(0, 1fr);
+  .start-card > .sheet-card {
+    display: contents;
   }
-  .rp-map {
+}
+/* On a phone the card is a sheet (src/shell/Sheet.css). */
+@media screen and (max-width: 860px), screen and (max-width: 1000px) and (max-height: 500px) {
+  .start-map .leaflet-right {
+    right: 0;
+    left: auto;
+  }
+  /* Beside the map's controls, where it covers nothing they or the pins need. */
+  .start-hint {
+    top: calc(var(--chip-h) + 2 * var(--edge));
+    bottom: auto;
+    left: var(--chip-left, var(--edge));
+    display: flex;
+    align-items: center;
+    max-width: calc(100% - var(--chip-left, var(--edge)) - var(--ctl-w) - 2 * var(--edge));
+    min-height: var(--chip-h);
+    padding-block: var(--space-1);
+    line-height: 1.25;
+  }
+  .start-scroll {
+    padding: var(--space-1) var(--space-4) var(--space-4);
+    overflow: visible;
+  }
+  .start-title {
+    font-size: 1.35rem;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+  }
+  .start-tag {
+    display: none; /* the room goes to the form */
+  }
+  .start-scroll > .alert.info {
+    padding: var(--space-2) var(--space-3);
+    font-size: 0.875rem;
+  }
+  /* Only its button sticks; what is below it comes at the end. */
+  .start-foot {
+    display: contents;
+  }
+  .start-foot > :not(.sr-only) {
+    margin: 0 var(--space-4) var(--space-2);
+  }
+  .start-foot > .btn {
+    display: flex;
+    width: calc(100% - 2 * var(--space-4));
+  }
+  .start-foot > p.subtle {
+    margin-bottom: var(--space-4);
+  }
+  /* The band of card around it covers what scrolls underneath. */
+  .start-go {
+    position: sticky;
+    bottom: var(--space-3);
+    z-index: 4;
+    box-shadow: 0 0 0 var(--space-3) var(--surface);
+  }
+  .start-foot > .start-go:disabled {
+    background: color-mix(in srgb, var(--eco) 50%, var(--surface));
+    opacity: 1; /* the form passes under it */
+  }
+  /* Nothing to press yet: it would only cover the fields still to fill in. */
+  .is-waiting > .start-go {
     position: static;
+    box-shadow: none;
   }
 }
 @media (max-width: 420px) {
-  .rp-actions .btn.icon.sm {
-    width: 28px;
-  }
-  .rp-seg-opt {
-    padding: 0 var(--space-2);
+  .rp-actions .btn.icon {
+    width: 44px;
   }
 }
 
@@ -264,4 +422,23 @@
   white-space: normal;
   max-width: 100%;
   line-height: 1.35;
+}
+
+/* The top bar's trip dropdown */
+.trip-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.trip-panel-head > h2 {
+  font-size: 1.15rem;
+}
+.trip-panel legend.label {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.trip-panel-help {
+  margin: 0;
+  text-align: center;
 }

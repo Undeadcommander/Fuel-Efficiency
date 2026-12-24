@@ -13,17 +13,16 @@
 }
 .account-trigger {
   gap: var(--space-2);
-  padding: 0 var(--space-3) 0 var(--space-1);
-  border-radius: 999px;
+  padding: 0 var(--space-3) 0 6px;
 }
 .account-avatar {
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   background: var(--eco);
-  color: #fff;
+  color: var(--on-eco);
   font-weight: 700;
   font-size: 0.85rem;
 }
@@ -33,13 +32,31 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.account-privacy {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+}
 .account-panel {
   position: absolute;
   right: 0;
   top: calc(100% + var(--space-2));
   width: min(320px, calc(100vw - 2 * var(--space-4)));
-  z-index: 1300; /* above Leaflet and the drives drawers */
+  z-index: 1300; /* above Leaflet */
   box-shadow: var(--shadow-md);
+}
+/* In the phone's menu it unfolds in place. */
+.tb-sheet .account-menu {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.tb-sheet .account-panel {
+  position: static;
+  width: 100%;
+  margin-top: var(--space-2);
+  box-shadow: none;
 }
 .account-name {
   font-weight: 650;
@@ -79,6 +96,8 @@
   width: min(420px, 100%);
   max-height: calc(100vh - 2 * var(--space-4));
   overflow: auto;
+  border: 0;
+  border-radius: var(--radius-xl);
   box-shadow: var(--shadow-md);
 }
 .account-dialog-actions {
@@ -115,8 +134,9 @@
   font-size: 1.2rem;
 }
 .account-signin-dialog h2 {
-  font-size: 1.35rem;
-  letter-spacing: -0.02em;
+  font-size: 1.6rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
 }
 .account-dialog h2:focus {
   outline: none;
@@ -146,7 +166,6 @@
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
-  font-size: 0.92rem;
   line-height: 1.4;
 }
 .account-perks strong {
@@ -154,7 +173,7 @@
   font-weight: 650;
 }
 .account-perk-text {
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .account-perk-icon {
   flex: none;
@@ -232,8 +251,15 @@
     animation: none;
   }
 }
-.account-dialog-dismiss {
+.account-dialog-end {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.account-dialog-end .account-privacy {
   align-self: center;
+}
+.account-dialog-dismiss {
   color: var(--text-2);
 }
 .account-notice {
@@ -250,6 +276,11 @@
   box-shadow: var(--shadow-md);
 }
 .account-notice .btn {
-  min-height: 28px;
+  min-height: 44px;
   padding: 0 var(--space-2);
+}
+
+.tb-sheet .account-trigger {
+  width: 100%;
+  justify-content: flex-start;
 }

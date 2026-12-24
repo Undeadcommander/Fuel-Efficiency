@@ -18,6 +18,8 @@ export interface DriveRiskView {
   best?: BestTimes;
   /** Drive time used for the windows, s. */
   timeS: number;
+  /** What `missing` in the timeline is still on its way, rather than failed. */
+  loading?: readonly string[];
 }
 
 export interface DriveRisksResult {
@@ -63,6 +65,7 @@ export function useDriveRisks(
   const alertsData = alerts.status === 'error' && !alerts.data ? undefined : alerts.data;
   const alertsFailed = alerts.status === 'error' && !alerts.data;
   const trafficData = traffic.data;
+  const loadingKey = [weatherLoading && 'weather', alerts.status === 'loading' && !alerts.data && 'weather alerts', traffic.status === 'loading' && !traffic.data && 'traffic'].filter(Boolean).join();
 
   // Only each drive's time comes from the fits. A preference edit (a slider tick) builds new fits with the same times,
   // often in a new order: keying on the times alone, sorted by drive, keeps it from re-evaluating every timeline.
@@ -100,10 +103,11 @@ export function useDriveRisks(
     const byDrive = new Map<string, DriveRiskView>();
     if (!evaluated) return { byDrive, now, started };
     const timeZone = weatherData?.timeZone;
+    const loading = loadingKey ? loadingKey.split(',') : [];
     for (const d of evaluated.raw) {
       const timeline = d.timeline.map((r) => weighRisk(r, weights));
-      byDrive.set(d.driveId, { driveId: d.driveId, timeline, best: bestTimes(timeline, timeZone), timeS: d.timeS });
+      byDrive.set(d.driveId, { driveId: d.driveId, timeline, best: bestTimes(timeline, timeZone), timeS: d.timeS, loading });
     }
     return { byDrive, car: evaluated.car, tires: evaluated.tires, timeZone, now, started };
-  }, [evaluated, weights, weatherData, now, started]);
+  }, [evaluated, weights, weatherData, now, started, loadingKey]);
 }

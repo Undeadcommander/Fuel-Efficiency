@@ -10,7 +10,7 @@ tells the user when they are in an unsupported area.
 - Portable Node 24 (`C:\Users\david\AppData\Local\amazon-debloated-tools\node-v24.22.3-win-x64`) is on Windows User `PATH`. If an inherited shell lacks `node`/`npm`, prepend it:
   - PowerShell: `$env:Path = "C:\Users\david\AppData\Local\amazon-debloated-tools\node-v24.22.3-win-x64;" + $env:Path`
   - Git Bash: `export PATH="/c/Users/david/AppData/Local/amazon-debloated-tools/node-v24.22.3-win-x64:$PATH"`
-- `npm install` (a fresh worktree needs it), `npm run dev` (API :8787 + Vite :5173 with an `/api` proxy),
+- `npm install` (a fresh worktree needs it; `npm run control-tiles` too, for stop signs and lights), `npm run dev` (API :8787 + Vite :5173 with an `/api` proxy),
   `npm test`, `npm run typecheck`, `npm run build`.
 - For map, CSS, layout, or interaction changes, visually verify in a real browser via the `playwright` MCP (headless Edge) in addition to Vitest.
 - `TOMTOM_API_KEY` lives in `.env` (gitignored, see `.env.example`), and local Worker secrets live in `.dev.vars` (gitignored). Never commit keys or send them to the browser.
@@ -57,8 +57,8 @@ Vitest (+ Testing Library, jsdom per file via `// @vitest-environment jsdom`).
 ## Architecture & data flow
 
 ```
-VehiclePicker ──setVehicle(VehicleProfile)──┐
-StyleSelector ──setExhilaration/prefs───────┤   src/state/store.ts (parent)
+CarChooser    ──setVehicle(VehicleProfile)──┐
+StyleControl  ──setExhilaration─────────────┤   src/state/store.ts (parent)
 RoutePlanner  ──setWaypoints → planRoutes()─┤
                                             ▼
      POST /api/routes (server: TomTom eco/fastest/thrilling + traffic, elevation)
@@ -71,10 +71,41 @@ RoutePlanner  ──setWaypoints → planRoutes()─┤
 Latency (see docs/performance-audit.md): once the trip is complete the store prefetches routes (planRoutes joins the
 in-flight job); `?stream=1` streams each candidate as NDJSON so the first route renders as a plan before the rest
 (`routes.streaming`); phase 2 (`/api/routes/enrich`) is cached client-side by route geometry and requested selected-route
-first; style/price/light edits re-score in a Web Worker (`src/engine/planWorker/`, sync fallback in tests).
+first; planning runs in a Web Worker once that has loaded (`planOff` in the store, `src/engine/planWorker/`; at once on the
+main thread until then and in tests), so anything may change before its answer: `planOff` then plans again.
+Stop signs and lights come from our own US files (`server/lib/controlPacks.ts`, `npm run control-tiles`; see
+docs/data-sources.md), with the unreliable public Overpass servers only as fallback; the store retries missing ones.
 ```
 
-Spirited drives (the ★ entry beside the steps):
+Shell and screens ("Open map" design, 2026-12): `src/shell/TopBar.tsx` holds the setup summary (car, trip, leaving, style;
+on Go for a drive: car, area, mix, style), the three places (Plan a trip, Go for a drive, Your car) and the account; ≤860px it folds into
+one button and a menu. There is no router: `store.step` picks the screen (`route` is the landing step; `vehicle` and `style`
+both show `CarPage`), each a lazy chunk from `src/lazyScreens.ts`. The start screen (`RoutePlanner`) floats
+`.start-card` over a full-size map; the plan, Go for a drive and `CarPage` share the `.ws` layout: `.ws-panel` (left), `.ws-map` and
+`.ws-strip` (`CarPage`: `.car-main` beside the panel). The map fills the window on every screen and size, and everything else floats over it; there is no page scrolling on the map screens.
+There is one map for the whole app: `MapHost` (App.tsx, `src/features/map/mapHost.ts`) makes it once and each screen's `<ScreenMap>` (`LazyRouteMap.tsx`) borrows it, so its tiles never
+reload; on another screen it glides to what that screen shows (`arrive` / `glideTo` in `RouteMap.tsx`) or stays put (`backdrop`: Your car). `RouteMap`'s `covered` tells it what the cards hide. The recenter button beside + and − (`MapButtons`) goes back to what the screen's map is about, as `arrive` does. Desktop: `.ws-float` (`MapToggle.css`), cards that fold away with the tab on their edge
+(`EdgeTab` in `src/shell/MapToggle.tsx`; `is-map-only` / `is-strip-closed` on the screen's root; `useFloatingCards.ts` centers the strip when the panel
+is folded or too short to reach the bottom). A card that scrolls starts with `<ScrollThumb />` (`src/shell/`), a scrollbar that takes no width.
+Phone (≤860px, or a big phone on its side: `useIsNarrow`, and the same condition in the CSS): the card is one sheet over the map with three heights
+(`useSheet` + `<SheetCard>` in `src/shell/Sheet.tsx`: native scrolling with scroll snapping, `data-peek` marks what stays visible at the lowest). The strip is part of it, and
+a picked drive or car section opens in it as a page with a way back. From 600px wide the sheet is a column at the left. The second row holds one chip
+(routes, Draw an area) and the map's controls. `CarPage` has the car's tips, tuning, fuel log and model;
+the tips that apply to a planned drive also sit on its legs and in the plan's "Tips for your car" tab (`tipSpots.ts`).
+Car, Trip and Leaving in the bar open dropdowns (`CarPanel` in `src/features/vehicle/`; `TripPanel`, sharing its form parts with the start screen through
+`src/features/route/TripFields.tsx`). A car entered by hand also gets "Update your car" under "Change car" (`UpdateCar.tsx`). "Full screen" morphs the dropdown into the start card (`src/shell/morph.ts`).
+Change screens with `goTo(step)` (`src/shell/goTo.ts`; `stay()` calls one off that is still waiting for its code), not `setStep`: the main card turns into the next screen's and the other cards come and go (`morph` kind `screen`).
+Only cards are captured, the map stays live; the CSS for each kind is in `TopBar.css`, and a new card over the map needs a name there. A new road on the plan (`roadKey`, which ignores route ids: they change on every fetch) also moves the
+strip's lines (`profileMorph.ts`) and the map's line, and uncovers the panel's new text from the top (`PlanSweep.tsx`; `.plan-same`, the buttons and tabs, stays still). Any other new plan (style, car, traffic) is simply there, and after a style change that needs other routes the store
+waits up to 1.5 s for them so the road changes once.
+The style slider has one stop per level in `EFFICIENCY_LEVELS`; saved in-between values snap to the nearest on load.
+A light more likely red than green (`plansToStop` in `src/engine/cues/controls.ts`) is drawn as a stop in the plan's speeds
+and worded as one; fuel and time stay expected values.
+Every map shades the hills over the basemap (`src/features/map/ReliefLayer.tsx`, `relief.ts`): open elevation tiles through
+`/api/tiles/terrain` (the source sends no CORS headers), decoded by `src/shared/terrariumPng.ts` and shaded in a Web Worker (`relief.worker.ts`). Never read them back from a
+canvas: Brave alters those pixels, which turns into false peaks.
+
+Spirited drives ("Go for a drive" in the UI):
 
 ```
 SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea.bounds; avoidPopulated from preferences)
@@ -102,10 +133,10 @@ SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea
              Driven overlap (drivenOverlap.ts): ~40 m grid hash of driven paths shows "N% roads you've driven" on cards.
              Accounts & sync (src/features/account/, server/routes/account.ts, D1 / local node:sqlite): Google Identity
              Services sign-in, opaque 30-day Bearer session tokens (stored hashed, extended with use), compare-and-set saved/driven drives & settings sync.
-     UI: a sticky bar (area summary + Edit area, preset chips, Preferences button) stays on screen; road preferences and
-         safety weights live in PreferencesDrawer (side drawer on desktop, bottom sheet ≤860px with "Show N drives").
-         The area form folds into the bar after a search. ≤860px: list view / full-map view (MobileMapView mini card).
-         The selected card holds the Conditions panel; the app's setup sidebar is hidden on this step.
+     UI (`SpiritedDrives.tsx`): the panel lists the drives as rows; the picked one opens in place (DriveCard) with closed
+         sections for conditions, fit, stretches, tips and maps. Road preferences and risk importance replace the list
+         (PreferencesPane); the area form folds away after a search (Change area). Tabs: Nearby / Your drives.
+         DriveStrip under the map shows the picked drive's heights. Phone: a sheet, where a picked drive is a page with its strip.
      "Plan this drive" → store.planDrive(drive): exact path as fixedPath → route step → drive plan
 ```
 
@@ -114,7 +145,8 @@ Spirited-drive conditions & risk (`src/features/drives/conditions/`, engine in `
 ```
 No added latency: nothing that can start earlier waits for the drives.
   weather: Open-Meteo from the BROWSER (multi-model gfs/ecmwf/icon, past 48 h + next 50 h; CSP allows it), points
-           from the search AREA (areaWeather.ts, 10 min cache), started by drivesStore.search alongside discovery
+           from the search AREA (areaWeather.ts, 10 min cache), started by drivesStore.search alongside discovery;
+           api.weather.gov's gridded forecast (nwsForecast.ts) stands in when Open-Meteo fails or is over its limit
   alerts:  api.weather.gov from the browser, same area cache
   traffic: /discover starts TomTom incident details over the area with the loop search (traffic API, not the routing
            pacer; one lookup per area per 2 min, shared with the variant prefetch) and returns them + busyness as
@@ -146,7 +178,7 @@ then edit only what you own. An agent working alone may edit any file the task n
 
 | Owner | Files |
 |---|---|
-| **Parent** (contracts, shell) | `src/shared/types.ts`, `src/shared/api.ts`, `src/shared/style.ts`, `src/shared/units.ts`, `src/shared/geo.ts`, `src/shared/signals.ts`, `src/shared/fixtures/**`, `src/state/**`, `src/api/client.ts`, `src/App.tsx`, `src/App.css`, `src/main.tsx`, `src/styles/**`, `server/app.ts`, `server/index.ts`, `server/lib/populationGridData.ts` (generated by `scripts/build-population-grid.mjs`), `scripts/**`, `package.json`*, configs, docs |
+| **Parent** (contracts, shell) | `src/shell/**`, `src/lazyScreens.ts`, `src/shared/types.ts`, `src/shared/api.ts`, `src/shared/style.ts`, `src/shared/units.ts`, `src/shared/geo.ts`, `src/shared/signals.ts`, `src/shared/fixtures/**`, `src/state/**`, `src/api/client.ts`, `src/App.tsx`, `src/App.css`, `src/main.tsx`, `src/styles/**`, `server/app.ts`, `server/index.ts`, `server/lib/populationGridData.ts` (generated by `scripts/build-population-grid.mjs`), `scripts/**`, `package.json`*, configs, docs |
 | **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/fueleconomy.ts`, `server/lib/vpic.ts`, `src/engine/vehicleProfile.ts`, `src/engine/coach.ts`, `src/engine/vehicleData/**`, `src/features/vehicle/**`, `src/features/coach/**` |
 | **B: Map, Routing & Traffic** | `server/routes/routing.ts`, `server/lib/tomtom.ts`, `server/lib/osrm.ts`, `server/lib/elevation.ts`, `server/lib/simulatedTraffic.ts`, `server/lib/trafficControls.ts`, `server/lib/signalEstimates.ts`, `src/shared/usBoundary.ts`, `src/shared/usBoundaryData.ts`, `src/features/map/**`, `src/features/route/**` |
 | **C: Drive-plan engine** | `src/engine/physics.ts`, `src/engine/routePlan.ts`, `src/engine/routeScoring.ts`, `src/engine/cues/**`, `src/features/plan/**` |
@@ -170,11 +202,12 @@ Rules:
 - **Safety**: never recommend exceeding the posted limit, racing, or unsafe following/cornering. "Fun" means
   more engaging roads, brisker (legal) acceleration, and carrying momentum. Every "fun" cue still has to be legal and sane.
 - **Design**: use the CSS tokens in `src/styles/tokens.css` and the utilities in `src/styles/global.css`
-  (`.card .stack .row .btn .btn.primary .chip .badge.{eco,fun,ok,warn,danger,info} .alert.{info,warn,danger} .field .input .select .kpi .panel .grid-2 .grid-3 .muted .subtle .eyebrow`).
+  (`.card .stack .row .btn .btn.primary .chip .badge.{eco,fun,ok,warn,danger,info} .alert.{info,warn,danger} .field .input .select .kpi .panel .grid-2 .grid-3 .muted .subtle .eyebrow .pill .link-row .text-link .float-card .float-btn .ws*`), and the shared controls in `src/shell/`
+  (`Dialog`, `RadioSeg`, `SwitchRow`, `icons`).
   Feature CSS goes in a `.css` file beside the feature, imported by its component. Never hard-code colors.
   Cue colors are `--cue-<kind>`. Light and dark must both work.
 - **Responsive**: usable at 360px wide with no horizontal page scroll. Keyboard accessible, with labeled inputs.
 - **Errors**: every network UI has loading, empty and error states. Server errors use the `ApiError` JSON shape.
 - **Quality bar**: `npm run typecheck`, `npm test`, and `npm run build` all pass before you finish. The build fails when the
-  startup download passes its size limit (`startupSizeLimit` in `vite.config.ts`): load code the first screen does not need
+  startup download, or that plus the start screen's form and map, passes its size limit (`startupSizeLimit` in `vite.config.ts`): load code the first screen does not need
   with `import()`, and raise the limit only on purpose.

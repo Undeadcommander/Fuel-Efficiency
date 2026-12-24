@@ -1,0 +1,354 @@
+/**
+ * The trip form's parts, shared by the start screen and the top bar's trip dropdown: start, stops and destination, when
+ * to leave, and which roads to avoid. useTripForm() holds what both need to know about the trip.
+ */
+import { useEffect, useId, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { haversineM } from '../../shared/geo';
+import { rangeFill } from '../../shared/rangeFill';
+import type { LatLng, Waypoint } from '../../shared/types';
+import { knownOutsideUs, useUsBoundary } from '../../shared/usBoundaryLazy';
+import { isPlanStale, useAppStore } from '../../state/store';
+import { AddressInput } from './AddressInput';
+import { defaultDepartTime, departureProblem, describeDeparture, fromZonedInputValue, toZonedInputValue, zoneAbbreviation } from './departure';
+import { reverseGeocode } from './geocodeApi';
+import type { ImportedPath } from './GpxImport';
+import { LocateIcon } from './LocateIcon';
+import { usePlannerUi } from './plannerStore';
+import { useStartTimeZone } from './useStartTimeZone';
+import {
+  addStop,
+  clearSlot,
+  coordLabel,
+  ensureSlots,
+  fillNext,
+  isFilled,
+  MAX_WAYPOINT_SLOTS,
+  moveSlot,
+  removeSlot,
+  reverseSlots,
+  slotName,
+  updateSlot,
+  withKinds,
+} from './waypoints';
+import './RoutePlanner.css';
+
+export const OUTSIDE_US_POINT = 'Outside the US, not supported';
+
+export const current = () => ensureSlots(useAppStore.getState().waypoints);
+const commit = (next: Waypoint[]) => useAppStore.getState().setWaypoints(withKinds(next));
+
+/** Replaces a slot's placeholder label with a reverse-geocoded one, if the slot hasn't moved since. */
+async function refineLabel(id: string, p: LatLng, prefix?: string) {
+  try {
+    const r = await reverseGeocode(p);
+    const w = current().find((x) => x.id === id);
+    if (w && w.lat === p.lat && w.lng === p.lng) commit(updateSlot(current(), id, { label: prefix ? `${prefix} (${r.label})` : r.label }));
+  } catch {
+    /* keep the coordinate label */
+  }
+}
+
+export function placePoint(p: LatLng, prefix?: string): string | undefined {
+  const list = current();
+  // A map click with every slot filled inserts a new stop; the server rejects more than MAX_WAYPOINT_SLOTS points.
+  if (list.length >= MAX_WAYPOINT_SLOTS && list.every(isFilled)) return undefined;
+  const { waypoints, id } = fillNext(current(), p, prefix ?? `Dropped pin (${coordLabel(p)})`);
+  commit(waypoints);
+  void refineLabel(id, p, prefix);
+  return id;
+}
+
+export function setSlotPoint(id: string, p: LatLng, prefix?: string) {
+  commit(updateSlot(current(), id, { lat: p.lat, lng: p.lng, label: prefix ?? `Dropped pin (${coordLabel(p)})` }));
+  void refineLabel(id, p, prefix);
+}
+
+export type TripForm = ReturnType<typeof useTripForm>;
+
+export function useTripForm() {
+  const storeWaypoints = useAppStore((s) => s.waypoints);
+  const setWaypoints = useAppStore((s) => s.setWaypoints);
+  const fixedPath = useAppStore((s) => s.fixedPath);
+  const setFixedPath = useAppStore((s) => s.setFixedPath);
+  const departAt = useAppStore((s) => s.departAt);
+  const planRoutes = useAppStore((s) => s.planRoutes);
+  // Only the route-request fields this screen shows: scoring updates must not re-render the planner (and its map).
+  const routes = useAppStore(useShallow((s) => ({ status: s.routes.status, error: s.routes.error, response: s.routes.response })));
+  const stale = useAppStore(isPlanStale);
+  const vehicle = useAppStore((s) => s.vehicle);
+  const { gpx: storedGpx, setGpx, departMode, setDepartMode } = usePlannerUi();
+  // The imported file's details belong to the path that was imported; "Plan this drive" replaces fixedPath with another.
+  const gpx = storedGpx && (!storedGpx.path || storedGpx.path === fixedPath) ? storedGpx : undefined;
+  useEffect(() => {
+    if (storedGpx && !gpx) setGpx(undefined);
+  }, [storedGpx, gpx, setGpx]);
+
+  const slots = useMemo(() => ensureSlots(storeWaypoints), [storeWaypoints]);
+  const startSlot = slots.find((w) => w.kind === 'start');
+  const departZone = useStartTimeZone(startSlot && isFilled(startSlot) ? startSlot : undefined, departMode === 'at');
+  useEffect(() => {
+    if (storeWaypoints.length < 2) setWaypoints(ensureSlots(storeWaypoints));
+  }, [storeWaypoints, setWaypoints]);
+  useEffect(() => {
+    if (departAt && departMode === 'now') setDepartMode('at');
+  }, [departAt, departMode, setDepartMode]);
+
+  const locked = Boolean(fixedPath && fixedPath.length > 1);
+  const atPointLimit = slots.length >= MAX_WAYPOINT_SLOTS && slots.every(isFilled);
+  const filled = slots.filter(isFilled);
+  useUsBoundary(filled.length > 0);
+  const outside = filled.filter(knownOutsideUs);
+  const departIssue = departMode === 'at' ? departureProblem(departAt) : undefined;
+  const loading = routes.status === 'loading';
+  const blocker = !vehicle
+    ? 'Pick your car first.'
+    : !locked && filled.length < 2
+      ? 'Add a start and a destination.'
+      : outside.length
+        ? 'Move every point inside the United States.'
+        : !locked && filled.length >= 2 && filled.every((w) => haversineM(w, filled[0]) < 30)
+          ? 'The start and destination are the same place. Pick a different destination.'
+          : departIssue;
+
+  const onImport = ({ points, meta }: ImportedPath) => {
+    setFixedPath(points);
+    setGpx(meta);
+    const first = points[0];
+    const last = points[points.length - 1];
+    const base = ensureSlots([]);
+    const name = meta.name ? `${meta.name}: ` : '';
+    commit([
+      { ...base[0], lat: first.lat, lng: first.lng, label: `${name}start` },
+      { ...base[1], lat: last.lat, lng: last.lng, label: `${name}finish` },
+    ]);
+    void refineLabel(base[0].id, first, `${meta.name ?? 'GPX'} start`);
+    void refineLabel(base[1].id, last, `${meta.name ?? 'GPX'} finish`);
+  };
+
+  const onRemoveGpx = () => {
+    setFixedPath(undefined);
+    setGpx(undefined);
+  };
+
+  return {
+    slots,
+    filled,
+    locked,
+    atPointLimit,
+    loading,
+    blocker,
+    routes,
+    stale,
+    gpx,
+    vehicle,
+    departZone,
+    departIssue,
+    onImport,
+    onRemoveGpx,
+    onSubmit: (e: FormEvent) => {
+      e.preventDefault();
+      if (!blocker && !loading) void planRoutes();
+    },
+  };
+}
+
+export function TripPoints({ form, location, locate }: { form: TripForm; location: { position?: LatLng }; locate: () => Promise<LatLng | undefined> }) {
+  const { slots, filled, locked } = form;
+  const [locatingFor, setLocatingFor] = useState<string>();
+  const locateInto = async (slotId: string) => {
+    setLocatingFor(slotId);
+    const p = await locate();
+    setLocatingFor(undefined);
+    if (p && !knownOutsideUs(p)) setSlotPoint(slotId, p, 'Current location');
+  };
+
+  return (
+    <fieldset className="rp-fieldset stack gap-sm" disabled={locked}>
+      <legend className="sr-only">Route points</legend>
+      {slots.map((w, i) => (
+        <AddressInput
+          key={w.id}
+          label={slotName(slots, i)}
+          badge={<SlotBadge waypoint={w} slots={slots} index={i} />}
+          value={w}
+          near={location.position ?? filled[0]}
+          disabled={locked}
+          error={isFilled(w) && knownOutsideUs(w) ? OUTSIDE_US_POINT : undefined}
+          placeholder={i === 0 ? 'Address or place' : i === slots.length - 1 ? 'Where to?' : 'Stop along the way'}
+          onSelect={(r) => commit(updateSlot(current(), w.id, { lat: r.lat, lng: r.lng, label: r.label }))}
+          onClear={() => commit(clearSlot(current(), w.id))}
+          actions={
+            locked || (i > 0 && slots.length < 3) ? null : (
+              <div className="rp-actions">
+                {i === 0 && (
+                  <button
+                    type="button"
+                    className="btn icon"
+                    onClick={() => void locateInto(w.id)}
+                    disabled={locatingFor === w.id}
+                    aria-label="Use my location for the start"
+                    title="Use my location"
+                  >
+                    {locatingFor === w.id ? <span className="spinner" aria-hidden /> : <LocateIcon />}
+                  </button>
+                )}
+                {slots.length > 2 && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn icon"
+                      onClick={() => commit(moveSlot(current(), w.id, -1))}
+                      disabled={i === 0}
+                      aria-label={`Move ${slotName(slots, i).toLowerCase()} up`}
+                      title="Move up"
+                    >
+                      <span aria-hidden>↑</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn icon"
+                      onClick={() => commit(moveSlot(current(), w.id, 1))}
+                      disabled={i === slots.length - 1}
+                      aria-label={`Move ${slotName(slots, i).toLowerCase()} down`}
+                      title="Move down"
+                    >
+                      <span aria-hidden>↓</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn icon"
+                      onClick={() => commit(removeSlot(current(), w.id))}
+                      aria-label={`Remove ${slotName(slots, i).toLowerCase()}`}
+                      title="Remove"
+                    >
+                      <span aria-hidden>×</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )
+          }
+        />
+      ))}
+      {!locked && (
+        <div className="row wrap start-stops">
+          <button type="button" className="btn ghost sm" onClick={() => commit(addStop(current()))} disabled={slots.length >= MAX_WAYPOINT_SLOTS}>
+            + Add stop
+          </button>
+          <button type="button" className="btn ghost sm" onClick={() => commit(reverseSlots(current()))}>
+            Reverse
+          </button>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+export function LeavingField({ form }: { form: TripForm }) {
+  const { departZone, departIssue } = form;
+  const departAt = useAppStore((s) => s.departAt);
+  const setDepartAt = useAppStore((s) => s.setDepartAt);
+  const { departMode, setDepartMode } = usePlannerUi();
+  return (
+    <fieldset className="rp-fieldset stack gap-sm">
+      <legend className="label">Leaving</legend>
+      <div className="rp-seg" role="radiogroup" aria-label="Departure time" style={{ '--seg-n': 2, '--seg-at': departMode === 'now' ? 0 : 1 } as CSSProperties}>
+        <span className="seg-thumb" aria-hidden />
+        <label className={`rp-seg-opt ${departMode === 'now' ? 'is-on' : ''}`}>
+          <input
+            type="radio"
+            name="rp-depart"
+            checked={departMode === 'now'}
+            onChange={() => {
+              setDepartMode('now');
+              setDepartAt(undefined);
+            }}
+          />
+          Leave now
+        </label>
+        <label className={`rp-seg-opt ${departMode === 'at' ? 'is-on' : ''}`}>
+          <input
+            type="radio"
+            name="rp-depart"
+            checked={departMode === 'at'}
+            onChange={() => {
+              setDepartMode('at');
+              if (!departAt) setDepartAt(defaultDepartTime().toISOString());
+            }}
+          />
+          Depart at…
+        </label>
+      </div>
+      {departMode === 'at' && (
+        <div className="field">
+          <label className="label" htmlFor="rp-depart-at">
+            Departure date and time{departZone ? ` (${zoneAbbreviation(departZone, departAt ? new Date(departAt) : undefined)}, local time at your start)` : ''}
+          </label>
+          <input
+            id="rp-depart-at"
+            className="input"
+            type="datetime-local"
+            min={toZonedInputValue(new Date(), departZone)}
+            value={departAt ? toZonedInputValue(new Date(departAt), departZone) : ''}
+            onChange={(e) => setDepartAt(fromZonedInputValue(e.target.value, departZone))}
+            aria-invalid={Boolean(departIssue) || undefined}
+            aria-describedby="rp-depart-help"
+          />
+          <span id="rp-depart-help" className={departIssue ? 'ai-error' : 'subtle'}>
+            {departIssue ?? `Uses predicted traffic for ${describeDeparture(departAt!, departZone)}.`}
+          </span>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+export function TripOptions() {
+  const prefs = useAppStore((s) => s.style.preferences);
+  const setStylePreferences = useAppStore((s) => s.setStylePreferences);
+  const extraTimeId = useId();
+  return (
+    <div className="stack gap-xs">
+      <label className="row gap-sm toggle">
+        <input type="checkbox" checked={prefs.avoidHighways} onChange={(e) => setStylePreferences({ avoidHighways: e.target.checked })} />
+        <span>Avoid highways</span>
+      </label>
+      <label className="row gap-sm toggle">
+        <input type="checkbox" checked={prefs.avoidTolls} onChange={(e) => setStylePreferences({ avoidTolls: e.target.checked })} />
+        <span>Avoid tolls</span>
+      </label>
+      <label className="row gap-sm toggle">
+        <input type="checkbox" checked={prefs.preferTwistyRoads} onChange={(e) => setStylePreferences({ preferTwistyRoads: e.target.checked })} />
+        <span>Prefer twisty roads</span>
+      </label>
+      <div className="field start-extra">
+        <label htmlFor={extraTimeId}>
+          Extra time you’ll accept: <strong>{prefs.maxExtraTimePct}%</strong> over the fastest route
+        </label>
+        <input
+          id={extraTimeId}
+          type="range"
+          className="range"
+          min={0}
+          max={60}
+          step={5}
+          value={prefs.maxExtraTimePct}
+          style={rangeFill(prefs.maxExtraTimePct, 0, 60)}
+          aria-valuetext={`${prefs.maxExtraTimePct} percent`}
+          onChange={(e) => setStylePreferences({ maxExtraTimePct: Number(e.target.value) })}
+        />
+      </div>
+    </div>
+  );
+}
+
+function SlotBadge({ waypoint, slots, index }: { waypoint: Waypoint; slots: Waypoint[]; index: number }) {
+  const n = slots.slice(0, index).filter((w) => w.kind === 'stop').length + 1;
+  const text = waypoint.kind === 'start' ? '▶' : waypoint.kind === 'end' ? '⚑' : String(n);
+  return (
+    <span className={`rp-badge rp-badge--${waypoint.kind}`} aria-hidden>
+      {text}
+    </span>
+  );
+}

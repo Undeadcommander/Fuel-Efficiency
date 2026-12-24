@@ -3,7 +3,8 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { Component, createElement, Suspense, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { afterPageLoad, whenOnline, whenOnlineWithin } from './lazyImport';
-import { retryableLazy, shouldPrefetchLikelyNext, shouldPrefetchScreens, shouldPrefetchStyleStep } from './lazyScreens';
+import { prefetchDisallowed } from './lazyImport';
+import { retryableLazy, shouldPrefetchLikelyNext, shouldPrefetchScreens } from './lazyScreens';
 
 class Catch extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -21,16 +22,16 @@ describe('prefetch network gating', () => {
     vi.unstubAllGlobals();
   });
 
-  it('allows both StyleStep and heavy screen prefetch when Network Information API is absent or fast 4g', () => {
+  it('allows both car page and heavy screen prefetch when Network Information API is absent or fast 4g', () => {
     vi.stubGlobal('navigator', { ...navigator, connection: undefined });
-    expect(shouldPrefetchStyleStep()).toBe(true);
+    expect(prefetchDisallowed()).toBe(false);
     expect(shouldPrefetchScreens()).toBe(true);
 
     vi.stubGlobal('navigator', {
       ...navigator,
       connection: { saveData: false, effectiveType: '4g', downlink: 10, rtt: 50 },
     });
-    expect(shouldPrefetchStyleStep()).toBe(true);
+    expect(prefetchDisallowed()).toBe(false);
     expect(shouldPrefetchScreens()).toBe(true);
   });
 
@@ -44,7 +45,7 @@ describe('prefetch network gating', () => {
 
   it('warms the next steps on every link except Save-Data and 2G', () => {
     for (const effectiveType of ['4g', '3g']) {
-      vi.stubGlobal('navigator', { ...navigator, onLine: true, connection: { saveData: false, effectiveType, downlink: 0.3 } });
+      vi.stubGlobal('navigator', { ...navigator, onLine: true, connection: { saveData: false, effectiveType, downlink: 0.5, rtt: 400 } });
       expect(shouldPrefetchLikelyNext()).toBe(true);
     }
     for (const connection of [{ saveData: true, effectiveType: '4g' }, { effectiveType: '2g' }, { effectiveType: 'slow-2g' }]) {
@@ -142,26 +143,26 @@ describe('prefetch network gating', () => {
     expect(ran).toBe(true);
   });
 
-  it('allows tiny StyleStep preload on normal 3G while holding back heavy map/plan/drives chunks', () => {
+  it('allows the car page preload on normal 3G while holding back heavy map/plan/drives chunks', () => {
     vi.stubGlobal('navigator', {
       ...navigator,
       connection: { saveData: false, effectiveType: '3g', downlink: 1.0, rtt: 250 },
     });
-    expect(shouldPrefetchStyleStep()).toBe(true);
+    expect(prefetchDisallowed()).toBe(false);
     expect(shouldPrefetchScreens()).toBe(false);
   });
 
   it('skips all speculative prefetch on Save-Data, slow-2g, 2g, or extreme cellular lag/low downlink', () => {
     vi.stubGlobal('navigator', { ...navigator, connection: { saveData: true, effectiveType: '4g' } });
-    expect(shouldPrefetchStyleStep()).toBe(false);
+    expect(prefetchDisallowed()).toBe(true);
     expect(shouldPrefetchScreens()).toBe(false);
 
     vi.stubGlobal('navigator', { ...navigator, connection: { saveData: false, effectiveType: 'slow-2g' } });
-    expect(shouldPrefetchStyleStep()).toBe(false);
+    expect(prefetchDisallowed()).toBe(true);
     expect(shouldPrefetchScreens()).toBe(false);
 
     vi.stubGlobal('navigator', { ...navigator, connection: { saveData: false, effectiveType: '2g' } });
-    expect(shouldPrefetchStyleStep()).toBe(false);
+    expect(prefetchDisallowed()).toBe(true);
     expect(shouldPrefetchScreens()).toBe(false);
 
     // Chromium 2G emulation (50 kbps / 1200 ms RTT) can report effectiveType='3g' with tiny downlink & huge RTT.
@@ -169,7 +170,7 @@ describe('prefetch network gating', () => {
       ...navigator,
       connection: { saveData: false, effectiveType: '3g', downlink: 0.05, rtt: 1200 },
     });
-    expect(shouldPrefetchStyleStep()).toBe(false);
+    expect(prefetchDisallowed()).toBe(true);
     expect(shouldPrefetchScreens()).toBe(false);
   });
 

@@ -4,7 +4,7 @@
  * re-applies it when the log changes). Each entry stores its baseline: the combined rating for a fill-up, the plan's
  * estimate for a logged drive.
  */
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import {
   MAX_CORRECTION,
   MIN_LOG_ENTRIES,
@@ -15,6 +15,7 @@ import {
 } from '../../engine/vehicleData/tuning';
 import { isPlugInGasElectric } from '../../shared/powertrain';
 import type { FuelLogEntry, VehicleProfile } from '../../shared/types';
+import { CloseIcon } from '../../shell/icons';
 import { unsavedNote, useOwnerData } from '../../state/ownerData';
 import './FuelLog.css';
 import './TuneMyCar.css';
@@ -37,50 +38,21 @@ const parsePositive = (text: string): number => {
 
 export const MPG_NAME = (unit: 'gal' | 'kWh') => (unit === 'kWh' ? 'MPGe' : 'MPG');
 
-export function FuelLog({ vehicle, openRequest = 0 }: { vehicle: VehicleProfile; openRequest?: number }) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDetailsElement>(null);
-  const firstRef = useRef<HTMLInputElement>(null);
-  const used = useOwnerData((s) => usableEntries(s.fuelLog[carKey(vehicle)]).length);
-  const subtitle =
-    used >= MIN_LOG_ENTRIES
-      ? `${used} entries · estimates corrected`
-      : used > 0
-        ? `${MIN_LOG_ENTRIES - used} more to correct the estimates`
-        : `Log ${MIN_LOG_ENTRIES} fill-ups to correct the estimates`;
-
-  useEffect(() => {
-    if (!openRequest) return;
-    setOpen(true);
-    const id = requestAnimationFrame(() => {
-      const el = rootRef.current;
-      // React may not have re-rendered it open yet, and nothing inside a closed <details> can take focus.
-      if (el) el.open = true;
-      if (el && typeof el.scrollIntoView === 'function') {
-        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-        el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-      }
-      firstRef.current?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(id);
-  }, [openRequest]);
-
-  return (
-    <details ref={rootRef} className="owner-panel" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>
-        <span className="owner-panel-title">Fuel log</span>
-        <span className="subtle">{subtitle}</span>
-      </summary>
-      {vehicle.powertrain === 'hydrogen' ? (
+export function FuelLog({ vehicle }: { vehicle: VehicleProfile }) {
+  if (vehicle.powertrain === 'hydrogen') {
+    return (
+      <>
+        <h2 className="ws-title" tabIndex={-1}>
+          Fuel log
+        </h2>
         <p className="muted">The fuel log isn’t available for hydrogen cars yet.</p>
-      ) : (
-        <LogBody key={carKey(vehicle)} vehicle={vehicle} firstRef={firstRef} />
-      )}
-    </details>
-  );
+      </>
+    );
+  }
+  return <LogBody key={carKey(vehicle)} vehicle={vehicle} />;
 }
 
-function LogBody({ vehicle, firstRef }: { vehicle: VehicleProfile; firstRef: React.RefObject<HTMLInputElement | null> }) {
+function LogBody({ vehicle }: { vehicle: VehicleProfile }) {
   const key = carKey(vehicle);
   const log = useOwnerData((s) => s.fuelLog[key]) ?? NO_ENTRIES;
   const addLogEntry = useOwnerData((s) => s.addLogEntry);
@@ -88,7 +60,6 @@ function LogBody({ vehicle, firstRef }: { vehicle: VehicleProfile; firstRef: Rea
   const clearLog = useOwnerData((s) => s.clearLog);
 
   const unit = logUnit(vehicle);
-  const mpgName = MPG_NAME(unit);
   const amountName = unit === 'kWh' ? 'kWh' : 'gallons';
   const plugIn = isPlugInGasElectric(vehicle.powertrain);
 
@@ -149,19 +120,26 @@ function LogBody({ vehicle, firstRef }: { vehicle: VehicleProfile; firstRef: Rea
     return capped ? `${base} Adjustments are capped at ${Math.round(MAX_CORRECTION * 100)}%.` : base;
   };
 
-  return (
-    <div className="stack fl-body">
-      <p className="muted">
-        Fill the tank (or charge), note the miles since the last fill and what you added. Entries stay on this device.
-        {plugIn && ' Log only fill-ups where you drove on gas.'}
-      </p>
+  const offBy = fit.factor === undefined ? undefined : Math.round((fit.factor - 1) * 100);
+  const title = offBy === undefined ? 'Fuel log' : offBy === 0 ? 'Right on its rating' : `${Math.abs(offBy)}% ${offBy > 0 ? 'better' : 'worse'} than rated`;
+  // Bars start at zero; the longest reading or expectation fills the row.
+  const scale = Math.max(1, ...sorted.flatMap((e) => (usableIds.has(e.id) ? [entryMpg(e), e.expectedMpg] : [e.expectedMpg]))) * 1.02;
 
+  return (
+    <>
+      <h2 className="ws-title" tabIndex={-1}>
+        {title}
+      </h2>
+      <p role="status" aria-live="polite">
+        {status()}
+      </p>
+      <div className="car-columns">
       <form className="stack" onSubmit={submit} noValidate aria-label="Add a fill-up">
+        <h3>Add a fill-up</h3>
         <div className="fl-fields">
           <div className="field">
             <label htmlFor={dateId}>Date</label>
             <input
-              ref={firstRef}
               id={dateId}
               className="input"
               type="date"
@@ -178,7 +156,7 @@ function LogBody({ vehicle, firstRef }: { vehicle: VehicleProfile; firstRef: Rea
             )}
           </div>
           <div className="field">
-            <label htmlFor={milesId}>Miles since the last fill</label>
+            <label htmlFor={milesId}>Miles driven</label>
             <input
               id={milesId}
               className="input"
@@ -227,11 +205,18 @@ function LogBody({ vehicle, firstRef }: { vehicle: VehicleProfile; firstRef: Rea
         <p role="status" aria-live="polite" className="tm-saved">
           {message}
         </p>
+        <p className="muted">
+          Fill the tank (or charge), then note the miles since the last fill and what you added. After {MIN_LOG_ENTRIES} entries every estimate
+          shifts to match your car, by up to {Math.round(MAX_CORRECTION * 100)}%. Entries stay on this device.
+          {plugIn && ' Log only fill-ups where you drove on gas.'}
+        </p>
       </form>
 
-      <p className="fl-status" role="status" aria-live="polite">
-        {status()}
-      </p>
+      <div className="stack">
+        <div className="row between wrap gap-sm">
+          <h3>Your fill-ups</h3>
+          {sorted.length > 0 && <span className="muted">Line: what was expected</span>}
+        </div>
 
       {sorted.length === 0 ? (
         <p className="muted">No entries yet. Your first fill-up goes here.</p>
@@ -243,21 +228,29 @@ function LogBody({ vehicle, firstRef }: { vehicle: VehicleProfile; firstRef: Rea
             return (
               <li key={e.id} className={`fl-entry${ok ? '' : ' left-out'}`}>
                 <div className="fl-entry-main">
-                  <span className="fl-date">
-                    {e.date}
+                  <strong className="fl-date">
+                    <time dateTime={e.date}>{shortDate(e.date)}</time>
                     {e.kind === 'trip' && <span className="badge info">Trip</span>}
+                  </strong>
+                  <span className="muted">
+                    {fmtMiles(e.distanceMi)}, {fmtAmount(e.amount)} {e.unit === 'kWh' ? 'kWh' : 'gal'}
                   </span>
-                  <span>
-                    {fmtMiles(e.distanceMi)} · {fmtAmount(e.amount)} {e.unit === 'kWh' ? 'kWh' : 'gal'}
-                  </span>
-                  <span>
-                    <strong>{entryMpg(e).toFixed(1)}</strong> {MPG_NAME(e.unit)} <span className="subtle">(expected {Math.round(e.expectedMpg)})</span>
-                  </span>
-                  {!ok && <span className="fl-flag subtle">Left out: too far from the estimate. Check the numbers.</span>}
                 </div>
-                <button type="button" className="btn ghost sm danger" aria-label={`Remove entry ${label}`} onClick={() => removeLogEntry(key, e.id)}>
-                  Remove
+                <span className="fl-bar" aria-hidden>
+                  <span style={{ width: `${(entryMpg(e) / scale) * 100}%` }} />
+                  <i style={{ left: `${(e.expectedMpg / scale) * 100}%` }} />
+                </span>
+                <span className="fl-mpg">
+                  <strong>{entryMpg(e).toFixed(1)}</strong>
+                  <span className="sr-only">
+                    {' '}
+                    {MPG_NAME(e.unit)} (expected {Math.round(e.expectedMpg)})
+                  </span>
+                </span>
+                <button type="button" className="btn ghost icon" aria-label={`Remove entry ${label}`} title="Remove" onClick={() => removeLogEntry(key, e.id)}>
+                  <CloseIcon />
                 </button>
+                {!ok && <span className="fl-flag muted">Left out: too far from the estimate. Check the numbers.</span>}
               </li>
             );
           })}
@@ -290,13 +283,17 @@ function LogBody({ vehicle, firstRef }: { vehicle: VehicleProfile; firstRef: Rea
             </button>
           </div>
         ))}
-      <p className="subtle">
-        The {mpgName} column compares each fill-up with your car’s combined rating (a logged drive, with its plan’s estimate). After {MIN_LOG_ENTRIES} entries, every estimate is
-        corrected by up to {Math.round(MAX_CORRECTION * 100)}%.
-      </p>
-    </div>
+      </div>
+      </div>
+    </>
   );
 }
 
+/** "Dec 19", with the year when it is not this one. */
+const shortDate = (iso: string) => {
+  const d = new Date(`${iso}T00:00:00`);
+  const other = d.getFullYear() !== new Date().getFullYear();
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(other ? { year: 'numeric' as const } : {}) });
+};
 const fmtMiles = (n: number) => `${Number(n.toFixed(1)).toLocaleString('en-US')} mi`;
 const fmtAmount = (n: number) => Number(n.toFixed(2)).toLocaleString('en-US');

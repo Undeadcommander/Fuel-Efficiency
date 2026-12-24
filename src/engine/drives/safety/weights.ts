@@ -50,6 +50,7 @@ export const PRESET_SAFETY_WEIGHTS: Record<DrivePresetId, SafetyWeights> = {
   easy: { weather: 35, traffic: 30, light: 20, road: 15 },
 };
 
+/** Why a preset splits the score the way it does. */
 export const PRESET_WEIGHT_REASON: Record<DrivePresetId, string> = {
   balanced: 'An even split, weather first.',
   twisties: 'Road & car counts more: tight corners punish mistakes, more so in the wet.',

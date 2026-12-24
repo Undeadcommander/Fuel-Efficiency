@@ -203,6 +203,47 @@ describe('settings that change the server request', () => {
     expect((routesMock.mock.calls[2][0] as { flavors?: string[] }).flavors).toEqual(['thrilling']);
   });
 
+  it('keeps the road on screen until the routes for a new style arrive, so it changes once', async () => {
+    await planOnce();
+    const state = () => useAppStore.getState();
+    const before = state().routes.selectedRouteId;
+    const d = deferred<RouteResponse>();
+    routesMock.mockReturnValueOnce(d.promise);
+    state().setExhilaration(100);
+    expect(state().style.exhilaration).toBe(100);
+    const seen: unknown[] = [];
+    const stop = useAppStore.subscribe((s, old) => void (s.plan !== old.plan && seen.push(s.plan?.style.exhilaration)));
+    expect(state().plan?.routeId).toBe(before);
+    d.resolve(fresh());
+    await vi.waitFor(() => expect(state().plan?.routeId).not.toBe(before));
+    stop();
+    expect(seen).toEqual([100]);
+  });
+
+  it('shows the best route it has when the routes for a new style are slow or fail', async () => {
+    await planOnce();
+    const state = () => useAppStore.getState();
+    const followed = () => state().plan?.style.exhilaration === 100 && state().plan?.routeId === state().routes.scored[0].route.id;
+    const d = deferred<RouteResponse>();
+    routesMock.mockReturnValueOnce(d.promise);
+    vi.useFakeTimers();
+    try {
+      state().setExhilaration(100);
+      expect(followed()).toBe(false);
+      vi.advanceTimersByTime(3000);
+      expect(followed()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    d.reject(new Error('offline'));
+    await vi.waitFor(() => expect(state().routes.refreshError).toBe('offline'));
+    state().setExhilaration(25);
+    routesMock.mockRejectedValueOnce(new Error('offline'));
+    state().setExhilaration(100);
+    expect(followed()).toBe(false);
+    await vi.waitFor(() => expect(followed()).toBe(true));
+  });
+
   it('re-fetch when "prefer twisty roads" is switched on at an Eco level', async () => {
     await planOnce();
     routesMock.mockResolvedValueOnce(fresh());
@@ -396,6 +437,13 @@ describe('smart per-light estimates', () => {
     expect(stopChance(light, ov)).toBe(0.1);
     expect(stopWaitS(light, ov)).toBe(12);
     expect(stopChance({ ...light, kind: 'stop-sign' }, DEFAULT_SIGNAL_SETTINGS)).toBe(1);
+  });
+  it('keeps at most 2,000 lights, and hands settings it has checked back as they are', () => {
+    const overrides = Object.fromEntries(Array.from({ length: 2_500 }, (_, i) => [`${(30 + i / 1e4).toFixed(4)},-90.0000`, 0.5]));
+    const clean = sanitizeSignalSettings({ overrides, waitOverrides: overrides });
+    expect(Object.keys(clean.overrides)).toHaveLength(2_000);
+    expect(sanitizeSignalSettings(clean)).toBe(clean);
+    expect(sanitizeSignalSettings({ ...clean, redChance: 7 }).redChance).toBe(1);
   });
   it('the setting persists through sanitizing and defaults to on', () => {
     expect(sanitizeSignalSettings({}).smartDefaults).toBe(true);

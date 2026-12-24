@@ -7,6 +7,8 @@ import { GPX_MIME, gpxFileName } from '../../shared/gpxExport';
 import { appleMapsUrl, googleMapsUrl, mapsLinksFor, startLinksFor } from '../../shared/mapLinks';
 import { parseGpx } from '../route/gpx';
 import { __resetExportStopsCache } from './exportStopsApi';
+import { useRef } from 'react';
+import { useDismiss } from '../../shell/useDismiss';
 import { OpenInMaps } from './OpenInMaps';
 import * as saveModule from './saveRouteFile';
 
@@ -309,6 +311,29 @@ describe('OpenInMaps', () => {
       fireEvent.keyDown(group, { key: 'Escape' });
       expect(trigger).toHaveAttribute('aria-expanded', 'false');
       expect(document.activeElement).toBe(trigger);
+    });
+
+    it('closes only itself on Escape, not the menu it sits in', () => {
+      const closeMenu = vi.fn();
+      function Menu() {
+        const root = useRef<HTMLDivElement>(null);
+        useDismiss(true, closeMenu, root);
+        return (
+          <div ref={root}>
+            <OpenInMaps route={route} name={name} autoCheck={false} layout="menu" />
+          </div>
+        );
+      }
+      render(<Menu />);
+      fireEvent.click(screen.getByRole('button', { name: 'Open in Maps' }));
+      const trigger = screen.getByRole('button', { name: 'Directions to start' });
+      fireEvent.click(trigger);
+      fireEvent.keyDown(screen.getByRole('group', { name: `Directions to the start of ${name}` }), { key: 'Escape' });
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(trigger).toBeInTheDocument(); // the "Open in Maps" menu is still open
+      expect(closeMenu).not.toHaveBeenCalled();
+      fireEvent.keyDown(trigger, { key: 'Escape' });
+      expect(closeMenu).toHaveBeenCalledTimes(1);
     });
   });
 });

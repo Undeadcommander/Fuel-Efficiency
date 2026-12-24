@@ -319,7 +319,7 @@ export function buildCautions(drive: SpiritedDrive, m: RoadMetrics, car: CarTrai
   if (m.unpaved > 0) {
     // A sliver of gravel (a driveway-length connector) is worth a heads-up, not "skip this drive".
     const miles = (m.unpaved * drive.route.lengthM) / 1609.344;
-    const amount = m.unpaved < 0.05 ? `A short stretch (about ${miles < 1 ? miles.toFixed(1) : Math.round(miles)} mi)` : `About ${Math.round(m.unpaved * 100)}% of this drive`;
+    const amount = m.unpaved < 0.05 ? `A short stretch (about ${miles < 0.1 ? `${Math.max(50, Math.round((miles * 5280) / 50) * 50)} ft` : `${miles < 1 ? miles.toFixed(1) : Math.round(miles)} mi`})` : `About ${Math.round(m.unpaved * 100)}% of this drive`;
     out.push(
       car.offRoadCapable
         ? `${amount} is unpaved. Your ${car.model} can handle it, but check the surface and slow down on loose gravel.`

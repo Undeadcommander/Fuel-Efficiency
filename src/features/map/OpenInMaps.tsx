@@ -1,5 +1,5 @@
 /** Hands a route to other apps: Google Maps / Apple Maps links (checked), "Directions to start", QR code, and GPX (exact). */
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ExportStopsResponseBody } from '../../shared/api';
 import { GPX_MIME, gpxFileName, routeToGpx } from '../../shared/gpxExport';
 import { appleMapsUrl, googleMapsUrl, mapsLinksFor, startLinksFor } from '../../shared/mapLinks';
@@ -11,6 +11,7 @@ import {
   routeExportKey,
   type ExportableRoute,
 } from './exportStopsApi';
+import { useDismiss } from '../../shell/useDismiss';
 import { PhoneQrPanel } from './PhoneQrPanel';
 import { saveRouteFile } from './saveRouteFile';
 import './OpenInMaps.css';
@@ -24,6 +25,13 @@ export interface OpenInMapsProps {
    * checks wait for selection, hover/focus, or opening "Send to phone".
    */
   autoCheck?: boolean;
+  /**
+   * 'row' (default): every choice side by side. 'menu': "Send to phone" and an "Open in Maps" button that opens the
+   * rest. 'bar': for a phone, "Open in Maps" and "GPX file" across the whole width.
+   */
+  layout?: 'row' | 'menu' | 'bar';
+  /** More buttons at the end of the row ('menu' only). */
+  children?: ReactNode;
 }
 
 /** Result of the router check for one route geometry key. */
@@ -34,7 +42,7 @@ type GpxState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'done'; message: s
 /** Debounce hover on map links so sweeping the cursor down a list of cards does not queue checks. */
 const HOVER_CHECK_DELAY_MS = 250;
 
-export function OpenInMaps({ route, name, size, autoCheck = true }: OpenInMapsProps) {
+export function OpenInMaps({ route, name, size, autoCheck = true, layout = 'row', children }: OpenInMapsProps) {
   const baseLinks = useMemo(() => mapsLinksFor(route), [route]);
   const startLinks = useMemo(() => startLinksFor(route), [route]);
   const hasLinks = baseLinks !== undefined;
@@ -51,6 +59,12 @@ export function OpenInMaps({ route, name, size, autoCheck = true }: OpenInMapsPr
   const [check, setCheck] = useState<CheckState | null>(null);
   const [requestedKey, setRequestedKey] = useState<string>('');
   const [startOpen, setStartOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  useDismiss(menuOpen, closeMenu, menuRef, menuBtnRef);
   const startBtnRef = useRef<HTMLButtonElement>(null);
   const startPanelId = useId();
   const routeRef = useRef(route);
@@ -148,108 +162,163 @@ export function OpenInMaps({ route, name, size, autoCheck = true }: OpenInMapsPr
   else via = `Google and Apple Maps follow this route through ${stopsText} but may take slightly different roads between them`;
   if (isChecking) via = `Checking the stops against Maps routing… ${via}`;
 
-  return (
-    <div
-      className="open-in-maps"
-      onKeyDown={(e) => {
-        if (startOpen && e.key === 'Escape') {
-          e.stopPropagation();
-          closeStart();
-        }
-      }}
+  const mapsLinks = (
+    <>
+      <a
+        className={cls}
+        href={links.google}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`Open ${name} in Google Maps (opens in a new tab)`}
+        onMouseEnter={scheduleHoverCheck}
+        onMouseLeave={cancelHoverCheck}
+        onFocus={() => requestCheck('high')}
+        onClick={() => requestCheck('high')}
+      >
+        Google Maps
+      </a>
+      <a
+        className={cls}
+        href={links.apple}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`Open ${name} in Apple Maps (opens in a new tab)`}
+        onMouseEnter={scheduleHoverCheck}
+        onMouseLeave={cancelHoverCheck}
+        onFocus={() => requestCheck('high')}
+        onClick={() => requestCheck('high')}
+      >
+        Apple Maps
+      </a>
+    </>
+  );
+  const gpxButton = (
+    <button type="button" className={cls} onClick={() => void saveGpx()} disabled={gpx.kind === 'busy'} aria-label={`Save ${name} as a GPX file`}>
+      GPX file
+    </button>
+  );
+  const status = (
+    <span className="subtle open-in-maps-status" role="status">
+      {gpx.kind === 'done' ? gpx.message : gpx.kind === 'error' ? 'Could not create the GPX file.' : ''}
+    </span>
+  );
+  const startButton = startLinks && (
+    <button
+      type="button"
+      ref={startBtnRef}
+      className={cls}
+      aria-expanded={startOpen}
+      aria-controls={startPanelId}
+      onClick={() => setStartOpen((o) => !o)}
     >
+      Directions to start
+    </button>
+  );
+  const startPanel = startOpen && startLinks && (
+  <div
+    id={startPanelId}
+    role="group"
+    aria-label={`Directions to the start of ${name}`}
+    className="open-in-maps-start panel"
+  >
+    <span className="eyebrow">Get to start</span>
+    <a
+      className="btn sm"
+      href={startLinks.google}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Directions to start of ${name} in Google Maps (opens in a new tab)`}
+    >
+      Google Maps
+    </a>
+    <a
+      className="btn sm"
+      href={startLinks.apple}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Directions to start of ${name} in Apple Maps (opens in a new tab)`}
+    >
+      Apple Maps
+    </a>
+    <a
+      className="btn sm"
+      href={startLinks.waze}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Directions to start of ${name} in Waze (opens in a new tab)`}
+    >
+      Waze
+    </a>
+    <button type="button" className="btn sm open-in-maps-start-close" aria-label="Close directions to start" onClick={closeStart}>
+      Close
+    </button>
+  </div>
+);
+  const note = (
+    <p className="subtle open-in-maps-note" aria-live="polite">
+      {via} (Apple Maps needs iOS 18.4 or macOS 15.4). For the exact roads, open the GPX file in an app that follows a track, such as OsmAnd or
+      Kurviger.
+    </p>
+  );
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (startOpen && e.key === 'Escape') {
+      e.stopPropagation();
+      closeStart();
+    }
+  };
+
+  if (layout === 'row')
+    return (
+      <div className="open-in-maps" onKeyDown={onKeyDown}>
+        <div className="open-in-maps-links">
+          <span className="eyebrow">Open in</span>
+          {mapsLinks}
+          {gpxButton}
+          <PhoneQrPanel googleUrl={links.google} appleUrl={links.apple} routeName={name} statusNote={via} size={size} onOpen={() => requestCheck('high')} />
+          {startButton}
+          {status}
+        </div>
+        {startPanel}
+        {note}
+      </div>
+    );
+
+  return (
+    <div className={`open-in-maps is-${layout}`} onKeyDown={onKeyDown}>
       <div className="open-in-maps-links">
-        <span className="eyebrow">Open in</span>
-        <a
-          className={cls}
-          href={links.google}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={`Open ${name} in Google Maps (opens in a new tab)`}
-          onMouseEnter={scheduleHoverCheck}
-          onMouseLeave={cancelHoverCheck}
-          onFocus={() => requestCheck('high')}
-          onClick={() => requestCheck('high')}
-        >
-          Google Maps
-        </a>
-        <a
-          className={cls}
-          href={links.apple}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={`Open ${name} in Apple Maps (opens in a new tab)`}
-          onMouseEnter={scheduleHoverCheck}
-          onMouseLeave={cancelHoverCheck}
-          onFocus={() => requestCheck('high')}
-          onClick={() => requestCheck('high')}
-        >
-          Apple Maps
-        </a>
-        <button type="button" className={cls} onClick={() => void saveGpx()} disabled={gpx.kind === 'busy'} aria-label={`Save ${name} as a GPX file`}>
-          GPX file
-        </button>
-        <PhoneQrPanel googleUrl={links.google} appleUrl={links.apple} routeName={name} statusNote={via} size={size} onOpen={() => requestCheck('high')} />
-        {startLinks && (
+        {layout === 'menu' && (
+          <PhoneQrPanel primary googleUrl={links.google} appleUrl={links.apple} routeName={name} statusNote={via} onOpen={() => requestCheck('high')} />
+        )}
+        <div className="open-in-maps-more" ref={menuRef}>
           <button
             type="button"
-            ref={startBtnRef}
-            className={cls}
-            aria-expanded={startOpen}
-            aria-controls={startPanelId}
-            onClick={() => setStartOpen((o) => !o)}
+            ref={menuBtnRef}
+            className={`btn ${layout === 'bar' ? 'primary' : ''}`}
+            aria-expanded={menuOpen}
+            aria-controls={menuId}
+            onClick={() => {
+              if (!menuOpen) requestCheck('high');
+              setMenuOpen((o) => !o);
+            }}
           >
-            Directions to start
+            Open in Maps
           </button>
-        )}
-        <span className="subtle open-in-maps-status" role="status">
-          {gpx.kind === 'done' ? gpx.message : gpx.kind === 'error' ? 'Could not create the GPX file.' : ''}
-        </span>
-      </div>
-      {startOpen && startLinks && (
-        <div
-          id={startPanelId}
-          role="group"
-          aria-label={`Directions to the start of ${name}`}
-          className="open-in-maps-start panel"
-        >
-          <span className="eyebrow">Get to start</span>
-          <a
-            className="btn sm"
-            href={startLinks.google}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Directions to start of ${name} in Google Maps (opens in a new tab)`}
-          >
-            Google Maps
-          </a>
-          <a
-            className="btn sm"
-            href={startLinks.apple}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Directions to start of ${name} in Apple Maps (opens in a new tab)`}
-          >
-            Apple Maps
-          </a>
-          <a
-            className="btn sm"
-            href={startLinks.waze}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Directions to start of ${name} in Waze (opens in a new tab)`}
-          >
-            Waze
-          </a>
-          <button type="button" className="btn sm open-in-maps-start-close" aria-label="Close directions to start" onClick={closeStart}>
-            Close
-          </button>
+          {menuOpen && (
+            <div id={menuId} role="group" aria-label={`Open ${name} in another app`} className="open-in-maps-menu">
+              <div className="open-in-maps-links">
+                {mapsLinks}
+                {layout === 'menu' && gpxButton}
+                {startButton}
+              </div>
+              {startPanel}
+              {note}
+            </div>
+          )}
         </div>
-      )}
-      <p className="subtle open-in-maps-note" aria-live="polite">
-        {via} (Apple Maps needs iOS 18.4 or macOS 15.4). For the exact roads, open the GPX file in an app that follows a track, such as OsmAnd or
-        Kurviger.
-      </p>
+        {layout === 'bar' && gpxButton}
+        {children}
+      </div>
+      {status}
     </div>
   );
 }

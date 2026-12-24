@@ -21,6 +21,7 @@ import { MS_PER_MPH } from '../shared/units';
 import { aeroShare, roadLoadN, steadyPer100km, type EnergyModel } from './vehicleData/energyModel';
 import { FUELS, costPer100Mi, idleFuelPerHour, per100kmToRating } from './vehicleData/fuels';
 import {
+  approxRange,
   approxFeet,
   approxPercent,
   approxPower,
@@ -1104,6 +1105,47 @@ function accelerationGuideText(c: Ctx): string {
     return `Use about ${thr} pedal for ~${time} ${cap} and ${shiftText}. Brisk enough to lead traffic, smooth enough that passengers don't notice the shifts.`;
   }
   return `On a clear road, use about ${thr} pedal for ~${time} ${cap} and ${manual ? `hold each gear to ~${rpmText(shift)}` : `let it hold gears to ~${rpmText(shift)} (${ifFeature(v, 'sport-mode', 'Sport mode helps', 'Sport mode helps, if your car has it', 'a firm, steady pedal keeps it there')})`}, where your ${name} pulls hardest. Save full pulls for on-ramps and corner exits, and stop accelerating at the limit.`;
+}
+
+/** The acceleration guide as figures: what the page shows as three numbers and a rev band. */
+export interface LaunchGuide {
+  /** "20-30%" of the pedal. */
+  pedal: string;
+  /** "12-15" seconds to 45 mph. */
+  seconds: string;
+  /** Engine cars whose rev range is known well enough to draw. */
+  revs?: {
+    /** A CVT has no gears to change: `shift` is where it should hold the engine. */
+    stepless: boolean;
+    shiftText: string;
+    shift: { lo: number; hi: number };
+    thrifty: { lo: number; hi: number };
+    strong?: { lo: number; hi: number };
+    redline: number;
+  };
+}
+
+export function launchGuide(vehicle: VehicleProfile, exhilaration: number, prices: Prices = COACH_DEFAULT_PRICES): LaunchGuide {
+  const o = evaluateStyle(vehicle, modelOf(vehicle), { exhilaration: clamp(Math.round(exhilaration), 0, 100) }, prices);
+  const conf = vehicleConfidence(vehicle);
+  const fmt = fmtFor(conf);
+  const out: LaunchGuide = { pedal: fmt.pedal(Math.round(clamp(o.throttleFraction, 0.1, 1) * 20) * 5), seconds: fmt.secs(o.zeroTo45S) };
+  const redline = carTraits(vehicle).redlineRpm;
+  const eff = vehicle.efficientRpm;
+  // A class-average car gets advice in words, not a rev range drawn from averages.
+  if (conf.tier >= 1 && isEngineOnly(vehicle) && redline && eff && o.shiftRpm) {
+    const r = approxRange(o.shiftRpm, conf, 100, 300) ?? { lo: o.shiftRpm - 150, hi: o.shiftRpm + 150 };
+    out.revs = {
+      stepless: vehicle.transmission === 'cvt',
+      shiftText: fmt.rpmText(o.shiftRpm).replace(/ rpm$/, ''),
+      shift: { lo: r.lo, hi: Math.min(redline, r.hi) },
+      thrifty: { lo: eff.min, hi: eff.max },
+      // The band spirited launches hold gears into (styleModel); diesels pull low, inside their thrifty band.
+      strong: vehicle.fuel.kind === 'diesel' ? undefined : { lo: redline * 0.5, hi: redline * 0.92 },
+      redline,
+    };
+  }
+  return out;
 }
 
 /** One sentence on what this style trades away. */

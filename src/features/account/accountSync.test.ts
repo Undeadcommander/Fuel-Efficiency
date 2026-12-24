@@ -47,11 +47,11 @@ describe('synced documents', () => {
 
   it('app settings: the car and style come back, and a copy without a car keeps this device’s', () => {
     useAppStore.getState().setVehicle(CIVIC_2020);
-    useAppStore.getState().setExhilaration(80);
+    useAppStore.getState().setExhilaration(75);
     const saved = roundTrip('app');
     useAppStore.getState().setExhilaration(10);
     doc('app').apply(saved);
-    expect(useAppStore.getState().style.exhilaration).toBe(80);
+    expect(useAppStore.getState().style.exhilaration).toBe(75);
     expect(useAppStore.getState().vehicle?.label).toBe(CIVIC_2020.label);
     doc('app').apply({ vehicle: { broken: true } });
     expect(useAppStore.getState().vehicle?.label).toBe(CIVIC_2020.label);

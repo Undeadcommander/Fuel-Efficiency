@@ -8,7 +8,7 @@ import type { CueKind, DrivingCue, Maneuver, RouteCandidate, SignalSettings, Tra
 import { mphToMs } from '../../shared/units';
 import { coastDistanceM, coastSpeedAfter, stoppedFuel } from '../physics';
 import { ifFeature } from '../vehicleData/confidence';
-import { controlKey, siteExpectation, siteStopChance, siteWaitS, type ControlStopDelta } from './controls';
+import { controlKey, plansToStop, siteExpectation, siteStopChance, siteWaitS, type ControlStopDelta } from './controls';
 import { CONTROL_MERGE_RADIUS_M, validControls, type ControlSite, type Hill, type PlannedStop, type SlowPoint, type TwistySection } from './features';
 import { M_ACCEL, M_BRAKE, M_COAST, M_CRUISE, modeRuns, type SpeedPlan } from './profile';
 import { gridIndex, kindAt, type RouteGrid } from './sampling';
@@ -55,10 +55,15 @@ interface RawEntry {
   foldSaved: boolean;
 }
 
+/** A lower limit this soon after a light is the one to pull away to. */
+const PULL_AWAY_LOOK_M = 200;
+
 interface PrecomputedControl {
   delta: ControlStopDelta;
   at: number;
   lim: number;
+  /** Lowest limit from the line to PULL_AWAY_LOOK_M past it: the most to pull away to after a stop. */
+  limPast: number;
   key: string | undefined;
   /** Cross street for the cue: the mapped one, else the nearest maneuver's street (see lightName). */
   name: string | undefined;
@@ -773,6 +778,7 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
   const nameOf = lightNamer(route);
   const lookBackSteps = Math.round(240 / grid.step);
   const gradeBackSteps = Math.round(200 / grid.step);
+  const pullAwaySteps = Math.round(PULL_AWAY_LOOK_M / grid.step);
 
   // Two-pointer helpers for matching decel cues and upstream stops in O(N).
   let decelIdx = 0;
@@ -847,6 +853,7 @@ function precomputeCueState(inp: CueInputs): PrecomputedCueState {
       delta: d,
       at,
       lim,
+      limPast: minLimit(d.idx, d.idx + pullAwaySteps),
       key,
       name: isLight(c.kind) ? nameOf(c, at) : c.crossStreet,
       corridor,
@@ -1220,14 +1227,15 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
         lng = pt.lng;
       }
     } else {
-      const preD = e.p >= 0.7 ? pc.dHigh : pc.dMed;
+      const stop = plansToStop(e.p);
+      const preD = stop ? pc.dHigh : pc.dMed;
       if (limitAvailM >= preD) {
         decisionDistM = preD;
-        vLine = e.p >= 0.7 ? pc.vLineHigh : pc.vLineMed;
-        lat = e.p >= 0.7 ? pc.latHigh : pc.latMed;
-        lng = e.p >= 0.7 ? pc.lngHigh : pc.lngMed;
+        vLine = stop ? pc.vLineHigh : pc.vLineMed;
+        lat = stop ? pc.latHigh : pc.latMed;
+        lng = stop ? pc.lngHigh : pc.lngMed;
       } else {
-        const rawCoast = e.p >= 0.7 ? pc.rawCoastHigh : pc.rawCoastMed;
+        const rawCoast = stop ? pc.rawCoastHigh : pc.rawCoastMed;
         const capM = Math.min(pc.sightCapM, limitAvailM);
         decisionDistM = !Number.isFinite(rawCoast)
           ? capM
@@ -1259,6 +1267,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
       const { title, detail } = probabilisticControlText(ctx, c.kind, pc.name, e.p, e.waitS, pc.lim, {
         decisionDistM: mergedDistM,
         vApproach: pc.vDecelApproach,
+        limPast: pc.limPast,
         vLine: vLineMatched,
         grade: pc.grade,
         corridor: pc.corridor,
@@ -1332,6 +1341,7 @@ export function generateCues(inp: CueInputs): DrivingCue[] {
     const { title, detail } = probabilisticControlText(ctx, c.kind, pc.name, e.p, e.waitS, pc.lim, {
       decisionDistM,
       vApproach: pc.vApproach,
+      limPast: pc.limPast,
       vLine,
       grade: pc.grade,
       corridor: pc.corridor,
@@ -1484,7 +1494,7 @@ function followUpText(ctx: CueContext, f: FollowUpLight, p: number, waitS: numbe
   const label = lightLabel(f.control.kind, f.name);
   const ped = f.control.kind === 'pedestrian-signal';
   const pct = Math.round(p * 100);
-  const chance = eLow(p) ? (ped ? 'usually clear' : 'usually green') : eHigh(p) ? `usually ${ped ? 'active' : 'red'} (~${pct}%)` : `${ped ? 'active' : 'red'} ~${pct}% of the time`;
+  const chance = eLow(p) ? (ped ? 'usually clear' : 'usually green') : plansToStop(p) ? oftenRed(p, ped) : `${ped ? 'active' : 'red'} ~${pct}% of the time`;
   const stopLine = ped ? 'stop for pedestrians if it’s active' : 'stop at the line if it’s red';
   const waitNote = eLow(p) ? '' : waitAdviceText(ctx, waitS);
   const funSafety = ctx.fun ? ` Never run a yellow or red, and stay within the ${mph(f.lim)} mph limit.` : '';
@@ -1575,6 +1585,7 @@ function waitAdviceText(ctx: CueContext, waitS: number): string {
 interface ControlCueTextOpts {
   decisionDistM: number;
   vApproach: number;
+  limPast: number;
   vLine: number;
   grade: number;
   corridor: boolean;
@@ -1680,14 +1691,22 @@ function probabilisticControlText(
   const needsStop = toMph >= 3 || downhill;
   const stillRedStop = !opts.turnTag && needsStop ? ' Stop at the line if it stays red.' : '';
 
+  // After a planned stop the car has to get back up to speed (a corridor's own cue says how to drive between its lights).
+  const pullAwayMph = Math.min(fromMph, mph(opts.limPast));
+  const pullAway =
+    !opts.turnTag && fromMph >= 10
+      ? ` ${kind === 'pedestrian-signal' ? 'Once it’s clear' : 'On green'}, pull away ${adverb(ctx)} ${pullAwayMph < fromMph ? 'to' : 'back to'} ${pullAwayMph} mph.`
+      : '';
+
   if (kind === 'pedestrian-signal') {
-    if (eHigh(p)) {
+    if (plansToStop(p)) {
+      const often = oftenRed(p, true);
       const title = opts.corridor
-        ? `Crosswalk light${placeWithTurn}: usually active (~${pctRed}%), lift off ~${distStr} out`
-        : `Crosswalk light${placeWithTurn}: usually active (~${pctRed}%), lift off at ~${distStr}`;
+        ? `Crosswalk light${placeWithTurn}: ${often}, lift off ~${distStr} out`
+        : `Crosswalk light${placeWithTurn}: ${often}, lift off at ~${distStr}`;
       const detail = opts.corridor
         ? `Watch for pedestrians (${pctRed}% active); use ${corridorRoll} to a clean stop.${turnFinish}${funSafety}${waitNote}`
-        : `Usually active (~${pctRed}%): watch for pedestrians and plan to stop. ${rollExpectation}${turnFinish}${funSafety}${waitNote}`;
+        : `${capitalize(often)}: watch for pedestrians and plan to stop. ${rollExpectation}${turnFinish}${pullAway}${funSafety}${waitNote}`;
       return { title, detail };
     }
     if (eLow(p)) {
@@ -1709,14 +1728,15 @@ function probabilisticControlText(
   }
 
   // Traffic light ('signal')
-  if (eHigh(p)) {
+  if (plansToStop(p)) {
+    const often = oftenRed(p, false);
     const title = opts.corridor
-      ? `Light${placeWithTurn}: usually red (~${pctRed}%), lift off ~${distStr} out`
-      : `Light${placeWithTurn}: usually red (~${pctRed}%), lift off at ~${distStr}`;
+      ? `Light${placeWithTurn}: ${often}, lift off ~${distStr} out`
+      : `Light${placeWithTurn}: ${often}, lift off at ~${distStr}`;
     const stopFinish = !opts.turnTag && needsStop ? ` Then ${brakeHow(ctx)} to a stop at the line.` : '';
     const detail = opts.corridor
-      ? `Usually red (~${pctRed}%): plan to stop with ${corridorRoll} to the line.${turnFinish}${funSafety}${waitNote}`
-      : `Usually red (~${pctRed}%): plan to stop. Lift off at ~${distStr} and coast to the line. ${rollExpectation}${stopFinish}${turnFinish}${funSafety}${waitNote}`;
+      ? `${capitalize(often)}: plan to stop with ${corridorRoll} to the line.${turnFinish}${funSafety}${waitNote}`
+      : `${capitalize(often)}: plan to stop. Lift off at ~${distStr} and coast to the line. ${rollExpectation}${stopFinish}${turnFinish}${pullAway}${funSafety}${waitNote}`;
     return { title, detail };
   }
 
@@ -1744,6 +1764,12 @@ function probabilisticControlText(
 }
 
 const eHigh = (p: number) => p >= 0.7;
+/** How a light that plansToStop() is described: "usually red (~80%)". */
+const oftenRed = (p: number, crosswalk: boolean) => {
+  const state = crosswalk ? 'active' : 'red';
+  if (p >= 0.95) return `almost always ${state}`;
+  return `${eHigh(p) ? `usually ${state}` : `${state} more often than not`} (~${Math.round(p * 100)}%)`;
+};
 const eLow = (p: number) => p <= 0.15;
 
 function arrivalDetail(ctx: CueContext): string {

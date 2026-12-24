@@ -78,13 +78,27 @@ export function afterPageLoad(cb: () => void, maxWaitMs = 10_000): () => void {
   return stop;
 }
 
+export interface NetworkInformationLike {
+  saveData?: boolean;
+  effectiveType?: string;
+  downlink?: number;
+  rtt?: number;
+}
+
+/** What the browser says about the connection (Chromium only; undefined elsewhere). */
+export const connection = (): NetworkInformationLike | undefined =>
+  typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
+
 /**
  * Speculative loads (prefetching code or data the user has not asked for yet) are off: the user asked the browser to
- * save data, or the link is 2G or slower.
+ * save data, or the link is about 2G. The measured numbers count too: `effectiveType` still says "3g" at 50 kbps while
+ * the round trip stays under 1.4 s.
  */
 export function prefetchDisallowed(): boolean {
   if (typeof navigator === 'undefined') return true;
-  const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  const conn = connection();
   if (!conn) return false;
-  return Boolean(conn.saveData) || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g';
+  if (conn.saveData || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') return true;
+  if (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 0.4) return true;
+  return typeof conn.rtt === 'number' && conn.rtt > 600;
 }

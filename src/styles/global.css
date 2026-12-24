@@ -1,20 +1,36 @@
 /* Base + shared utility classes. PARENT-OWNED. Feature CSS lives beside each feature. */
+/* Hanken Grotesk (SIL Open Font License, public/fonts/OFL.txt), served from our own origin. */
+@font-face {
+  font-family: 'Hanken Grotesk';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/hanken-grotesk-latin-ext-wght-normal.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+    U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Hanken Grotesk';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/hanken-grotesk-latin-wght-normal.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+    U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 *,
 *::before,
 *::after {
   box-sizing: border-box;
 }
 
-/* Keep the layout width steady when collapsible sections (like Fine-tune) add a vertical scrollbar. */
-html {
-  overflow-y: scroll;
+/* The browser's own scrollbars, where there are any (floating cards have ScrollThumb). */
+* {
+  scrollbar-width: thin;
 }
-
-@supports (scrollbar-gutter: stable) {
-  html {
-    overflow-y: auto;
-    scrollbar-gutter: stable;
-  }
+html {
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 html,
@@ -29,7 +45,7 @@ body {
   color: var(--text);
   font-family: var(--font-sans);
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
 }
@@ -42,8 +58,15 @@ h4 {
   line-height: 1.25;
   letter-spacing: -0.01em;
 }
+h1 {
+  font-size: 2.1rem;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+}
 h2 {
   font-size: 1.25rem;
+  font-weight: 750;
 }
 h3 {
   font-size: 1.05rem;
@@ -52,7 +75,7 @@ p {
   margin: 0;
 }
 a {
-  color: var(--info);
+  color: var(--eco);
 }
 
 :focus-visible {
@@ -121,7 +144,6 @@ a {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: var(--space-5);
-  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -152,10 +174,8 @@ a {
   font-size: 0.875rem;
 }
 .eyebrow {
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.875rem;
+  font-weight: 650;
   color: var(--text-3);
 }
 .mono {
@@ -180,14 +200,15 @@ a {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  min-height: 38px;
+  min-height: 46px;
   padding: 0 var(--space-4);
   border-radius: var(--radius-md);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text);
   font: inherit;
-  font-weight: 550;
+  font-weight: 650;
+  text-decoration: none;
   cursor: pointer;
   transition:
     background 0.15s,
@@ -205,8 +226,8 @@ a {
   cursor: not-allowed;
 }
 
-/* Disclosures (details/summary): one chevron everywhere, the one "Tune for my car" and the drive Conditions panel draw
-   (those two, .owner-panel and .sd-cond, keep their own), instead of the browser's triangle. */
+/* Disclosures (details/summary): one chevron everywhere instead of the browser's triangle. Rows that draw their own at the
+   right edge (.dr-more) opt out. */
 summary {
   cursor: pointer;
   list-style: none;
@@ -214,7 +235,7 @@ summary {
 summary::-webkit-details-marker {
   display: none;
 }
-:where(details:not(.owner-panel, .sd-cond)) > summary::before {
+:where(details:not(.dr-more)) > summary::before {
   content: '';
   display: inline-block;
   width: 0.5em;
@@ -226,7 +247,7 @@ summary::-webkit-details-marker {
   transform: translate(-0.05em, -0.08em) rotate(-45deg);
   transition: transform 0.15s ease;
 }
-:where(details[open]:not(.owner-panel, .sd-cond)) > summary::before {
+:where(details[open]:not(.dr-more)) > summary::before {
   transform: translate(0.05em, -0.2em) rotate(45deg);
 }
 summary:focus-visible {
@@ -257,7 +278,7 @@ summary:focus-visible {
   margin: 0;
   background: transparent;
   cursor: pointer;
-  touch-action: pan-y; /* a vertical swipe still scrolls the drawer on touch screens */
+  touch-action: pan-y; /* a vertical swipe still scrolls the panel on touch screens */
 }
 .range:focus {
   outline: none;
@@ -357,7 +378,7 @@ summary:focus-visible {
   initial-value: -2px;
 }
 input[type='checkbox']:where(:not(.sr-only, [role='switch'])),
-input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)) {
+input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)) {
   -webkit-appearance: none;
   appearance: none;
   flex: none;
@@ -382,11 +403,11 @@ input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)) 
 input[type='checkbox']:where(:not(.sr-only, [role='switch'])) {
   border-radius: 6px;
 }
-input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)) {
+input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)) {
   border-radius: 50%;
 }
 input[type='checkbox']:where(:not(.sr-only, [role='switch'])):checked,
-input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):checked {
+input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)):checked {
   border-color: var(--eco);
   /* Checking: the teal grows from the center. */
   transition:
@@ -396,7 +417,7 @@ input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):
 input[type='checkbox']:where(:not(.sr-only, [role='switch'])):checked {
   --check-fill: 12px; /* past the corners of the 16px inner box */
 }
-input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):checked {
+input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)):checked {
   --check-fill: 5px; /* a 10px dot */
 }
 /* The check mark: a surface-colored fill shaped by the mark, widening left to right. */
@@ -415,31 +436,32 @@ input[type='checkbox']:where(:not(.sr-only, [role='switch'])):checked::after {
 }
 @media (hover: hover) and (pointer: fine) {
   input[type='checkbox']:where(:not(.sr-only, [role='switch'])):not(:checked, :disabled):hover,
-  input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):not(:checked, :disabled):hover {
+  input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)):not(:checked, :disabled):hover {
     border-color: var(--eco);
   }
 }
 input[type='checkbox']:where(:not(.sr-only, [role='switch'])):focus-visible,
-input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):focus-visible {
+input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 input[type='checkbox']:where(:not(.sr-only, [role='switch'])):disabled,
-input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):disabled {
+input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)):disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 @media (prefers-reduced-motion: reduce) {
   input[type='checkbox']:where(:not(.sr-only, [role='switch'])),
   input[type='checkbox']:where(:not(.sr-only, [role='switch']))::after,
-  input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)) {
+  input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)) {
     transition: none !important;
   }
 }
 .btn.primary {
   background: var(--eco);
   border-color: var(--eco);
-  color: #fff;
+  color: var(--on-eco);
+  font-weight: 700;
 }
 .btn.primary:hover {
   background: var(--eco-strong);
@@ -447,7 +469,7 @@ input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):
 .btn.fun {
   background: var(--fun);
   border-color: var(--fun);
-  color: #fff;
+  color: var(--on-fun);
 }
 .btn.ghost {
   background: transparent;
@@ -460,13 +482,14 @@ input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):
   color: var(--danger);
 }
 .btn.sm {
-  min-height: 30px;
+  min-height: 36px;
   padding: 0 var(--space-3);
   font-size: 0.875rem;
 }
 .btn.icon {
   padding: 0;
-  width: 38px;
+  width: 46px;
+  flex: none;
 }
 
 .field {
@@ -477,20 +500,37 @@ input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):
 }
 .field > label,
 .field > .label {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--text-2);
+  font-size: 0.875rem;
+  font-weight: 650;
+  color: var(--text);
 }
 .input,
 .select {
-  min-height: 38px;
+  min-height: 46px;
   width: 100%;
   padding: 0 var(--space-3);
   border-radius: var(--radius-md);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text);
   font: inherit;
+}
+/* The browser's own arrow sits on the border: draw one with room beside it. */
+select.select {
+  appearance: none;
+  padding-right: 40px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-2) 50%), linear-gradient(135deg, var(--text-2) 50%, transparent 50%);
+  background-position:
+    right 19px center,
+    right 14px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) {
+  select.select {
+    appearance: auto;
+    background-image: none;
+  }
 }
 .input:focus,
 .select:focus {
@@ -504,8 +544,8 @@ input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 2px 10px;
-  border-radius: 999px;
+  padding: 3px 8px;
+  border-radius: 6px;
   font-size: 0.8125rem;
   font-weight: 600;
   background: var(--surface-2);
@@ -575,15 +615,12 @@ input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):
   gap: 2px;
 }
 .kpi .kpi-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: 0.875rem;
   color: var(--text-3);
 }
 .kpi .kpi-value {
-  font-size: 1.5rem;
-  font-weight: 700;
+  font-size: 1.4rem;
+  font-weight: 750;
   letter-spacing: -0.02em;
 }
 .kpi .kpi-sub {
@@ -619,5 +656,231 @@ input[type='radio']:where(:not(.sr-only, .sd-seg-opt input, .rp-seg-opt input)):
   }
   * {
     scroll-behavior: auto !important;
+  }
+}
+
+/* ---------- Open map layout ---------- */
+
+/* A full-height screen: a scrolling panel on the left, the map on the right, an optional strip under the map.
+   At 860px and below the map fills the screen and the panel is a sheet over it (src/shell/Sheet.tsx). */
+.ws {
+  display: grid;
+  grid-template-columns: 408px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'panel map'
+    'panel strip';
+  height: 100%;
+  min-height: 0;
+}
+/* Positioned, so the absolutely placed screen-reader text in it scrolls with it instead of making the page taller. */
+.ws-panel {
+  position: relative;
+  grid-area: panel;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+.ws-map {
+  grid-area: map;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+.ws-strip {
+  grid-area: strip;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.ws-pad {
+  padding: var(--space-5) var(--space-5) var(--space-4);
+}
+.ws-title {
+  font-size: 2.1rem;
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+.ws-title:focus {
+  outline: none;
+}
+/* A back link above a sub-screen's title. */
+.ws-back {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  margin: -10px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--eco);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.ws-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+/* Floating surface over the map. */
+.float-card {
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+
+.float-btn {
+  border-color: transparent;
+  box-shadow: var(--shadow-md);
+}
+
+/* An action inside a sentence. */
+.text-link {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--eco);
+  font: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.text-link:hover {
+  color: var(--eco-strong);
+}
+
+/* A round toggle: one of a few choices, or a tag that is on or off. */
+.pill {
+  appearance: none;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pill:hover {
+  background: var(--surface-2);
+}
+.pill[aria-pressed='true'] {
+  border-color: var(--eco);
+  background: var(--eco);
+  color: var(--on-eco);
+}
+
+/* Segmented control (src/shell/Seg.tsx): equal options, the chosen one raised on a thumb that slides between them. */
+.seg {
+  position: relative;
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface-3);
+}
+.seg-thumb {
+  position: absolute;
+  inset: 4px auto 4px 4px;
+  width: calc((100% - 8px - 3px * (var(--seg-n) - 1)) / var(--seg-n));
+  border-radius: var(--radius-md);
+  background: var(--seg-on);
+  box-shadow: var(--shadow-sm);
+  transform: translateX(calc(var(--seg-at) * (100% + 3px)));
+  transition: transform 0.28s cubic-bezier(0.3, 0.9, 0.3, 1);
+}
+.seg > button {
+  position: relative;
+  appearance: none;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+@media (prefers-reduced-motion: reduce) {
+  .seg-thumb {
+    transition: none;
+  }
+}
+
+/* A full-width row that opens something. */
+.link-row {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 60px;
+  padding: var(--space-3) var(--space-5);
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.link-row:hover {
+  background: var(--surface-2);
+}
+.link-row:is([aria-current='true'], [aria-selected='true']) {
+  background: var(--selected);
+}
+.link-row:focus-visible {
+  outline-offset: -2px;
+}
+.link-row-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.link-row-text > strong {
+  font-weight: 700;
+}
+
+@media (max-width: 860px), (max-width: 1000px) and (max-height: 500px) {
+  .ws {
+    display: block;
+    position: relative;
+    overflow: clip;
+  }
+  .ws-map {
+    position: absolute;
+    inset: 0;
+  }
+  /* In the sheet, between the drive's title and its details. */
+  .ws-strip {
+    border-top: 0;
+  }
+  .ws-pad {
+    padding: var(--space-4);
+  }
+  .sheet-grab + .ws-pad {
+    padding-top: var(--space-1);
+  }
+  .ws-title {
+    font-size: 1.7rem;
+  }
+  .link-row {
+    padding-inline: var(--space-4);
   }
 }

@@ -56,6 +56,18 @@ export function isSnapshotAnswer(value: unknown): boolean {
   return typeof value === 'object' && value !== null && snapshotAnswers.has(value);
 }
 
+/**
+ * A failed call as something to show the driver. The browser's own words ("Failed to fetch", "Unexpected token < in
+ * JSON") say nothing useful. Errors that already read well, and the caller's own aborts, pass through as they are.
+ */
+function readableError(err: unknown, timedOut: boolean, caller: AbortSignal | undefined): unknown {
+  if (caller?.aborted || err instanceof ApiRequestError) return err;
+  if (timedOut) return new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
+  if (err instanceof SyntaxError) return new ApiRequestError('The server sent an answer that could not be read. Please try again.', 0, 'BAD_RESPONSE');
+  if (err instanceof TypeError) return new ApiRequestError('Could not reach the server. Check your connection and try again.', 0, 'NETWORK');
+  return err;
+}
+
 async function request<T>(path: string, init?: RequestInit & { signal?: AbortSignal; timeoutMs?: number }): Promise<T> {
   // Every call has a ceiling so a hung upstream can never leave the UI stuck in "loading".
   const timeout = AbortSignal.timeout(init?.timeoutMs ?? 30_000);
@@ -68,8 +80,7 @@ async function request<T>(path: string, init?: RequestInit & { signal?: AbortSig
       headers: { Accept: 'application/json', ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers },
     });
   } catch (err) {
-    if (timeout.aborted && !init?.signal?.aborted) throw new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
-    throw err;
+    throw readableError(err, timeout.aborted, init?.signal);
   }
   if (!res.ok) {
     let body: Partial<ApiError> = {};
@@ -78,15 +89,14 @@ async function request<T>(path: string, init?: RequestInit & { signal?: AbortSig
     } catch {
       /* non-JSON error */
     }
-    throw new ApiRequestError(body.error ?? `Request failed (${res.status})`, res.status, body.code ?? 'HTTP_ERROR');
+    throw new ApiRequestError(body.error ?? `The server had a problem (${res.status}). Please try again.`, res.status, body.code ?? 'HTTP_ERROR');
   }
   try {
     const body = (await res.json()) as T;
     if (res.headers?.get('X-Vehicle-Data') === 'snapshot' && typeof body === 'object' && body !== null) snapshotAnswers.add(body);
     return body;
   } catch (err) {
-    if (timeout.aborted && !init?.signal?.aborted) throw new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
-    throw err;
+    throw readableError(err, timeout.aborted, init?.signal);
   }
 }
 
@@ -101,7 +111,6 @@ async function requestStreamed<T>(
 ): Promise<T> {
   const timeout = AbortSignal.timeout(init.timeoutMs ?? 30_000);
   const signal = init.signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([init.signal, timeout]) : (init.signal ?? timeout);
-  const timedOut = () => timeout.aborted && !init.signal?.aborted;
   let res: Response;
   try {
     res = await fetch(API_BASE + path, {
@@ -110,8 +119,7 @@ async function requestStreamed<T>(
       headers: { Accept: 'application/x-ndjson, application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
     });
   } catch (err) {
-    if (timedOut()) throw new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
-    throw err;
+    throw readableError(err, timeout.aborted, init.signal);
   }
   if (!res.ok) {
     let body: Partial<ApiError> = {};
@@ -120,7 +128,7 @@ async function requestStreamed<T>(
     } catch {
       /* non-JSON error */
     }
-    throw new ApiRequestError(body.error ?? `Request failed (${res.status})`, res.status, body.code ?? 'HTTP_ERROR');
+    throw new ApiRequestError(body.error ?? `The server had a problem (${res.status}). Please try again.`, res.status, body.code ?? 'HTTP_ERROR');
   }
   const type = res.headers?.get?.('content-type') ?? '';
   const reader = /ndjson/i.test(type) ? res.body?.getReader?.() : undefined;
@@ -161,8 +169,7 @@ async function requestStreamed<T>(
     if (done === undefined) throw new ApiRequestError('The connection dropped before the routes finished loading. Please try again.', 0, 'STREAM_INCOMPLETE');
     return done;
   } catch (err) {
-    if (timedOut()) throw new ApiRequestError('The server took too long to answer. Please try again.', 0, 'TIMEOUT');
-    throw err;
+    throw readableError(err, timeout.aborted, init.signal);
   }
 }
 

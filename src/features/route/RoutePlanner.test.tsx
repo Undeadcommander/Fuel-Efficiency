@@ -2,8 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CIVIC_2020 } from '../../shared/fixtures/vehicles';
+import { SAMPLE_ROUTE_RESPONSE } from '../../shared/fixtures/routes';
 import type { LatLng } from '../../shared/types';
-import { useAppStore } from '../../state/store';
+import { planInputsKey, useAppStore } from '../../state/store';
 import { importGpxText } from './GpxImport';
 import { usePlannerUi } from './plannerStore';
 
@@ -78,6 +79,37 @@ describe('RoutePlanner', () => {
     expect(useAppStore.getState().planRoutes).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps its working look for a plan that just arrived, but not when an edit is undone', () => {
+    const wps = [
+      { id: 'a', ...PALO_ALTO, label: 'A', kind: 'start' as const },
+      { id: 'b', ...SAN_MATEO, label: 'B', kind: 'end' as const },
+    ];
+    useAppStore.setState({ waypoints: wps });
+    const inputsKey = planInputsKey(useAppStore.getState());
+    const ready = (thrill: 'off') => ({
+      status: 'ready' as const,
+      response: { ...SAMPLE_ROUTE_RESPONSE },
+      scored: [],
+      userSelected: false,
+      inputsKey,
+      fetchedFor: { avoidHighways: false, avoidTolls: false, thrill },
+    });
+    const working = () => screen.queryByRole('button', { name: 'Cancel' }) !== null;
+    vi.useFakeTimers();
+    try {
+      render(<RoutePlanner />);
+      act(() => useAppStore.setState({ routes: ready('off') }));
+      expect(working()).toBe(true);
+      act(() => void vi.advanceTimersByTime(600));
+      expect(working()).toBe(false);
+      act(() => useAppStore.setState({ departAt: new Date(Date.now() + 86_400_000).toISOString() }));
+      act(() => useAppStore.setState({ departAt: undefined }));
+      expect(working()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows an inline error for a point outside the US and blocks planning', async () => {
     clickTargets = [PALO_ALTO, WINDSOR];
     render(<RoutePlanner />);
@@ -148,7 +180,17 @@ describe('RoutePlanner', () => {
     expect(useAppStore.getState().departAt).toBeUndefined();
   });
 
-  it('locks the points while following an imported route, and can remove it', () => {
+  it('loads the GPX form only once "More options" is opened', async () => {
+    render(<RoutePlanner />);
+    const file = () => screen.queryByLabelText(/GPX/i) ?? screen.queryByText(/GPX/i);
+    expect(file()).toBeNull();
+    const details = screen.getByText('More options').closest('details')!;
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    await waitFor(() => expect(file()).not.toBeNull());
+  });
+
+  it('locks the points while following an imported route, and can remove it', async () => {
     const gpx = `<?xml version="1.0"?><gpx version="1.1"><metadata><name>Commute</name></metadata><trk><trkseg>
       <trkpt lat="37.4419" lon="-122.143"/><trkpt lat="37.49" lon="-122.22"/><trkpt lat="37.5507" lon="-122.3138"/>
     </trkseg></trk></gpx>`;
@@ -156,7 +198,7 @@ describe('RoutePlanner', () => {
     useAppStore.setState({ fixedPath: imported.points });
     usePlannerUi.setState({ gpx: imported.meta });
     render(<RoutePlanner />);
-    expect(screen.getByText('Following your exact route')).toBeInTheDocument();
+    expect(await screen.findByText('Following your exact route')).toBeInTheDocument();
     expect(screen.getByText('Commute')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: /start/i })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Remove imported route' }));

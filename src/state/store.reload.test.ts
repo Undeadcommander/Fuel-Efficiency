@@ -126,6 +126,15 @@ describe('restoreTripAfterReload', () => {
     expect(sessionStorage.getItem(TRIP_KEY)).toBeNull();
   });
 
+  it('keeps a trip filled in before a car was chosen, without planning it', () => {
+    const planRoutes = vi.fn(async () => undefined);
+    useAppStore.setState({ step: 'route', vehicle: undefined, waypoints: [], planRoutes });
+    sessionStorage.setItem(TRIP_KEY, JSON.stringify({ at: Date.now(), step: 'vehicle', waypoints: WAYPOINTS, autoPlan: true }));
+    restoreTripAfterReload();
+    expect(useAppStore.getState()).toMatchObject({ step: 'vehicle', waypoints: WAYPOINTS });
+    expect(planRoutes).not.toHaveBeenCalled();
+  });
+
   it('ignores stale or malformed saves', () => {
     const planRoutes = vi.fn(async () => undefined);
     useAppStore.setState({ step: 'vehicle', waypoints: [], planRoutes });

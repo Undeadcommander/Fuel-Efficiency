@@ -1205,6 +1205,38 @@ describe('tiles', () => {
     const body = await basemap.text();
     expect(body).not.toContain('test-secret-key');
   });
+
+  it('serves terrain without a key, cacheable for good, and only at the zooms the map uses', async () => {
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    upstream = () => new Response(png, { status: 200, headers: { 'Content-Type': 'image/png' } });
+    const res = await realFetch(`${base}/api/tiles/terrain/12/655/1583.png`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/png');
+    expect(res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(png);
+    expect(calls[0].url.href).toBe('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/12/655/1583.png');
+    expect((await realFetch(`${base}/api/tiles/terrain/13/655/1583.png`)).status).toBe(400);
+    upstream = () => new Response('missing', { status: 404 });
+    const missing = await realFetch(`${base}/api/tiles/terrain/12/655/1584.png`);
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get('cache-control') ?? '').not.toContain('immutable');
+  });
+
+  it('stops fetching a terrain tile the map no longer wants', async () => {
+    let upstreamSignal: AbortSignal | undefined;
+    upstream = (_url, init) => {
+      upstreamSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_, reject) =>
+        upstreamSignal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true }),
+      );
+    };
+    const viewer = new AbortController();
+    const gone = realFetch(`${base}/api/tiles/terrain/12/655/1583.png`, { signal: viewer.signal }).catch(() => 'gone');
+    await vi.waitFor(() => expect(upstreamSignal).toBeDefined());
+    viewer.abort();
+    expect(await gone).toBe('gone');
+    await vi.waitFor(() => expect(upstreamSignal!.aborted).toBe(true));
+  });
 });
 
 // ---------------------------------------------------------------------------

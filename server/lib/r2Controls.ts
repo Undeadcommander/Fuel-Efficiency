@@ -6,12 +6,13 @@
  * entry, mirroring `keepAlive.ts` so `server/` never imports `cloudflare:*`).
  *
  * Designed to run in both Node and Cloudflare Workers: standard Web Streams
- * (`DecompressionStream('gzip')`) + bounded per-isolate `TtlLru` (4 MB / 128 entries)
+ * (`DecompressionStream('gzip')`) + bounded per-isolate `TtlLru` (8 MB / 128 entries)
  * + `SharedInflight` deduplication. Missing or corrupt tiles return `null` / are
  * omitted so callers fall back seamlessly to Overpass.
  */
 import { pointAtDistance } from '../../src/shared/geo';
 import type { LatLng, RoutePoint } from '../../src/shared/types';
+import { packTile, unpackTile, type PackedTile } from './controlTileCodec';
 import { mapLimit, SharedInflight, TtlLru } from './routingShared';
 import type { OverpassNode, OverpassWay } from './trafficControls';
 
@@ -19,7 +20,9 @@ export const TILE_SIZE_DEG = 0.1;
 
 const TILE_READ_CONCURRENCY = 12;
 const TILE_CACHE_MAX_ENTRIES = 128;
-const TILE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+/** Tiles turned from JSON into arrays at once, per request: a dense city tile is several MB of text while that runs. */
+const TILE_DECODE_CONCURRENCY = 3;
+const TILE_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 const TILE_CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_MAX_TILES = 64;
 
@@ -87,20 +90,23 @@ export interface DecodedControlsTile {
 let tileReader: ControlsTileReader | undefined;
 let generation = 0;
 
-const tileCache = new TtlLru<DecodedControlsTile>(
+/** A tile as kept in memory: packed (our own files), or plain when it arrived that way. */
+type StoredTile = { packed: PackedTile; bytes: number } | { plain: DecodedControlsTile; bytes: number };
+
+const tileCache = new TtlLru<StoredTile>(
   TILE_CACHE_MAX_ENTRIES,
   TILE_CACHE_TTL_MS,
   TILE_CACHE_MAX_BYTES,
   (t) => t.bytes,
 );
-let sharedTiles = new SharedInflight<DecodedControlsTile | null>();
+let sharedTiles = new SharedInflight<StoredTile | null>();
 
 /** Registers the runtime's R2 tile reader (e.g. bound to `env.CONTROLS_BUCKET` in a Worker). */
 export function setControlsTileReader(reader: ControlsTileReader | undefined): void {
   generation++;
   tileReader = reader;
   tileCache.clear();
-  sharedTiles = new SharedInflight<DecodedControlsTile | null>();
+  sharedTiles = new SharedInflight<StoredTile | null>();
 }
 
 /** Returns the active R2 tile reader, if configured. */
@@ -112,7 +118,7 @@ export function getControlsTileReader(): ControlsTileReader | undefined {
 export function resetR2ControlsCache(): void {
   generation++;
   tileCache.clear();
-  sharedTiles = new SharedInflight<DecodedControlsTile | null>();
+  sharedTiles = new SharedInflight<StoredTile | null>();
 }
 
 /** Diagnostics (tests, memory checks). */
@@ -303,7 +309,7 @@ function validateAndSanitizeTile(raw: unknown): DecodedControlsTile | null {
   return { nodes, ways, bytes: tileByteSize(nodes, ways) };
 }
 
-async function decodeTileBytes(raw: Uint8Array | ArrayBuffer): Promise<DecodedControlsTile | null> {
+async function decodeTileBytes(raw: Uint8Array | ArrayBuffer): Promise<StoredTile | null> {
   const bytes: Uint8Array<ArrayBuffer> =
     raw instanceof Uint8Array
       ? raw.buffer instanceof ArrayBuffer
@@ -326,13 +332,64 @@ async function decodeTileBytes(raw: Uint8Array | ArrayBuffer): Promise<DecodedCo
   }
 
   const parsed: unknown = JSON.parse(text);
-  return validateAndSanitizeTile(parsed);
+  const packed = packTile(parsed);
+  if (packed) return { packed, bytes: packed.bytes };
+  const plain = validateAndSanitizeTile(parsed);
+  return plain && { plain, bytes: plain.bytes };
+}
+
+const CELL_LAT = 1000;
+const CELL_LON = 500;
+/** One number per cell of about 110 m by 80-200 m. */
+const cellKey = (lat: number, lon: number) => Math.floor(lat * CELL_LAT) * 1_000_000 + Math.floor(lon * CELL_LON);
+
+/** Marks the ground along some routes: at least 75 m to each side, twice what matching a control looks at. */
+export class NearRoutes {
+  private readonly cells = new Set<number>();
+  private last = NaN;
+
+  add(points: readonly LatLng[]): void {
+    for (let i = 0; i < points.length; i++) {
+      const a = points[Math.max(0, i - 1)]!;
+      const b = points[i]!;
+      // Half a cell per step, so no cell along a long straight segment is skipped.
+      const steps = Math.min(5_000, Math.max(1, Math.ceil(2 * Math.max(Math.abs(b.lat - a.lat) * CELL_LAT, Math.abs(b.lng - a.lng) * CELL_LON))));
+      for (let s = 1; s <= steps; s++) this.mark(a.lat + ((b.lat - a.lat) * s) / steps, a.lng + ((b.lng - a.lng) * s) / steps);
+    }
+  }
+
+  private mark(lat: number, lon: number): void {
+    const at = cellKey(lat, lon);
+    if (at === this.last) return;
+    this.last = at;
+    for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) this.cells.add(at + y * 1_000_000 + x);
+  }
+
+  readonly has = (lat: number, lon: number): boolean => this.cells.has(cellKey(lat, lon));
+}
+
+/** Runs at most `n` of its jobs at once. Made per request: on Workers one request must not wait on another's promise. */
+function slots(n: number): <T>(job: () => Promise<T>) => Promise<T> {
+  const waiting: Array<() => void> = [];
+  let free = n;
+  return async (job) => {
+    if (free > 0) free--;
+    else await new Promise<void>((r) => waiting.push(r));
+    try {
+      return await job();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else free++;
+    }
+  };
 }
 
 /**
  * Fetches and decodes `tiles` from the configured `ControlsTileReader` with bounded
- * concurrency (4), gzip decompression + plain JSON fallback, `{ nodes, ways }` validation,
- * bounded `TtlLru` caching (4 MB / 128 entries), and `SharedInflight` deduplication.
+ * concurrency, gzip decompression + plain JSON fallback, `{ nodes, ways }` validation,
+ * bounded `TtlLru` caching (8 MB / 128 entries), and `SharedInflight` deduplication.
+ * With `near`, only what lies along those routes is unpacked (a city tile holds 100 times more).
  *
  * Missing (`null`) or corrupt/errored tiles are omitted from the returned Map so callers
  * seamlessly fall back to Overpass for uncovered spans.
@@ -340,24 +397,29 @@ async function decodeTileBytes(raw: Uint8Array | ArrayBuffer): Promise<DecodedCo
 export async function readControlsTiles(
   tiles: ReadonlyArray<{ key: string; latIdx?: number; lngIdx?: number }>,
   signal?: AbortSignal,
+  near?: NearRoutes,
 ): Promise<Map<string, DecodedControlsTile>> {
   const out = new Map<string, DecodedControlsTile>();
   const reader = tileReader;
   if (!reader || !tiles.length || signal?.aborted) return out;
 
+  const use = (key: string, tile: StoredTile) => {
+    out.set(key, 'plain' in tile ? tile.plain : validateAndSanitizeTile(unpackTile(tile.packed, near?.has))!);
+  };
   const missing: string[] = [];
   const seen = new Set<string>();
   for (const t of tiles) {
     if (seen.has(t.key)) continue;
     seen.add(t.key);
     const hit = tileCache.get(t.key);
-    if (hit) out.set(t.key, hit);
+    if (hit) use(t.key, hit);
     else missing.push(t.key);
   }
   if (!missing.length) return out;
 
   const clientSignal = signal ?? new AbortController().signal;
   const gen = generation;
+  const decodeSlot = slots(TILE_DECODE_CONCURRENCY);
 
   await mapLimit(missing, TILE_READ_CONCURRENCY, async (key) => {
     if (clientSignal.aborted) return;
@@ -366,14 +428,15 @@ export async function readControlsTiles(
         try {
           const raw = await reader.getTile(key, sharedSignal);
           if (raw === null || raw === undefined) return null;
-          const tile = await decodeTileBytes(raw);
+          // Nobody waits for it any more: leave the processor to the requests that do.
+          const tile = await decodeSlot(async () => (sharedSignal.aborted ? null : decodeTileBytes(raw)));
           if (tile && gen === generation) tileCache.set(key, tile);
           return tile;
         } catch {
           return null;
         }
       });
-      if (decoded) out.set(key, decoded);
+      if (decoded) use(key, decoded);
     } catch {
       // Request aborted or shared inflight cancelled: omit tile so Overpass fallback covers it.
     }

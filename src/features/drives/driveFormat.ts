@@ -1,11 +1,27 @@
 /** Pure display helpers for the Spirited drives UI (WORKSTREAM D). */
 import { bearingDeg, haversineM } from '../../shared/geo';
-import { formatMiles } from '../../shared/units';
-import type { DriveFit, DriveHighlight, DriveHighlightKind, DrivingCue, LatLng, RoadCharacter, SpiritedDrive } from '../../shared/types';
+import { formatMiles, metersToMiles } from '../../shared/units';
+import type { DriveFit, DriveHighlightKind, GeoBounds, LatLng, RoadCharacter, SpiritedDrive } from '../../shared/types';
 
 export const REMOTE_START_THRESHOLD_M = 800;
 
-const COMPASS_8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+const COMPASS_8 = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'] as const;
+
+const COUNT_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
+
+/** "Four good drives", "One drive" ("good" once the best of them suits the car). */
+export function drivesTitle(count: number, bestFit: number | undefined): string {
+  return `${COUNT_WORDS[count] ?? count} ${count > 0 && (bestFit ?? 0) >= 50 ? 'good ' : ''}${count === 1 ? 'drive' : 'drives'}`;
+}
+
+/** "18 × 11 mi": the drawn box's east-west and north-south extent. */
+export function boundsSizeLabel(b: GeoBounds): string {
+  const midLat = (b.south + b.north) / 2;
+  const midLng = (b.west + b.east) / 2;
+  const w = metersToMiles(haversineM({ lat: midLat, lng: b.west }, { lat: midLat, lng: b.east }));
+  const h = metersToMiles(haversineM({ lat: b.south, lng: midLng }, { lat: b.north, lng: midLng }));
+  return `${Math.max(1, Math.round(w))} × ${Math.max(1, Math.round(h))} mi`;
+}
 
 /** Plain-English note when a loop starts noticeably away from `origin` (or `drive.startDistanceM`). */
 export function remoteStartLabel(drive: SpiritedDrive, origin?: LatLng): string | undefined {
@@ -28,6 +44,12 @@ export interface CharacterChip {
   label: string;
 }
 
+/** "Loop, starts 5.7 mi west on Skyline Blvd". */
+export function shapeAndStart(drive: SpiritedDrive, origin?: LatLng): string {
+  const start = remoteStartLabel(drive, origin);
+  return `${drive.shape === 'loop' ? 'Loop' : 'Out and back'}${start ? `, ${start.charAt(0).toLowerCase()}${start.slice(1)}` : ''}`;
+}
+
 /** Plain-English chips for what a drive's roads are like. */
 export function characterChips(c: RoadCharacter): CharacterChip[] {
   const chips: CharacterChip[] = [];
@@ -41,11 +63,6 @@ export function characterChips(c: RoadCharacter): CharacterChip[] {
   return chips;
 }
 
-/** Fit badge class: high fit is "fun", middling "ok", low "warn". */
-export function fitBadgeClass(score: number): 'fun' | 'ok' | 'warn' {
-  return score >= 75 ? 'fun' : score >= 50 ? 'ok' : 'warn';
-}
-
 export const HIGHLIGHT_LABEL: Record<DriveHighlightKind, string> = {
   twisty: 'Twisty',
   sweepers: 'Sweepers',
@@ -53,20 +70,6 @@ export const HIGHLIGHT_LABEL: Record<DriveHighlightKind, string> = {
   descent: 'Descent',
   'open-road': 'Open road',
 };
-
-/** Highlights as map markers: fun-star for the road-character kinds, hill glyphs for climbs and descents. */
-export function highlightCues(drive: SpiritedDrive): DrivingCue[] {
-  return drive.highlights.map((h: DriveHighlight, i) => ({
-    id: `${drive.id}-hl-${i}`,
-    kind: h.kind === 'climb' ? 'hill-climb' : h.kind === 'descent' ? 'hill-descent' : 'fun',
-    atDistanceM: h.startDistanceM,
-    endDistanceM: h.endDistanceM,
-    lat: h.lat,
-    lng: h.lng,
-    title: h.description,
-    detail: h.road ? `${HIGHLIGHT_LABEL[h.kind]} on ${h.road}.` : `${HIGHLIGHT_LABEL[h.kind]} stretch.`,
-  }));
-}
 
 /** Drives ordered by their fit rank; drives without a fit (should not happen) go last in server order. */
 export function orderByFit(drives: readonly SpiritedDrive[], fits: readonly DriveFit[]): { drive: SpiritedDrive; fit?: DriveFit }[] {

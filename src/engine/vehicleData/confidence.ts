@@ -174,8 +174,8 @@ function upgradeFor(v: VehicleProfile, tier: Tier): UpgradeAction | undefined {
     return manual
       ? {
           id: 'enter-ratings',
-          label: 'Add your MPG',
-          detail: 'Enter the city and highway MPG from the window sticker or fueleconomy.gov so the advice fits your car.',
+          label: 'Update your car',
+          detail: 'Add the city and highway MPG from the window sticker or fueleconomy.gov so the advice fits your car.',
           raisesTier: true,
         }
       : undefined;

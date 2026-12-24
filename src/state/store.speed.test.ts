@@ -17,8 +17,9 @@ vi.mock('../api/client', () => ({
 const { useAppStore, clearSessionRouteCache, clearEnrichmentCache, setRoutePrefetchEnabled, geometryKey, DEFAULT_PRICES, loadPlanEngine } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
 const { DEFAULT_SIGNAL_SETTINGS } = await import('../shared/signals');
-// In the app, entering the Route step preloads the plan engine before the user clicks Plan.
-await loadPlanEngine();
+const { loadDrivePlanView } = await import('../lazyScreens');
+// In the app, entering the Route step preloads the plan engine and the plan's screen before the user clicks Plan.
+await Promise.all([loadPlanEngine(), loadDrivePlanView()]);
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -111,6 +112,77 @@ describe('streamed candidates', () => {
     s = useAppStore.getState();
     expect(s.routes.streaming).toBe(false);
     expect(s.routes.response?.candidates).toHaveLength(full.candidates.length);
+  });
+
+  it('starts the move to the plan once, however many routes arrive before it runs', async () => {
+    const full = bare();
+    const updates: Array<() => void> = [];
+    const start = vi.fn((cb: () => void) => {
+      updates.push(cb);
+      return { ready: Promise.resolve(), finished: Promise.resolve() };
+    });
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', { startViewTransition: start, documentElement: { dataset: {} }, querySelectorAll: () => [] });
+    try {
+      routesMock.mockImplementationOnce(async (_b, _s, opts) => {
+        for (const c of full.candidates.slice(0, 2)) opts!.onCandidate!(structuredClone(c));
+        return full;
+      });
+      await useAppStore.getState().planRoutes();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      updates[0]();
+      expect(useAppStore.getState().step).toBe('plan');
+      // The next plan moves again.
+      useAppStore.setState({ step: 'route' });
+      routesMock.mockResolvedValueOnce(full);
+      await useAppStore.getState().planRoutes({ fresh: true });
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+      updates[1]();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('stays on the form when Cancel or another place is picked while the plan is about to open', async () => {
+    const start = vi.fn((cb: () => void) => {
+      cb();
+      return { ready: Promise.resolve(), finished: Promise.resolve() };
+    });
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', { startViewTransition: start, documentElement: { dataset: {} }, querySelectorAll: () => [] });
+    const settle = () => new Promise((r) => setTimeout(r, 20));
+    /** A plan arrives; `then` happens before its screen opens. */
+    const plan = async (then: () => void) => {
+      let had = false;
+      const stop = useAppStore.subscribe((s) => {
+        if (had || !s.plan || s.routes.status !== 'ready') return;
+        had = true;
+        queueMicrotask(then);
+      });
+      useAppStore.setState({ step: 'route', plan: undefined });
+      routesMock.mockResolvedValueOnce(bare());
+      await useAppStore.getState().planRoutes({ fresh: true });
+      await settle();
+      stop();
+      expect(had).toBe(true);
+    };
+    try {
+      await plan(() => useAppStore.getState().cancelPlanning());
+      expect(useAppStore.getState().step).toBe('route');
+      await plan(() => useAppStore.setState({ step: 'drives' }));
+      expect(useAppStore.getState().step).toBe('drives');
+      await plan(() => {
+        useAppStore.getState().setStep('drives');
+        useAppStore.getState().setStep('route');
+      });
+      expect(useAppStore.getState().step).toBe('route'); // there and back
+      expect(start).not.toHaveBeenCalled(); // it would cut the other screen's animation short
+      await plan(() => undefined);
+      expect(useAppStore.getState().step).toBe('plan');
+      expect(start).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('starts enriching the first streamed route right away and reuses it for the final answer', async () => {
@@ -247,6 +319,25 @@ describe('speculative prefetch', () => {
     expect(routesMock).toHaveBeenCalledTimes(2);
     expect(signals[0].aborted).toBe(true);
     expect(signals[1].aborted).toBe(false);
+  });
+
+  it.each([
+    ['nothing with Save-Data', { saveData: true }, 0],
+    ['only the routes on a very slow link', { effectiveType: '3g', downlink: 0.05, rtt: 1200 }, 1],
+  ])('fetches %s', async (_name, connection, requests) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('navigator', { ...navigator, onLine: true, connection });
+    try {
+      setRoutePrefetchEnabled(true);
+      routesMock.mockResolvedValue(bare());
+      const s0 = useAppStore.getState();
+      s0.setWaypoints([...s0.waypoints]);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(routesMock).toHaveBeenCalledTimes(requests);
+      expect(enrichMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('does not prefetch an incomplete or invalid trip', async () => {

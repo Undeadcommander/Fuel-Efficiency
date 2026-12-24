@@ -27,7 +27,7 @@ async function call<T>(path: string, init: RequestInit & { token?: string; timeo
     } catch {
       /* non-JSON error */
     }
-    throw new ApiRequestError(body.error ?? `Request failed (${res.status})`, res.status, body.code ?? 'HTTP_ERROR');
+    throw new ApiRequestError(body.error ?? `The server had a problem (${res.status}). Please try again.`, res.status, body.code ?? 'HTTP_ERROR');
   }
   return (res.status === 204 ? undefined : await res.json()) as T;
 }

@@ -1,14 +1,13 @@
-import { execFile } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { destination, withCumulativeDistance } from '../../src/shared/geo';
 import type { LatLng, RoadSection, RouteCandidate } from '../../src/shared/types';
+import { buildTilesFromElements } from '../../scripts/lib/controlTiles/tiles';
+import { encodePack, packTileReader } from './controlPacks';
+import { compactTile } from './controlTileCodec';
 import {
   controlsTileKey,
+  NearRoutes,
   getControlsTileReader,
   r2ControlsCacheStats,
   readControlsTiles,
@@ -23,8 +22,6 @@ import {
   type OverpassNode,
   type OverpassWay,
 } from './trafficControls';
-
-const execFileAsync = promisify(execFile);
 
 const ORIGIN: LatLng = { lat: 37.4419, lng: -122.143 }; // inside tile 374_-1222
 
@@ -212,18 +209,19 @@ describe('r2Controls', () => {
       expect(maxInFlight).toBeGreaterThanOrEqual(5);
     });
 
-    it('evicts entries when exceeding 128 entries or 4 MB byte budget', async () => {
+    it('evicts entries when exceeding 128 entries or 8 MB byte budget', async () => {
       const bigNodes = Array.from({ length: 2_000 }, (_, i) =>
         makeNode(i + 1, atRoute(i), { highway: 'traffic_signals' }),
       );
       const bigPayload = gzJson({ nodes: bigNodes, ways: [] }); // ~320 KB decoded estimate each
       setControlsTileReader({ getTile: async () => bigPayload });
 
-      const tiles = Array.from({ length: 20 }, (_, i) => ({ key: controlsTileKey(100 + i, -1000) }));
+      const tiles = Array.from({ length: 40 }, (_, i) => ({ key: controlsTileKey(100 + i, -1000) }));
       await readControlsTiles(tiles);
       const stats = r2ControlsCacheStats();
-      expect(stats.bytes).toBeLessThanOrEqual(4 * 1024 * 1024);
-      expect(stats.entries).toBeLessThan(20);
+      expect(stats.bytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+      expect(stats.entries).toBeLessThan(40);
+      expect(stats.entries).toBeGreaterThan(10);
 
       resetR2ControlsCache();
       const emptyPayload = gzJson({ nodes: [], ways: [] });
@@ -231,6 +229,28 @@ describe('r2Controls', () => {
       const over128 = Array.from({ length: 140 }, (_, i) => ({ key: controlsTileKey(200 + i, -1000) }));
       await readControlsTiles(over128);
       expect(r2ControlsCacheStats().entries).toBeLessThanOrEqual(128);
+    });
+
+    it('keeps packed tiles in memory and hands out only what lies along the routes', async () => {
+      // A long straight segment north, with stops on it, 40 m beside it and 400 m away from it.
+      const route = [atRoute(0), atRoute(3_000)];
+      const on = atRoute(1_500);
+      const stops = [on, atRoute(40, 90, on), atRoute(400, 90, on)];
+      const tile = compactTile({
+        nodes: stops.map((p, i) => makeNode(i + 1, p, { highway: 'stop' })) as never,
+        ways: stops.map((p, i) => makeWay(i + 10, [i + 1, i + 100], [p, atRoute(500, 90, p)], { highway: 'residential' })) as never,
+      });
+      const getTile = vi.fn<ControlsTileReader['getTile']>(async () => gzJson(tile));
+      setControlsTileReader({ getTile });
+      const near = new NearRoutes();
+      near.add(route);
+      const key = controlsTileKey(374, -1222);
+      const read = async (n?: NearRoutes) => (await readControlsTiles([{ key }], undefined, n)).get(key)!;
+      expect((await read(near)).nodes.map((n) => n.id)).toEqual([1, 2]);
+      expect((await read(near)).ways.map((w) => w.id)).toEqual([10, 11]);
+      // Another route may need the rest: the kept tile is still whole.
+      expect((await read()).nodes).toHaveLength(3);
+      expect(getTile).toHaveBeenCalledTimes(1);
     });
 
     it('handles corrupted gzip, invalid JSON, wrong schema, empty body, and reader errors gracefully', async () => {
@@ -380,49 +400,34 @@ describe('r2Controls', () => {
     });
   });
 
-  describe('build-controls-tiles CLI script', () => {
-    it('trims ways to ±30 m around control nodes and writes gzipped 0.1° tiles', async () => {
+  describe('tile builder (scripts/lib/controlTiles)', () => {
+    it('trims ways to ±30 m around control nodes and sorts them into 0.1° tiles the matcher can use', async () => {
       const coords = Array.from({ length: 20 }, (_, i) => atRoute(i * 20)); // 0..380 m
       const nodeIds = coords.map((_, i) => 1000 + i);
-      const elements = [
+      const tiles = buildTilesFromElements([
         // Plain vertex nodes (should not become control nodes)
         ...coords.map((c, i) => ({ type: 'node', id: nodeIds[i], lat: c.lat, lon: c.lng })),
         // Control node at index 10 (200 m)
         { type: 'node', id: nodeIds[10], lat: coords[10].lat, lon: coords[10].lng, tags: { highway: 'traffic_signals', source: 'survey' } },
         // Way referencing node IDs without inline geometry
         { type: 'way', id: 777, nodes: nodeIds, tags: { highway: 'primary', name: 'El Camino Real', surface: 'asphalt' } },
-      ];
+      ]);
+      expect([...tiles.keys()]).toEqual(['374_-1222']);
+      const pack = encodePack([['374_-1222', gzipSync(JSON.stringify(compactTile(tiles.get('374_-1222')!)))]]);
+      setControlsTileReader(packTileReader(async (key) => (key === '74_-245' ? pack : null)));
 
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'controls-tiles-test-'));
-      try {
-        const inputFile = path.join(tmpDir, 'input.ndjson');
-        const outDir = path.join(tmpDir, 'out');
-        fs.writeFileSync(inputFile, elements.map((e) => JSON.stringify(e)).join('\n'), 'utf8');
+      const decoded = await readControlsTiles([{ key: 'controls/v1/374_-1222.json.gz' }]);
+      const payload = decoded.get('controls/v1/374_-1222.json.gz')!;
+      expect(payload.nodes).toHaveLength(1);
+      expect(payload.nodes[0].tags).toEqual({ highway: 'traffic_signals' });
+      expect(payload.ways).toHaveLength(1);
+      expect(payload.ways[0].geometry!.length).toBeLessThanOrEqual(6);
+      expect(payload.ways[0].tags).toEqual({ highway: 'primary', name: 'El Camino Real' });
 
-        await execFileAsync(process.execPath, [path.resolve('scripts/build-controls-tiles.mjs'), inputFile, outDir]);
-
-        const tilePath = path.join(outDir, 'controls/v1/374_-1222.json.gz');
-        expect(fs.existsSync(tilePath)).toBe(true);
-        const gz = fs.readFileSync(tilePath);
-
-        setControlsTileReader({
-          getTile: async (key) => (key === 'controls/v1/374_-1222.json.gz' ? new Uint8Array(gz) : null),
-        });
-        const decoded = await readControlsTiles([{ key: 'controls/v1/374_-1222.json.gz' }]);
-        const payload = decoded.get('controls/v1/374_-1222.json.gz')!;
-        expect(payload.nodes).toHaveLength(1);
-        expect(payload.nodes[0].tags).toEqual({ highway: 'traffic_signals' });
-        expect(payload.ways).toHaveLength(1);
-        expect(payload.ways[0].geometry!.length).toBeLessThanOrEqual(6);
-        expect(payload.ways[0].tags).toEqual({ highway: 'primary', name: 'El Camino Real' });
-
-        const route = makeRoute([atRoute(0), atRoute(400)]);
-        expect(await addTrafficControls([route])).toBeUndefined();
-        expect(route.trafficControls).toHaveLength(1);
-        expect(route.trafficControls![0].kind).toBe('signal');
-      } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      }
+      const route = makeRoute([atRoute(0), atRoute(400)]);
+      expect(await addTrafficControls([route])).toBeUndefined();
+      expect(route.trafficControls).toHaveLength(1);
+      expect(route.trafficControls![0].kind).toBe('signal');
     });
   });
 });

@@ -3,7 +3,8 @@
  * One place, so `React.lazy`, idle prefetch, and hover/focus prefetch share exactly the same chunks.
  */
 import { createElement, lazy, type ComponentType } from 'react';
-import { afterPageLoad, prefetchDisallowed, whenOnline } from './lazyImport';
+import { mapDrawn } from './features/map/mapDrawn';
+import { afterPageLoad, connection, prefetchDisallowed, whenOnline } from './lazyImport';
 import { loadPlanEngine, type Step } from './state/store';
 
 const failedResetters: Array<() => void> = [];
@@ -71,48 +72,39 @@ export function resetFailedLazyScreens(): void {
 }
 
 // Standalone factories (inline arrows would be contextually typed by retryableLazy and lose each screen's props type).
-const importStyleStep = () => import('./features/coach/StyleStep').then((m) => ({ default: m.StyleStep }));
+const importCarPage = () => import('./features/vehicle/CarPage').then((m) => ({ default: m.CarPage }));
+const importCarChooser = () => import('./features/vehicle/CarChooserDialog').then((m) => ({ default: m.CarChooserDialog }));
+const importCarPanel = () => import('./features/vehicle/CarPanel').then((m) => ({ default: m.CarPanel }));
+const importDrivesSummary = () => import('./features/drives/DrivesSummary').then((m) => ({ default: m.DrivesSummary }));
 const importSpiritedDrives = () => import('./features/drives/SpiritedDrives').then((m) => ({ default: m.SpiritedDrives }));
 const importDrivePlanView = () => import('./features/plan/DrivePlanView').then((m) => ({ default: m.DrivePlanView }));
 const importRatePlannedDrive = () =>
   import('./features/drives/saved/RatePlannedDrive').then((m) => ({ default: m.RatePlannedDrive }));
+const importTripPanel = () => import('./features/route/TripPanel').then((m) => ({ default: m.TripPanel }));
+const importGpx = () => import('./features/route/GpxImport').then((m) => ({ default: m.GpxImport }));
 const importRoutePlanner = () => import('./features/route/RoutePlanner').then((m) => ({ default: m.RoutePlanner }));
 
-export const StyleStep = retryableLazy(importStyleStep);
+export const CarPage = retryableLazy(importCarPage);
+export const CarChooserDialog = retryableLazy(importCarChooser);
+/** The top bar's car dropdown. */
+export const CarPanel = retryableLazy(importCarPanel);
+export const DrivesSummary = retryableLazy(importDrivesSummary);
 export const SpiritedDrives = retryableLazy(importSpiritedDrives);
 export const DrivePlanView = retryableLazy(importDrivePlanView);
 export const RatePlannedDrive = retryableLazy(importRatePlannedDrive);
 export const RoutePlanner = retryableLazy(importRoutePlanner);
+/** Reading a GPX file: only for people who follow a recorded route. */
+export const GpxImport = retryableLazy(importGpx);
+export const TripPanel = retryableLazy(importTripPanel);
 
 // Warm-up entry points: the same import the screens render from.
-export const loadStyleStep = () => StyleStep.preload();
-export const loadSpiritedDrives = () => SpiritedDrives.preload();
+export const loadCarPage = () => CarPage.preload();
+export const loadCarChooser = () => CarChooserDialog.preload();
+export const loadSpiritedDrives = () => Promise.all([SpiritedDrives.preload(), DrivesSummary.preload()]);
 export const loadDrivePlanView = () => DrivePlanView.preload();
 export const loadRatePlannedDrive = () => RatePlannedDrive.preload();
 export const loadRoutePlanner = () => RoutePlanner.preload();
-
-interface NetworkInformationLike {
-  saveData?: boolean;
-  effectiveType?: string;
-  downlink?: number;
-  rtt?: number;
-}
-
-/**
- * Whether to prefetch the tiny next-step chunk (`StyleStep`, ~5 KB gzip) after paint settles.
- * Allows real 3G/4G/broadband/unknown links while still skipping Save-Data, slow-2g, 2g, and
- * very slow/high-RTT links (downlink < 0.4 Mbps or RTT > 600 ms).
- */
-export function shouldPrefetchStyleStep(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
-  if (!conn) return true;
-  if (conn.saveData) return false;
-  if (conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') return false;
-  if (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 0.4) return false;
-  if (typeof conn.rtt === 'number' && conn.rtt > 600) return false;
-  return true;
-}
+export const loadTripPanel = () => TripPanel.preload();
 
 /**
  * Whether to speculatively prefetch heavier map/plan/drives chunks after paint settles.
@@ -122,8 +114,8 @@ export function shouldPrefetchStyleStep(): boolean {
  * and `effectiveType` already reflects the link speed.
  */
 export function shouldPrefetchScreens(): boolean {
-  if (!shouldPrefetchStyleStep()) return false;
-  const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
+  if (prefetchDisallowed()) return false;
+  const conn = connection();
   if (!conn) return true;
   if (conn.effectiveType && conn.effectiveType !== '4g') return false;
   if (typeof conn.rtt === 'number' && conn.rtt > 350) return false;
@@ -132,7 +124,7 @@ export function shouldPrefetchScreens(): boolean {
 
 /**
  * Whether to warm the screens the user is about to open (their car is chosen, so the trip steps come next).
- * Only Save-Data, slow-2g and 2g skip it: on 3G the download would otherwise happen on the click itself.
+ * Only Save-Data and links of about 2G skip it: on 3G the download would otherwise happen on the click itself.
  */
 export function shouldPrefetchLikelyNext(): boolean {
   return !prefetchDisallowed();
@@ -147,9 +139,8 @@ const warm = (fn: () => Promise<unknown>) =>
 /** Warm a single step's chunk on hover/focus (intent-driven, safe even before idle prefetch runs). */
 export function prefetchStep(step: Step): void {
   if (typeof window === 'undefined') return;
-  const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
-  if (conn?.saveData) return;
-  if (step === 'style') warm(loadStyleStep);
+  if (connection()?.saveData) return;
+  if (step === 'vehicle' || step === 'style') warm(loadCarPage);
   else if (step === 'route') {
     warm(loadRoutePlanner);
     warm(loadPlanEngine);
@@ -164,17 +155,33 @@ export function prefetchStep(step: Step): void {
   }
 }
 
+/** Warms the car dropdown (on hover or focus of its button). */
+export function prefetchCar(): void {
+  if (!prefetchDisallowed()) warm(() => CarPanel.preload());
+}
+
+/** Warms the trip dropdown and the screen it expands to (on hover or focus of its button). */
+export function prefetchTrip(): void {
+  if (prefetchDisallowed()) return;
+  warm(loadTripPanel);
+  prefetchStep('route');
+}
+
+/** The next screens' code waits this long for a map that doesn't come. */
+const MAP_WAIT_MS = 6_000;
+
 /**
- * Warms the steps that follow where the user is now: with a car chosen, Driving style and Route; on the Route and
- * Spirited drives steps, the plan. Waits for the page's own load first (a returning user's saved car would otherwise
- * start ~150 KB of speculative code while the first screen still loads). Repeat calls are free (every screen has one
+ * Warms the screens that follow where the user is now: with a car chosen, the trip form from the car page; from the
+ * trip form and Go for a drive, the plan. Waits for the page's own load and its map first (a returning user's saved car would
+ * otherwise start ~150 KB of speculative code ahead of them). Repeat calls are free (every screen has one
  * shared import). Returns a cancel function for an effect cleanup.
  */
 export function prefetchLikelyNext(step: Step, hasVehicle: boolean): () => void {
   if (typeof window === 'undefined' || !hasVehicle || !shouldPrefetchLikelyNext()) return () => undefined;
-  return afterPageLoad(() => {
+  let off = false;
+  const start = () => {
+    if (off) return;
     if (step === 'vehicle' || step === 'style') {
-      warm(loadStyleStep);
       warm(loadRoutePlanner);
       warm(loadPlanEngine);
     } else if (step === 'route' || step === 'drives') {
@@ -182,7 +189,12 @@ export function prefetchLikelyNext(step: Step, hasVehicle: boolean): () => void 
       warm(loadRatePlannedDrive);
       warm(loadPlanEngine);
     }
-  });
+  };
+  const cancel = afterPageLoad(() => void Promise.race([mapDrawn, new Promise((go) => setTimeout(go, MAP_WAIT_MS))]).then(start));
+  return () => {
+    off = true;
+    cancel();
+  };
 }
 
 /** Stage 2 re-checks the link this many times, this far apart, before giving up (estimates improve with traffic). */
@@ -196,7 +208,7 @@ let prefetched = false;
  * instant without competing with initial hydration/paint or starving slow cellular links.
  */
 export function prefetchScreens(): void {
-  if (prefetched || typeof window === 'undefined' || !shouldPrefetchStyleStep()) return;
+  if (prefetched || typeof window === 'undefined' || prefetchDisallowed()) return;
   prefetched = true;
   const w = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number };
   const idle = (cb: () => void, timeout: number) =>
@@ -208,21 +220,22 @@ export function prefetchScreens(): void {
     if (shouldPrefetchScreens()) {
       idle(() => {
         if (!shouldPrefetchScreens()) return;
-        for (const load of [loadPlanEngine, loadRoutePlanner, loadDrivePlanView, loadRatePlannedDrive, loadSpiritedDrives]) {
+        for (const load of [loadPlanEngine, loadRoutePlanner, loadTripPanel, loadDrivePlanView, loadRatePlannedDrive, loadSpiritedDrives]) {
           warm(load);
         }
       }, 3000);
-    } else if (attempt < HEAVY_PREFETCH_RETRIES && shouldPrefetchStyleStep()) {
+    } else if (attempt < HEAVY_PREFETCH_RETRIES && !prefetchDisallowed()) {
       window.setTimeout(() => heavy(attempt + 1), HEAVY_PREFETCH_RETRY_MS);
     }
   };
 
-  // Stage 1: warm the immediate next step (StyleStep, ~5 KB gzip) on 3G/4G/broadband once paint settles.
+  // Stage 1: warm the immediate next step (choosing a car) on 3G/4G/broadband once paint settles.
   window.setTimeout(() => {
-    if (!shouldPrefetchStyleStep()) return;
+    if (prefetchDisallowed()) return;
     idle(() => {
-      if (!shouldPrefetchStyleStep()) return;
-      warm(loadStyleStep);
+      if (prefetchDisallowed()) return;
+      warm(loadCarChooser);
+      warm(loadCarPage);
       heavy(0);
     }, 2000);
   }, 1200);

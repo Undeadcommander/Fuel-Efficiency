@@ -18,6 +18,8 @@ export interface OwnerDataState {
   removeLogEntry: (key: string, id: string) => void;
   /** Forgets a car's fuel log (and with it the learned correction). */
   clearLog: (key: string) => void;
+  /** The same car under another name (its owner corrected it): its answers and log go along, unless that name has its own. */
+  renameCar: (from: string, to: string) => void;
 }
 
 /** At most this many entries per car are kept (newest first). */
@@ -78,6 +80,15 @@ export const useOwnerData = create<OwnerDataState>()(
         const next = { ...get().fuelLog };
         delete next[key];
         set({ fuelLog: next });
+      },
+      renameCar: (from, to) => {
+        const moved = <T,>(all: Record<string, T>): Record<string, T> => {
+          if (from === to || !(from in all) || to in all) return all;
+          const { [from]: own, ...rest } = all;
+          return { ...rest, [to]: own };
+        };
+        const { tuning, fuelLog } = get();
+        set({ tuning: moved(tuning), fuelLog: moved(fuelLog) });
       },
     }),
     {

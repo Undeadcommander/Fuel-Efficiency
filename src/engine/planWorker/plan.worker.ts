@@ -4,9 +4,11 @@ import { createWorkerState, handleMessage, type WorkerRequest, type WorkerRespon
 const state = createWorkerState();
 const scope = self as unknown as {
   onmessage: ((e: MessageEvent<WorkerRequest>) => void) | null;
-  postMessage: (msg: WorkerResponse) => void;
+  postMessage: (msg: WorkerResponse, transfer?: Transferable[]) => void;
 };
 
 scope.onmessage = (e) => {
-  scope.postMessage(handleMessage(state, e.data));
+  const res = handleMessage(state, e.data);
+  scope.postMessage(res, res.type === 'result' && res.plan ? [res.plan.profile.buffer] : []);
 };
+scope.postMessage({ type: 'ready' });
