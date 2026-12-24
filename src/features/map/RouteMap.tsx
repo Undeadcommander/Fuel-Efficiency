@@ -1399,7 +1399,7 @@ function MapButtons({ position }: { position: L.ControlPosition }) {
     button.title = 'Recenter the map';
     button.setAttribute('aria-label', button.title);
     button.innerHTML =
-      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg>';
+      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 3.5 3.5 10.9l7.6 2 2 7.6z"/></svg>';
     L.DomEvent.disableClickPropagation(button);
     L.DomEvent.on(button, 'click', () => void map.fire('recenter'));
     return () => void zoom.remove();
