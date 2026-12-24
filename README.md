@@ -19,9 +19,9 @@
 </p>
 
 <p align="center">
-  <img width="250" src="docs/screenshots/phone-plan.png" alt="A trip from Asheville to Brevard on a phone: 48 minutes, about 32 to 37 MPG, with the route on a map and a chart of the speed along the way">
+  <img width="250" src="docs/screenshots/phone-plan.png" alt="A trip from Asheville to Brevard on a phone: 47 minutes, about 32 to 37 MPG, with the route on a map and a chart of the speed along the way">
   &nbsp;
-  <img width="250" src="docs/screenshots/phone-drive.png" alt="A 36-mile back-road loop near Brevard, marked fine to drive now, with its climbing, fuel cost and a fit of 92 out of 100 for a Mazda MX-5">
+  <img width="250" src="docs/screenshots/phone-drive.png" alt="A 36-mile back-road loop near Brevard, marked take care because snow is falling, with a better time to go, its climbing, fuel cost and a fit of 92 out of 100 for a Mazda MX-5">
   &nbsp;
   <img width="250" src="docs/screenshots/phone-tips.png" alt="Fourteen tips for a Mazda MX-5, starting with lifting early for red lights, which saves about 8% fuel">
 </p>
