@@ -4,7 +4,7 @@ A history of how this project was built with T3 Code's Orchestrator V2 (`delegat
 instructions.
 
 **Current rules live elsewhere:** the global `~/.t3/AGENTS.md` (when to delegate, which models, reviews) and this repo's
-`AGENTS.md` (file ownership for parallel delegates, deployments).
+`AGENTS.md` (deployments) and `docs/architecture.md` (file ownership for parallel delegates).
 
 What still applies when work here is split between parallel delegates:
 - Commit the shared contracts first (types, API contract, store, fixtures, stubs), so every delegate builds against the

@@ -34,6 +34,7 @@ Copy `.env.example` to `.env`; every variable is explained there. Never commit `
 
 ## More docs
 
+- [Architecture](architecture.md): how the main parts fit together, and who owns which files.
 - [Data sources](data-sources.md): every source, which key it needs, and how the prebuilt data files are made.
 - [Vehicle personalization](vehicle-personalization.md): how a car's profile, traits and advice are built.
 - [Performance audit](audits/performance-audit.md): measurements and fixes from December 2026.
