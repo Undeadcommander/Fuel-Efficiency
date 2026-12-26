@@ -74,7 +74,7 @@ describe('trafficControls edge cache', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(store.put).toHaveBeenCalledTimes(1);
     const [key, bytes, ttl] = vi.mocked(store.put).mock.calls[0];
-    expect(key).toMatch(/^ovp:v1:tc:/);
+    expect(key).toMatch(/^ovp:v2:tc:/);
     expect(ttl).toBe(7 * 24 * 3600);
     const stored = JSON.parse(new TextDecoder().decode(bytes));
     expect(stored.nodes).toHaveLength(1);

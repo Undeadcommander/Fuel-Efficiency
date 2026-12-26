@@ -43,7 +43,7 @@ export function LightsView({ plan, route, loading, onBack }: { plan: DrivePlan; 
             : loading
               ? 'Checking stop signs and lights…'
               : 'Light data is not available for this route. The plan uses the usual settings below.'}
-          {lights.length > counted && ' Lights at the same junction count as one.'}
+          {lights.length > counted && ' Each junction counts once. Lights at your destination are part of arriving.'}
         </p>
       </div>
       {lights.length > 0 && (

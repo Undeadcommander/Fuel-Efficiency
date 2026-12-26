@@ -1,8 +1,7 @@
 /** WORKSTREAM C: the candidate routes as a radio list, best for the user's style first. */
 import type { KeyboardEvent } from 'react';
-import { unknownControlSpans, validControls } from '../../engine/cues/features';
-import { isLight } from '../../shared/signals';
-import type { ScoredRoute, TrafficControl, VehicleProfile } from '../../shared/types';
+import { unknownControlSpans } from '../../engine/cues/features';
+import type { ScoredRoute, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatMiles } from '../../shared/units';
 import { costBandText, fuelBandText, mpgBandText } from './planFormat';
 
@@ -19,15 +18,9 @@ function delayText(delayS: number) {
   return <span className={min >= 10 ? 'route-delay is-long' : 'route-delay'}>+{min} min traffic</span>;
 }
 
-function summarizeRouteControls(controls: TrafficControl[]): string {
-  let lights = 0;
-  let stops = 0;
-  let yields = 0;
-  for (const c of controls) {
-    if (isLight(c.kind)) lights++;
-    else if (c.kind === 'stop-sign' || c.kind === 'all-way-stop') stops++;
-    else if (c.kind === 'yield') yields++;
-  }
+function summarizeRouteControls(controls: NonNullable<ScoredRoute['controls']>): string {
+  const { stopSigns: stops, yields } = controls;
+  const lights = controls.signals + controls.pedestrianSignals;
   const parts: string[] = [];
   parts.push(`${lights} ${lights === 1 ? 'light' : 'lights'}`);
   parts.push(`${stops} ${stops === 1 ? 'stop sign' : 'stop signs'}`);
@@ -92,9 +85,9 @@ export function RouteComparison({ scored, selectedRouteId, vehicle, onSelect }: 
                 </div>
                 <Meter label="Fun" value={s.funScore} kind="fun" />
                 <Meter label="Efficiency" value={s.efficiencyScore} kind="eco" />
-                {validControls(s.route) !== undefined && (
+                {s.controls && (
                   <div className="route-controls subtle">
-                    {summarizeRouteControls(validControls(s.route)!)}
+                    {summarizeRouteControls(s.controls)}
                     {unknownControlSpans(s.route).length > 0 && ' · part of route not loaded'}
                   </div>
                 )}

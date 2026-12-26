@@ -474,7 +474,7 @@ export function siteStopChance(site: ControlSite, signals: SignalSettings): numb
 export function siteWaitS(site: ControlSite, signals: SignalSettings): number {
   if (site.certain) return stopWaitS(site.control, signals);
   if (site.inJam) return 0;
-  if (site.control.kind === 'signal' && signals.waitOverrides?.[controlKey(site.control)] !== undefined) return waitOf(site.control, signals);
+  if (isLight(site.control.kind) && signals.waitOverrides?.[controlKey(site.control)] !== undefined) return waitOf(site.control, signals);
   let w = 0;
   for (const c of site.members) w = Math.max(w, waitOf(c, signals));
   return w;

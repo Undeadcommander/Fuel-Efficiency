@@ -128,6 +128,19 @@ describe('RouteMap (contract used by the plan view)', () => {
     expect(screen.getByTitle('Yield sign at Kings Mountain Rd')).toBeInTheDocument();
   });
 
+  it('keeps a traffic light above an overlapping cue unless that cue is selected', async () => {
+    const alma = SAMPLE_ECO_ROUTE.trafficControls!.find((c) => c.crossStreet === 'Alma St')!;
+    const cue = { ...cues[0], lat: alma.lat, lng: alma.lng, atDistanceM: alma.distanceM };
+    const props = { routes: [SAMPLE_ECO_ROUTE], selectedRouteId: 'sample-eco', cues: [cue] };
+    const { rerender } = render(<RouteMap {...props} />);
+    const light = await screen.findByTitle(/Traffic light at Alma St/);
+    const coast = screen.getByTitle('Coast: Lift off early');
+    expect(light.parentElement).toBe(coast.parentElement);
+    expect(Number(light.style.zIndex)).toBeGreaterThan(Number(coast.style.zIndex));
+    rerender(<RouteMap {...props} activeCueId={cue.id} />);
+    expect(Number(coast.style.zIndex)).toBeGreaterThan(Number(light.style.zIndex));
+  });
+
   it('opens a light popup on marker click, updates signal override, and clears it with Use default', async () => {
     const alma = SAMPLE_ECO_ROUTE.trafficControls!.find((c) => c.crossStreet === 'Alma St')!;
     const almaKey = signalKey(alma);
@@ -145,7 +158,7 @@ describe('RouteMap (contract used by the plan view)', () => {
 
     const input = await screen.findByLabelText('Red chance %');
     expect(input).toHaveValue(40);
-    // In Leaflet's popup pane, above the cue markers (not the lower rm-controls pane).
+    // In Leaflet's popup pane, above the cue markers.
     expect(input.closest('.leaflet-popup-pane')).not.toBeNull();
     const useDefaultBtn = screen.getByRole('button', { name: 'Use default red chance for Traffic light at Alma St' });
     expect(useDefaultBtn).toBeDisabled();

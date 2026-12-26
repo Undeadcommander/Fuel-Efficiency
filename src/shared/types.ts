@@ -664,6 +664,8 @@ export interface SignalSettings {
 
 export interface ScoredRoute {
   route: RouteCandidate;
+  /** Same intersection counts and costs as the drive plan, after grouping and arrival handling. */
+  controls?: DrivePlan['controls'];
   fuel: FuelEstimate;
   timeS: number;
   /** 0-100: how engaging the roads are (curvature, elevation change, flow). */

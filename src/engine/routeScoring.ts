@@ -320,6 +320,7 @@ export function scoreRoutes(
     const shown = [...reasons.slice(0, Math.max(1, 5 - tail.length)), ...tail];
     return {
       route: r.route,
+      controls: r.analysis.controls,
       fuel: r.fuel,
       timeS: r.timeS,
       funScore: r.fun.score,

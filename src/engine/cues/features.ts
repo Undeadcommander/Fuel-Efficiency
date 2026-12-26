@@ -2,7 +2,7 @@
  * WORKSTREAM C: road features the planner and the scorer reason about:
  * hills (climbs/descents), twisty sections, stops and slow maneuvers.
  */
-import { stopWaitS } from '../../shared/signals';
+import { CONTROL_CLUSTER_RADIUS_M, stopWaitS } from '../../shared/signals';
 import type { Maneuver, RouteCandidate, TrafficControl, TrafficControlKind } from '../../shared/types';
 import { gridIndex, type RouteGrid } from './sampling';
 
@@ -157,7 +157,7 @@ export const CONTROL_MERGE_RADIUS_M = 90;
  * roads get two, a crosswalk light sits next to the junction). Each such intersection is counted, costed
  * and cued once. Controls this close to the destination are part of arriving and are not counted.
  */
-export const CONTROL_CLUSTER_RADIUS_M = 50;
+export { CONTROL_CLUSTER_RADIUS_M };
 
 /**
  * One intersection with traffic controls, as the car meets it.

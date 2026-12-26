@@ -26,6 +26,16 @@ Stop signs and lights come from our own US files (`server/lib/controlPacks.ts`, 
 docs/data-sources.md), with the unreliable public Overpass servers only as fallback; the store retries missing ones.
 ```
 
+`server/lib/trafficControls.ts` matches each route independently, including each pass on a return trip.
+At a turn the approach road takes precedence. At merges, the approach before a sign distinguishes ramp
+traffic from passing traffic. A through route missing a mapped light can use two inward-facing signals on
+opposite sides of the same intersection. A signalized crosswalk on a straight or turning route can also
+identify a vehicle light through shared OSM junctions. A lone side-street signal is insufficient.
+Direct matches take precedence. The server groups markers within 35 m of the strongest control.
+The engine groups nearby controls into planned junctions (50 m) and folds destination controls into
+arrival. Route comparison uses `ScoredRoute.controls` from that same analysis. The map and the lights
+list retain arrival markers for awareness.
+
 ## Shell, screens & shared map
 
 Shell and screens ("Open map" design, 2026-12): `src/shell/TopBar.tsx` holds the setup summary (car, trip, leaving, style;
@@ -59,6 +69,8 @@ waits up to 1.5 s for them so the road changes once.
 The style slider has one stop per level in `EFFICIENCY_LEVELS`; saved in-between values snap to the nearest on load.
 A light more likely red than green (`plansToStop` in `src/engine/cues/controls.ts`) is drawn as a stop in the plan's speeds
 and worded as one; fuel and time stay expected values.
+Traffic controls share Leaflet's marker pane with cues. Controls sit above ordinary cues so the light editor
+stays clickable at overview zoom. The selected cue and trip pins take precedence over controls.
 Every map shades the hills over the basemap (`src/features/map/ReliefLayer.tsx`, `relief.ts`): open elevation tiles through
 `/api/tiles/terrain` (the source sends no CORS headers), decoded by `src/shared/terrariumPng.ts` and shaded in a Web Worker (`relief.worker.ts`). Never read them back from a
 canvas: Brave alters those pixels, which turns into false peaks.

@@ -410,7 +410,7 @@ describe('r2Controls', () => {
         // Control node at index 10 (200 m)
         { type: 'node', id: nodeIds[10], lat: coords[10].lat, lon: coords[10].lng, tags: { highway: 'traffic_signals', source: 'survey' } },
         // Way referencing node IDs without inline geometry
-        { type: 'way', id: 777, nodes: nodeIds, tags: { highway: 'primary', name: 'El Camino Real', surface: 'asphalt' } },
+        { type: 'way', id: 777, nodes: nodeIds, tags: { highway: 'primary', name: 'El Camino Real', bridge: 'yes', layer: '1', surface: 'asphalt' } },
       ]);
       expect([...tiles.keys()]).toEqual(['374_-1222']);
       const pack = encodePack([['374_-1222', gzipSync(JSON.stringify(compactTile(tiles.get('374_-1222')!)))]]);
@@ -422,7 +422,8 @@ describe('r2Controls', () => {
       expect(payload.nodes[0].tags).toEqual({ highway: 'traffic_signals' });
       expect(payload.ways).toHaveLength(1);
       expect(payload.ways[0].geometry!.length).toBeLessThanOrEqual(6);
-      expect(payload.ways[0].tags).toEqual({ highway: 'primary', name: 'El Camino Real' });
+      // Keep grade separation for cross-road inference. A directly matched light on a bridge still counts.
+      expect(payload.ways[0].tags).toEqual({ highway: 'primary', name: 'El Camino Real', bridge: 'yes', layer: '1' });
 
       const route = makeRoute([atRoute(0), atRoute(400)]);
       expect(await addTrafficControls([route])).toBeUndefined();

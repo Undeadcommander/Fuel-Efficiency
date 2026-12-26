@@ -18,10 +18,9 @@
  *    candidates are packed into shared calls. Five similar candidates cost
  *    about as many calls as one or two, and a later request reuses any cached
  *    corridor even when candidate order or chunk boundaries change.
- *  - Coverage guarantee: a chunk asks for nodes within AROUND_RADIUS_M (25 m)
- *    of its simplified polyline. A route sample within COVER_TOL_M (9 m) of it,
- *    plus half the sample spacing (4 m), plus the match radius (12 m) is 25 m,
- *    so every node the matcher could use for that route is in the chunk.
+ *  - A route sample can be COVER_TOL_M (9 m) from the simplified polyline,
+ *    plus half the sample spacing (4 m). Add that margin to the match radius
+ *    so a shared corridor includes the same evidence as a separate request.
  *
  * Caps (decided for long trips)
  *  - At most MAX_OVERPASS_CALLS (8) new calls per request, each <= CHUNK_MAX_M
@@ -99,7 +98,8 @@
  * gets a single warning instead.
  */
 import { TRAFFIC_CONTROLS_PARTIAL_WARNING, TRAFFIC_CONTROLS_SKIPPED_WARNING, TRAFFIC_CONTROLS_WARNING } from '../../src/shared/trafficWarnings';
-import { bearingDeg, haversineM, pointAtDistance } from '../../src/shared/geo';
+import { bearingDeg, haversineM, indexAtDistance, pointAtDistance } from '../../src/shared/geo';
+import { CONTROL_CLUSTER_RADIUS_M } from '../../src/shared/signals';
 import type {
   LatLng,
   ManeuverType,
@@ -194,7 +194,6 @@ const CHUNK_MAX_POINTS = 80;
 const MAX_CANDIDATE_QUERY_M = 600_000;
 const MIN_INTERIOR_SPAN_M = 150;
 const SIMPLIFY_TOLERANCE_M = 8;
-const AROUND_RADIUS_M = 25;
 const COVER_SAMPLE_M = 8;
 const COVER_TOL_M = 9;
 const COVER_PAD_M = 40;
@@ -228,6 +227,17 @@ const CACHE_MAX_BYTES = 12 * 1024 * 1024;
 
 // Matching
 const MAX_MATCH_DIST_M = 12;
+/** Allow about one lane of disagreement between the provider's path and a shared OSM junction. */
+const MAX_JUNCTION_OFFSET_M = 6;
+/** Geometry retained on each side of a control. Also bounds the search for corroborating signals. */
+const WAY_TRIM_MARGIN_M = 30;
+/** Maximum spacing along a road between two parts of an inferred junction. */
+const MAX_JUNCTION_SPAN_M = 25;
+/** A short connecting road across the median may be missing from the trimmed signal ways. */
+const MAX_MEDIAN_GAP_M = 15;
+const CORRIDOR_MARGIN_M = COVER_TOL_M + COVER_SAMPLE_M / 2;
+const AROUND_RADIUS_M = MAX_MATCH_DIST_M + CORRIDOR_MARGIN_M;
+const SIGNAL_RADIUS_M = WAY_TRIM_MARGIN_M + CORRIDOR_MARGIN_M;
 /** Service roads (driveways, parking aisles, frontage lanes) must be this close to count as the route's road. */
 const SERVICE_MAX_MATCH_DIST_M = 4;
 const MAX_BEARING_DIFF_DEG = 35;
@@ -303,7 +313,7 @@ const CELL_DEG = 0.004; // ~445 m north-south
 const cellKeyOf = (lat: number, lng: number) => Math.floor(lat / CELL_DEG) * 100_000 + Math.floor(lng / CELL_DEG);
 
 /** Distance in meters from (lat, lng) to segment `seg` of a flat [lat, lng, ...] polyline. */
-function segDistM(lat: number, lng: number, a: Float64Array, seg: number): number {
+function segDistM(lat: number, lng: number, a: ArrayLike<number>, seg: number): number {
   const kx = M_PER_DEG * Math.cos(lat * DEG);
   const i = seg * 2;
   const ax = (a[i + 1] - lng) * kx;
@@ -1031,7 +1041,8 @@ export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly 
   const aroundLines = pieces.flatMap((pts) => {
     const coords = pts.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',');
     return [
-      `  node["highway"~"^(traffic_signals|stop|give_way)$"](around:${AROUND_RADIUS_M},${coords});`,
+      `  node["highway"="traffic_signals"](around:${SIGNAL_RADIUS_M},${coords});`,
+      `  node["highway"~"^(stop|give_way)$"](around:${AROUND_RADIUS_M},${coords});`,
       `  node["highway"="crossing"]["crossing"="traffic_signals"](around:${AROUND_RADIUS_M},${coords});`,
       `  node["highway"="crossing"]["crossing:signals"="yes"](around:${AROUND_RADIUS_M},${coords});`,
     ];
@@ -1077,6 +1088,9 @@ const WAY_TAG_KEYS = [
   'highway',
   'oneway',
   'junction',
+  'bridge',
+  'tunnel',
+  'layer',
   'name',
   'ref',
   'service',
@@ -1088,8 +1102,6 @@ const WAY_TAG_KEYS = [
   'turn:lanes:backward',
   'maxspeed',
 ] as const;
-/** Geometry kept on each side of a control node: enough for the >= 10 m bearing walk in wayBearingsAt. */
-const WAY_TRIM_MARGIN_M = 30;
 /** Max walk distance forward from an approach-mounted stop/yield node to find its cross-street junction. */
 const CROSS_WALK_MAX_M = 30;
 /** Overpass `around` radius around stop/yield nodes so crossing ways at nearby junctions are returned. */
@@ -1289,7 +1301,7 @@ function storeChunk(key: string, chunk: ParsedChunk): void {
 
 // Shared (cross-isolate) persistence of parsed Overpass chunks. OSM data only; the corridor is rebuilt from the
 // requesting chunk's own pieces, so only the sanitized nodes and ways are stored (plain JSON, no Maps/typed arrays).
-const EDGE_KEY_PREFIX = 'ovp:v1:';
+const EDGE_KEY_PREFIX = 'ovp:v2:'; // v1 did not include the wider signal corridor
 const EDGE_TTL_S = CACHE_TTL_MS / 1000;
 /** A slow edge-cache read must never delay the Overpass call it tries to save. */
 const EDGE_LOOKUP_BUDGET_MS = 600;
@@ -1510,8 +1522,16 @@ function isWayEnd(ref: ParentWayRef): boolean {
 interface RouteProjection {
   distanceM: number;
   perpDistM: number;
-  /** Route segment bearing(s) near this pass (includes adjacent segment when within 0.5 m of a corner vertex). */
+  /** Route segment bearings at this pass, including the incoming segment at a turn. */
   bearings: number[];
+  /** A nearby turn just before this point, useful only at a node shared by both roads. */
+  turnIn?: number;
+}
+
+interface RouteHit {
+  distanceM: number;
+  perpDistM: number;
+  bearing: number;
 }
 
 /** Segment index of a route, bucketed by ~110 m cells (built once per matchControls call). */
@@ -1541,8 +1561,8 @@ function buildRouteGrid(points: readonly RoutePoint[]): RouteGrid {
   return grid;
 }
 
-/** Finds each distinct pass of `routePoints` within `MAX_MATCH_DIST_M` of `p`. */
-function projectOntoRoute(p: LatLng, routePoints: readonly RoutePoint[], grid: RouteGrid): RouteProjection[] {
+/** Finds each distinct pass of `routePoints` within `radiusM` of `p`. */
+function projectOntoRoute(p: LatLng, routePoints: readonly RoutePoint[], grid: RouteGrid, radiusM: number): RouteProjection[] {
   if (routePoints.length < 2) return [];
   const cosLat = Math.cos(p.lat * DEG);
   const kx = M_PER_DEG * cosLat;
@@ -1557,7 +1577,7 @@ function projectOntoRoute(p: LatLng, routePoints: readonly RoutePoint[], grid: R
   }
   if (!segs.size) return [];
 
-  const hits: Array<{ distanceM: number; perpDistM: number; bearing: number }> = [];
+  const hits: RouteHit[] = [];
   for (const i of [...segs].sort((x, y) => x - y)) {
     const a = routePoints[i];
     const b = routePoints[i + 1];
@@ -1573,7 +1593,7 @@ function projectOntoRoute(p: LatLng, routePoints: readonly RoutePoint[], grid: R
     if (!(len2 > 1e-4)) continue;
     const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
     const perpDistM = Math.hypot(ax + t * dx, ay + t * dy);
-    if (!(perpDistM <= MAX_MATCH_DIST_M)) continue;
+    if (!(perpDistM <= radiusM)) continue;
 
     const distanceM = a.distanceM + t * (b.distanceM - a.distanceM);
     if (!Number.isFinite(distanceM)) continue;
@@ -1583,26 +1603,42 @@ function projectOntoRoute(p: LatLng, routePoints: readonly RoutePoint[], grid: R
 
   if (!hits.length) return [];
 
-  // Group hits into distinct passes along the route so out-and-back routes match each pass separately.
   hits.sort((u, v) => u.distanceM - v.distanceM);
-  const passes: Array<typeof hits> = [];
+  if (radiusM === MAX_MATCH_DIST_M || hits.length === 1) return groupRouteHits(hits);
+  // The wider search for cross streets must never join two direct passes into one. Keep a wider
+  // pass only when the route never comes within ordinary matching distance on that pass.
+  const direct = hits.filter((h) => h.perpDistM <= MAX_MATCH_DIST_M);
+  if (direct.length === hits.length || !direct.length) return groupRouteHits(hits);
+  return [...groupRouteHits(direct), ...groupRouteHits(hits).filter((p) => p.perpDistM > MAX_MATCH_DIST_M)];
+}
+
+/** Group hits into distinct passes along the route so out-and-back routes match each pass separately. */
+function groupRouteHits(hits: RouteHit[]): RouteProjection[] {
+  const passes: RouteHit[][] = [];
   for (const h of hits) {
     const cur = passes.at(-1);
-    if (cur && h.distanceM - cur.at(-1)!.distanceM <= PASS_SEPARATION_M) cur.push(h);
+    // A tight turnaround can put two opposing passes inside the search circle at once.
+    if (cur && h.distanceM - cur.at(-1)!.distanceM <= PASS_SEPARATION_M &&
+      !(h.distanceM - cur[0].distanceM > 1 && angleDiffDeg(h.bearing, cur[0].bearing) > 135)) cur.push(h);
     else passes.push([h]);
   }
 
   return passes.map((group) => {
     let best = group[0];
     for (const h of group) if (h.perpDistM < best.perpDistM) best = h;
-    // If at a corner vertex (multiple segments nearly tied for closest), allow all nearly-tied bearings.
+    // At a corner, keep both nearly tied bearings. A slightly offset turn is weaker evidence:
+    // it must never displace the bearings of a corner the route actually passes through.
     const bearings = [best.bearing];
+    let turnIn: number | undefined;
     for (const h of group) {
-      if (Math.abs(h.perpDistM - best.perpDistM) <= 0.5 && Math.abs(h.distanceM - best.distanceM) <= 1) {
+      const aheadM = best.distanceM - h.distanceM;
+      if (Math.abs(h.perpDistM - best.perpDistM) <= 0.5 && Math.abs(aheadM) <= 1) {
         if (!bearings.some((brg) => angleDiffDeg(brg, h.bearing) < 5)) bearings.push(h.bearing);
+      } else if (aheadM > 0 && aheadM <= MAX_JUNCTION_OFFSET_M && h.perpDistM <= MAX_JUNCTION_OFFSET_M && axisDiffDeg(h.bearing, best.bearing) >= 45) {
+        turnIn = h.bearing;
       }
     }
-    return { distanceM: best.distanceM, perpDistM: best.perpDistM, bearings };
+    return { distanceM: best.distanceM, perpDistM: best.perpDistM, bearings, turnIn };
   });
 }
 
@@ -1950,6 +1986,290 @@ function mergeLightFeatures(primary: LightOsmFeatures | undefined, secondary: Li
   };
 }
 
+interface Alignment {
+  way: OverpassWay;
+  nodeIndex: number;
+  hasNext: boolean;
+  routeBrg: number;
+  travelAlongWay: 'forward' | 'backward';
+  diff: number;
+}
+
+interface ControlMatch {
+  control: TrafficControl;
+  features?: LightOsmFeatures;
+  /** Crossing road at a vehicle light connected to this walk along the driver's approach. */
+  junction?: OverpassWay;
+}
+
+interface CrossSignal {
+  way: OverpassWay;
+  distanceM: number;
+  bearing: number;
+  side: number;
+  /** A vertex on the route, where this arm either ends, connects to the route, or continues. */
+  junction?: 'end' | 'shared' | 'through';
+  /** Signed distance from an approach endpoint to the route. Positive when it stops short. */
+  endGapM?: number;
+}
+
+const vertex = (way: OverpassWay, i: number): LatLng => {
+  const p = way.geometry![i];
+  return { lat: p.lat, lng: p.lon };
+};
+
+/** Just before a merge a ramp and the through road can share a bearing. Check the approach farther back. */
+function followsRamp(
+  points: RoutePoint[],
+  distanceM: number,
+  { way, nodeIndex, travelAlongWay }: Alignment,
+): boolean {
+  const step = travelAlongWay === 'forward' ? -1 : 1;
+  const back = Math.min(distanceM, APPROACH_LOOKBACK_M);
+  let p = vertex(way, nodeIndex);
+  let d = 0;
+  for (let i = nodeIndex + step; i >= 0 && i < way.geometry!.length && d < back; i += step) {
+    const q = vertex(way, i);
+    const length = haversineM(p, q);
+    if (length < 0.01) continue;
+    const t = Math.min(1, (back - d) / length);
+    p = { lat: p.lat + t * (q.lat - p.lat), lng: p.lng + t * (q.lng - p.lng) };
+    d += t * length;
+  }
+  return haversineM(p, pointAtDistance(points, distanceM - d)) <= MAX_MATCH_DIST_M;
+}
+
+function isGradeSeparated(way: OverpassWay): boolean {
+  const { bridge, tunnel, layer } = way.tags ?? {};
+  return (!!bridge && bridge !== 'no') || (!!tunnel && tunnel !== 'no') || (!!layer && layer !== '0');
+}
+
+function isJunctionRoad(way: OverpassWay): boolean {
+  return /^(trunk|primary|secondary|tertiary|unclassified|residential)$/.test(way.tags?.highway ?? '') &&
+    !way.tags?.junction && !isGradeSeparated(way);
+}
+
+/** A vehicle signal can also mark a crossing. A pedestrian-only light cannot confirm another approach. */
+function isVehicleSignal(tags: OverpassNode['tags']): tags is Record<string, string> {
+  return tags?.highway === 'traffic_signals' && tags.traffic_signals !== 'pedestrian_crossing' && isSignalControlNode(tags);
+}
+
+/** A divided road can change names at the junction (Library Ave becomes Capitol Trl on DE 72). */
+function sameRoad(a: OverpassWay, b: OverpassWay): boolean {
+  if (a.id === b.id || (a.tags?.name && a.tags.name === b.tags?.name)) return true;
+  const refs = b.tags?.ref?.split(';').map((s) => s.trim());
+  return !!a.tags?.ref?.split(';').some((s) => s.trim() && refs?.includes(s.trim()));
+}
+
+/** Only an inward-facing signal can be half of a pair across a through route. */
+function crossSignal(
+  { way, index }: ParentWayRef,
+  pass: RouteProjection,
+  points: RoutePoint[],
+  dirTag: string | undefined,
+  waysByNode: Map<number, ParentWayRef[]>,
+): CrossSignal | undefined {
+  const { distanceM, perpDistM } = pass;
+  if (perpDistM < 2 || !isJunctionRoad(way) || (!isOnewayWay(way) && !dirTag)) return;
+  const at = pointAtDistance(points, distanceM);
+  const before = pointAtDistance(points, distanceM - MAX_JUNCTION_SPAN_M);
+  const after = pointAtDistance(points, distanceM + MAX_JUNCTION_SPAN_M);
+  // A route that only comes up to the corner or takes a slip lane need not go through the lights.
+  if (haversineM(at, after) < MAX_MATCH_DIST_M || angleDiffDeg(bearingDeg(before, at), bearingDeg(at, after)) > 30) return;
+  const p = vertex(way, index);
+  const towardRoute = bearingDeg(p, at);
+  const routeBearing = bearingDeg(before, after);
+  const side = Math.sign(Math.sin((towardRoute - routeBearing) * DEG));
+  for (const step of [1, -1] as const) {
+    const travel = step === 1 ? 'forward' : 'backward';
+    if (!onewayAllows(way, travel)) continue;
+    const bearing = wayOutBearing(way, index, step, NaN);
+    if (!(angleDiffDeg(bearing, towardRoute) <= MAX_BEARING_DIFF_DEG) || !directionMatches(dirTag, travel, bearing)) continue;
+    if (!isOnewayWay(way) && directionMatches(dirTag, step === 1 ? 'backward' : 'forward', (bearing + 180) % 360)) continue;
+    let reaches = false;
+    let endGapM: number | undefined;
+    let junction: CrossSignal['junction'];
+    for (let i = index + step; i >= 0 && i < way.geometry!.length; i += step) {
+      const q = vertex(way, i);
+      const prev = vertex(way, i - step);
+      const gap = segDistM(at.lat, at.lng, [prev.lat, prev.lng, q.lat, q.lng], 0);
+      if (gap <= MAX_MEDIAN_GAP_M && gap < perpDistM) reaches = true;
+      // Trimming keeps the first vertex beyond the margin. Its segment is useful, its apparent
+      // endpoint is not evidence of a junction. A continuous way can have a shared vertex instead.
+      const trimmed = haversineM(p, q) >= WAY_TRIM_MARGIN_M;
+      const end = !trimmed && isWayEnd({ way, index: i });
+      const peers = way.nodes && waysByNode.get(way.nodes[i]);
+      if (end) {
+        // The section between the abutments, rather than its approaches, carries the bridge tag.
+        if (peers?.some((r) => isGradeSeparated(r.way) && wayBearingsAt(r.way, r.index).some((b) =>
+          axisDiffDeg(b, bearing) <= MAX_BEARING_DIFF_DEG))) return;
+        const toward = Math.sin((bearingDeg(q, at) - routeBearing) * DEG) * side;
+        endGapM = toward * haversineM(q, at);
+      }
+      if (haversineM(q, at) <= MAX_JUNCTION_OFFSET_M) {
+        reaches = true;
+        if (peers?.some((r) => r.way.id !== way.id && isJunctionRoad(r.way) &&
+          wayBearingsAt(r.way, r.index).some((b) => axisDiffDeg(b, routeBearing) <= MAX_BEARING_DIFF_DEG))) {
+          junction = 'shared';
+          break;
+        }
+        junction = end ? 'end' : 'through';
+      }
+      if (trimmed) break;
+    }
+    if (reaches) return { way, distanceM, bearing, side, junction, endGapM };
+  }
+}
+
+function opposingJunctionArms(a: CrossSignal, b: CrossSignal): boolean {
+  if (a.side === b.side || angleDiffDeg(a.bearing, b.bearing) < 150 || !sameRoad(a.way, b.way)) return false;
+  if (a.junction === 'shared' || b.junction === 'shared') return true;
+  if (a.way.id === b.way.id) return false;
+  // Use the total gap so a lane offset cannot hide a missing bridge span. A numbered road
+  // changing names across a median gives independent evidence of a junction.
+  if (a.endGapM !== undefined && b.endGapM !== undefined && a.endGapM + b.endGapM > MAX_JUNCTION_OFFSET_M) {
+    if (!a.way.tags?.name || !b.way.tags?.name || a.way.tags.name === b.way.tags.name) return false;
+  }
+  if (a.junction === 'end' || b.junction === 'end') return true;
+  return !!a.junction && !!b.junction && isOnewayWay(a.way) && isOnewayWay(b.way);
+}
+
+/** Look along an actual crossing road, including any shape vertices in the median of a divided road. */
+function signalAcrossJunction(
+  { way: approach, routeBrg }: Alignment, at: LatLng, cross: ParentWayRef,
+  nodes: Map<number, OverpassNode>, waysByNode: Map<number, ParentWayRef[]>,
+): boolean {
+  const { way, index } = cross;
+  if (!way.nodes) return false;
+  const junction = vertex(way, index);
+  for (const step of [1, -1] as const) {
+    let span = 0;
+    for (let i = index + step; i >= 0 && i < way.nodes.length; i += step) {
+      const p = vertex(way, i);
+      span += haversineM(vertex(way, i - step), p);
+      if (span > MAX_JUNCTION_SPAN_M) break;
+      const tags = nodes.get(way.nodes[i])?.tags;
+      if (!isVehicleSignal(tags) || haversineM(p, at) > WAY_TRIM_MARGIN_M) continue;
+      const dir = tags['traffic_signals:direction'] ?? tags.direction;
+      const travel = step === 1 ? 'backward' : 'forward';
+      if (span <= MAX_MATCH_DIST_M && onewayAllows(way, travel) && directionMatches(dir, travel, bearingDeg(p, junction))) return true;
+      // A junction light on the opposite carriageway can govern both directions. The median
+      // road itself may be one-way in either direction. An explicit facing must still be obeyed.
+      if (dir || !isOnewayWay(approach)) continue;
+      if (waysByNode.get(way.nodes[i])?.some((r) => isJunctionRoad(r.way) && isOnewayWay(r.way) && sameRoad(approach, r.way) &&
+        wayBearingsAt(r.way, r.index).some((b) => axisDiffDeg(b, routeBrg) <= MAX_BEARING_DIFF_DEG &&
+          !onewayAllows(r.way, angleDiffDeg(b, routeBrg) < 90 ? 'forward' : 'backward')))) return true;
+    }
+  }
+  return false;
+}
+
+/** A sharp turn inside wide lanes can cut diagonally across the corner of the mapped centerlines. */
+function turnsAtJunction(points: RoutePoint[], fromM: number, toM: number, junction: LatLng): boolean {
+  const start = Math.max(1, indexAtDistance(points, Math.min(fromM, toM)));
+  const end = Math.min(points.length - 2, indexAtDistance(points, Math.max(fromM, toM)));
+  for (let i = start; i <= end; i++) {
+    const p = points[i];
+    if (p.distanceM < Math.min(fromM, toM) || haversineM(junction, p) > Math.SQRT2 * MAX_MATCH_DIST_M) continue;
+    if (axisDiffDeg(bearingDeg(points[i - 1], p), bearingDeg(p, points[i + 1])) >= 45) return true;
+  }
+  return false;
+}
+
+/**
+ * Follow the driver's road from a signalized crosswalk to a shared junction. This also works on a
+ * turn. A separate slip lane can get close to both crosswalks while missing the junction entirely.
+ */
+function crosswalkJunction(
+  alignment: Alignment, pass: RouteProjection, points: RoutePoint[],
+  nodes: Map<number, OverpassNode>, waysByNode: Map<number, ParentWayRef[]>,
+): OverpassWay | 'bypass' | undefined {
+  const { way, nodeIndex, travelAlongWay, routeBrg } = alignment;
+  if (!way.nodes || way.nodes.length !== way.geometry!.length || !isJunctionRoad(way)) return;
+  for (const sign of [1, -1]) {
+    const step = travelAlongWay === 'forward' ? sign : -sign;
+    let d = 0;
+    for (let i = nodeIndex + step; i >= 0 && i < way.nodes.length; i += step) {
+      const junction = vertex(way, i);
+      d += haversineM(vertex(way, i - step), junction);
+      const routeM = pass.distanceM + sign * d;
+      if (d > MAX_JUNCTION_SPAN_M || routeM < 0 || routeM > points.at(-1)!.distanceM) break;
+      const tags = nodes.get(way.nodes[i])?.tags;
+      const at = pointAtDistance(points, routeM);
+      const onRoute = haversineM(junction, at) <= MAX_MATCH_DIST_M || turnsAtJunction(points, pass.distanceM, routeM, junction);
+      if (!onRoute && isVehicleSignal(tags) && pass.perpDistM > MAX_JUNCTION_OFFSET_M) return 'bypass';
+      if (!onRoute) continue;
+      const roads = waysByNode.get(way.nodes[i])?.filter((r) => r.way.id !== way.id && isJunctionRoad(r.way) &&
+        wayBearingsAt(r.way, r.index).some((b) => axisDiffDeg(b, routeBrg) >= 50));
+      if (!roads?.length) continue;
+      // Never follow the old road past a junction the driver has already turned at.
+      if (sign < 0) break;
+      for (const cross of roads) {
+        if (isVehicleSignal(tags) && directionMatches(tags['traffic_signals:direction'] ?? tags.direction, travelAlongWay, routeBrg)) return cross.way;
+        if (signalAcrossJunction(alignment, at, cross, nodes, waysByNode)) return cross.way;
+      }
+      break;
+    }
+  }
+}
+
+function crossFeatures(way: OverpassWay): LightOsmFeatures {
+  return { crossHighway: way.tags?.highway, crossLanes: parseCrossApproachLanes(way) };
+}
+
+/** Direct vehicle controls take precedence. A yield at a different junction need not hide the light. */
+function hasDirectControl(matches: ControlMatch[], first: number, d: number): boolean {
+  for (let j = first; j < matches.length && matches[j].control.distanceM <= d + CONTROL_CLUSTER_RADIUS_M; j++) {
+    const c = matches[j].control;
+    if (c.kind === 'pedestrian-signal') continue;
+    if (c.kind !== 'yield' || Math.abs(c.distanceM - d) <= CLUSTER_RADIUS_M) return true;
+  }
+  return false;
+}
+
+function recoverJunctionSignals(points: RoutePoint[], matches: ControlMatch[], signals: CrossSignal[], startLightM: number): void {
+  if (!signals.length && !matches.some((m) => m.junction)) return;
+  matches.sort((a, b) => a.control.distanceM - b.control.distanceM);
+  let first = 0;
+  for (const walk of matches) {
+    const d = walk.control.distanceM;
+    if (!walk.junction || d - startLightM <= CONTROL_CLUSTER_RADIUS_M) continue;
+    while (matches[first].control.distanceM < d - CONTROL_CLUSTER_RADIUS_M) first++;
+    if (hasDirectControl(matches, first, d)) continue;
+    // Keep the driver's actual stop line, settings key and approach attributes.
+    walk.control.kind = 'signal';
+    walk.control.crossStreet = wayDisplayName(walk.junction);
+    walk.features = mergeLightFeatures(walk.features, crossFeatures(walk.junction));
+  }
+
+  // Pair only opposing inward-facing arms on the same road. A single continuous way needs a
+  // shared junction vertex. Two separate carriageways can also confirm each other's geometry.
+  signals.sort((a, b) => a.distanceM - b.distanceM || a.way.id - b.way.id);
+  const recovered: ControlMatch[] = [];
+  first = 0;
+  for (let i = 0; i < signals.length; i++) {
+    const a = signals[i];
+    const d = a.distanceM;
+    if (d - (recovered.at(-1)?.control.distanceM ?? startLightM) <= CONTROL_CLUSTER_RADIUS_M) continue;
+    while (first < matches.length && matches[first].control.distanceM < d - CONTROL_CLUSTER_RADIUS_M) first++;
+    if (hasDirectControl(matches, first, d)) continue;
+    for (let j = i + 1; j < signals.length && signals[j].distanceM - d <= MAX_JUNCTION_SPAN_M; j++) {
+      const b = signals[j];
+      if (!opposingJunctionArms(a, b)) continue;
+      const { lat, lng } = pointAtDistance(points, d);
+      const crossStreet = wayDisplayName(a.way.tags?.name || !b.way.tags?.name ? a.way : b.way);
+      const [major, minor] = highwayRank(a.way) <= highwayRank(b.way) ? [a.way, b.way] : [b.way, a.way];
+      const features = mergeLightFeatures(crossFeatures(major), crossFeatures(minor))!;
+      if (highwayRank(major) === highwayRank(minor)) {
+        features.crossLanes = Math.max(parseCrossApproachLanes(major) ?? 0, parseCrossApproachLanes(minor) ?? 0) || undefined;
+      }
+      recovered.push({ control: { lat, lng, distanceM: d, kind: 'signal', ...(crossStreet && { crossStreet }) }, features });
+      break;
+    }
+  }
+  for (const m of recovered) matches.push(m);
+}
+
 /**
  * Matches raw Overpass nodes and parent ways to a route candidate.
  * Pure function exported for unit tests.
@@ -1963,7 +2283,10 @@ export function matchControls(
 
   const grid = buildRouteGrid(route.points);
   const waysByNode = indexParentWays(nodes, ways);
-  const rawMatches: Array<{ control: TrafficControl; features?: LightOsmFeatures }> = [];
+  const nodesById = new Map(nodes.map((n) => [n.id, n]));
+  const rawMatches: ControlMatch[] = [];
+  const crossSignals: CrossSignal[] = [];
+  let startLightM = -Infinity;
   // One malformed control (or a corner case in the geometry code) skips only that control. When most of them fail,
   // the problem is systematic: rethrow so the caller reports "unknown" instead of a misleading "no controls".
   let attempted = 0;
@@ -1987,7 +2310,8 @@ export function matchControls(
     const parentRefs = waysByNode.get(node.id);
     if (!parentRefs?.length) return;
 
-    const passes = projectOntoRoute({ lat: node.lat, lng: node.lon }, route.points, grid);
+    const vehicleSignal = isVehicleSignal(tags);
+    const passes = projectOntoRoute({ lat: node.lat, lng: node.lon }, route.points, grid, vehicleSignal ? WAY_TRIM_MARGIN_M : MAX_MATCH_DIST_M);
     if (!passes.length) return;
 
     const parentBearings = parentRefs.map((ref) => ({
@@ -1997,23 +2321,27 @@ export function matchControls(
     }));
 
     for (const pass of passes) {
-      if (pass.distanceM < START_EXCLUSION_M) continue;
+      const atStart = pass.distanceM < START_EXCLUSION_M;
+      if (atStart && !vehicleSignal) continue;
       if (roadKindAt(route.roadSections, pass.distanceM) === 'motorway') continue;
+
+      const inTunnel = () => route.roadSections.some((s) => s.kind === 'tunnel' && s.startDistanceM <= pass.distanceM && pass.distanceM <= s.endDistanceM);
+      if (vehicleSignal && !atStart && parentBearings.every((pb) =>
+        pb.bearings.length && pb.bearings.every((b) => pass.bearings.every((r) => axisDiffDeg(b, r) >= 50)))) {
+        if (inTunnel()) continue;
+        for (const pb of parentBearings) {
+          const arm = crossSignal(pb.ref, pass, route.points, tags['traffic_signals:direction'] ?? tags.direction, waysByNode);
+          if (arm) crossSignals.push(arm);
+        }
+        continue;
+      }
+      if (pass.perpDistM > MAX_MATCH_DIST_M) continue;
 
       // A driveway / parking aisle / frontage lane next to the route is not the route's road unless the node is right on it.
       const eligible = pass.perpDistM > SERVICE_MAX_MATCH_DIST_M ? parentBearings.filter((pb) => !isServiceWay(pb.way)) : parentBearings;
 
-      let bestAlign:
-        | {
-            way: OverpassWay;
-            nodeIndex: number;
-            hasNext: boolean;
-            routeBrg: number;
-            travelAlongWay: 'forward' | 'backward';
-            diff: number;
-            onewayOk: boolean;
-          }
-        | undefined;
+      let bestAlign: Alignment | undefined;
+      let wrongWay = false;
 
       const alignWith = (bearings: readonly number[]): void => {
         for (const routeBrg of bearings) {
@@ -2024,18 +2352,19 @@ export function matchControls(
               const diff = Math.min(diffFwd, diffBwd);
               if (diff > MAX_BEARING_DIFF_DEG) continue;
               const travelAlongWay = diffFwd <= diffBwd ? 'forward' : 'backward';
-              const onewayOk = onewayAllows(pb.way, travelAlongWay);
+              if (!onewayAllows(pb.way, travelAlongWay)) {
+                wrongWay = true;
+                continue;
+              }
               const hasNext =
                 travelAlongWay === 'forward' ? pb.ref.index < pb.way.geometry!.length - 1 : pb.ref.index > 0;
               if (
                 !bestAlign ||
-                (onewayOk && !bestAlign.onewayOk) ||
-                (onewayOk === bestAlign.onewayOk &&
-                  (Math.abs(diff - bestAlign.diff) < 1
-                    ? (hasNext && !bestAlign.hasNext) || (hasNext === bestAlign.hasNext && diff < bestAlign.diff)
-                    : diff < bestAlign.diff))
+                (Math.abs(diff - bestAlign.diff) < 1
+                  ? (hasNext && !bestAlign.hasNext) || (hasNext === bestAlign.hasNext && diff < bestAlign.diff)
+                  : diff < bestAlign.diff)
               ) {
-                bestAlign = { way: pb.way, nodeIndex: pb.ref.index, hasNext, routeBrg, travelAlongWay, diff, onewayOk };
+                bestAlign = { way: pb.way, nodeIndex: pb.ref.index, hasNext, routeBrg, travelAlongWay, diff };
               }
             }
           }
@@ -2049,16 +2378,30 @@ export function matchControls(
         const incoming = approachBearing(route.points, pass.distanceM, pass.bearings[0]);
         const preferred = pass.bearings.reduce((a, b) => (angleDiffDeg(b, incoming) < angleDiffDeg(a, incoming) ? b : a));
         alignWith([preferred]);
+        // A light on a parallel one-way road behind this turn is not a departure light.
+        if (!bestAlign && wrongWay && pass.perpDistM > MAX_JUNCTION_OFFSET_M) continue;
+      } else if (pass.turnIn !== undefined && eligible.length > 1 &&
+        eligible.some((pb) => pb.bearings.some((b) => axisDiffDeg(b, pass.bearings[0]) <= MAX_BEARING_DIFF_DEG))) {
+        // Only use a shifted turn at a shared node. A slip lane can pass close to the
+        // straight road's stop line without ever reaching that light.
+        alignWith([pass.turnIn]);
+        // A passing two-way street a few metres past the corner need not be the approach.
+        if (bestAlign?.hasNext && !isOnewayWay(bestAlign.way)) bestAlign = undefined;
       }
       if (!bestAlign) alignWith(pass.bearings);
 
-      if (!bestAlign || !bestAlign.onewayOk) continue;
+      if (!bestAlign) continue;
 
       const isSig = isSignalControlNode(tags!);
       const dirTag = isSig
         ? tags!['traffic_signals:direction'] ?? tags!.direction
         : tags!.direction ?? tags!['stop:direction'] ?? tags!['traffic_signals:direction'];
       if (!directionMatches(dirTag, bestAlign.travelAlongWay, bestAlign.routeBrg)) continue;
+      if (atStart) {
+        // An actual stop line at departure also rules out inferring the same light farther ahead.
+        startLightM = Math.max(startLightM, pass.distanceM);
+        continue;
+      }
 
       // Any vehicular parent way whose bearing is NOT along the matched route bearing is a crossing street.
       const crossingWays = parentBearings.filter((pb) => {
@@ -2068,6 +2411,13 @@ export function matchControls(
 
       const kind = classifyControl(tags!, crossingWays.length > 0);
       if (!kind) continue;
+      const junction = kind === 'pedestrian-signal' && !inTunnel()
+        ? crosswalkJunction(bestAlign, pass, route.points, nodesById, waysByNode)
+        : undefined;
+      if (junction === 'bypass') continue;
+
+      if (isPriorityControlKind(kind) && pass.perpDistM > SERVICE_MAX_MATCH_DIST_M &&
+        bestAlign.way.tags?.highway?.endsWith('_link') && !followsRamp(route.points, pass.distanceM, bestAlign)) continue;
 
       if ((kind === 'stop-sign' || kind === 'yield') && crossingWays.length > 0) {
         const appr = approachBearing(route.points, pass.distanceM, bestAlign.routeBrg);
@@ -2110,15 +2460,18 @@ export function matchControls(
           ...(crossStreet ? { crossStreet } : {}),
         },
         features,
+        junction,
       });
     }
   }
 
+  recoverJunctionSignals(route.points, rawMatches, crossSignals, startLightM);
   if (!rawMatches.length) return [];
   rawMatches.sort((a, b) => a.control.distanceM - b.control.distanceM);
 
   // Cluster controls within ~35 m along the route (dual-carriageway signals -> 1 intersection control).
-  // The cluster reports the chosen (strongest) node's own position and distance, so pin and distance agree.
+  // The chosen control can absorb weaker markers on the far side. Bound every upgrade from
+  // the first member so a chain of successively stronger controls cannot move the group forward.
   const clustered: TrafficControl[] = [];
   let clusterStart = rawMatches[0].control.distanceM;
   let best = rawMatches[0].control;
@@ -2141,8 +2494,9 @@ export function matchControls(
   for (let i = 1; i < rawMatches.length; i++) {
     const m = rawMatches[i];
     const c = m.control;
-    if (c.distanceM - clusterStart <= CLUSTER_RADIUS_M) {
-      if (CONTROL_PRIORITY[c.kind] > CONTROL_PRIORITY[best.kind]) {
+    const stronger = CONTROL_PRIORITY[c.kind] > CONTROL_PRIORITY[best.kind];
+    if (c.distanceM - (stronger ? clusterStart : best.distanceM) <= CLUSTER_RADIUS_M) {
+      if (stronger) {
         best = c;
         bestFeatures = mergeLightFeatures(m.features, bestFeatures);
         if (c.crossStreet) crossStreet = c.crossStreet;

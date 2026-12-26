@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildDrivePlan } from '../../engine/routePlan';
 import { scoreRoutes } from '../../engine/routeScoring';
 import { DEFAULT_SIGNAL_SETTINGS, signalKey } from '../../shared/signals';
 import { SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE, SAMPLE_ROUTE_RESPONSE, SAMPLE_THRILLING_ROUTE } from '../../shared/fixtures/routes';
@@ -10,6 +11,7 @@ import type { DrivePlan, DrivingCue, TrafficControlKind } from '../../shared/typ
 import { DEFAULT_PRICES, useAppStore } from '../../state/store';
 import { CueSheet } from './CueSheet';
 import { CueTimeline } from './CueTimeline';
+import { LightsView } from './LightsView';
 import { PlanKpis } from './PlanKpis';
 import { RouteComparison } from './RouteComparison';
 import { SignalSettingsPanel, TYPING_COMMIT_DELAY_MS } from './SignalSettingsPanel';
@@ -566,6 +568,27 @@ describe('CueTimeline & CueSheet traffic controls', () => {
 });
 
 describe('RouteComparison traffic controls summary', () => {
+  it('counts the same junctions as the drive plan, with the arrival light still shown for awareness', () => {
+    const light = SAMPLE_ECO_ROUTE.trafficControls!.find((c) => c.kind === 'signal')!;
+    const route = {
+      ...SAMPLE_ECO_ROUTE,
+      maneuvers: SAMPLE_ECO_ROUTE.maneuvers.filter((m) => m.type === 'arrive'),
+      trafficControls: [
+        light,
+        { ...light, distanceM: light.distanceM + 40 },
+        { ...light, distanceM: SAMPLE_ECO_ROUTE.lengthM - 6, crossStreet: 'Last St' },
+      ],
+    };
+    const scored = scoreRoutes([route], CIVIC_2020, DEFAULT_STYLE, DEFAULT_PRICES);
+    const plan = buildDrivePlan(route, CIVIC_2020, DEFAULT_STYLE, DEFAULT_PRICES);
+    expect(plan.controls?.signals).toBe(1);
+    render(<RouteComparison scored={scored} vehicle={CIVIC_2020} onSelect={() => undefined} />);
+    expect(screen.getByRole('radio').querySelector('.route-controls')).toHaveTextContent('1 light · 0 stop signs');
+    render(<LightsView plan={plan} route={route} loading={false} onBack={() => undefined} />);
+    expect(screen.getByText('Last St')).toBeInTheDocument();
+    expect(screen.getByText(/at your destination/)).toBeInTheDocument();
+  });
+
   it('shows light and stop-sign counts for routes with trafficControls and omits them when undefined', () => {
     const scored = scoreRoutes(SAMPLE_ROUTE_RESPONSE.candidates, CIVIC_2020, DEFAULT_STYLE, DEFAULT_PRICES);
     render(<RouteComparison scored={scored} selectedRouteId={scored[0].route.id} vehicle={CIVIC_2020} onSelect={() => undefined} />);

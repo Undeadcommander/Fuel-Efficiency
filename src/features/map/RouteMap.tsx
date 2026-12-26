@@ -566,21 +566,19 @@ function RouteMapImpl({
           </Pane>
 
           <ViewportProvider>
-            <Pane name="rm-controls" style={{ zIndex: 580 }}>
-              {selected && selectedControls && selectedControls.length > 0 && (
-                <ControlMarkers
-                  key={selected.id}
-                  routeId={selected.id}
-                  controls={selectedControls}
-                  maneuvers={selected.maneuvers}
-                  cues={cues}
-                  signals={signals}
-                  onCueClick={onCueClick}
-                  onSignalOverride={setOverride}
-                  onSignalWaitOverride={setWaitOverride}
-                />
-              )}
-            </Pane>
+            {selected && selectedControls && selectedControls.length > 0 && (
+              <ControlMarkers
+                key={selected.id}
+                routeId={selected.id}
+                controls={selectedControls}
+                maneuvers={selected.maneuvers}
+                cues={cues}
+                signals={signals}
+                onCueClick={onCueClick}
+                onSignalOverride={setOverride}
+                onSignalWaitOverride={setWaitOverride}
+              />
+            )}
 
             {placed.map((w) => (
               <WaypointPin
@@ -2206,14 +2204,14 @@ const ControlMarker = memo(
     );
 
     return (
-      <Marker ref={markerRef} position={position} icon={controlIcon(c.kind, custom)} title={title} pane="rm-controls" eventHandlers={handlers}>
+      // Keep the sign clickable above ordinary cues (500) but below the selected cue (900) and trip pins.
+      <Marker ref={markerRef} position={position} icon={controlIcon(c.kind, custom)} title={title} zIndexOffset={700} eventHandlers={handlers}>
         <Tooltip direction="top" offset={[0, -10]}>
           <strong>{label}</strong>
           {c.crossStreet ? ` · ${c.crossStreet}` : ''}
           {values ? ` · ${status}` : ''}
         </Tooltip>
-        {/* Leaflet's popup pane: inheriting the marker's rm-controls pane (z 580) put cue markers (z 600) on top of it. */}
-        <Popup pane="popupPane" {...(room ?? { autoPanPadding: [24, 24] })} minWidth={values ? 220 : 50}>
+        <Popup {...(room ?? { autoPanPadding: [24, 24] })} minWidth={values ? 220 : 50}>
           {popupOpen && (
             <div className="rm-popup">
               <div className="rm-popup-kind">{label}</div>

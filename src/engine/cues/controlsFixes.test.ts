@@ -269,6 +269,18 @@ describe('2. turn maneuver ↔ control matching', () => {
 });
 
 describe('3/10. one intersection = one count, one cost, one cue', () => {
+  it('honors a shorter wait set on the main crosswalk light of a grouped crossing', () => {
+    const r = straight({
+      id: 'split-crosswalk',
+      controls: [{ atM: 2000, kind: 'pedestrian-signal' }, { atM: 2040, kind: 'pedestrian-signal' }],
+    });
+    const key = signalKey(r.trafficControls![0]);
+    const s = settings({ overrides: { [key]: 1 }, waitOverrides: { [key]: 5 } });
+    const plan = buildDrivePlan(r, CIVIC_2020, ECO, PRICES, s);
+    expect(plan.controls).toMatchObject({ pedestrianSignals: 1, expectedIdleS: 5 });
+    expect(scoreRoutes([r], CIVIC_2020, ECO, PRICES, s)[0].controls).toEqual(plan.controls);
+  });
+
   it(`merges lights, crosswalk lights and yields within ${CONTROL_CLUSTER_RADIUS_M} m: max chance, longest wait, charged once`, () => {
     const one = straight({ id: 'one-light', controls: [{ atM: 2000, kind: 'signal' }] });
     const twin = straight({

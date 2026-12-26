@@ -19,6 +19,9 @@ export const DEFAULT_SIGNAL_SETTINGS: SignalSettings = {
 /** Most per-light overrides kept (of each kind); older entries win, extra ones are ignored. */
 export const MAX_OVERRIDES = 2000;
 
+/** Controls this close along the route share one planned junction. Never infer a second light beside one. */
+export const CONTROL_CLUSTER_RADIUS_M = 50;
+
 /** Allowed range for a user-set red-light wait, s. */
 export const RED_WAIT_RANGE_S = { min: 0, max: 300 } as const;
 

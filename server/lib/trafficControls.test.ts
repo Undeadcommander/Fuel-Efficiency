@@ -464,9 +464,10 @@ describe('trafficControls', () => {
     // Both non-motorway pieces ([0, 1000] and [2000, 3000]) are packed into one Overpass call, skipping the motorway span.
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [query] = fetcher.mock.calls[0];
-    expect(query.match(/\(around:/g)).toHaveLength(6); // 3 pre-filtered selectors × 2 non-motorway pieces
+    expect(query.match(/\(around:/g)).toHaveLength(8); // 4 pre-filtered selectors × 2 non-motorway pieces
     // Tag filter first, so Overpass scans control nodes only and skips unmarked crosswalks.
-    expect(query).toContain('node["highway"~"^(traffic_signals|stop|give_way)$"](around:25,');
+    expect(query).toContain('node["highway"="traffic_signals"](around:43,');
+    expect(query).toContain('node["highway"~"^(stop|give_way)$"](around:25,');
     expect(query).toContain('node["highway"="crossing"]["crossing"="traffic_signals"](around:25,');
     expect(query).toContain('node["highway"="crossing"]["crossing:signals"="yes"](around:25,');
     expect(query).not.toContain(atRoute(1500).lat.toFixed(5));
@@ -2360,7 +2361,8 @@ describe('trafficControls', () => {
       it('queries ways around stop/give_way nodes so crossing ways at nearby junctions are returned', () => {
         const query = buildOverpassQuery([atRoute(0), atRoute(100)]);
         // Pre-filtered crossing selectors keep unmarked crosswalks out of `.n`.
-        expect(query).toContain('node["highway"~"^(traffic_signals|stop|give_way)$"](around:25,');
+        expect(query).toContain('node["highway"="traffic_signals"](around:43,');
+        expect(query).toContain('node["highway"~"^(stop|give_way)$"](around:25,');
         expect(query).toContain('node["highway"="crossing"]["crossing"="traffic_signals"](around:25,');
         expect(query).toContain('node["highway"="crossing"]["crossing:signals"="yes"](around:25,');
         expect(query).toContain('node.c["highway"~"^(stop|give_way)$"]->.p;');
