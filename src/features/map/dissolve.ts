@@ -11,7 +11,7 @@ const FAINT_MS = 170;
  *  and blocks the next tap. */
 const TOUCH_END_MS = 60;
 /** Moved less than this, it is a click and not a drag, px. */
-export const CLICK_PX = 4;
+const CLICK_PX = 4;
 /** Takes the picture away; one that is under a finger is unseen already and goes when the finger does. */
 let endDissolve: (() => void) | undefined;
 
@@ -20,7 +20,7 @@ export const dissolving = () => endDissolve !== undefined;
 export const cutDissolve = () => endDissolve?.();
 
 /** Keeps the click of the touch that is on now from the map. */
-export function ignoreClick(box: HTMLElement): void {
+function ignoreClick(box: HTMLElement): void {
   const done = new AbortController();
   const how = { capture: true, signal: done.signal };
   box.addEventListener('click', (e) => {
@@ -211,4 +211,42 @@ export function dissolveTo(map: L.Map, center: L.LatLng, zoom: number, still?: L
     fade.finished.then(end, () => undefined); // cut short: by a finger, or gone already
   };
   frame = requestAnimationFrame(wait);
+}
+
+let guard: AbortController | undefined;
+/** The map stops for something else, or has another way to go. */
+export const unguard = () => guard?.abort();
+/**
+ * While the map glides for `ms` to a point the user placed, a click picks nothing, as in `dissolveTo` (the glide itself goes
+ * on: Leaflet stops one only for a drag). Once the user takes over (a drag, a pinch, the wheel, a key, a button) clicks count again.
+ */
+export function guardGlide(map: L.Map, ms: number): void {
+  unguard();
+  guard = new AbortController();
+  const { signal } = guard;
+  const box = map.getContainer();
+  const until = performance.now() + ms;
+  let press: PointerEvent | undefined;
+  let clicked = 0;
+  const on = (el: EventTarget, type: string, then: (e: PointerEvent) => void) =>
+    el.addEventListener(type, then as (e: Event) => void, { capture: true, signal });
+  on(box, 'pointerdown', (e) => {
+    const button = e.target instanceof Element && e.target.closest('.leaflet-control');
+    if (press || button || performance.now() > until) return unguard();
+    ignoreClick(box);
+    press = e;
+  });
+  on(window, 'pointermove', (e) => {
+    if (press && e.pointerId === press.pointerId && Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY) > CLICK_PX) unguard();
+  });
+  on(window, 'pointerup', (e) => {
+    if (e.pointerId !== press?.pointerId) return;
+    press = undefined;
+    clicked = performance.now();
+  });
+  on(window, 'pointercancel', unguard);
+  on(box, 'wheel', unguard);
+  on(box, 'keydown', (e) => isMapKey(e as unknown as KeyboardEvent) && unguard());
+  on(box, 'dblclick', (e) => performance.now() - clicked < 500 && e.stopImmediatePropagation());
+  map.once('unload', unguard);
 }

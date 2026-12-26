@@ -50,6 +50,42 @@ describe('RouteMap: alternative-route clicks', () => {
   });
 });
 
+describe('RouteMap: the on-screen keyboard', () => {
+  it('stays still when a keyboard resizes the page, and catches up after it', async () => {
+    const observers: (() => void)[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) {
+        observers.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === '(pointer: coarse)', addEventListener() {}, removeEventListener() {} }));
+    let h = 700;
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(390);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => h);
+    const { container } = render(
+      <>
+        <input aria-label="Start" />
+        <RouteMap height={300} />
+      </>,
+    );
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 20));
+    const resized = vi.spyOn(lastMap!, 'invalidateSize');
+    const input = container.querySelector('input')!;
+    input.focus();
+    h = 750;
+    observers.forEach((cb) => cb());
+    window.dispatchEvent(new Event('resize'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(resized).not.toHaveBeenCalled();
+    input.blur();
+    await waitFor(() => expect(resized).toHaveBeenCalledWith({ pan: false }), { timeout: 1500 });
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('RouteMap: fitting to entered points', () => {
   it('zooms in to a start/destination pair even when the US-wide view already contains them', async () => {
     const { container, rerender } = render(<RouteMap height={300} />);

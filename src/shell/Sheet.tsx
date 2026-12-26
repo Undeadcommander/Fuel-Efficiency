@@ -17,6 +17,7 @@
  */
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import './Sheet.css';
+import { TYPED, typing } from './typing';
 
 export type SheetAt = 'peek' | 'half' | 'full';
 
@@ -71,8 +72,6 @@ const FOOT_H = 100;
 const TIGHT_H = 220;
 /** iPhones may still move the page for the field this long after the keyboard came, ms. */
 const KEYBOARD_MS = 600;
-
-const TYPED = 'input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit], [type=file]), textarea';
 
 const calm = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
@@ -154,6 +153,8 @@ export function useSheet(cardRef: RefObject<HTMLElement | null>, on: boolean): S
     const sizes: SheetSizes = { peek: 0, half: 0, full: 0 };
     /** Its height now. */
     let h = 0;
+    /** What the keyboard covers of it, below that. */
+    let under = 0;
     let frame = 0;
     /** The map's credits ride on the sheet's edge, up to half the screen. */
     let credits: HTMLElement | null = null;
@@ -167,7 +168,7 @@ export function useSheet(cardRef: RefObject<HTMLElement | null>, on: boolean): S
       const was = h;
       h = Math.min(sizes.full, Math.max(sizes.peek, next));
       if (h !== was) window.dispatchEvent(new Event('sheetmove')); // what floats over a button in it closes
-      el.style.height = `${h}px`;
+      el.style.height = `${h + under}px`;
       follow();
     };
     const hold = () => {
@@ -226,7 +227,9 @@ export function useSheet(cardRef: RefObject<HTMLElement | null>, on: boolean): S
       const title = Math.round(mark ? mark.getBoundingClientRect().bottom - body.getBoundingClientRect().top + 14 : 96);
       const peek = Math.min(title, Math.round(full / 2));
       const mid = Math.max(Math.round(all * HALF), Math.min(title, all));
-      el.style.bottom = keyboard ? `${keyboard}px` : '';
+      // It goes on behind the keyboard, which takes a moment to slide in: ending above it, the map would show in between.
+      under = keyboard;
+      el.style.paddingBottom = keyboard ? `${keyboard}px` : '';
       const first = sizes.full === 0;
       if (first || sizes.full !== full || sizes.peek !== peek || sizes.half !== Math.min(mid, full)) {
         Object.assign(sizes, { peek, half: Math.min(mid, full), full });
@@ -236,9 +239,10 @@ export function useSheet(cardRef: RefObject<HTMLElement | null>, on: boolean): S
           put(before);
           glide.current?.();
         } else if (first || (!frame && !drag?.ours)) put(sizes[atRef.current]);
-        const { side, top } = across();
-        setCover((c) => (c.peek === peek && c.half === mid && c.side === side && c.top === top ? c : { peek, half: mid, side, top }));
       }
+      const { side, top } = across();
+      // iPhones resize the page too while the keyboard is there: the map stays as it was.
+      if (first || !typing()) setCover((c) => (c.peek === peek && c.half === mid && c.side === side && c.top === top ? c : { peek, half: mid, side, top }));
       follow();
     };
 
@@ -395,6 +399,7 @@ export function useSheet(cardRef: RefObject<HTMLElement | null>, on: boolean): S
     el.addEventListener('click', onClick, { capture: true, signal });
     el.addEventListener('focusin', onFocus, { signal });
     el.addEventListener('scroll', onScroll, { passive: true, signal });
+    el.addEventListener('focusout', () => window.setTimeout(() => signal.aborted || measure(), KEYBOARD_MS), { signal });
     window.visualViewport?.addEventListener('resize', onKeyboard, { signal });
     window.visualViewport?.addEventListener('scroll', onKeyboard, { signal });
     return () => {
@@ -408,7 +413,7 @@ export function useSheet(cardRef: RefObject<HTMLElement | null>, on: boolean): S
       glide.current = undefined;
       if (credits) credits.style.transform = '';
       el.style.height = '';
-      el.style.bottom = '';
+      el.style.paddingBottom = '';
       el.removeAttribute('data-low');
       el.removeAttribute('data-footless');
       root.removeAttribute('data-tight');

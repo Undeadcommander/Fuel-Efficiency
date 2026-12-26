@@ -107,6 +107,20 @@ describe('trip edited while a plan is in flight (audit regressions)', () => {
   });
 });
 
+describe('taking a point away', () => {
+  it('clears the plan and its routes, while a moved point keeps them as the old plan', async () => {
+    await planOnce();
+    const [a, b] = useAppStore.getState().waypoints;
+    useAppStore.getState().setWaypoints([a, { ...b, lat: b.lat + 0.1 }]);
+    expect(useAppStore.getState().plan).toBeDefined();
+    useAppStore.getState().setWaypoints([a, { ...b, lat: NaN, lng: NaN, label: '' }]);
+    const s = useAppStore.getState();
+    expect(s.plan).toBeUndefined();
+    expect(s.routes).toEqual({ status: 'idle', scored: [], userSelected: false });
+    expect(s.waypoints[0]).toEqual(a);
+  });
+});
+
 describe('planInputsKey with fixed paths', () => {
   it('tells apart two paths with the same length, start and end', async () => {
     const { planInputsKey } = await import('./store');

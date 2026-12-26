@@ -9,6 +9,7 @@ vi.mock('./mapEnv', async (orig) => ({
   useMapProviders: () => ({ status: 'ready', tomtom: false }),
 }));
 
+import { AreaDrawer } from './AreaDrawer';
 const { RouteMap } = await import('./RouteMap');
 
 const Leaflet = (await import('leaflet')).default;
@@ -89,7 +90,7 @@ describe('RouteMap area.bounds', () => {
 describe('RouteMap draw mode', () => {
   it('disables map dragging while drawing and restores it afterwards', async () => {
     const onAreaDraw = vi.fn();
-    const { map, el, rerender } = await mountMap(<RouteMap onAreaDraw={onAreaDraw} height={300} />);
+    const { map, el, rerender } = await mountMap(<RouteMap AreaDrawer={AreaDrawer} onAreaDraw={onAreaDraw} height={300} />);
     expect(map.dragging.enabled()).toBe(false);
     expect(map.boxZoom.enabled()).toBe(false);
     expect(el.classList.contains('rm-drawing')).toBe(true);
@@ -103,14 +104,14 @@ describe('RouteMap draw mode', () => {
   it('does not re-enable dragging that was already off', async () => {
     const { map, rerender } = await mountMap(<RouteMap height={300} />);
     map.dragging.disable();
-    rerender(<RouteMap onAreaDraw={vi.fn()} height={300} />);
+    rerender(<RouteMap AreaDrawer={AreaDrawer} onAreaDraw={vi.fn()} height={300} />);
     rerender(<RouteMap height={300} />);
     expect(map.dragging.enabled()).toBe(false);
   });
 
   it('reports corner-normalized bounds for a drag, whichever way it goes', async () => {
     const onAreaDraw = vi.fn();
-    const { el } = await mountMap(<RouteMap onAreaDraw={onAreaDraw} height={300} />);
+    const { el } = await mountMap(<RouteMap AreaDrawer={AreaDrawer} onAreaDraw={onAreaDraw} height={300} />);
 
     drag(el, [100, 100], [200, 160]); // down-right
     expect(onAreaDraw).toHaveBeenCalledTimes(1);
@@ -127,7 +128,7 @@ describe('RouteMap draw mode', () => {
 
   it('ignores a drag under 12 px in either direction', async () => {
     const onAreaDraw = vi.fn();
-    const { el, container } = await mountMap(<RouteMap onAreaDraw={onAreaDraw} height={300} />);
+    const { el, container } = await mountMap(<RouteMap AreaDrawer={AreaDrawer} onAreaDraw={onAreaDraw} height={300} />);
     drag(el, [100, 100], [105, 200]); // too narrow
     drag(el, [100, 100], [200, 105]); // too short
     drag(el, [100, 100], [100, 100]); // a click
@@ -138,7 +139,7 @@ describe('RouteMap draw mode', () => {
   });
 
   it('shows a dashed preview while dragging and clears it on release and on cancel', async () => {
-    const { el, container } = await mountMap(<RouteMap onAreaDraw={vi.fn()} height={300} />);
+    const { el, container } = await mountMap(<RouteMap AreaDrawer={AreaDrawer} onAreaDraw={vi.fn()} height={300} />);
     pointer(el, 'pointerdown', 100, 100);
     expect(container.querySelector('path.rm-area-draft')).toBeNull(); // nothing until it moves
     pointer(el, 'pointermove', 220, 190);
@@ -161,7 +162,7 @@ describe('RouteMap draw mode', () => {
     const raf = vi.spyOn(window, 'requestAnimationFrame');
     const caf = vi.spyOn(window, 'cancelAnimationFrame');
     try {
-      const { el, container } = await mountMap(<RouteMap onAreaDraw={vi.fn()} height={300} />);
+      const { el, container } = await mountMap(<RouteMap AreaDrawer={AreaDrawer} onAreaDraw={vi.fn()} height={300} />);
       pointer(el, 'pointerdown', 100, 100);
       raf.mockClear();
       for (let i = 1; i <= 6; i++) pointer(el, 'pointermove', 100 + i * 20, 100 + i * 10);
@@ -178,7 +179,7 @@ describe('RouteMap draw mode', () => {
 
   it('ignores presses that start on a map control', async () => {
     const onAreaDraw = vi.fn();
-    const { el, container } = await mountMap(<RouteMap onAreaDraw={onAreaDraw} height={300} />);
+    const { el, container } = await mountMap(<RouteMap AreaDrawer={AreaDrawer} onAreaDraw={onAreaDraw} height={300} />);
     const zoomIn = container.querySelector('.leaflet-control-zoom-in')!;
     expect(zoomIn).not.toBeNull();
     pointer(zoomIn, 'pointerdown', 100, 100);
@@ -196,7 +197,7 @@ describe('RouteMap draw mode', () => {
     normal.unmount();
 
     onMapClick.mockClear();
-    const drawing = await mountMap(<RouteMap onMapClick={onMapClick} onAreaDraw={vi.fn()} height={300} />);
+    const drawing = await mountMap(<RouteMap onMapClick={onMapClick} AreaDrawer={AreaDrawer} onAreaDraw={vi.fn()} height={300} />);
     drawing.map.fire('click', click);
     expect(onMapClick).not.toHaveBeenCalled();
     expect(drawing.container.querySelector('.rm--pick')).toBeNull();
@@ -205,7 +206,7 @@ describe('RouteMap draw mode', () => {
   it('Escape clears the preview and calls onAreaDrawCancel', async () => {
     const onAreaDraw = vi.fn();
     const onAreaDrawCancel = vi.fn();
-    const { el, container } = await mountMap(<RouteMap onAreaDraw={onAreaDraw} onAreaDrawCancel={onAreaDrawCancel} height={300} />);
+    const { el, container } = await mountMap(<RouteMap AreaDrawer={AreaDrawer} onAreaDraw={onAreaDraw} onAreaDrawCancel={onAreaDrawCancel} height={300} />);
     pointer(el, 'pointerdown', 100, 100);
     pointer(el, 'pointermove', 220, 190);
     await waitFor(() => expect(container.querySelector('path.rm-area-draft')).not.toBeNull());
@@ -223,7 +224,7 @@ describe('RouteMap draw mode', () => {
   it('leaves Escape to a dialog that is open over the map', async () => {
     const onAreaDrawCancel = vi.fn();
     const onClose = vi.fn();
-    await mountMap(<RouteMap onAreaDraw={vi.fn()} onAreaDrawCancel={onAreaDrawCancel} height={300} />);
+    await mountMap(<RouteMap AreaDrawer={AreaDrawer} onAreaDraw={vi.fn()} onAreaDrawCancel={onAreaDrawCancel} height={300} />);
     const dialog = render(<Dialog title="Rate this drive" onClose={onClose}>Text</Dialog>);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);

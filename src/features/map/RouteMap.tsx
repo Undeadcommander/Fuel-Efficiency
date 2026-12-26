@@ -14,12 +14,12 @@
  */
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
-import { createContext, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { createContext, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { Circle, CircleMarker, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
 import { validControls } from '../../engine/cues/features';
 import type { DistanceCursor } from '../../shared/distanceCursor';
-import { boundsFromCorners, isValidBounds } from '../../shared/geo';
+import { isValidBounds } from '../../shared/geo';
 import { SCENIC_KIND_LABEL, type ScenicKind, type ScenicPoint } from '../../shared/roadTiles';
 import { isLight, signalKey } from '../../shared/signals';
 import { formatMph, formatDuration } from '../../shared/units';
@@ -66,6 +66,7 @@ import { NARROW_QUERY } from '../drives/useIsNarrow';
 import { prefersReducedMotion, useIsDark, useMapProviders } from './mapEnv';
 import { markMapDrawn } from './mapDrawn';
 import { ReliefLayer } from './ReliefLayer';
+import { typing } from '../../shell/typing';
 import { cutDissolve, dissolveTo, dissolving, guardGlide, isMapKey, onTileError, unguard } from './motion';
 import { SmoothWheelZoom } from './SmoothWheelZoom';
 import './RouteMap.css';
@@ -111,9 +112,11 @@ export interface RouteMapProps {
   area?: { center: LatLng; radiusM: number; bounds?: GeoBounds }; // added by D (spirited drives)
   /**
    * Draw mode: when defined, dragging on the map draws a rectangle and reports it on release
-   * (drags under 12 px are ignored). Map panning and `onMapClick` are off while it is defined.
+   * (drags under 12 px are ignored). Map panning and `onMapClick` are off while it is defined. Needs `AreaDrawer`.
    */
   onAreaDraw?: (bounds: GeoBounds) => void;
+  /** The drawing tool (./AreaDrawer), brought by the screen that draws: the first screen's download goes without it. */
+  AreaDrawer?: ComponentType<{ onDraw: (b: GeoBounds) => void; onCancel?: () => void }>;
   /** In draw mode, Escape clears any preview and calls this. */
   onAreaDrawCancel?: () => void;
   /**
@@ -312,8 +315,6 @@ function validArea(area?: { center: LatLng; radiusM: number }): { center: LatLng
   return area && isFiniteLatLng(area.center) && Number.isFinite(area.radiusM) && area.radiusM > 0 ? area : undefined;
 }
 
-/** Smallest drag (container px, both axes) that counts as drawing an area. */
-const MIN_DRAW_PX = 12;
 
 /** Two opposite corners of the area's bounding box (enough for boundsOf). */
 function areaCorners({ center, radiusM }: { center: LatLng; radiusM: number }): LatLng[] {
@@ -347,6 +348,7 @@ function RouteMapImpl({
   onSignalWaitOverride,
   area,
   onAreaDraw,
+  AreaDrawer,
   onAreaDrawCancel,
   hazards = EMPTY_HAZARDS,
   scenicStops = EMPTY_SCENIC,
@@ -478,6 +480,7 @@ function RouteMapImpl({
           markerZoomAnimation={!reduceMotion}
           fadeAnimation={!reduceMotion}
           worldCopyJump
+          trackResize={false} // AutoResize does it: Leaflet would move the map when a phone's keyboard resizes the page
           minZoom={2}
           aria-label={ariaLabel}
         >
@@ -541,7 +544,7 @@ function RouteMapImpl({
             ) : (
               areaCircle && <Circle key={areaClass} center={toLL(areaCircle.center)} radius={areaCircle.radiusM} {...{ className: areaClass }} interactive={false} />
             )}
-            {onAreaDraw && <AreaDrawer onDraw={onAreaDraw} onCancel={onAreaDrawCancel} />}
+            {onAreaDraw && AreaDrawer && <AreaDrawer onDraw={onAreaDraw} onCancel={onAreaDrawCancel} />}
           </Pane>
           <Pane name="rm-alt-casing" style={{ zIndex: 408 }} />
           <Pane name="rm-alt" style={{ zIndex: 410 }}>
@@ -1214,11 +1217,11 @@ function AutoResize() {
     let lastLeft = el.getBoundingClientRect().left;
     const t = window.setTimeout(() => map.invalidateSize(), 0);
     if (typeof ResizeObserver === 'undefined') return () => window.clearTimeout(t);
-    const ro = new ResizeObserver(() => {
+    const fit = () => {
       const w = el.clientWidth;
       const h = el.clientHeight;
       if (!w || !h) return; // off the page for a moment, between two screens
-      if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
+      if (Math.abs(w - lastW) < 2 && (Math.abs(h - lastH) < 2 || typing())) return; // a keyboard comes and goes
       lastW = w;
       lastH = h;
       map.invalidateSize({ pan: false });
@@ -1226,11 +1229,16 @@ function AutoResize() {
       const left = el.getBoundingClientRect().left;
       if (Math.abs(left - lastLeft) >= 1) map.panBy([left - lastLeft, 0], { animate: false });
       lastLeft = left;
-    });
+    };
+    const ro = new ResizeObserver(fit);
     ro.observe(el);
+    /** The keyboard is gone: usually it is as high as before. */
+    const done = () => window.setTimeout(fit, 700);
+    document.addEventListener('focusout', done);
     return () => {
       window.clearTimeout(t);
       ro.disconnect();
+      document.removeEventListener('focusout', done);
     };
   }, [map]);
   return null;
@@ -1670,7 +1678,7 @@ function FitView({
     if (prevFitKey.current === fitKey) return; // MapContainer already started at these bounds (also StrictMode-safe).
     const wasMode = prevMode.current;
     const sameCount = mode === 'waypoints' && wasMode === mode && waypoints.length === prevCount.current;
-    const fewer = mode === 'waypoints' && wasMode === mode && waypoints.length < prevCount.current;
+    const fewer = mode === 'waypoints' && waypoints.length < prevCount.current;
     const wasMoved = moved.current;
     prevCount.current = waypoints.length;
     if (mode !== 'waypoints' || waypoints.length) untouched.current = false;
@@ -1705,7 +1713,7 @@ function FitView({
     }
     const b = boundsOf([], waypoints);
     // One taken away, on the way there or while the user moves the map: it stops, and stays with what they see.
-    if (!b || (fewer && (gliding || wasMoved || dissolving()))) {
+    if (!b || (fewer && (gliding || wasMoved || wasMode === 'routes' || dissolving()))) {
       unguard();
       cutDissolve();
       moved.current = true;
@@ -1752,136 +1760,6 @@ function FitView({
     else glideTo(map, to.center, to.zoom);
   }, [focus]);
   return null;
-}
-
-/**
- * Draw mode: drag on the map to draw a rectangle. Panning is switched off meanwhile (and restored
- * after), pointer events on the map container drive the drag, and a dashed preview follows it.
- */
-function AreaDrawer({ onDraw, onCancel }: { onDraw: (b: GeoBounds) => void; onCancel?: () => void }) {
-  const map = useMap();
-  const [draft, setDraft] = useState<GeoBounds | null>(null);
-  const onDrawRef = useRef(onDraw);
-  onDrawRef.current = onDraw;
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
-
-  useEffect(() => {
-    const el = map.getContainer();
-    const wasDragging = map.dragging.enabled();
-    const wasBoxZoom = map.boxZoom.enabled();
-    map.dragging.disable();
-    map.boxZoom.disable();
-    el.classList.add('rm-drawing');
-
-    let drag: { pointerId: number; latlng: L.LatLng; px: L.Point } | null = null;
-    // pointermove can fire several times per frame: keep the latest event and update React state once per frame.
-    let pending: PointerEvent | null = null;
-    let raf = 0;
-    const cancelFrame = () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      raf = 0;
-      pending = null;
-    };
-    const release = () => {
-      cancelFrame();
-      if (drag) {
-        try {
-          el.releasePointerCapture?.(drag.pointerId);
-        } catch {
-          /* capture already gone */
-        }
-      }
-      drag = null;
-      setDraft(null);
-    };
-    const corners = (e: PointerEvent) => {
-      const end = map.mouseEventToLatLng(e).wrap();
-      return boundsFromCorners({ lat: drag!.latlng.lat, lng: drag!.latlng.lng }, { lat: end.lat, lng: end.lng });
-    };
-
-    const down = (e: PointerEvent) => {
-      // A second finger means a pinch, not a drawing.
-      if (e.isPrimary === false) return release();
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      // Controls, popups and markers keep their own clicks (Leaflet stops mousedown there, not pointerdown).
-      if ((e.target as Element | null)?.closest?.('.leaflet-control, .leaflet-popup, .leaflet-marker-icon')) return;
-      release();
-      drag = { pointerId: e.pointerId, latlng: map.mouseEventToLatLng(e).wrap(), px: map.mouseEventToContainerPoint(e) };
-      try {
-        el.setPointerCapture?.(e.pointerId);
-      } catch {
-        /* synthetic or already-ended pointer */
-      }
-      e.preventDefault();
-    };
-    const move = (e: PointerEvent) => {
-      if (!drag || e.pointerId !== drag.pointerId) return;
-      pending = e;
-      if (raf) return;
-      raf = window.requestAnimationFrame(() => {
-        raf = 0;
-        const last = pending;
-        pending = null;
-        if (last && drag) setDraft(corners(last));
-      });
-    };
-    const up = (e: PointerEvent) => {
-      if (!drag || e.pointerId !== drag.pointerId) return;
-      const end = map.mouseEventToContainerPoint(e);
-      const big = Math.abs(end.x - drag.px.x) >= MIN_DRAW_PX && Math.abs(end.y - drag.px.y) >= MIN_DRAW_PX;
-      const bounds = big ? corners(e) : undefined;
-      release();
-      if (bounds && isValidBounds(bounds)) onDrawRef.current(bounds);
-    };
-    const key = (e: KeyboardEvent) => {
-      // An open dialog takes it; `defaultPrevented`: one that has just closed.
-      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
-      release();
-      onCancelRef.current?.();
-    };
-
-    el.addEventListener('pointerdown', down);
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', release);
-    // Capture lost without a pointerup (context menu, focus change): drop the draft instead of leaving it stuck.
-    const lost = (e: PointerEvent) => {
-      if (drag && e.pointerId === drag.pointerId) release();
-    };
-    el.addEventListener('lostpointercapture', lost);
-    document.addEventListener('keydown', key);
-    return () => {
-      el.removeEventListener('pointerdown', down);
-      el.removeEventListener('pointermove', move);
-      el.removeEventListener('pointerup', up);
-      el.removeEventListener('pointercancel', release);
-      el.removeEventListener('lostpointercapture', lost);
-      document.removeEventListener('keydown', key);
-      el.classList.remove('rm-drawing');
-      cancelFrame();
-      drag = null;
-      // The map may already be torn down on unmount.
-      try {
-        if (wasDragging) map.dragging.enable();
-        if (wasBoxZoom) map.boxZoom.enable();
-      } catch {
-        /* map already removed */
-      }
-    };
-  }, [map]);
-
-  if (!draft || !isValidBounds(draft)) return null;
-  return (
-    <Rectangle
-      bounds={[
-        [draft.south, draft.west],
-        [draft.north, draft.east],
-      ]}
-      {...{ className: 'rm-area-draft' }}
-      interactive={false}
-    />
-  );
 }
 
 /** How far (screen pixels) a tap may land from a route line and still pick that route: a fingertip is not a cursor. */

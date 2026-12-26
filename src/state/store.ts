@@ -475,10 +475,13 @@ function startRouteJob(
   return job;
 }
 
+/** The points that are filled in; an empty field is a waypoint without a place. */
+const usablePoints = (list: readonly Waypoint[]) => list.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng));
+
 /** Fast synchronous trip validation (everything except the US polygon check, which lives in the lazy engine). */
 function tripBasicProblem(s: Pick<AppState, 'vehicle' | 'waypoints' | 'fixedPath'>): string | undefined {
   if (!s.vehicle) return 'Pick your car first.';
-  const usable = s.waypoints.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng));
+  const usable = usablePoints(s.waypoints);
   const fixed = s.fixedPath && s.fixedPath.length >= 2;
   if (usable.length < 2 && !fixed) return 'Add a start and a destination.';
   if (!fixed && usable.length >= 2 && usable.every((p) => haversineM(p, usable[0]) < 30)) {
@@ -494,7 +497,7 @@ function tripProblem(
 ): string | undefined {
   const basic = tripBasicProblem(s);
   if (basic) return basic;
-  const usable = s.waypoints.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng));
+  const usable = usablePoints(s.waypoints);
   if ([...usable, ...(s.fixedPath ?? [])].some((p) => !isInUs(p))) {
     return 'Route planning only works inside the United States. Move every stop onto US roads.';
   }
@@ -502,7 +505,7 @@ function tripProblem(
 }
 
 function routeRequestBody(s: AppState, vehicle: VehicleProfile, flavors?: RouteFlavor[]): RouteRequest {
-  const usable = s.waypoints.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng));
+  const usable = usablePoints(s.waypoints);
   const fp = s.fixedPath;
   const waypoints = usable.length >= 2 ? usable.map(({ lat, lng }) => ({ lat, lng })) : [fp![0], fp![fp!.length - 1]];
   return {
@@ -864,7 +867,14 @@ export const useAppStore = create<AppState>()(
       },
       // Editing the trip makes any traffic notice about the old plan meaningless.
       setWaypoints: (waypoints) => {
-        set(clearNoticeIfInputsChanged(get(), { waypoints }));
+        const s = get();
+        // A point was taken away: the routes through it go with it. (A moved one keeps them until the trip is planned again.)
+        const gone = Boolean(s.routes.response) && !s.fixedPath?.length && usablePoints(waypoints).length < usablePoints(s.waypoints).length;
+        if (gone) s.cancelPlanning();
+        set({
+          ...clearNoticeIfInputsChanged(s, { waypoints }),
+          ...(gone ? { plan: undefined, routes: { status: 'idle' as const, scored: [], userSelected: false } } : {}),
+        });
         scheduleRoutePrefetch();
       },
       setFixedPath: (fixedPath) => {
@@ -1524,7 +1534,7 @@ function fixedPathKey(path: readonly LatLng[]): string {
 
 /** Identity of the trip inputs a plan was made for (points, imported path, departure). */
 export function planInputsKey(s: Pick<AppState, 'waypoints' | 'fixedPath' | 'departAt'>): string {
-  const pts = s.waypoints.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng)).map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`);
+  const pts = usablePoints(s.waypoints).map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`);
   const fp = s.fixedPath?.length ? fixedPathKey(s.fixedPath) : '';
   return `${pts.join(';')}|${fp}|${s.departAt ?? 'now'}`;
 }

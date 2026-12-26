@@ -31,6 +31,7 @@ import { useExit } from '../../shell/useExit';
 import { DrawButton } from './DrawButton';
 import { growFrom, holdRow, turn } from './panelTurn';
 import { useAppStore } from '../../state/store';
+import { AreaDrawer } from '../map/AreaDrawer';
 import { ScreenMap } from '../map/LazyRouteMap';
 import type { TouchClickConfirm } from '../map/RouteMap';
 import { prefersReducedMotion } from '../map/mapEnv';
@@ -956,6 +957,7 @@ export function SpiritedDrives() {
           onMapClick={loading || drawing || showingMine ? undefined : onMapClick}
           touchClickConfirm={hasResults ? TOUCH_MOVE_CONFIRM : undefined}
           onAreaDraw={drawing && !loading ? drawArea : undefined}
+          AreaDrawer={AreaDrawer}
           onAreaDrawCancel={cancelDrawing}
           initialCenter={initialCenter}
           covered={covered}

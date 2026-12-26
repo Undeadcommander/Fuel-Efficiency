@@ -11,7 +11,7 @@ import { shortPlace } from '../../shared/placeName';
 import { isLight } from '../../shared/signals';
 import { levelById } from '../../shared/style';
 import { CONTROLS_WARNINGS } from '../../shared/trafficWarnings';
-import type { SpeedMode, SpeedProfilePoint } from '../../shared/types';
+import type { LatLng, SpeedMode, SpeedProfilePoint } from '../../shared/types';
 import { formatDuration, formatMiles } from '../../shared/units';
 import { AppFooter } from '../../shell/AppFooter';
 import { Dialog } from '../../shell/Dialog';
@@ -28,6 +28,8 @@ import { useIsNarrow } from '../drives/useIsNarrow';
 import { OpenInMaps } from '../map/OpenInMaps';
 import { roadKey } from '../map/geometry';
 import { ScreenMap } from '../map/LazyRouteMap';
+import { placePoint, setSlotPoint } from '../route/TripFields';
+import { isFilled } from '../route/waypoints';
 import { CueSheet } from './CueSheet';
 import { CueTimeline } from './CueTimeline';
 import { buildLegs, type Leg } from './legs';
@@ -56,11 +58,13 @@ const ROUTES_CARD_INSET = 336;
 /** In a smaller window that leaves no room for the route: the card starts folded, and the map ignores it when open. */
 const roomForRoutes = () => window.innerWidth >= 1000;
 
+const placeOnMap = (p: LatLng) => void placePoint(p);
+
 const COUNT_WORD = ['', 'One way', 'Two ways', 'Three ways', 'Four ways', 'Five ways', 'Six ways'];
 
 export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   // One shallow-compared subscription per group: re-render only when a field actually changes.
-  const { scored, status, error, refreshError, response, selectedRouteId, hasPlanData, streaming } = useAppStore(
+  const { scored, status, error, refreshError, response, selectedRouteId, streaming } = useAppStore(
     useShallow((s) => ({
       streaming: Boolean(s.routes.streaming),
       scored: s.routes.scored,
@@ -69,7 +73,6 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
       refreshError: s.routes.refreshError,
       response: s.routes.response,
       selectedRouteId: s.routes.selectedRouteId,
-      hasPlanData: Boolean(s.plan && s.routes.scored.length),
     })),
   );
   const { plan, vehicle, style, waypoints, departAt, departTimeZone, autoRefresh, signals, prices } = useAppStore(
@@ -175,12 +178,13 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   const route = selected?.route;
   const road = route && roadKey(route);
   const rootRef = useRef<HTMLDivElement>(null);
-  const sheet = useSheet(panelRef, narrow && Boolean(plan && scored.length));
+  const sheet = useSheet(panelRef, narrow);
   /** The panel, the strip and the top row float over the map (MapToggle.css). */
   const covered = useMemo(
     () => sheet.covered ?? { left: panelOpen ? 424 : 0, top: 156, bottom: stripOpen ? 290 : 16 },
     [sheet.covered, panelOpen, stripOpen],
   );
+  const unplannedCover = useMemo(() => sheet.covered ?? { left: 424, top: 156, bottom: 16 }, [sheet.covered]);
   useFloatingCards(rootRef, panelRef, `${road} ${controlsLoading}`, !narrow);
   const from = shortPlace(waypoints.find((w) => w.kind === 'start')?.label);
   const to = shortPlace(waypoints.find((w) => w.kind === 'end')?.label);
@@ -230,40 +234,74 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   };
 
   if (!plan || scored.length === 0) {
-    if (loading)
-      return (
-        <section className="plan-state" aria-busy="true">
-          <h1>Planning routes with current traffic…</h1>
-          <span className="spinner" aria-hidden />
-          <p className="subtle">Scoring every option for your car and style, then building the drive plan.</p>
-        </section>
-      );
-    if (status === 'error' && !hasPlanData)
-      return (
-        <section className="plan-state">
-          <div className="alert danger" role="alert">
-            {error ?? 'Could not plan the route.'}
-          </div>
-          <div className="row wrap gap-sm">
-            <button type="button" className="btn primary" onClick={() => void planRoutes()}>
-              Try again
-            </button>
-            <button type="button" className="btn" onClick={() => goTo('route')}>
-              Edit the route
-            </button>
-          </div>
-        </section>
-      );
+    const missing = waypoints.length < 2 || !isFilled(waypoints[0]) ? 'start' : !isFilled(waypoints[waypoints.length - 1]) ? 'destination' : undefined;
     return (
-      <section className="plan-state">
-        <h1>No drive plan yet</h1>
-        <p className="muted">Pick a start and a destination and Throttle Coach will compare routes and build your plan.</p>
-        <div>
-          <button type="button" className="btn primary" onClick={() => goTo('route')}>
-            Plan a route
-          </button>
+      <div className="ws ws-float drive-plan is-unplanned" aria-busy={loading} ref={rootRef}>
+        <div className="ws-panel sheet" ref={panelRef} key="panel">
+          <SheetCard sheet={sheet}>
+            <section className="ws-pad stack plan-state">
+              {loading ? (
+                <>
+                  <h1 data-peek>Planning routes with current traffic…</h1>
+                  <span className="spinner" aria-hidden />
+                  <p className="subtle">Scoring every option for your car and style, then building the drive plan.</p>
+                </>
+              ) : status === 'error' ? (
+                <>
+                  <div className="alert danger" role="alert" data-peek>
+                    {error ?? 'Could not plan the route.'}
+                  </div>
+                  <div className="row wrap gap-sm">
+                    <button type="button" className="btn primary" onClick={() => void planRoutes()}>
+                      Try again
+                    </button>
+                    <button type="button" className="btn" onClick={() => goTo('route')}>
+                      Edit the route
+                    </button>
+                  </div>
+                </>
+              ) : !waypoints.some(isFilled) ? (
+                <>
+                  <h1 data-peek>No drive plan yet</h1>
+                  <p className="muted">Pick a start and a destination and Throttle Coach will compare routes and build your plan.</p>
+                  <div>
+                    <button type="button" className="btn primary" onClick={() => goTo('route')}>
+                      Plan a route
+                    </button>
+                  </div>
+                </>
+              ) : missing ? (
+                <>
+                  <h1 data-peek>Pick your {missing}</h1>
+                  <p className="muted">{narrow ? 'Tap' : 'Click'} the map, or type an address under Trip at the top.</p>
+                </>
+              ) : (
+                <>
+                  <h1 data-peek>{from && to && from !== to ? `${from} to ${to}` : 'Your trip'}</h1>
+                  <p className="muted">You changed the trip. Plan it again to see the routes.</p>
+                  <div>
+                    <button type="button" className="btn primary" onClick={() => void planRoutes()}>
+                      Plan my drive
+                    </button>
+                  </div>
+                </>
+              )}
+            </section>
+          </SheetCard>
         </div>
-      </section>
+        <section className="ws-map" aria-label="Map of your trip" key="map">
+          <ScreenMap
+            waypoints={waypoints}
+            onMapClick={loading ? undefined : placeOnMap}
+            onWaypointMove={loading ? undefined : setSlotPoint}
+            height="100%"
+            showLegend={false}
+            covered={unplannedCover}
+            zoomPosition="topright"
+            ariaLabel="Map of your trip. Click to place points."
+          />
+        </section>
+      </div>
     );
   }
 
@@ -317,7 +355,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   return (
     <div className={`ws ws-float drive-plan ${loading ? 'refreshing' : ''} ${panelOpen || narrow ? '' : 'is-map-only'} ${stripOpen || narrow ? '' : 'is-strip-closed'}`} aria-busy={loading} ref={rootRef}>
       <PlanSweep root={rootRef} panel={panelRef} plan={plan} road={road} headOnly={view === 'tips'} open={panelOpen || narrow} />
-      <div className="ws-panel sheet" ref={panelRef}>
+      <div className="ws-panel sheet" ref={panelRef} key="panel">
         <ScrollThumb />
         <SheetCard sheet={sheet}>
           {view === 'lights' ? (
@@ -456,7 +494,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
         </SheetCard>
       </div>
 
-      <section className="ws-map" aria-label="Map of the routes and cues">
+      <section className="ws-map" aria-label="Map of the routes and cues" key="map">
         <ScreenMap
           routes={mapRoutes}
           selectedRouteId={plan.routeId}

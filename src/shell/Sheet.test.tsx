@@ -195,14 +195,15 @@ it('starts where the last screen left it, and glides to its own height from ther
   expect(sheet().style.height).toBe('700px');
 });
 
-it('ends above the on-screen keyboard', () => {
+it('goes on behind the on-screen keyboard, with its content above it', () => {
   const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
   vi.stubGlobal('visualViewport', viewport);
   render(<Screen />);
   act(() => screen.getByLabelText('Miles').focus());
   viewport.height = 508;
   act(() => void viewport.dispatchEvent(new Event('resize')));
-  expect(sheet().style.bottom).toBe('336px');
+  expect(sheet().style.paddingBottom).toBe('336px');
+  expect(sheet().style.height).toBe('700px'); // to the screen's edge: no map between it and the keyboard
   // Moved a little over the keyboard: it stays up, and the field keeps the focus.
   swipe(screen.getByRole('button', { name: 'Show more map' }), 100, 60, { ms: 100 });
   swipe(screen.getByRole('button', { name: 'Show more map' }), 80, 100, { ms: 100 });
@@ -210,7 +211,26 @@ it('ends above the on-screen keyboard', () => {
   expect(screen.getByLabelText('Miles')).toHaveFocus();
   viewport.height = 844;
   act(() => void viewport.dispatchEvent(new Event('resize')));
-  expect(sheet().style.bottom).toBe('');
+  expect(sheet().style.paddingBottom).toBe('');
+});
+
+it('leaves the map alone while the keyboard is there, also when the page is resized for it', () => {
+  const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+  vi.stubGlobal('visualViewport', viewport);
+  render(<Screen />);
+  const covered = screen.getByRole('status').textContent;
+  act(() => screen.getByLabelText('Miles').focus());
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(822);
+  vi.stubGlobal('innerHeight', 894);
+  viewport.height = 508;
+  act(() => void viewport.dispatchEvent(new Event('resize')));
+  expect(screen.getByRole('status')).toHaveTextContent(covered!);
+  // Still as high once the keyboard is gone: now the map gets to know.
+  vi.useFakeTimers();
+  act(() => screen.getByLabelText('Miles').blur());
+  act(() => void vi.advanceTimersByTime(700));
+  vi.useRealTimers();
+  expect(screen.getByRole('status')).not.toHaveTextContent(covered!);
 });
 
 it('takes the top row too when a keyboard leaves next to no room', () => {
@@ -222,7 +242,7 @@ it('takes the top row too when a keyboard leaves next to no room', () => {
   act(() => screen.getByLabelText('Miles').focus());
   viewport.height = 180;
   act(() => void viewport.dispatchEvent(new Event('resize')));
-  expect(sheet().style.height).toBe('180px');
+  expect(sheet().style.height).toBe('390px'); // 180 of it above the keyboard
   expect(document.documentElement).toHaveAttribute('data-tight');
   viewport.height = 390;
   act(() => void viewport.dispatchEvent(new Event('resize')));

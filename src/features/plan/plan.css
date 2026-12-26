@@ -79,10 +79,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-4);
-  max-width: 560px;
-  margin: 0 auto;
-  padding: clamp(110px, 14vh, 140px) var(--space-5) var(--space-6); /* below the floating bar */
+  gap: var(--space-3);
 }
 .plan-head,
 .plan-same {

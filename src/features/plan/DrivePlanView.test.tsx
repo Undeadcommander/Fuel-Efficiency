@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildDrivePlan } from '../../engine/routePlan';
 import { scoreRoutes } from '../../engine/routeScoring';
@@ -58,6 +58,24 @@ describe('DrivePlanView', () => {
     expect(screen.getByText('No drive plan yet')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Plan a route' }));
     expect(useAppStore.getState().step).toBe('route');
+  });
+
+  it('takes the missing point from its map once one was taken away, and plans again', async () => {
+    const { planRoutes } = loadPlan();
+    const a = { id: 'a', kind: 'start' as const, label: 'Palo Alto, CA', lat: 37.4419, lng: -122.143 };
+    const b = { id: 'b', kind: 'end' as const, label: 'San Mateo, CA', lat: 37.5507, lng: -122.3138 };
+    useAppStore.setState({ waypoints: [a, b] });
+    render(<DrivePlanView />);
+    const map = screen.getByTestId('map');
+    expect(mapProps.last?.onMapClick).toBeUndefined();
+    act(() => useAppStore.getState().setWaypoints([a, { ...b, label: '', lat: NaN, lng: NaN }]));
+    expect(screen.getByRole('heading', { name: 'Pick your destination' })).toBeInTheDocument();
+    expect(screen.getByTestId('map')).toBe(map); // the same map, where it was
+    expect(mapProps.last?.routes ?? []).toHaveLength(0);
+    act(() => mapProps.last!.onMapClick!({ lat: 37.5, lng: -122.2 }));
+    await waitFor(() => expect(useAppStore.getState().waypoints[1]).toMatchObject({ id: 'b', lat: 37.5, lng: -122.2 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Plan my drive' }));
+    expect(planRoutes).toHaveBeenCalledTimes(1);
   });
 
   it('shows loading and error states', () => {
