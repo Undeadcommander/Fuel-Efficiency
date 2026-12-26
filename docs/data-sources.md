@@ -45,7 +45,8 @@
 - The API reads them (`server/lib/controlPacks.ts`): the Worker from the live site (`CONTROL_TILES_URL` in
   `wrangler.jsonc`), the local server from `public/control-tiles/v1`. A cell without a file falls back to Overpass.
 - If some still can't be loaded, the plan says so, asks again after 15 s, 45 s and 2 min, and has a Try again button.
-- Refresh: a few times a year, rebuild, upload to the release and update the SHA-256.
+- Refresh: a few times a year, rebuild (every state, DC and Puerto Rico), upload to the release under a new dated name
+  (older builds still download theirs) and update the name and SHA-256 in `scripts/fetch-control-tiles.ts`.
 
 ## Road tiles (Spirited drives V2)
 

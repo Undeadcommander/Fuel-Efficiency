@@ -13,9 +13,10 @@ import { CONTROL_PACKS_VERSION } from '../server/lib/controlPacks';
 import { unbundlePacks } from './lib/controlTiles/bundle';
 
 const NAME = `control-tiles-v${CONTROL_PACKS_VERSION}`;
-const DEFAULT_URL = `https://github.com/Undeadcommander/Fuel-Efficiency/releases/download/${NAME}/${NAME}.bin.gz`;
+/** A rebuild is uploaded under a new dated name, so the builds of older commits keep finding theirs. */
+const DEFAULT_URL = `https://github.com/Undeadcommander/Fuel-Efficiency/releases/download/${NAME}/${NAME}-20261226.bin.gz`;
 /** SHA-256 of the published release asset (checked when using DEFAULT_URL). */
-const DEFAULT_SHA256 = '79e2f102292b6e190279f12b8edc9f56986ae483e49aa4f82117b4bcd29738b1';
+const DEFAULT_SHA256 = '735f8f685b479df1e0d8ce6686c8ad47a9e9f1c552918c3ae228d102f16cde5e';
 const TIMEOUT_MS = 300_000;
 const TRIES = 3;
 /** Guards against a zip bomb. */

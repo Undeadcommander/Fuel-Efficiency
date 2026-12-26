@@ -10,7 +10,8 @@
  *   3. npx tsx scripts/build-control-tiles.ts packs --work <dir> --out <dir> [--complete]
  *        Merges the extracts → <out>/v1/<cell>.bin and <out>/control-tiles-v1.bin.gz (all of them, for the release).
  *        --complete: every state is in, so cells inside the US without any control are written as known empty.
- *   4. Upload control-tiles-v1.bin.gz to the release `control-tiles-v1` and set its SHA-256 in fetch-control-tiles.ts
+ *   4. Upload it to the release `control-tiles-v1` under a new dated name (keep the old files) and set that name and its
+ *      SHA-256 in fetch-control-tiles.ts. Puerto Rico's extract is part of the set.
  *
  * Data © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright). The files are a derived
  * database under the same license.
