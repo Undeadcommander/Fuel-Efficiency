@@ -1,10 +1,12 @@
 /**
  * A select with our own animated list, where options can carry a line of explanation. Select-only combobox pattern:
  * focus stays on the button; arrows, Home/End, typing, Enter/Space, Escape and Tab work as in a native select.
+ * As there, the list floats over everything (a popover): the card its button is in neither cuts it off nor scrolls for it.
  */
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { CheckIcon, ChevronDown } from './icons';
 import './SelectMenu.css';
+import { unroll } from './unroll';
 import { useDismiss } from './useDismiss';
 
 export interface SelectOption<T extends string> {
@@ -14,13 +16,20 @@ export interface SelectOption<T extends string> {
 }
 
 const TYPE_RESET_MS = 600;
+const FLOATS = typeof HTMLElement !== 'undefined' && 'showPopover' in HTMLElement.prototype;
+const MAX_HEIGHT = 320;
+/** From the window's edges. */
+const EDGE = 12;
 
 export function SelectMenu<T extends string>({
+  id: buttonId,
   label,
   options,
   value,
   onChange,
 }: {
+  /** Of the button, for a visible `<label htmlFor>`; otherwise `label` names it. */
+  id?: string;
   label: string;
   options: ReadonlyArray<SelectOption<T>>;
   value: T;
@@ -39,9 +48,61 @@ export function SelectMenu<T extends string>({
   const show = (index = selected) => {
     setActive(index);
     setOpen(true);
-    // In a scrolling panel the list may start below the fold.
-    requestAnimationFrame(() => list.current?.scrollIntoView?.({ block: 'nearest' }));
   };
+
+  /** Whether the list is on screen: also while it folds away. */
+  const there = useRef(false);
+  useLayoutEffect(() => {
+    const el = list.current;
+    const b = button.current;
+    if (!el || !b || there.current === open || !FLOATS) return;
+    there.current = open;
+    if (open) root.current!.classList.add('is-there');
+    const at = b.getBoundingClientRect();
+    if (open) {
+      if (!el.matches(':popover-open')) el.showPopover();
+      const below = window.innerHeight - at.bottom - EDGE;
+      const above = at.top - EDGE;
+      const up = Math.min(el.scrollHeight + 2, MAX_HEIGHT) > below && above > below;
+      root.current!.classList.toggle('is-up', up);
+      el.style.setProperty('--button-w', `${at.width}px`);
+      el.style.maxHeight = `${Math.min(MAX_HEIGHT, up ? above : below)}px`;
+      // One shape with its button: their borders share a line.
+      el.style.top = up ? 'auto' : `${at.bottom - 1}px`;
+      el.style.bottom = up ? `${window.innerHeight - at.top - 1}px` : 'auto';
+      el.style.left = `${Math.max(EDGE, Math.min(at.left, document.documentElement.clientWidth - EDGE - el.offsetWidth))}px`;
+    }
+    unroll(el, open, at.width, root.current!.classList.contains('is-up'), () => {
+      if (open) return;
+      el.hidePopover();
+      root.current?.classList.remove('is-there');
+    });
+  }, [open]);
+  // It doesn't follow its button: when that moves, it closes, as a native one does.
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => e.target !== list.current && setOpen(false);
+    window.addEventListener('scroll', away, { capture: true, passive: true });
+    window.addEventListener('resize', away);
+    window.addEventListener('sheetmove', away); // a phone's card (Sheet.tsx)
+    return () => {
+      window.removeEventListener('scroll', away, { capture: true });
+      window.removeEventListener('resize', away);
+      window.removeEventListener('sheetmove', away);
+    };
+  }, [open]);
+  // A long list scrolls: the active option stays in it.
+  useEffect(() => {
+    const el = list.current;
+    const on = open ? (el?.children[active] as HTMLElement | undefined) : undefined;
+    if (!el || !on) return;
+    if (on.offsetTop < el.scrollTop) el.scrollTop = on.offsetTop - 6;
+    else {
+      // Its full height: it may still be opening.
+      const view = Math.min(el.scrollHeight, parseFloat(el.style.maxHeight) || el.clientHeight);
+      if (on.offsetTop + on.offsetHeight > el.scrollTop + view) el.scrollTop = on.offsetTop + on.offsetHeight - view + 6;
+    }
+  }, [open, active]);
   const pick = (index: number) => {
     setOpen(false);
     const o = options[index];
@@ -70,7 +131,8 @@ export function SelectMenu<T extends string>({
     } else if (!open) {
       if (!['ArrowDown', 'ArrowUp', 'Enter', ' ', 'Home', 'End'].includes(e.key)) return;
       show(e.key === 'Home' ? 0 : e.key === 'End' ? last : selected);
-    } else if (e.key === 'Enter' || e.key === ' ' || (e.key === 'ArrowUp' && e.altKey)) pick(active);
+    } else if (e.key === 'Escape') setOpen(false); // only the list: what it is in sees that the key was used
+    else if (e.key === 'Enter' || e.key === ' ' || (e.key === 'ArrowUp' && e.altKey)) pick(active);
     else if (e.key === 'ArrowDown') setActive(Math.min(last, active + 1));
     else if (e.key === 'ArrowUp') setActive(Math.max(0, active - 1));
     else if (e.key === 'Home') setActive(0);
@@ -83,10 +145,11 @@ export function SelectMenu<T extends string>({
     <div className="select-menu" ref={root}>
       <button
         ref={button}
+        id={buttonId}
         type="button"
         role="combobox"
         className="select select-menu-button"
-        aria-label={label}
+        aria-label={buttonId ? undefined : label}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={`${id}-list`}
@@ -98,8 +161,8 @@ export function SelectMenu<T extends string>({
         <span>{options[selected]?.label}</span>
         <ChevronDown size={18} />
       </button>
-      {/* Always in the page so closing animates too; hidden from everyone while closed. */}
-      <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} aria-hidden={!open} className={`select-menu-list ${open ? 'is-open' : ''}`}>
+      {/* Always in the page; hidden from everyone while closed. */}
+      <ul ref={list} popover={FLOATS ? 'manual' : undefined} id={`${id}-list`} role="listbox" aria-label={label} aria-hidden={!open} className={`select-menu-list ${open ? 'is-open' : ''}`}>
         {options.map((o, i) => (
           <li
             key={o.value}

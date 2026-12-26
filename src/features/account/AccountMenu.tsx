@@ -3,6 +3,7 @@
  * account). The sign-in dialog also opens from actions that need an account (useSessionStore.openPanel(reason)).
  */
 import { useEffect, useId, useRef, useState } from 'react';
+import { useExit } from '../../shell/useExit';
 import { useSyncStatus, flushAccountSync } from './accountSync';
 import { disableGoogleAutoSelect, preconnectGoogleIdentity, renderGoogleButton } from './googleIdentity';
 import { useSessionStore } from './sessionStore';
@@ -74,7 +75,11 @@ export function AccountDialogs() {
   );
 }
 
+/** The panel's rows come up as it opens: not worth a wait, so it loads with the menu and not with the page. */
+const loadRise = () => void import('../../shell/rise.css').catch(() => undefined);
+
 function SignedInMenu() {
+  useEffect(loadRise, []);
   const session = useSessionStore((s) => s.session)!;
   const signOut = useSessionStore((s) => s.signOut);
   const deleteAccount = useSessionStore((s) => s.deleteAccount);
@@ -82,6 +87,7 @@ function SignedInMenu() {
   const error = useSessionStore((s) => s.error);
   const status = useSyncStatus((s) => s.status);
   const [open, setOpen] = useState(false);
+  const panel = useExit(open || undefined, 260);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const menuId = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -130,8 +136,8 @@ function SignedInMenu() {
         </span>
         <span className="account-trigger-name">{user.name?.split(' ')[0] ?? 'Account'}</span>
       </button>
-      {open && (
-        <div className="account-panel card stack" id={menuId}>
+      {panel.shown && (
+        <div className={`account-panel stack ${panel.leaving ? 'is-closing' : 'rise'}`} id={menuId} inert={panel.leaving}>
           <div>
             <div className="account-name">{user.name ?? 'Signed in'}</div>
             <div className="subtle account-email">{user.email}</div>

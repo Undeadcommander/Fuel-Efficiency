@@ -1,4 +1,5 @@
 /** "Choose your car", or corrections to the one entered by hand, as a page inside the card it was opened from. */
+import '../../styles/later.css';
 import { useEffect, useId, useRef } from 'react';
 import type { VehicleProfile } from '../../shared/types';
 import { ChevronLeft } from '../../shell/icons';

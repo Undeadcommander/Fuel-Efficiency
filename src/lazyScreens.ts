@@ -5,6 +5,7 @@
 import { createElement, lazy, type ComponentType } from 'react';
 import { mapDrawn } from './features/map/mapDrawn';
 import { afterPageLoad, connection, prefetchDisallowed, whenOnline } from './lazyImport';
+import type { Popover } from './shell/TopBar';
 import { loadPlanEngine, type Step } from './state/store';
 
 const failedResetters: Array<() => void> = [];
@@ -76,11 +77,14 @@ const importCarPage = () => import('./features/vehicle/CarPage').then((m) => ({ 
 const importCarPane = () => import('./features/vehicle/CarPane').then((m) => ({ default: m.CarPane }));
 const importCarPanel = () => import('./features/vehicle/CarPanel').then((m) => ({ default: m.CarPanel }));
 const importDrivesSummary = () => import('./features/drives/DrivesSummary').then((m) => ({ default: m.DrivesSummary }));
+const importDrivesPanel = () => import('./features/drives/DrivesPanel').then((m) => ({ default: m.DrivesPanel }));
 const importSpiritedDrives = () => import('./features/drives/SpiritedDrives').then((m) => ({ default: m.SpiritedDrives }));
 const importDrivePlanView = () => import('./features/plan/DrivePlanView').then((m) => ({ default: m.DrivePlanView }));
 const importRatePlannedDrive = () =>
   import('./features/drives/saved/RatePlannedDrive').then((m) => ({ default: m.RatePlannedDrive }));
 const importTripPanel = () => import('./features/route/TripPanel').then((m) => ({ default: m.TripPanel }));
+const importBarDropdown = () => import('./shell/BarDropdown').then((m) => ({ default: m.BarDropdown<Popover> }));
+const importStyleSettings = () => import('./shell/StyleSettings').then((m) => ({ default: m.StyleSettings }));
 const importGpx = () => import('./features/route/GpxImport').then((m) => ({ default: m.GpxImport }));
 const importRoutePlanner = () => import('./features/route/RoutePlanner').then((m) => ({ default: m.RoutePlanner }));
 
@@ -90,6 +94,8 @@ export const CarPane = retryableLazy(importCarPane);
 /** The top bar's car dropdown. */
 export const CarPanel = retryableLazy(importCarPanel);
 export const DrivesSummary = retryableLazy(importDrivesSummary);
+/** The top bar's area and mix dropdowns. */
+export const DrivesPanel = retryableLazy(importDrivesPanel);
 export const SpiritedDrives = retryableLazy(importSpiritedDrives);
 export const DrivePlanView = retryableLazy(importDrivePlanView);
 export const RatePlannedDrive = retryableLazy(importRatePlannedDrive);
@@ -97,11 +103,15 @@ export const RoutePlanner = retryableLazy(importRoutePlanner);
 /** Reading a GPX file: only for people who follow a recorded route. */
 export const GpxImport = retryableLazy(importGpx);
 export const TripPanel = retryableLazy(importTripPanel);
+/** What the top bar's dropdowns open in, on wide screens. */
+export const BarDropdown = retryableLazy(importBarDropdown);
+/** The top bar's style dropdown. */
+export const StyleSettings = retryableLazy(importStyleSettings);
 
 // Warm-up entry points: the same import the screens render from.
 export const loadCarPage = () => CarPage.preload();
 export const loadCarPane = () => CarPane.preload();
-export const loadSpiritedDrives = () => Promise.all([SpiritedDrives.preload(), DrivesSummary.preload()]);
+export const loadSpiritedDrives = () => Promise.all([SpiritedDrives.preload(), DrivesSummary.preload(), DrivesPanel.preload()]);
 export const loadDrivePlanView = () => DrivePlanView.preload();
 export const loadRatePlannedDrive = () => RatePlannedDrive.preload();
 export const loadRoutePlanner = () => RoutePlanner.preload();
@@ -161,6 +171,11 @@ export function prefetchCar(): void {
   if (!prefetchDisallowed()) warm(() => CarPanel.preload());
 }
 
+/** Warms the style dropdown (on hover or focus of its button). */
+export function prefetchStyle(): void {
+  if (!prefetchDisallowed()) warm(() => StyleSettings.preload());
+}
+
 /** Warms the trip dropdown and the screen it expands to (on hover or focus of its button). */
 export function prefetchTrip(): void {
   if (prefetchDisallowed()) return;
@@ -182,6 +197,7 @@ export function prefetchLikelyNext(step: Step, hasVehicle: boolean): () => void 
   let off = false;
   const start = () => {
     if (off) return;
+    warm(BarDropdown.preload); // every screen but the start has the whole bar
     if (step === 'vehicle' || step === 'style') {
       warm(loadRoutePlanner);
       warm(loadPlanEngine);
@@ -221,7 +237,7 @@ export function prefetchScreens(): void {
     if (shouldPrefetchScreens()) {
       idle(() => {
         if (!shouldPrefetchScreens()) return;
-        for (const load of [loadPlanEngine, loadRoutePlanner, loadTripPanel, loadDrivePlanView, loadRatePlannedDrive, loadSpiritedDrives]) {
+        for (const load of [loadPlanEngine, loadRoutePlanner, BarDropdown.preload, loadTripPanel, CarPanel.preload, StyleSettings.preload, loadDrivePlanView, loadRatePlannedDrive, loadSpiritedDrives]) {
           warm(load);
         }
       }, 3000);

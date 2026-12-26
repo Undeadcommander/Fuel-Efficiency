@@ -1,0 +1,70 @@
+.style-gauge {
+  display: block;
+  width: 100%;
+  max-width: 264px;
+  margin: 0 auto;
+  outline: none;
+  cursor: pointer;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.style-gauge > path {
+  fill: none;
+  stroke-width: 18;
+  opacity: 0.32;
+  transition:
+    opacity 0.2s,
+    stroke-width 0.2s;
+}
+@media (hover: hover) {
+  .style-gauge > path:hover {
+    opacity: 0.6;
+  }
+}
+.style-gauge > path.is-on {
+  opacity: 1;
+  stroke-width: 22;
+}
+.style-gauge :is(polygon, circle) {
+  fill: var(--text);
+}
+/* Sweeps up from empty when the gauge opens. */
+.style-gauge-needle {
+  transform-origin: 120px 112px;
+  transition: transform 0.45s cubic-bezier(0.2, 0.9, 0.25, 1.15);
+  animation: style-gauge-up 0.62s 0.12s cubic-bezier(0.3, 1.25, 0.5, 1) backwards;
+}
+@keyframes style-gauge-up {
+  from {
+    transform: rotate(-90deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .style-gauge > path,
+  .style-gauge-needle {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .style-gauge > path {
+    forced-color-adjust: none;
+  }
+}
+
+/* Under the gauge its name and words are centered. */
+.style-control.has-gauge .style-control-head {
+  justify-content: center;
+  margin-top: var(--space-2);
+}
+.style-control.has-gauge .style-control-head > strong {
+  font-size: 1.5rem;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+.style-control.has-gauge .style-control-feel {
+  max-width: 300px;
+  margin: 0 auto;
+  text-align: center;
+}

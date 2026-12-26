@@ -1,0 +1,114 @@
+@import './rise.css';
+@import './Unfold.css';
+/* What the dropdowns are made of: rows, a part that folds open, and buttons along the bottom edge. */
+.tb-row {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 46px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  :is(button, summary).tb-row:hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+}
+.tb-row:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.tb-row > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.tb-row-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 650;
+}
+.tb-row-pair {
+  display: flex;
+  gap: var(--space-4);
+}
+.tb-fold > summary > svg:last-child {
+  transition: transform 0.2s ease;
+}
+.tb-fold[open] > summary > svg:last-child {
+  transform: rotate(180deg);
+}
+.tb-fold-in {
+  padding: 2px 2px var(--space-2) calc(20px + var(--space-3));
+}
+.tb-foot {
+  display: flex;
+  margin: 0 calc(-1 * var(--tb-pad));
+  border-block: 1px solid var(--border);
+}
+.tb-foot:last-child {
+  overflow: hidden;
+  margin-bottom: calc(-1 * var(--tb-pad));
+  border-bottom: 0;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.tb-foot > button {
+  appearance: none;
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 50px;
+  padding: 0 var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.tb-foot > button + button {
+  border-left: 1px solid var(--border);
+}
+@media (hover: hover) {
+  .tb-foot > button:hover {
+    background: var(--surface-2);
+  }
+}
+.tb-foot > button[aria-expanded='true'] {
+  background: var(--selected);
+}
+.tb-foot > button:focus-visible {
+  outline-offset: -4px;
+}
+.tb-foot > button.is-main {
+  flex: 1.35;
+  background: var(--eco);
+  color: var(--on-eco);
+  font-weight: 700;
+}
+@media (hover: hover) {
+  .tb-foot > button.is-main:hover {
+    background: var(--eco-strong);
+  }
+}
+.tb-foot > button.is-main:focus-visible {
+  outline-color: currentColor;
+}
+.tb-foot > button.is-main:disabled {
+  background: color-mix(in srgb, var(--eco) 50%, var(--surface));
+  cursor: not-allowed;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tb-fold > summary > svg:last-child {
+    transition: none;
+  }
+}

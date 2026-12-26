@@ -7,6 +7,7 @@ import { useId, useState } from 'react';
 import { KWH_PER_GGE, carKey } from '../../engine/vehicleData/tuning';
 import type { DrivePlan, VehicleProfile } from '../../shared/types';
 import { metersToMiles } from '../../shared/units';
+import { SelectField } from '../../shell/SelectField';
 import { unsavedNote, useOwnerData } from '../../state/ownerData';
 import './LogThisDrive.css';
 
@@ -25,7 +26,7 @@ export function LogThisDrive({ plan, vehicle }: { plan: DrivePlan; vehicle: Vehi
   const kwh = vehicle.fuel.unit === 'kWh' || vehicle.powertrain === 'electric';
   const mpgName = kwh ? 'MPGe' : 'MPG';
   const unitName = kwh ? 'kWh' : 'gallons';
-  const ids = { miles: useId(), method: useId(), value: useId(), error: useId() };
+  const ids = { miles: useId(), value: useId(), error: useId() };
 
   const [miles, setMiles] = useState(planMiles >= 0.1 ? String(Number(planMiles.toFixed(1))) : '');
   const [method, setMethod] = useState<Method>('mpg');
@@ -83,13 +84,15 @@ export function LogThisDrive({ plan, vehicle }: { plan: DrivePlan; vehicle: Vehi
               onChange={(e) => setMiles(e.target.value)}
             />
           </div>
-          <div className="field">
-            <label htmlFor={ids.method}>I have</label>
-            <select id={ids.method} className="select" value={method} onChange={(e) => setMethod(e.target.value as Method)}>
-              <option value="mpg">Trip computer {mpgName}</option>
-              <option value="fuel">{kwh ? 'Energy used (kWh)' : 'Fuel used (gallons)'}</option>
-            </select>
-          </div>
+          <SelectField
+            label="I have"
+            value={method}
+            options={[
+              ['mpg', `Trip computer ${mpgName}`],
+              ['fuel', kwh ? 'Energy used (kWh)' : 'Fuel used (gallons)'],
+            ]}
+            onChange={(v) => setMethod(v as Method)}
+          />
           <div className="field">
             <label htmlFor={ids.value}>{method === 'mpg' ? `Trip computer ${mpgName}` : kwh ? 'kWh used' : 'Gallons used'}</label>
             <input

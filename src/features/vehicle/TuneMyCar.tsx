@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom';
 import { type SpecSource, canRetune, carKey, estimatesFor } from '../../engine/vehicleData/tuning';
 import { isPlugInGasElectric } from '../../shared/powertrain';
 import type { OwnerTuning, VehicleProfile } from '../../shared/types';
+import { SelectField } from '../../shell/SelectField';
 import { RadioSeg } from '../../shell/RadioSeg';
 import { unsavedNote, useOwnerData } from '../../state/ownerData';
 import './TuneMyCar.css';
@@ -448,22 +449,6 @@ function TuneForm({ vehicle, carId }: { vehicle: VehicleProfile; carId: string }
 function SourcePill({ source, hasOverride }: { source: SpecSource; hasOverride: boolean }) {
   const { text, tone } = sourceBadge(source, hasOverride);
   return <span className={`badge ${tone} tm-source`.trim()}>{text}</span>;
-}
-
-function SelectField({ label, value, options, onChange }: { label: string; value: string; options: Array<[string, string]>; onChange: (v: string) => void }) {
-  const id = useId();
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <select id={id} className="select" value={value} onChange={(e) => onChange(e.target.value)}>
-        {options.map(([v, l]) => (
-          <option key={v} value={v}>
-            {l}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
 }
 
 const TRI_OPTIONS = [

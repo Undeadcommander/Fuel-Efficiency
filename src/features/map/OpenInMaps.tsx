@@ -42,6 +42,9 @@ type GpxState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'done'; message: s
 /** Debounce hover on map links so sweeping the cursor down a list of cards does not queue checks. */
 const HOVER_CHECK_DELAY_MS = 250;
 
+/** The menu may open below the card's visible part (a phone's half raised sheet). At module level, so it runs once per opening. */
+const intoView = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' });
+
 export function OpenInMaps({ route, name, size, autoCheck = true, layout = 'row', children }: OpenInMapsProps) {
   const baseLinks = useMemo(() => mapsLinksFor(route), [route]);
   const startLinks = useMemo(() => startLinksFor(route), [route]);
@@ -304,7 +307,7 @@ export function OpenInMaps({ route, name, size, autoCheck = true, layout = 'row'
             Open in Maps
           </button>
           {menuOpen && (
-            <div id={menuId} role="group" aria-label={`Open ${name} in another app`} className="open-in-maps-menu">
+            <div id={menuId} ref={intoView} role="group" aria-label={`Open ${name} in another app`} className="open-in-maps-menu">
               <div className="open-in-maps-links">
                 {mapsLinks}
                 {layout === 'menu' && gpxButton}

@@ -10,6 +10,15 @@
   font-weight: 650;
   text-align: left;
   cursor: pointer;
+  transition: border-radius 0.12s ease;
+}
+/* The corners meet the list's until it has folded away (`is-there`). */
+.select-menu.is-there > .select-menu-button,
+.select-menu-button[aria-expanded='true'] {
+  transition: none;
+  border-color: var(--border-strong);
+  border-bottom-color: var(--border);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
 }
 .select-menu-button > span {
   overflow: hidden;
@@ -18,42 +27,69 @@
 }
 .select-menu-button > svg {
   flex: none;
-  transition: transform 0.2s ease;
+  transition: transform 0.26s ease;
 }
 .select-menu-button[aria-expanded='true'] > svg {
   transform: rotate(180deg);
 }
+.select-menu.is-up.is-there > .select-menu-button {
+  border-color: var(--border) var(--border-strong) var(--border-strong);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+/* Placed by SelectMenu.tsx, over everything else. */
 .select-menu-list {
-  position: absolute;
-  /* More than the opening animation moves it, so the end of the list is not cut off. */
-  scroll-margin-block: 36px;
-  z-index: 30;
-  top: calc(100% + 6px);
-  left: 0;
-  width: max-content;
-  min-width: 100%;
-  max-width: min(330px, calc(100vw - 2 * var(--space-4)));
+  position: fixed;
+  inset: auto;
+  width: var(--button-w);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
   margin: 0;
   padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   background: var(--surface);
+  color: var(--text);
   box-shadow: var(--shadow-md);
   list-style: none;
-  visibility: hidden;
-  opacity: 0;
-  transform: translateY(-8px) scale(0.97);
-  transform-origin: top left;
-  transition:
-    opacity 0.14s ease,
-    transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1),
-    visibility 0s 0.18s;
 }
-.select-menu-list.is-open {
-  visibility: visible;
-  opacity: 1;
-  transform: none;
-  transition-delay: 0s;
+.select-menu-list:not(.is-open) {
+  pointer-events: none;
+}
+/* While it grows or folds (unroll.ts) its rows keep their size. */
+.select-menu-list.is-moving {
+  overflow: hidden;
+}
+.select-menu-list.is-moving > li {
+  width: var(--row-w);
+}
+.select-menu.is-up > .select-menu-list {
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+/* With explanations it may be wider than its button. */
+.select-menu-list:has(.select-menu-text > span) {
+  width: max-content;
+  min-width: var(--button-w);
+  max-width: min(330px, calc(100vw - 2 * var(--space-4)));
+  border-top-right-radius: var(--radius-md);
+}
+.select-menu.is-up > .select-menu-list:has(.select-menu-text > span) {
+  border-bottom-right-radius: var(--radius-md);
+}
+/* Browsers without popovers: below its button, in the card. */
+@supports not selector(:popover-open) {
+  .select-menu-list {
+    position: absolute;
+    z-index: 30;
+    top: calc(100% - 1px);
+    left: 0;
+    width: 100%;
+    max-height: 320px;
+  }
+  .select-menu-list:not(.is-open) {
+    display: none;
+  }
 }
 .select-menu-list > li {
   display: flex;
@@ -87,8 +123,8 @@
   font-size: 0.875rem;
 }
 @media (prefers-reduced-motion: reduce) {
-  .select-menu-button > svg,
-  .select-menu-list {
+  .select-menu-button,
+  .select-menu-button > svg {
     transition: none;
   }
 }

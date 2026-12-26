@@ -2,6 +2,7 @@
  * WORKSTREAM C: driving cues in the drive's named stretches (or by mile without them); click to focus a cue on the map
  * and chart.
  */
+import { scrollToRow } from './scrollToRow';
 import { Fragment, memo, type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { validControls } from '../../engine/cues/features';
 import { isLight, signalKey } from '../../shared/signals';
@@ -212,11 +213,13 @@ export function CueTimeline({
     const list = listRef.current;
     const el = list.querySelector<HTMLElement>(`[data-cue-id="${CSS.escape(activeCueId)}"]`);
     const scroller = scrollerOf(list);
-    // On a phone this would pull the sheet up over the map it was picked on (Sheet.tsx).
-    if (!el || !scroller || scroller.dataset.sheet === 'peek' || scroller.dataset.sheet === 'half') return;
+    // A phone's sheet at its lowest shows only its title (Sheet.tsx).
+    if (!el || !scroller || scroller.dataset.sheet === 'peek') return;
     const view = scroller.getBoundingClientRect();
     const box = el.getBoundingClientRect();
     if (box.top < view.top || box.bottom > view.bottom) {
+      const far = Math.max(view.top - box.bottom, box.top - view.bottom) > scroller.clientHeight;
+      if (far) return scrollToRow(scroller, el); // a glide would end where the row was thought to be
       const top = scroller.scrollTop + (box.top - view.top) - (scroller.clientHeight - box.height) / 2;
       scroller.scrollTo?.({ top: Math.max(0, top), behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
     }

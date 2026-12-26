@@ -15,11 +15,13 @@ import type { SpeedMode, SpeedProfilePoint } from '../../shared/types';
 import { formatDuration, formatMiles } from '../../shared/units';
 import { AppFooter } from '../../shell/AppFooter';
 import { Dialog } from '../../shell/Dialog';
-import { ChevronDown, ChevronRight, PrintIcon } from '../../shell/icons';
+import { ChevronDown, ChevronRight } from '../../shell/icons';
+import { PrintIcon } from '../../shell/menuIcons';
 import { EdgeTab } from '../../shell/MapToggle';
 import { ScrollThumb } from '../../shell/ScrollThumb';
 import { Seg } from '../../shell/Seg';
 import { SheetCard, useSheet } from '../../shell/Sheet';
+import { scrollToRow } from './scrollToRow';
 import { useFloatingCards } from '../../shell/useFloatingCards';
 import { controlsMissing, isPlanStale, useAppStore } from '../../state/store';
 import { useIsNarrow } from '../drives/useIsNarrow';
@@ -43,6 +45,8 @@ import { savingText, TipsView } from './TipsView';
 import { TrafficStatusBar } from './TrafficStatusBar';
 import { useControlsLoading } from './useControlsLoading';
 import { goTo } from '../../shell/goTo';
+import '../../styles/later.css';
+import '../map/marks.css';
 import './plan.css';
 
 type PanelView = 'drive' | 'tips' | 'lights';
@@ -200,7 +204,10 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
     if (last === view) return;
     if (view === 'lights') {
       sheet.toTop();
-    } else if (last === 'lights') lightsRow.current?.focus();
+    } else if (last === 'lights') {
+      lightsRow.current?.focus({ preventScroll: true });
+      if (panelRef.current && lightsRow.current) scrollToRow(panelRef.current, lightsRow.current);
+    }
   }, [view, sheet]);
   const legNote = (leg: Leg) => {
     const p = legTips.get(leg.id);
@@ -318,7 +325,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
           ) : (
             <>
               <div className="ws-pad stack plan-head">
-                {rating}
+                {!narrow && rating}
                 <h1 className="ws-title" data-peek>
                   {title}
                 </h1>
@@ -354,6 +361,8 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
                     />
                   )}
                 </div>
+                {/* On a phone the title goes first: it is what shows while the sheet is down. */}
+                {narrow && rating}
               </div>
               {route && controlsMissing(route) && !controlsLoading && (
                 <div className="ws-pad">

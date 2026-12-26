@@ -43,7 +43,8 @@ describe('LogThisDrive', () => {
   it('divides the real-world factor out of the expected MPG and accepts fuel used', () => {
     const v = car({ realWorldFactor: 1.1 });
     render(<LogThisDrive plan={plan} vehicle={v} />);
-    fireEvent.change(screen.getByLabelText('I have'), { target: { value: 'fuel' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'I have' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Fuel used (gallons)' }));
     fireEvent.change(screen.getByLabelText('Gallons used'), { target: { value: '0.3' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add to fuel log' }));
     const [entry] = useOwnerData.getState().fuelLog[carKey(v)];

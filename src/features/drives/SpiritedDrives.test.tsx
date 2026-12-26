@@ -6,11 +6,13 @@ import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE, SAMPLE_OPEN_ROAD_DRIVE, SAM
 import { MX5_2020 } from '../../shared/fixtures/vehicles';
 import { boundsHalfDiagonalM } from '../../shared/geo';
 import { milesToMeters } from '../../shared/units';
-import { DRIVE_PRESETS } from '../../engine/drives/preferences';
+import type { DrivePresetId } from '../../engine/drives/preferences';
 import type { DriveDiscoveryResponse, DriveFit, GeoBounds, LatLng, RouteCandidate, SpiritedDrive } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
+import { DrivesPanel } from './DrivesPanel';
+import { useDrivesUi } from './drivesUiStore';
 import { usePreferencesStore } from './preferencesStore';
 import { resetConditionsCache } from './conditions/conditionsStore';
 import { useSafetyStore } from './conditions/safetyStore';
@@ -88,13 +90,14 @@ const weatherApi = await import('./conditions/weatherApi');
 // personalizeDrives (mock) ranks the response in reverse: open road, sweepers, twisty.
 const BEST_FIRST = [SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE];
 
-const findButton = () => screen.getByRole('button', { name: 'Find drives' });
-const chooseCenter = () => fireEvent.click(screen.getByText('map-click-los-gatos'));
-/** After a search the area form folds away; Change area opens it again. */
+/** The form's; the note about a changed area has one too. */
+const findButton = () => screen.getAllByRole('button', { name: 'Find drives' }).at(-1)!;
+/** Before the first search the form is in the panel; from then on it is the top bar's Area. */
 const editArea = () => {
-  const edit = screen.queryByRole('button', { name: 'Change area' });
-  if (edit) fireEvent.click(edit);
+  if (screen.queryByRole('form', { name: 'Search area' })) return;
+  const panel = render(<DrivesPanel part="area" onDone={() => panel.unmount()} />);
 };
+const chooseCenter = () => fireEvent.click(screen.getByText('map-click-los-gatos'));
 /** The rows of the list, by the button that opens each. */
 const row = (d: SpiritedDrive) => within(screen.getByRole('article', { name: d.name })).getByRole('button', { name: new RegExp(`^\\d*${d.name}`.replace(/[()]/g, '\\$&')) });
 /** Opens a closed section of the picked drive (its content mounts only while open). */
@@ -108,11 +111,10 @@ const openMore = (title: string | RegExp) => {
 };
 const WEATHER = 'Weather, traffic and best times';
 const pickMix = (id: string) => {
-  fireEvent.click(screen.getByRole('combobox', { name: 'Mix of roads' }));
-  const label = id === 'custom' ? 'Your own mix' : DRIVE_PRESETS.find((p) => p.id === id)!.label;
-  fireEvent.click(screen.getByRole('option', { name: new RegExp(`^${label}`) }));
+  // In the top bar's Mix (DrivesPanel.test.tsx).
+  act(() => (id === 'custom' ? usePreferencesStore.getState().applyCustom() : usePreferencesStore.getState().setPreset(id as DrivePresetId)));
 };
-const openPrefs = () => fireEvent.click(screen.getByRole('button', { name: 'Road preferences' }));
+const openPrefs = () => act(() => useDrivesUi.getState().openPrefs());
 const closePrefs = () => fireEvent.click(screen.getByRole('button', { name: /^Show \d+ drives?$/ }));
 const primaryCalls = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls.filter((c) => c[2]?.priority !== 'background');
 const bgCalls = (spy: MockInstance<typeof api.discoverDrives>) => spy.mock.calls.filter((c) => c[2]?.priority === 'background');
@@ -181,6 +183,9 @@ describe('SpiritedDrives', () => {
     fireEvent.click(screen.getByRole('button', { name: /pick your car/i }));
     expect(useAppStore.getState().setStep).toHaveBeenCalledWith('vehicle');
     expect(screen.queryByRole('button', { name: 'Find drives' })).toBeNull();
+    // Picked in the top bar: the same screen goes on.
+    act(() => useAppStore.setState({ vehicle: MX5_2020 }));
+    expect(findButton()).toBeInTheDocument();
   });
 
   it('names the car the drives are ranked for', () => {
@@ -462,7 +467,8 @@ describe('SpiritedDrives', () => {
       // Back out of draw mode, radius presets replaced by the summary.
       expect(mapProps.onAreaDraw).toBeUndefined();
       expect(screen.getByText(/in the area you drew/)).toBeInTheDocument();
-      // The box's size is in the area form (open here: the fixture answers for another area).
+      // The box's size is in the area form.
+      editArea();
       expect(screen.getByText(/about \d+ × \d+ mi/)).toBeInTheDocument();
       expect(screen.queryByRole('radiogroup')).toBeNull();
     });
@@ -879,7 +885,7 @@ describe('SpiritedDrives', () => {
   });
 
   describe('the area form', () => {
-    it('folds away after a search, and opens again with Change area or a moved center', async () => {
+    it('gives way to the drives after a search; Change area opens the one in the top bar', async () => {
       discover.mockImplementation(async (body) => ({ ...SAMPLE_DRIVE_RESPONSE, area: body.area }));
       render(<SpiritedDrives />);
       expect(screen.queryByRole('button', { name: 'Change area' })).toBeNull();
@@ -887,22 +893,37 @@ describe('SpiritedDrives', () => {
       fireEvent.click(findButton());
       await screen.findAllByRole('article');
       expect(screen.getByText(/within 20 mi of/)).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Find drives' })).toBeNull();
+      expect(screen.queryByRole('form', { name: 'Search area' })).toBeNull();
+      expect(screen.queryByRole('combobox', { name: 'Mix of roads' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Change area' }));
+      expect(useDrivesUi.getState().askArea).toBe(true);
 
+      // A new center on the map can be searched from the note.
+      act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
+      expect(screen.getByText('You changed the area.')).toBeInTheDocument();
+      fireEvent.click(findButton());
+      await waitFor(() => expect(primaryCalls(discover)).toHaveLength(2));
+    });
+
+    it('unfolds the list when a search starts in the top bar', async () => {
+      const { container } = render(<SpiritedDrives />);
+      fireEvent.click(screen.getByRole('button', { name: /^Hide the/ }));
+      expect(container.querySelector('.is-map-only')).not.toBeNull();
+      act(() => useDrivesUi.getState().showList());
+      expect(container.querySelector('.is-map-only')).toBeNull();
+    });
+
+    it('stays in the panel on a phone', async () => {
+      vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('max-width: 860px'), media: q, addEventListener: () => undefined, removeEventListener: () => undefined }));
+      await search();
+      expect(screen.getByRole('combobox', { name: 'Mix of roads' })).toBeInTheDocument();
       const change = screen.getByRole('button', { name: 'Change area' });
       expect(change).toHaveAttribute('aria-expanded', 'false');
       fireEvent.click(change);
       expect(findButton()).toBeEnabled();
-      const keep = screen.getByRole('button', { name: 'Keep this area' });
-      expect(keep).toHaveAttribute('aria-expanded', 'true');
-      fireEvent.click(keep);
+      fireEvent.click(screen.getByRole('button', { name: 'Keep this area' }));
       expect(screen.queryByRole('button', { name: 'Find drives' })).toBeNull();
-
-      // A new center on the map opens the form by itself (it stays open until the area is searched).
-      act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
-      expect(screen.getByText(/You changed the area/)).toBeInTheDocument();
-      expect(findButton()).toBeEnabled();
-      expect(screen.queryByRole('button', { name: /^(Change|Keep this) area$/ })).toBeNull();
+      vi.unstubAllGlobals();
     });
 
     it('asks before a touch tap moves the center only once there are results, and Undo puts the searched area back', async () => {
@@ -922,7 +943,7 @@ describe('SpiritedDrives', () => {
       expect(screen.getByRole('button', { name: 'Find drives here' })).toBeEnabled();
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
       expect(useDrivesStore.getState().center).toMatchObject({ lat: searched.lat, lng: searched.lng, label: searched.label });
-      expect(screen.queryByText('Search center moved.')).toBeNull();
+      await waitFor(() => expect(screen.queryByText('Search center moved.')).toBeNull());
       expect(screen.queryByText(/You changed the area/)).toBeNull();
       expect(screen.getAllByRole('article').length).toBeGreaterThan(0);
     });
@@ -932,7 +953,7 @@ describe('SpiritedDrives', () => {
       act(() => mapProps.onMapClick?.({ lat: 37.5, lng: -122.1 }));
       expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
       act(() => useDrivesStore.getState().setCenter({ lat: 37.7, lng: -122.3, label: 'Typed place' }));
-      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
     });
 
     it('restores a drawn box with Undo', async () => {
@@ -968,20 +989,9 @@ describe('SpiritedDrives', () => {
       expect(mapProps.routes).toHaveLength(3);
       fireEvent.click(screen.getByRole('button', { name: 'Three good drives' }));
       expect(screen.getAllByRole('article')).toHaveLength(3);
-      expect(screen.getByRole('button', { name: 'Road preferences' })).toHaveFocus();
       openPrefs();
       fireEvent.keyDown(screen.getByRole('heading', { name: 'Roads you like' }), { key: 'Escape' });
       expect(screen.getAllByRole('article')).toHaveLength(3);
-    });
-
-    it('picks a mix from the list, and marks changes that are not saved', () => {
-      render(<SpiritedDrives />);
-      const mix = screen.getByRole('combobox', { name: 'Mix of roads' });
-      expect(mix).toHaveTextContent('Balanced');
-      pickMix('twisties');
-      expect(usePreferencesStore.getState().presetId).toBe('twisties');
-      act(() => usePreferencesStore.getState().update({ hills: 'flat' }));
-      expect(mix).toHaveTextContent('Changed mix');
     });
 
     it("shows the picked drive's conditions closed, and closed again on the next one", async () => {

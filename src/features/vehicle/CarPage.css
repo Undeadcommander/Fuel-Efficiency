@@ -92,9 +92,11 @@
 .car-more > summary::-webkit-details-marker {
   display: none;
 }
-.car-more > summary:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) {
+  .car-more > summary:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 .car-more > p + p {
   margin-top: var(--space-2);
@@ -127,8 +129,10 @@
   cursor: pointer;
 }
 /* Estimates read as ranges, which need more room. */
-.level-bar:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .level-bar:hover {
+    background: var(--surface-2);
+  }
 }
 .level-bar[aria-checked='true'] {
   background: var(--selected);

@@ -25,8 +25,10 @@
   text-align: left;
   cursor: pointer;
 }
-.vp-tab:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .vp-tab:hover {
+    color: var(--text);
+  }
 }
 .vp-tab.active {
   background: var(--seg-on);
@@ -73,27 +75,6 @@
   margin-top: var(--space-1);
 }
 
-/* Find by model */
-.vp-cascade {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
-  gap: var(--space-3);
-}
-.vp-select-wrap {
-  position: relative;
-}
-.vp-select-spinner {
-  position: absolute;
-  right: 34px;
-  top: 50%;
-  margin-top: -9px;
-  color: var(--text-3);
-  pointer-events: none;
-}
-/* An error needs the whole row: the year column alone is too narrow for it. */
-.vp-cascade > .field:has(.vp-field-error) {
-  grid-column: 1 / -1;
-}
 .vp-field-error {
   font-size: 0.8125rem;
   color: var(--danger);
@@ -141,8 +122,10 @@
   background: var(--surface);
   cursor: pointer;
 }
-.vp-option:hover {
-  border-color: var(--eco);
+@media (hover: hover) {
+  .vp-option:hover {
+    border-color: var(--eco);
+  }
 }
 .vp-option.selected {
   border-color: var(--eco);

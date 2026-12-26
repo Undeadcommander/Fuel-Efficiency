@@ -1,4 +1,22 @@
 /* WORKSTREAM C: drive-plan screen. Tokens and global utilities only. */
+.kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kpi .kpi-label {
+  font-size: 0.875rem;
+  color: var(--text-3);
+}
+.kpi .kpi-value {
+  font-size: 1.4rem;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+.kpi .kpi-sub {
+  font-size: 0.8125rem;
+  color: var(--text-2);
+}
 
 /* Only a slow update dims the old numbers: a quick one would make them blink. */
 .drive-plan .plan-head {
@@ -322,8 +340,10 @@
   cursor: pointer;
   transition: background 0.4s ease;
 }
-.route-card:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .route-card:hover {
+    background: var(--surface-2);
+  }
 }
 .route-card.selected {
   background: var(--selected);
@@ -414,9 +434,11 @@
   font-weight: 650;
   cursor: pointer;
 }
-.plan-routes-more:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) {
+  .plan-routes-more:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 .route-stats {
   display: grid;
@@ -683,8 +705,10 @@
   text-align: left;
   cursor: pointer;
 }
-.cue-leg:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .cue-leg:hover {
+    background: var(--surface-2);
+  }
 }
 .cue-leg:focus-visible {
   outline-offset: -2px;
@@ -717,8 +741,10 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 76px;
 }
-.cue-entry:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .cue-entry:hover {
+    background: var(--surface-2);
+  }
 }
 .cue-entry.active {
   border-color: var(--text);
@@ -860,9 +886,11 @@
   color: var(--ok);
   font-weight: 700;
 }
-.leg-tip:hover .leg-tip-title {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) {
+  .leg-tip:hover .leg-tip-title {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 /* Per-light chip and editor in the drive list */
@@ -939,8 +967,10 @@
   text-align: left;
   cursor: pointer;
 }
-.plan-tip:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .plan-tip:hover {
+    background: var(--surface-2);
+  }
 }
 .plan-tip:focus-visible {
   outline-offset: -2px;
@@ -1054,6 +1084,12 @@
   }
   .plan-same > .plan-strip {
     padding: 0;
+  }
+  .profile-table summary {
+    min-height: 44px;
+  }
+  .open-in-maps-menu {
+    scroll-margin-block: 40px var(--space-3);
   }
   .profile-totals {
     display: none; /* the drive list below says it in words */

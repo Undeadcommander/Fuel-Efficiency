@@ -30,6 +30,39 @@
   background: var(--surface-2);
   font: inherit;
 }
+/* The view the map leaves (dissolveTo in RouteMap.tsx): over the map, under its controls. */
+.rm-dissolve {
+  position: absolute;
+  inset: 0;
+  z-index: 700;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.rm-travel {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.rm-travel-rest {
+  position: absolute;
+  z-index: 0;
+}
+.rm-travel > img {
+  position: absolute;
+  max-width: none;
+}
+.rm-tile-fallback {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.rm-tile-fallback > img {
+  position: absolute;
+  max-width: none;
+}
 .rm--pick .leaflet-container,
 .rm--pick .rm-map {
   cursor: crosshair;
@@ -74,8 +107,10 @@
 .rm .leaflet-control-attribution.leaflet-control {
   margin: 0;
 }
-.rm .leaflet-bar a:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .rm .leaflet-bar a:hover {
+    background: var(--surface-2);
+  }
 }
 .rm-recenter {
   display: grid;
@@ -328,177 +363,11 @@
   cursor: grab;
 }
 
-.rm-cue {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  height: 100%;
-  border-radius: 8px;
-  color: var(--on-cue);
-  border: 2px solid var(--surface);
-  box-shadow: var(--shadow-sm);
-  font-weight: 800;
-  font-size: 0.85rem;
-  line-height: 1;
-  transition: transform 0.15s;
-}
-.rm-cue.is-active {
-  box-shadow:
-    0 0 0 3px var(--focus),
-    var(--shadow-md);
-  font-size: 1rem;
-}
-.rm-cue--legend {
-  display: inline-grid;
-  width: 16px;
-  height: 16px;
-  font-size: 0.6rem;
-  border-width: 1px;
-  vertical-align: -3px;
-}
-.rm-cue--accelerate {
-  background: var(--cue-accelerate);
-}
-.rm-cue--cruise {
-  background: var(--cue-cruise);
-}
-.rm-cue--coast {
-  background: var(--cue-coast);
-  color: var(--on-cue-light);
-}
-.rm-cue--brake {
-  background: var(--cue-brake);
-  color: var(--on-cue-light);
-}
-.rm-cue--stop {
-  background: var(--cue-stop);
-}
-.rm-cue--hill-climb {
-  background: var(--cue-hill-climb);
-}
-.rm-cue--hill-descent {
-  background: var(--cue-hill-descent);
-}
-.rm-cue--traffic {
-  background: var(--cue-traffic);
-}
-.rm-cue--fun {
-  background: var(--cue-fun);
-}
-.rm-cue--info {
-  background: var(--cue-info);
-}
 .leaflet-marker-icon:focus-visible .rm-cue,
 .leaflet-marker-icon:focus-visible .rm-pin,
 .leaflet-marker-icon:focus-visible .rm-ctrl {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
-}
-
-/* ---------- Traffic-control markers ---------- */
-.rm-ctrl {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  width: 100%;
-  height: 100%;
-}
-/* A cheap halo (a box-shadow on a circle) instead of a per-marker filter: drop-shadow forces an offscreen
-   raster pass for each of the up-to-80 control markers on every pan frame. */
-.rm-ctrl::before {
-  content: '';
-  position: absolute;
-  inset: 3px;
-  border-radius: 50%;
-  box-shadow: 0 1px 3px 1px color-mix(in srgb, var(--text) 30%, transparent);
-}
-.rm-ctrl > svg {
-  position: relative;
-}
-.rm-ctrl--legend::before {
-  content: none;
-}
-.rm-ctrl--legend {
-  width: 16px;
-  height: 16px;
-  vertical-align: -3px;
-}
-.rm-ctrl.is-custom svg {
-  outline: 2px solid var(--info);
-  outline-offset: 1px;
-  border-radius: 5px;
-}
-.rm-ctrl-4way {
-  position: absolute;
-  bottom: -4px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 0 3px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border);
-  font-size: 0.56rem;
-  font-weight: 800;
-  line-height: 1.25;
-  white-space: nowrap;
-}
-.rm-svg-housing {
-  fill: var(--text);
-  stroke: var(--surface);
-  stroke-width: 1.5;
-}
-.rm-svg-red {
-  fill: var(--cue-stop);
-}
-.rm-svg-amber {
-  fill: var(--cue-brake);
-}
-.rm-svg-green {
-  fill: var(--cue-accelerate);
-}
-.rm-svg-stop {
-  fill: var(--cue-stop);
-  stroke: var(--surface);
-  stroke-width: 1.5;
-}
-.rm-svg-stop-text {
-  fill: var(--surface);
-  font-size: 6px;
-  font-weight: 800;
-  letter-spacing: 0.02em;
-}
-.rm-svg-yield {
-  fill: var(--cue-brake);
-  stroke: var(--surface);
-  stroke-width: 1.5;
-  stroke-linejoin: round;
-}
-.rm-svg-yield-inner {
-  fill: var(--surface);
-}
-.rm-svg-ped-bg {
-  fill: var(--cue-traffic);
-  stroke: var(--surface);
-  stroke-width: 1.5;
-}
-.rm-svg-ped-fg {
-  fill: var(--surface);
-}
-.rm-svg-ped-stroke {
-  fill: none;
-  stroke: var(--surface);
-  stroke-width: 1.8;
-  stroke-linecap: round;
-}
-.rm-ctrl-editor {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin-top: var(--space-1);
-}
-.rm-ctrl-status {
-  font-size: 0.85rem;
 }
 
 .rm-popup {
@@ -702,32 +571,6 @@
 .rm-sw--hazard.rm-hazard--caution {
   background: repeating-linear-gradient(90deg, var(--traffic-slow) 0 6px, transparent 6px 10px);
 }
-/* Scenic stop markers (Spirited drives V2). */
-.rm-scenic {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--eco);
-  color: var(--surface);
-  border: 2px solid var(--surface);
-  box-shadow: var(--shadow-sm);
-}
-.rm-scenic--waterfall {
-  background: var(--info);
-}
-.rm-scenic--legend {
-  display: inline-grid;
-  width: 18px;
-  height: 18px;
-  border-width: 1px;
-  box-shadow: none;
-  flex: none;
-}
-.rm-svg-scenic-fill {
-  fill: currentColor;
-}
 .rm-note {
   position: absolute;
   top: var(--space-4);
@@ -738,11 +581,6 @@
 @media (max-width: 520px) {
   .rm-legend:not([open]) {
     padding: 0 var(--space-2);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .rm-cue {
-    transition: none;
   }
 }
 

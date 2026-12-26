@@ -1,0 +1,101 @@
+/* Shared looks that no part of the start screen has: imported by what uses them, so its download goes without. */
+.gap-md {
+  gap: var(--space-4);
+}
+/* A round toggle: one of a few choices, or a tag that is on or off. */
+.pill {
+  appearance: none;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .pill:hover {
+    background: var(--surface-2);
+  }
+}
+.pill[aria-pressed='true'] {
+  border-color: var(--eco);
+  background: var(--eco);
+  color: var(--on-eco);
+}
+
+/* A full-width row that opens something. */
+.link-row {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 60px;
+  padding: var(--space-3) var(--space-5);
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .link-row:hover {
+    background: var(--surface-2);
+  }
+}
+.link-row:is([aria-current='true'], [aria-selected='true']) {
+  background: var(--selected);
+}
+.link-row:focus-visible {
+  outline-offset: -2px;
+}
+.link-row-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.link-row-text > strong {
+  font-weight: 700;
+}
+/* A back link above a sub-screen's title. */
+.ws-back {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  margin: -10px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--eco);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .ws-back:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+.ws-pad {
+  padding: var(--space-5) var(--space-5) var(--space-4);
+}
+@media (max-width: 860px), (max-width: 1000px) and (max-height: 500px) {
+  .link-row {
+    padding-inline: var(--space-4);
+  }
+  .ws-pad {
+    padding: var(--space-4);
+  }
+  .sheet-grab + .ws-pad {
+    padding-top: var(--space-1);
+  }
+}

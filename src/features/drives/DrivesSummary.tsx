@@ -1,29 +1,35 @@
 /** The top bar's Area and Mix on Go for a drive. Loaded with that screen, so the bar itself stays small. */
-import { DRIVE_PRESETS } from '../../engine/drives/preferences';
+import { useEffect, type ReactNode } from 'react';
 import { shortPlace } from '../../shared/placeName';
-import { SummaryItem } from '../../shell/TopBar';
+import type { Popover } from '../../shell/TopBar';
 import { boundsSizeLabel } from './driveFormat';
 import { useDrivesStore } from './drivesStore';
 import { useDrivesUi } from './drivesUiStore';
-import { usePresetState } from './presetState';
+import { useMixes } from './presetState';
 
-export function DrivesSummary({ onAct }: { onAct: () => void }) {
+export interface DrivesSummaryProps {
+  /** One part of the bar, which opens its panel (DrivesPanel). */
+  item: (part: Popover, label: string, value: string) => ReactNode;
+  /** The drives' own panel wants this one open. */
+  onAsk: (part: Popover) => void;
+}
+
+export function DrivesSummary({ item, onAsk }: DrivesSummaryProps) {
   const center = useDrivesStore((s) => s.center);
   const bounds = useDrivesStore((s) => s.bounds);
   const radiusMi = useDrivesStore((s) => s.radiusMi);
-  const { value } = usePresetState();
-  const { openArea, openPrefs } = useDrivesUi.getState();
-  const place = shortPlace(center?.label);
-  const area = !center ? 'Choose an area' : bounds ? `Drawn, ${boundsSizeLabel(bounds)}` : `${radiusMi} mi around ${place}`;
-  const mix = DRIVE_PRESETS.find((p) => p.id === value)?.label ?? 'Your own';
-  const act = (fn: () => void) => () => {
-    fn();
-    onAct();
-  };
+  const mixes = useMixes();
+  const asked = useDrivesUi((s) => s.askArea);
+  useEffect(() => {
+    if (!asked) return;
+    useDrivesUi.setState({ askArea: false });
+    onAsk('area');
+  }, [asked, onAsk]);
+  const area = !center ? 'Choose an area' : bounds ? `Drawn, ${boundsSizeLabel(bounds)}` : `${radiusMi} mi around ${shortPlace(center.label)}`;
   return (
     <>
-      <SummaryItem label="Area" value={area} wide onClick={act(openArea)} />
-      <SummaryItem label="Mix" value={mix} extra onClick={act(openPrefs)} />
+      {item('area', 'Area', area)}
+      {item('mix', 'Mix', mixes.options.find((o) => o.value === mixes.value)?.label ?? 'Your own')}
     </>
   );
 }

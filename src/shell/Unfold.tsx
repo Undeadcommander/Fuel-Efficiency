@@ -4,14 +4,14 @@ import { useExit } from './useExit';
 import './Unfold.css';
 
 /** As long as the animations in Unfold.css. */
-const FOLD_MS = 260;
+export const FOLD_MS = 260;
 
 export function Unfold({ open, children }: { open: boolean; children: ReactNode }) {
   const { shown, leaving } = useExit(open || undefined, FOLD_MS);
   /** There from the start: nothing to show unfolding. */
   const still = useRef(open);
   if (!open) still.current = false;
-  if (!shown) return null;
+  if (!shown || (leaving && typeof Element.prototype.animate !== 'function')) return null;
   return (
     <div className={`unfold ${leaving ? 'is-leaving' : still.current ? 'is-still' : ''}`} inert={leaving}>
       <div>{children}</div>

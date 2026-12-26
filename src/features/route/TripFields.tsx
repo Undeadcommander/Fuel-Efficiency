@@ -2,12 +2,13 @@
  * The trip form's parts, shared by the start screen and the top bar's trip dropdown: start, stops and destination, when
  * to leave, and which roads to avoid. useTripForm() holds what both need to know about the trip.
  */
-import { useEffect, useId, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { haversineM } from '../../shared/geo';
 import { rangeFill } from '../../shared/rangeFill';
 import type { LatLng, Waypoint } from '../../shared/types';
 import { knownOutsideUs, useUsBoundary } from '../../shared/usBoundaryLazy';
+import type { SwitchRow } from '../../shell/SwitchRow';
 import { isPlanStale, useAppStore } from '../../state/store';
 import { AddressInput } from './AddressInput';
 import { defaultDepartTime, departureProblem, describeDeparture, fromZonedInputValue, toZonedInputValue, zoneAbbreviation } from './departure';
@@ -66,7 +67,8 @@ export function setSlotPoint(id: string, p: LatLng, prefix?: string) {
 
 export type TripForm = ReturnType<typeof useTripForm>;
 
-export function useTripForm() {
+/** `zone`: look up the start's time zone even while leaving now, for a list of times to pick from. */
+export function useTripForm({ zone = false }: { zone?: boolean } = {}) {
   const storeWaypoints = useAppStore((s) => s.waypoints);
   const setWaypoints = useAppStore((s) => s.setWaypoints);
   const fixedPath = useAppStore((s) => s.fixedPath);
@@ -86,7 +88,7 @@ export function useTripForm() {
 
   const slots = useMemo(() => ensureSlots(storeWaypoints), [storeWaypoints]);
   const startSlot = slots.find((w) => w.kind === 'start');
-  const departZone = useStartTimeZone(startSlot && isFilled(startSlot) ? startSlot : undefined, departMode === 'at');
+  const { timeZone: departZone, pending: zonePending } = useStartTimeZone(startSlot && isFilled(startSlot) ? startSlot : undefined, zone || departMode === 'at');
   useEffect(() => {
     if (storeWaypoints.length < 2) setWaypoints(ensureSlots(storeWaypoints));
   }, [storeWaypoints, setWaypoints]);
@@ -143,6 +145,7 @@ export function useTripForm() {
     gpx,
     vehicle,
     departZone,
+    zonePending,
     departIssue,
     onImport,
     onRemoveGpx,
@@ -153,7 +156,15 @@ export function useTripForm() {
   };
 }
 
-export function TripPoints({ form, location, locate }: { form: TripForm; location: { position?: LatLng }; locate: () => Promise<LatLng | undefined> }) {
+export interface TripPointsProps {
+  form: TripForm;
+  location: { position?: LatLng };
+  locate: () => Promise<LatLng | undefined>;
+  /** With these icons: as one box with the points on a line (the top bar's dropdown); otherwise labeled fields one below the other. */
+  joined?: { plus: ReactNode; swap: ReactNode };
+}
+
+export function TripPoints({ form, location, locate, joined }: TripPointsProps) {
   const { slots, filled, locked } = form;
   const [locatingFor, setLocatingFor] = useState<string>();
   const locateInto = async (slotId: string) => {
@@ -163,10 +174,11 @@ export function TripPoints({ form, location, locate }: { form: TripForm; locatio
     if (p && !knownOutsideUs(p)) setSlotPoint(slotId, p, 'Current location');
   };
 
-  return (
-    <fieldset className="rp-fieldset stack gap-sm" disabled={locked}>
-      <legend className="sr-only">Route points</legend>
-      {slots.map((w, i) => (
+  const reverse = () => commit(reverseSlots(current()));
+  /** With no stops the box has room for it, beside the destination. */
+  const reverseInside = joined && slots.length < 3;
+
+  const points = slots.map((w, i) => (
         <AddressInput
           key={w.id}
           label={slotName(slots, i)}
@@ -179,7 +191,7 @@ export function TripPoints({ form, location, locate }: { form: TripForm; locatio
           onSelect={(r) => commit(updateSlot(current(), w.id, { lat: r.lat, lng: r.lng, label: r.label }))}
           onClear={() => commit(clearSlot(current(), w.id))}
           actions={
-            locked || (i > 0 && slots.length < 3) ? null : (
+            locked || (i > 0 && slots.length < 3 && !reverseInside) ? null : (
               <div className="rp-actions">
                 {i === 0 && (
                   <button
@@ -191,6 +203,11 @@ export function TripPoints({ form, location, locate }: { form: TripForm; locatio
                     title="Use my location"
                   >
                     {locatingFor === w.id ? <span className="spinner" aria-hidden /> : <LocateIcon />}
+                  </button>
+                )}
+                {reverseInside && i > 0 && (
+                  <button type="button" className="btn icon" onClick={reverse} aria-label="Reverse" title="Reverse">
+                    {joined.swap}
                   </button>
                 )}
                 {slots.length > 2 && (
@@ -230,13 +247,30 @@ export function TripPoints({ form, location, locate }: { form: TripForm; locatio
             )
           }
         />
-      ))}
-      {!locked && (
+  ));
+
+  return (
+    <fieldset className="rp-fieldset stack gap-sm" disabled={locked}>
+      <legend className="sr-only">Route points</legend>
+      {joined ? <div className="trip-route">{points}</div> : points}
+      {!locked && joined && (
+        <div className="tb-row-pair">
+          <button type="button" className="tb-row" onClick={() => commit(addStop(current()))} disabled={slots.length >= MAX_WAYPOINT_SLOTS}>
+            {joined.plus} <span className="tb-row-text">Add stop</span>
+          </button>
+          {!reverseInside && (
+            <button type="button" className="tb-row" onClick={reverse}>
+              {joined.swap} <span className="tb-row-text">Reverse</span>
+            </button>
+          )}
+        </div>
+      )}
+      {!locked && !joined && (
         <div className="row wrap start-stops">
           <button type="button" className="btn ghost sm" onClick={() => commit(addStop(current()))} disabled={slots.length >= MAX_WAYPOINT_SLOTS}>
             + Add stop
           </button>
-          <button type="button" className="btn ghost sm" onClick={() => commit(reverseSlots(current()))}>
+          <button type="button" className="btn ghost sm" onClick={reverse}>
             Reverse
           </button>
         </div>
@@ -304,24 +338,23 @@ export function LeavingField({ form }: { form: TripForm }) {
   );
 }
 
-export function TripOptions() {
+/** `Row`: drawn with this, as the top bar's dropdown does; otherwise as checkboxes. */
+export function TripOptions({ Row }: { Row?: typeof SwitchRow }) {
   const prefs = useAppStore((s) => s.style.preferences);
   const setStylePreferences = useAppStore((s) => s.setStylePreferences);
   const extraTimeId = useId();
   return (
-    <div className="stack gap-xs">
-      <label className="row gap-sm toggle">
-        <input type="checkbox" checked={prefs.avoidHighways} onChange={(e) => setStylePreferences({ avoidHighways: e.target.checked })} />
-        <span>Avoid highways</span>
-      </label>
-      <label className="row gap-sm toggle">
-        <input type="checkbox" checked={prefs.avoidTolls} onChange={(e) => setStylePreferences({ avoidTolls: e.target.checked })} />
-        <span>Avoid tolls</span>
-      </label>
-      <label className="row gap-sm toggle">
-        <input type="checkbox" checked={prefs.preferTwistyRoads} onChange={(e) => setStylePreferences({ preferTwistyRoads: e.target.checked })} />
-        <span>Prefer twisty roads</span>
-      </label>
+    <div className={`stack gap-xs ${Row ? 'rise' : ''}`}>
+      {ROAD_CHOICES.map(([key, title]) =>
+        Row ? (
+          <Row key={key} title={title} checked={prefs[key]} onChange={(on) => setStylePreferences({ [key]: on })} />
+        ) : (
+          <label key={key} className="row gap-sm toggle">
+            <input type="checkbox" checked={prefs[key]} onChange={(e) => setStylePreferences({ [key]: e.target.checked })} />
+            <span>{title}</span>
+          </label>
+        ),
+      )}
       <div className="field start-extra">
         <label htmlFor={extraTimeId}>
           Extra time you’ll accept: <strong>{prefs.maxExtraTimePct}%</strong> over the fastest route
@@ -342,6 +375,12 @@ export function TripOptions() {
     </div>
   );
 }
+
+const ROAD_CHOICES = [
+  ['avoidHighways', 'Avoid highways'],
+  ['avoidTolls', 'Avoid tolls'],
+  ['preferTwistyRoads', 'Prefer twisty roads'],
+] as const;
 
 function SlotBadge({ waypoint, slots, index }: { waypoint: Waypoint; slots: Waypoint[]; index: number }) {
   const n = slots.slice(0, index).filter((w) => w.kind === 'stop').length + 1;

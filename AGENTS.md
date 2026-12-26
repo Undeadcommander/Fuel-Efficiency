@@ -69,7 +69,7 @@ Rules that are easy to break:
 - **Safety**: never recommend exceeding the posted limit, racing, or unsafe following/cornering. "Fun" means
   more engaging roads, brisker (legal) acceleration, and carrying momentum. Every "fun" cue still has to be legal and sane.
 - **Design**: use the CSS tokens in `src/styles/tokens.css` and the utilities in `src/styles/global.css`
-  (`.card .stack .row .btn .btn.primary .chip .badge.{eco,fun,ok,warn,danger,info} .alert.{info,warn,danger} .field .input .select .kpi .panel .grid-2 .grid-3 .muted .subtle .eyebrow .pill .link-row .text-link .float-card .float-btn .ws*`), and the shared controls in `src/shell/`
+  (`.card .stack .row .btn .btn.primary .chip .badge.{eco,ok,warn,danger,info} .alert.{info,warn,danger} .field .input .select .panel .muted .subtle .eyebrow .text-link .float-card .float-btn .ws*`; `.pill .link-row .ws-pad` in `later.css` and the map's signs in `map/marks.css`, which the start screen goes without), and the shared controls in `src/shell/`
   (`Dialog`, `RadioSeg`, `SwitchRow`, `icons`).
   Feature CSS goes in a `.css` file beside the feature, imported by its component. Never hard-code colors.
   Cue colors are `--cue-<kind>`. Light and dark must both work.

@@ -62,9 +62,11 @@ import {
   thinForDisplay,
   type Bounds,
 } from './geometry';
+import { NARROW_QUERY } from '../drives/useIsNarrow';
 import { prefersReducedMotion, useIsDark, useMapProviders } from './mapEnv';
 import { markMapDrawn } from './mapDrawn';
 import { ReliefLayer } from './ReliefLayer';
+import { cutDissolve, dissolveTo, dissolving, guardGlide, isMapKey, onTileError, unguard } from './motion';
 import { SmoothWheelZoom } from './SmoothWheelZoom';
 import './RouteMap.css';
 
@@ -389,7 +391,7 @@ function RouteMapImpl({
   // The traffic-flow overlay waits for the basemap's first load (or a short fallback) so the basemap tiles get
   // the connections first; its default on/off state is unchanged.
   const [basemapLoaded, setBasemapLoaded] = useState(false);
-  const basemapHandlers = useMemo(() => ({ load: () => setBasemapLoaded(true) }), []);
+  const basemapHandlers = useMemo(() => ({ load: () => setBasemapLoaded(true), tileerror: onTileError }), []);
   const basemapMounted = providers.status === 'ready';
   useEffect(() => {
     if (basemapLoaded || !basemapMounted) return;
@@ -520,6 +522,7 @@ function RouteMapImpl({
               maxZoom={19}
               keepBuffer={4}
               updateWhenZooming={false}
+              eventHandlers={flowHandlers}
               attribution="Traffic &copy; TomTom"
             />
           )}
@@ -621,7 +624,7 @@ function RouteMapImpl({
             })}
           </ViewportProvider>
 
-          <FitView routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} focus={focusRoute} inset={inset} initialCenter={initialCenter} screen={screen} backdrop={backdrop} hold={activeCueId !== undefined} />
+          <FitView startedEmpty={!start.bounds} routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} focus={focusRoute} inset={inset} initialCenter={initialCenter} screen={screen} backdrop={backdrop} hold={activeCueId !== undefined} />
           {(onMapClick || onSelectRoute) && !onAreaDraw && (
             <MapTapHandler
               key={screen}
@@ -921,6 +924,8 @@ function WaypointPin({
   const role = waypoint.kind === 'start' ? 'Start' : waypoint.kind === 'end' ? 'Destination' : `Stop ${stopNumber}`;
   const title = `${role}: ${waypoint.label}${onMove ? ' (drag to move)' : ''}`;
   const markerRef = useRef<L.Marker | null>(null);
+  const pressedMoving = useRef(false);
+  const map = useMap();
   // Leaflet only reads `title` when the marker is created; keep it current.
   useEffect(() => {
     const m = markerRef.current;
@@ -928,19 +933,47 @@ function WaypointPin({
     m.options.title = title;
     m.getElement()?.setAttribute('title', title);
   }, [title]);
+  // Capture press-time motion for mouse, touch, and pen alike (touch does not fire Leaflet's `mousedown`).
+  useEffect(() => {
+    const el = markerRef.current?.getElement();
+    if (!el || !onMove) return;
+    const onDown = () => {
+      pressedMoving.current = (glideEnd.get(map) ?? 0) > performance.now();
+    };
+    el.addEventListener('pointerdown', onDown, { passive: true });
+    return () => el.removeEventListener('pointerdown', onDown);
+  }, [map, onMove]);
   const handlers = useMemo(
     () =>
       onMove
         ? {
-            dragstart: () => onDragActivity?.(),
+            mousedown: () => {
+              pressedMoving.current = (glideEnd.get(map) ?? 0) > performance.now();
+            },
+            dragstart: (e: L.LeafletEvent) => {
+              unguard();
+              cutDissolve();
+              const wasMoving = pressedMoving.current || (glideEnd.get(map) ?? 0) > performance.now();
+              pressedMoving.current = false;
+              glideEnd.delete(map);
+              (map as Movable)._stop();
+              const drag = (e.target as L.Marker & { dragging?: { _draggable?: { _startPos?: L.Point; _startPoint?: L.Point } } }).dragging?._draggable;
+              if (wasMoving && drag?._startPos && drag._startPoint) {
+                const r = map.getContainer().getBoundingClientRect();
+                drag._startPos = map.containerPointToLayerPoint(L.point(drag._startPoint.x - r.left, drag._startPoint.y - r.top));
+              }
+              map.fire('markerdragstart');
+              onDragActivity?.();
+            },
             dragend: (e: L.DragEndEvent) => {
+              pinDragged.set(map, performance.now());
               onDragActivity?.();
               const p = (e.target as L.Marker).getLatLng().wrap();
               onMove(waypoint.id, { lat: p.lat, lng: p.lng });
             },
           }
         : {},
-    [onMove, onDragActivity, waypoint.id],
+    [map, onMove, onDragActivity, waypoint.id],
   );
   return (
     <Marker
@@ -1210,30 +1243,12 @@ function quantizeExtentKey(b: Bounds | undefined): string {
   return `${q(b.south)},${q(b.west)},${q(b.north)},${q(b.east)}`;
 }
 
-/**
- * Fits bounds smoothly: uses flyToBounds when the zoom delta exceeds Leaflet's zoomAnimationThreshold
- * (otherwise fitBounds skips animation and hard-cuts), and fitBounds for normal transitions.
- */
-function fitBoundsSmooth(
-  map: L.Map,
-  bounds: L.LatLngBounds,
-  { pad, inset, maxZoom, animate }: { pad: number; inset: Inset; maxZoom: number; animate: boolean },
-) {
-  const padding = fitPadding(pad, inset);
-  if (animate) {
-    const size = map.getSize();
-    if (size.x > 0 && size.y > 0) {
-      const currentZoom = map.getZoom();
-      const targetZoom = Math.min(maxZoom, map.getBoundsZoom(bounds, false, L.point(pad + inset.left + inset.right, topPad(pad, inset) + inset.bottom)));
-      const threshold = map.options.zoomAnimationThreshold ?? 4;
-      if (Number.isFinite(targetZoom) && Math.abs(targetZoom - currentZoom) > threshold) {
-        map.flyToBounds(bounds, { ...padding, maxZoom, duration: 0.85 });
-        settleIfStopped(map);
-        return;
-      }
-    }
-  }
-  map.fitBounds(bounds, { ...padding, maxZoom, animate });
+/** To new points, area or routes: one slow glide, whatever the distance. */
+function glideToBounds(map: L.Map, bounds: L.LatLngBounds, { pad, inset, maxZoom, placed }: { pad: number; inset: Inset; maxZoom: number; placed?: boolean }): void {
+  const size = map.getSize();
+  if (prefersReducedMotion() || size.x <= 0 || size.y <= 0) return void map.fitBounds(bounds, { ...fitPadding(pad, inset), maxZoom, animate: false });
+  const to = (map as Movable)._getBoundsCenterZoom(bounds, { ...fitPadding(pad, inset), maxZoom });
+  glideTo(map, to.center, to.zoom, { slow: true, placed });
 }
 
 type Movable = L.Map & {
@@ -1251,6 +1266,13 @@ type Movable = L.Map & {
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (2 - 2 * t) ** 3 / 2);
 /** A little longer than the cards take to change places (TopBar.css). */
 const GLIDE_MS = 900;
+/** To new points, area or routes: slow enough to follow, never long enough to wait for. */
+const PLACE_MS = { still: 800, perZoom: 130 };
+const easeSine = (t: number) => (1 - Math.cos(Math.PI * t)) / 2;
+/** When a map's glide ends, so that nothing else moves it before. */
+const glideEnd = new WeakMap<L.Map, number>();
+/** A pin was just dropped by hand: keep the map where the user placed it. */
+const pinDragged = new WeakMap<L.Map, number>();
 /** Up to this much smaller than it could be, what comes into view is only moved: panning is calmer than zooming too. */
 const SAME_ZOOM = 0.75;
 
@@ -1277,17 +1299,26 @@ function settleIfStopped(map: L.Map): void {
   m.on('zoomend', release); // it arrived
 }
 
+const flowHandlers = { tileerror: onTileError };
+
+/** On a phone: from this change of zoom on, or this many screens away, the map dissolves instead of moving. */
+const FAR_ZOOM = 1;
+const FAR_SCREENS = 1.2;
+
 /**
  * Moves the map in one even motion, with an equally soft start and end. A change of zoom happens around the one point that
  * stays where it is, so the map never swoops out and back in as `flyTo` does.
+ * `placed`: to a point the user just picked, which is worth following on a phone too.
  */
-function glideTo(map: L.Map, center: L.LatLng, zoom: number): void {
+function glideTo(map: L.Map, center: L.LatLng, zoom: number, { slow = false, placed = false }: { slow?: boolean; placed?: boolean } = {}): void {
   const m = map as Movable;
   const size = m.getSize();
   if (prefersReducedMotion() || size.x <= 0 || size.y <= 0) {
     m.setView(center, zoom, { animate: false });
     return;
   }
+  unguard();
+  cutDissolve(); // it goes on from where that is
   m._stop();
   if (m._animatingZoom) m._onZoomTransitionEnd();
   const z0 = m.getZoom();
@@ -1295,14 +1326,28 @@ function glideTo(map: L.Map, center: L.LatLng, zoom: number): void {
   const a = m.project(from, z0);
   const b = m.project(center, z0);
   const zooms = Math.abs(zoom - z0) > 0.01;
+  glideEnd.delete(m);
   if (!zooms && a.distanceTo(b) < 2) return;
+  const far = Math.abs(zoom - z0) >= FAR_ZOOM || a.distanceTo(b) > FAR_SCREENS * Math.max(size.x, size.y);
+  const beyond = a.distanceTo(b) > 3 * Math.max(size.x, size.y) && Math.abs(zoom - z0) < 3;
+  // Zooming in, around the one point that stays where it is.
+  if (placed && (beyond || zoom - z0 > SAME_ZOOM)) {
+    const still = b.subtract(a).divideBy(1 - 2 ** (z0 - zoom)).add(size.divideBy(2));
+    const onScreen = L.bounds([0, 0], size).contains(still);
+    // An address that is off the screen has no such point: there would be no tiles on the way.
+    if (beyond || !onScreen || zoom - z0 >= FAR_ZOOM) return dissolveTo(m, center, zoom, beyond || !onScreen ? undefined : still);
+  }
+  if (!placed && far && window.matchMedia?.(NARROW_QUERY).matches) return dissolveTo(m, center, zoom);
   // Too far to follow with the eye.
-  if (a.distanceTo(b) > 3 * Math.max(size.x, size.y) && Math.abs(zoom - z0) < 3) {
-    m.flyTo(center, zoom, { duration: 1.4 });
+  if (beyond) {
+    m.flyTo(center, zoom, { duration: slow ? 1.8 : 1.4 });
+    glideEnd.set(m, performance.now() + (slow ? 1800 : 1400));
     settleIfStopped(m);
     return;
   }
-  const ms = GLIDE_MS + 120 * Math.abs(zoom - z0);
+  const ms = slow ? PLACE_MS.still + PLACE_MS.perZoom * Math.abs(zoom - z0) : GLIDE_MS + 120 * Math.abs(zoom - z0);
+  const ease = slow ? easeSine : easeInOut;
+  glideEnd.set(m, performance.now() + ms);
   const full = 1 - 2 ** (z0 - zoom);
   const way = b.subtract(a);
   let begun = 0;
@@ -1310,7 +1355,7 @@ function glideTo(map: L.Map, center: L.LatLng, zoom: number): void {
   const frame = (now: number) => {
     begun ||= now;
     const t = Math.min(1, (now - begun) / ms);
-    const k = easeInOut(t);
+    const k = ease(t);
     if (zooms) {
       const z = z0 + (zoom - z0) * k;
       if (t < 1) m._move(m.unproject(a.add(way.multiplyBy((1 - 2 ** (z0 - z)) / full)), z0), z, { flyTo: true });
@@ -1340,6 +1385,7 @@ function glideTo(map: L.Map, center: L.LatLng, zoom: number): void {
   }
   m._flyToFrame = L.Util.requestAnimFrame(frame);
   if (zooms) settleIfStopped(m);
+  if (placed) guardGlide(m, ms);
 }
 
 /** Under floating cards: how far a popup keeps from each edge of the map (it pans the map to fit). Leaflet reads a popup's
@@ -1412,6 +1458,7 @@ function MapButtons({ position }: { position: L.ControlPosition }) {
 
 /** Fits the view when the visible target extent changes; with only waypoints, moves only if one is off screen or the view is far wider than the points. */
 function FitView({
+  startedEmpty,
   routes,
   waypoints,
   guidePath,
@@ -1423,6 +1470,8 @@ function FitView({
   backdrop,
   hold,
 }: {
+  /** The map was made with nothing to show. */
+  startedEmpty: boolean;
   routes: RouteCandidate[];
   waypoints: Waypoint[];
   guidePath?: LatLng[];
@@ -1458,8 +1507,10 @@ function FitView({
       : mode === 'area'
         ? `a:${area!.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|')}`
         : `w:${waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('|')}`;
-  const prevFitKey = useRef(fitKey);
-  const prevMode = useRef(mode);
+  // What came while Leaflet was being set up (the user's location, usually) is still to be fitted.
+  const prevFitKey = useRef(startedEmpty ? 'w:' : fitKey);
+  const prevMode = useRef(startedEmpty ? 'waypoints' : mode);
+  const prevCount = useRef(startedEmpty ? 0 : waypoints.length);
   // A panel or strip opening beside the map changes its size after the fit. Fit again then, unless the user has
   // moved the map since.
   const moved = useRef(false);
@@ -1473,8 +1524,16 @@ function FitView({
     const r = routes.find((x) => x.id === focused.current);
     return r && boundsOf([r], []);
   };
+  /** The map changed its size on the way to the points. */
+  const resized = useRef(false);
   refit.current = () => {
-    if (moved.current || hold) return;
+    if (hold) return;
+    if (resized.current) {
+      resized.current = false;
+      const b = mode === 'waypoints' && boundsOf([], waypoints);
+      if (b && !inView(map, L.latLngBounds([b.south, b.west], [b.north, b.east]), inset)) return arrive.current(true);
+    }
+    if (moved.current) return;
     if (mode === 'waypoints') {
       // Nothing on the map yet: keep the country in the middle of the room there is.
       if (waypoints.length || inset.top === undefined || !untouched.current) return;
@@ -1487,27 +1546,54 @@ function FitView({
     const options = { ...fitPadding(28, inset), maxZoom: mode === 'routes' ? 15 : 14, animate: !prefersReducedMotion() };
     map.fitBounds(L.latLngBounds([b.south, b.west], [b.north, b.east]), options);
   };
+  /** Refits after `ms`, or once the map has arrived where it is gliding to. */
+  const refitIn = useRef((ms: number) => {
+    let timer = 0;
+    const wait = (left: number) => {
+      timer = window.setTimeout(() => {
+        const more = Math.max(dissolving() ? 100 : 0, (glideEnd.get(map) ?? 0) - performance.now());
+        if (more > 0) wait(more + 50);
+        else refit.current();
+      }, left);
+    };
+    wait(ms);
+    return () => window.clearTimeout(timer);
+  });
   useEffect(() => {
     const el = map.getContainer();
-    const onMoved = () => {
-      moved.current = true;
+    const onMoved = () => void (moved.current = true);
+    const onStopped = () => {
+      glideEnd.delete(map);
+      onMoved();
     };
-    let timer = 0;
+    let off = () => {};
+    /** The user took over, or it goes somewhere else. (A click on the way does neither.) */
+    const onOther = () => void (resized.current = false);
     const onResize = () => {
-      window.clearTimeout(timer);
+      off();
+      if (dissolving() || (glideEnd.get(map) ?? 0) > performance.now()) resized.current = true;
       // After any running zoom animation (0.25 s), which would otherwise end on the old view.
-      timer = window.setTimeout(() => refit.current(), 300);
+      off = refitIn.current(300);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (!isMapKey(e)) return;
+      onStopped();
+      onOther();
     };
     el.addEventListener('pointerdown', onMoved);
-    el.addEventListener('wheel', onMoved, { passive: true });
-    el.addEventListener('keydown', onMoved);
+    el.addEventListener('wheel', onStopped, { passive: true });
+    el.addEventListener('keydown', onKey);
+    map.on('dragstart', onStopped);
     map.on('resize', onResize);
+    map.on('dragstart zoomstart markerdragstart', onOther);
     return () => {
-      window.clearTimeout(timer);
+      off();
       el.removeEventListener('pointerdown', onMoved);
-      el.removeEventListener('wheel', onMoved);
-      el.removeEventListener('keydown', onMoved);
+      el.removeEventListener('wheel', onStopped);
+      el.removeEventListener('keydown', onKey);
+      map.off('dragstart', onStopped);
       map.off('resize', onResize);
+      map.off('dragstart zoomstart markerdragstart', onOther);
     };
   }, [map]);
   // Cards over the map folding or opening leave its size alone, but not the room between them.
@@ -1519,8 +1605,7 @@ function FitView({
     if (lastCover.current === cover) return;
     lastCover.current = cover;
     if (arriving.current || lastScreen.current !== screen) return; // see `arrive`
-    const timer = window.setTimeout(() => refit.current(), 600); // once they are in place
-    return () => window.clearTimeout(timer);
+    return refitIn.current(600); // once they are in place
   }, [cover]);
   /** Another screen shows the map now: what it has to show comes into view, unless it is already. */
   const arrive = useRef<(asked?: boolean) => void>(() => {});
@@ -1571,6 +1656,7 @@ function FitView({
     lastScreen.current = screen;
     prevFitKey.current = fitKey;
     prevMode.current = mode;
+    prevCount.current = waypoints.length;
     focused.current = undefined;
     // Once the new screen's cards have been measured.
     arriving.current = true;
@@ -1583,30 +1669,51 @@ function FitView({
   useEffect(() => {
     if (prevFitKey.current === fitKey) return; // MapContainer already started at these bounds (also StrictMode-safe).
     const wasMode = prevMode.current;
+    const sameCount = mode === 'waypoints' && wasMode === mode && waypoints.length === prevCount.current;
+    const fewer = mode === 'waypoints' && wasMode === mode && waypoints.length < prevCount.current;
+    const wasMoved = moved.current;
+    prevCount.current = waypoints.length;
     if (mode !== 'waypoints' || waypoints.length) untouched.current = false;
     prevFitKey.current = fitKey;
     prevMode.current = mode;
     moved.current = false;
     focused.current = undefined;
-    const animate = !prefersReducedMotion();
+    const draggedAt = pinDragged.get(map);
+    pinDragged.delete(map);
+    if (draggedAt !== undefined && performance.now() - draggedAt < 200 && sameCount) {
+      moved.current = true;
+      resized.current = false;
+      return;
+    }
+    // Still on its way somewhere else: what is in view now says nothing.
+    const gliding = (glideEnd.get(map) ?? 0) > performance.now();
     if (mode === 'routes') {
       if (!routeBounds) return;
       const lb = L.latLngBounds([routeBounds.south, routeBounds.west], [routeBounds.north, routeBounds.east]);
       const size = map.getSize();
-      if (wasMode === 'routes' && size.x > 0 && size.y > 0) {
+      if (!gliding && wasMode === 'routes' && size.x > 0 && size.y > 0) {
         const targetZoom = Math.min(15, map.getBoundsZoom(lb, false, L.point(28, 28)));
         if (inView(map, lb, inset) && Math.abs(targetZoom - map.getZoom()) <= 1) return;
       }
-      fitBoundsSmooth(map, lb, { pad: 28, inset, maxZoom: 15, animate });
+      glideToBounds(map, lb, { pad: 28, inset, maxZoom: 15 });
       return;
     }
     if (mode === 'area') {
       const ab = boundsOf([], area!);
-      if (ab) fitBoundsSmooth(map, L.latLngBounds([ab.south, ab.west], [ab.north, ab.east]), { pad: 28, inset, maxZoom: 14, animate });
+      if (ab) glideToBounds(map, L.latLngBounds([ab.south, ab.west], [ab.north, ab.east]), { pad: 28, inset, maxZoom: 14 });
       return;
     }
     const b = boundsOf([], waypoints);
-    if (!b) return;
+    // One taken away, on the way there or while the user moves the map: it stops, and stays with what they see.
+    if (!b || (fewer && (gliding || wasMoved || dissolving()))) {
+      unguard();
+      cutDissolve();
+      moved.current = true;
+      resized.current = false;
+      glideEnd.delete(map);
+      (map as Movable)._stop();
+      return;
+    }
     const lb = L.latLngBounds([b.south, b.west], [b.north, b.east]);
     // Already in view is not enough: from the US-wide view both points are "in view" yet far too small to use.
     const size = map.getSize();
@@ -1623,12 +1730,12 @@ function FitView({
         const at = map.latLngToContainerPoint(toLL(w));
         return at.x > map.getSize().x - inset.right - 16 || at.y < topPad(0, inset);
       });
-    if (inView(map, lb, inset) && closeEnough && !covered) return;
+    if (!gliding && inView(map, lb, inset) && closeEnough && !covered) return;
     if (waypoints.length === 1) {
-      const z = Math.max(zoom, 12);
+      const z = gliding ? 12 : Math.max(zoom, 12);
       const by = coveredShift(inset);
-      map.setView(by.x || by.y ? map.unproject(map.project(lb.getCenter(), z).add(by), z) : lb.getCenter(), z, { animate });
-    } else fitBoundsSmooth(map, lb, { pad: 40, inset, maxZoom: 14, animate });
+      glideTo(map, by.x || by.y ? map.unproject(map.project(lb.getCenter(), z).add(by), z) : lb.getCenter(), z, { slow: true, placed: true });
+    } else glideToBounds(map, lb, { pad: 40, inset, maxZoom: 14, placed: true });
   }, [fitKey]);
   // After the effect above, which forgets the old pick. Later changes to the routes keep the view the user has.
   useEffect(() => {
@@ -1638,20 +1745,11 @@ function FitView({
     if (!b) return;
     moved.current = false;
     const lb = L.latLngBounds([b.south, b.west], [b.north, b.east]);
-    const options = { ...fitPadding(28, inset), maxZoom: 15 };
-    const size = map.getSize();
-    if (prefersReducedMotion() || size.x <= 0 || size.y <= 0) map.fitBounds(lb, { ...options, animate: false });
-    else {
-      const fit = Math.min(15, map.getBoundsZoom(lb, false, L.point(56 + inset.left + inset.right, topPad(28, inset) + 28 + inset.bottom)));
-      // Already about as big as it gets: glide over without zooming out and in, which is hard on the eyes.
-      if (inView(map, lb, inset) && Math.abs(fit - map.getZoom()) < 0.75) {
-        const middle = map.project(lb.getCenter(), map.getZoom()).add(coveredShift(inset));
-        map.panTo(map.unproject(middle, map.getZoom()), { animate: true, duration: 0.9, easeLinearity: 0.5 });
-      } else {
-        map.flyToBounds(lb, { ...options, duration: 1 });
-        settleIfStopped(map);
-      }
-    }
+    const to = (map as Movable)._getBoundsCenterZoom(lb, { ...fitPadding(28, inset), maxZoom: 15 });
+    // Already about as big as it gets: only moved, which is easier on the eyes.
+    const z = map.getZoom();
+    if (inView(map, lb, inset) && Math.abs(to.zoom - z) < SAME_ZOOM) glideTo(map, map.unproject(map.project(lb.getCenter(), z).add(coveredShift(inset)), z), z);
+    else glideTo(map, to.center, to.zoom);
   }, [focus]);
   return null;
 }

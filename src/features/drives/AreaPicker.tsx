@@ -1,5 +1,5 @@
 /** Area picker for the Spirited drives finder: center (typeahead / location / map click), radius, options (WORKSTREAM D). */
-import { useId, type FormEvent } from 'react';
+import { useId, type FormEvent, type ReactNode } from 'react';
 import { DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
 import type { GeoBounds, Waypoint } from '../../shared/types';
 import { AddressInput } from '../route/AddressInput';
@@ -34,6 +34,8 @@ export interface AreaPickerProps {
   onStartAtCenter: (on: boolean) => void;
   onLocate: () => void;
   onFind: () => void;
+  /** In place of the button at the end. */
+  foot?: ReactNode;
 }
 
 export function AreaPicker(p: AreaPickerProps) {
@@ -104,10 +106,12 @@ export function AreaPicker(p: AreaPickerProps) {
         />
       )}
 
-      <button type="submit" className="btn primary sd-go" disabled={!p.canFind || p.loading}>
-        Find drives
-      </button>
-      {!p.center && <p className="muted">Type a place, use your location, pick a spot on the map, or draw an area on it.</p>}
+      {p.foot ?? (
+        <button type="submit" className="btn primary sd-go" disabled={!p.canFind || p.loading}>
+          Find drives
+        </button>
+      )}
+      {!p.center && !p.foot && <p className="muted">Type a place, use your location, pick a spot on the map, or draw an area on it.</p>}
     </form>
   );
 }

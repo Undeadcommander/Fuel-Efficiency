@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** The Style popover's price inputs keep typed text locally and commit (a full re-score) after a 250 ms pause, or on blur/Enter. */
+/** The Car dropdown's price inputs keep typed text locally and commit (a full re-score) after a 250 ms pause, or on blur/Enter. */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CIVIC_2020 } from './shared/fixtures/vehicles';
@@ -17,6 +17,10 @@ vi.mock('./features/vehicle/CarPage', () => ({ CarPage: () => <h1>Your car</h1> 
 
 const { App } = await import('./App');
 const { useAppStore } = await import('./state/store');
+const { LEAVE_MS } = await import('./shell/useTabMotion');
+// Loaded, as it is once the button was hovered.
+const { BarDropdown, CarPanel } = await import('./lazyScreens');
+await Promise.all([BarDropdown.preload(), CarPanel.preload()]);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -30,12 +34,12 @@ afterEach(() => {
 
 const openPrice = () => {
   render(<App />);
-  fireEvent.click(screen.getByRole('button', { name: /^Style/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Car/ }));
   return screen.getByLabelText(/Gasoline/);
 };
 const price = () => useAppStore.getState().prices.gasUsdPerGal;
 
-describe('price input in the Style popover', () => {
+describe('price input in the Car dropdown', () => {
   it('commits only after 250 ms without typing', () => {
     const input = openPrice();
     fireEvent.change(input, { target: { value: '4' } });
@@ -51,7 +55,7 @@ describe('price input in the Style popover', () => {
     const input = openPrice();
     fireEvent.change(input, { target: { value: '4.75' } });
     fireEvent.pointerDown(document.body);
-    act(() => void vi.advanceTimersByTime(120)); // the closing animation
+    act(() => void vi.advanceTimersByTime(LEAVE_MS)); // the closing animation
     expect(screen.queryByLabelText(/Gasoline/)).toBeNull();
     expect(price()).toBe(4.75);
   });

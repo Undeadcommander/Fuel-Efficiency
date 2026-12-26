@@ -4,7 +4,6 @@
  */
 :root {
   --font-sans: 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
 
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -48,7 +47,14 @@
   --fun-strong: #8f2c05;
   --fun-soft: #fbe4d9;
   --balance: #7a5000;
-  --style-gradient: linear-gradient(90deg, #0f766e 0%, #2f9e44 30%, #b7791f 60%, #e8590c 82%, #c92a2a 100%);
+  --style-gradient: linear-gradient(90deg, var(--style-1), var(--style-2) 30%, var(--style-3) 60%, var(--style-4) 82%, var(--style-5));
+
+  /* The five driving styles, on the gauge. */
+  --style-1: #0f766e;
+  --style-2: #2f9e44;
+  --style-3: #b7791f;
+  --style-4: #e8590c;
+  --style-5: #c92a2a;
 
   /* Status */
   --ok: #0b5c2a;

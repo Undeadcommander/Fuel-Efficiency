@@ -12,19 +12,18 @@
  */
 import { Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CarPane, GpxImport, loadCarPane } from '../../lazyScreens';
-import type { LatLng, TrafficSource } from '../../shared/types';
+import type { LatLng } from '../../shared/types';
 import { AppFooter } from '../../shell/AppFooter';
 import { ChevronDown } from '../../shell/icons';
 import { EdgeTab } from '../../shell/MapToggle';
 import { goTo } from '../../shell/goTo';
 import { canMorph, morph, morphSoon } from '../../shell/morph';
 import { ScrollThumb } from '../../shell/ScrollThumb';
-import { SheetCard, useSheet } from '../../shell/Sheet';
+import { SheetCard, useSheet, type SheetPlace } from '../../shell/Sheet';
 import { StyleControl } from '../../shell/StyleControl';
 import { useAppStore } from '../../state/store';
 import { useIsNarrow } from '../drives/useIsNarrow';
 import { ScreenMap } from '../map/LazyRouteMap';
-import { describeDeparture } from './departure';
 import { current, LeavingField, placePoint, setSlotPoint, TripOptions, TripPoints, useTripForm } from './TripFields';
 import { useLocationGate } from './useLocationGate';
 import { isFilled, MAX_WAYPOINT_SLOTS } from './waypoints';
@@ -63,23 +62,23 @@ export function RoutePlanner() {
   /** Folded away for more map (on a phone the card is a sheet instead). */
   const [cardOpen, setCardOpen] = useState(true);
   const cardRef = useRef<HTMLDivElement>(null);
-  const sheet = useSheet(cardRef, narrow, 0.6);
+  const sheet = useSheet(cardRef, narrow);
   /** The card shows the car chooser; the trip form waits behind it as it was left. */
   const [choosingCar, setChoosingCar] = useState(false);
   const carButton = useRef<HTMLButtonElement>(null);
-  const cardTop = useRef<number>(undefined);
-  const { go: moveSheet, toTop: sheetToTop, backTo: sheetBackTo } = sheet;
+  const cardPlace = useRef<SheetPlace>(undefined);
+  const { go: moveSheet, toTop: sheetToTop, place: placeOfSheet, backTo: sheetBackTo } = sheet;
   const chooseCar = () => {
-    cardTop.current = cardRef.current?.scrollTop ?? 0;
+    cardPlace.current = placeOfSheet();
     morphSoon(loadCarPane, () => setChoosingCar(true), 'page', { dropped: () => useAppStore.getState().step !== 'route' });
   };
   useLayoutEffect(() => {
     if (choosingCar) {
       sheetToTop();
       moveSheet('full', canMorph());
-    } else if (cardTop.current !== undefined) {
-      sheetBackTo(cardTop.current);
-      cardTop.current = undefined;
+    } else if (cardPlace.current !== undefined) {
+      sheetBackTo(cardPlace.current);
+      cardPlace.current = undefined;
       carButton.current?.focus({ preventScroll: true });
     }
   }, [choosingCar, sheetToTop, sheetBackTo, moveSheet]);
@@ -95,9 +94,13 @@ export function RoutePlanner() {
     : atPointLimit
       ? `You have reached the ${MAX_WAYPOINT_SLOTS}-point limit. Remove a stop to add another.`
       : !isFilled(slots[0])
-        ? 'Pick your start on the map.'
+        ? narrow
+          ? 'Tap your start'
+          : 'Pick your start on the map.'
         : !isFilled(slots[slots.length - 1])
-          ? 'Pick your destination on the map.'
+          ? narrow
+            ? 'Tap your destination'
+            : 'Pick your destination on the map.'
           : 'Pick a spot on the map to add a stop along the way. Drag a pin to move it.';
 
   const optionsOn = [prefs.avoidHighways && 'no highways', prefs.avoidTolls && 'no tolls', prefs.preferTwistyRoads && 'twisty roads', locked && 'GPX route'].filter(Boolean).join(', ');
@@ -194,7 +197,7 @@ export function RoutePlanner() {
 
               <LeavingField form={form} />
 
-              <details className="start-more" onToggle={(e) => e.currentTarget.open && setMoreOpen(true)}>
+              <details className="start-more" onToggle={(e) => e.currentTarget.open && setMoreOpen(true)} onPointerEnter={() => void GpxImport.preload().catch(() => undefined)}>
                 <summary>
                   <strong>More options</strong>
                   {optionsOn && <span className="muted">{optionsOn}</span>}
@@ -217,6 +220,17 @@ export function RoutePlanner() {
             {stale && (
               <div className="alert info" role="status">
                 You changed the trip. Plan it again to update the route.
+              </div>
+            )}
+            {!vehicle && (
+              <div className="alert warn start-nocar">
+                <span className="grow">
+                  <strong>No car picked</strong>
+                  Your plan depends on it.
+                </span>
+                <button type="button" className="btn" onClick={chooseCar}>
+                  Pick car
+                </button>
               </div>
             )}
             <button type="submit" form={formId} className="btn primary start-go" disabled={Boolean(blocker) || busy} aria-describedby="rp-go-help">
@@ -248,24 +262,13 @@ export function RoutePlanner() {
                 No destination? Find a good road nearby
               </button>
             )}
-            <p id="rp-go-help" className={blocker ? 'subtle' : 'sr-only'} aria-live="polite">
+            <p id="rp-go-help" className={blocker && vehicle ? 'subtle' : 'sr-only'} aria-live="polite">
               {blocker ?? (locked ? 'The plan will follow your imported route.' : 'Compares eco, fastest and fun routes with traffic.')}
             </p>
           </div>
         </SheetCard>
       </div>
     </section>
-  );
-}
-
-export function TrafficSourceBadge({ source, departAt, timeZone }: { source: TrafficSource; departAt?: string; timeZone?: string }) {
-  if (source === 'tomtom-live') return <span className="badge ok rp-source">● Live traffic (TomTom)</span>;
-  if (source === 'tomtom-predicted')
-    return <span className="badge info rp-source">● Predicted traffic{departAt ? ` for ${describeDeparture(departAt, timeZone)}` : ''} (TomTom)</span>;
-  return (
-    <span className="badge warn rp-source" title="Add a TomTom API key on the server for live traffic">
-      ● Simulated traffic
-    </span>
   );
 }
 

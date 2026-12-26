@@ -13,13 +13,17 @@ function setup(prefill: Parameters<typeof ManualEntry>[0]['prefill']) {
   render(<ManualEntry prefill={prefill} onPick={onPick} />);
   return onPick;
 }
+const choose = (field: string, option: string) => {
+  fireEvent.click(screen.getByRole('combobox', { name: field }));
+  fireEvent.click(screen.getByRole('option', { name: option }));
+};
 const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Model my car' }));
 
 describe('ManualEntry powertrain switching', () => {
   it('drops single-speed when an EV pre-fill is switched to a gas engine', () => {
     const onPick = setup({ ...base, powertrain: 'electric', transmission: 'single-speed', drivetrain: 'rwd', vehicleClass: 'midsize' });
-    fireEvent.change(screen.getByLabelText('Powertrain'), { target: { value: 'gas' } });
-    expect(screen.getByLabelText('Transmission')).toHaveValue('automatic');
+    choose('Powertrain', 'Gasoline');
+    expect(screen.getByRole('combobox', { name: 'Transmission' })).toHaveTextContent('Automatic');
     submit();
     const p = onPick.mock.calls[0][0];
     expect(p.transmission).toBe('automatic');
@@ -31,7 +35,7 @@ describe('ManualEntry powertrain switching', () => {
     const onPick = setup({ ...base, powertrain: 'gas', transmission: 'automatic', drivetrain: 'fwd', vehicleClass: 'midsize' });
     fireEvent.change(screen.getByLabelText('Cylinders'), { target: { value: '99' } });
     fireEvent.change(screen.getByLabelText('Gears (optional)'), { target: { value: '99' } });
-    fireEvent.change(screen.getByLabelText('Powertrain'), { target: { value: 'electric' } });
+    choose('Powertrain', 'Electric');
     submit();
     expect(screen.queryByText(/Fix the highlighted fields/)).toBeNull();
     expect(onPick).toHaveBeenCalledTimes(1);
@@ -39,7 +43,7 @@ describe('ManualEntry powertrain switching', () => {
 
   it('ignores a stale gear count once the transmission is a CVT', () => {
     const onPick = setup({ ...base, make: 'Toyota', model: 'Corolla', powertrain: 'gas', transmission: 'automatic', gears: 6, drivetrain: 'fwd', vehicleClass: 'compact' });
-    fireEvent.change(screen.getByLabelText('Transmission'), { target: { value: 'cvt' } });
+    choose('Transmission', 'CVT');
     submit();
     const p = onPick.mock.calls[0][0];
     expect(p.gears).toBeUndefined();

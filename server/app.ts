@@ -57,7 +57,8 @@ export function createApp() {
   // 2,500 routing + search calls per day (tiles have a separate, larger allowance). One plan costs 2 routing calls
   // (eco, fastest + alternatives), 3 for fun-leaning styles (thrilling), 1 for an imported GPX route, plus 1 per
   // consumption-model or 429 retry. An open, visible plan tab re-plans every 15 min (8-12 calls/hour; none while hidden).
-  app.use('/api/tiles', rateLimit('map tile', { perMinute: 1200, burst: 400 }));
+  // A wide screen shows 60 tiles, and zooming in on a placed point asks for 200: a few of those in a row are normal use.
+  app.use('/api/tiles', rateLimit('map tile', { perMinute: 2400, burst: 1500 }));
   // 30 plans/min sustained (60-90 TomTom calls/min) and a burst of 20 plans (40-60 calls) only stop runaway clients and
   // leave room for quick re-plans and several people behind one shared IP; the daily call budget is watched via
   // /api/usage and the `[tomtom] call` log line, never shared between users (no TomTom result is cached).

@@ -132,19 +132,19 @@ describe('TuneMyCar', () => {
 
   it('shows fields by powertrain', () => {
     const { unmount } = show(epa('gas-compact-cvt'));
-    expect(screen.queryByLabelText('Regenerative braking')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Regenerative braking' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Battery hold or save mode')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Manual gear selection')).toBeInTheDocument();
     unmount();
 
     const ev = show(epa('ev-sedan'));
-    expect(screen.getByLabelText('Regenerative braking')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Regenerative braking' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Battery hold or save mode')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Manual gear selection')).not.toBeInTheDocument();
     ev.unmount();
 
     show(epa('phev-car'));
-    expect(screen.getByLabelText('Regenerative braking')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Regenerative braking' })).toBeInTheDocument();
     expect(screen.getByLabelText('Battery hold or save mode')).toBeInTheDocument();
   });
 

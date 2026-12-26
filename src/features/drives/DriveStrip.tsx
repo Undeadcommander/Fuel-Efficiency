@@ -75,11 +75,11 @@ export const DriveStrip = memo(function DriveStrip({ drive, origin, cursor, tab 
   return (
     <section className="ws-strip ds" aria-labelledby="ds-title">
       {tab}
-      <div className="ds-head">
+      <div className="ds-head ds-in" key={`${drive.id}-head`}>
         <h2 id="ds-title">{drive.name}</h2>
         {where && <p>{where}</p>}
       </div>
-      <div className="ds-chart">
+      <div className="ds-chart ds-in" key={drive.id}>
         {land && (
           <>
             <span className="ds-label ds-label--land">Elevation</span>

@@ -96,8 +96,10 @@
   text-align: left;
   cursor: pointer;
 }
-.dr:not([aria-current]) > .dr-head > .dr-row:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .dr:not([aria-current]) > .dr-head > .dr-row:hover {
+    background: var(--surface-2);
+  }
 }
 .dr-row:focus-visible {
   outline: 2px solid var(--focus);
@@ -277,8 +279,60 @@
   transform: translateX(-50%);
 }
 
+/* ---------- Coming and going ---------- */
+/* A part that unfolds takes the gap above it along. */
+.sd-head > .unfold {
+  margin-top: calc(-1 * var(--space-3));
+}
+.sd-head > .unfold > div > * {
+  margin-top: var(--space-3);
+}
+.sd-head > .alert,
+.sd-map-note {
+  animation: sd-in 0.3s cubic-bezier(0.2, 0.85, 0.25, 1) backwards;
+}
+.sd-map-note.is-leaving {
+  animation: sd-out 0.2s ease-in both;
+}
+.sd-map-tools > .btn {
+  overflow: clip;
+  white-space: nowrap;
+}
+.ds-in {
+  animation: ds-in 0.3s ease-out backwards;
+}
+@keyframes sd-in {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+@keyframes sd-out {
+  to {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+@keyframes ds-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-head > .alert,
+  .sd-map-note,
+  .ds-in {
+    animation: none !important;
+  }
+}
+
 /* ---------- Desktop: this screen's own controls over the map (the floating layout is in MapToggle.css) ---------- */
 @media screen and (min-width: 861px) and (min-height: 501px), screen and (min-width: 1001px) {
+  /* Another page in the panel (panelTurn.ts). */
+  html:is([data-morph='page'], [data-morph='back']) .sd > .ws-panel {
+    view-transition-name: main-card;
+    box-shadow: none;
+  }
   .sd-map .sd-map-tools {
     top: var(--ws-top);
     right: calc(var(--ctl-w) + 2 * var(--space-4));
@@ -537,5 +591,43 @@
 @media (prefers-reduced-motion: reduce) {
   .sd > .sheet {
     transition: none !important;
+  }
+}
+
+/* ---------- The top bar's Area and Mix ---------- */
+.drive-panel .tb-foot {
+  margin-top: var(--space-2);
+}
+.drive-mix {
+  width: calc(100% + 2 * (var(--tb-pad) - var(--space-3)));
+  min-height: 56px;
+  margin-inline: calc(var(--space-3) - var(--tb-pad));
+  padding: 6px var(--space-3);
+  border-radius: var(--radius-md);
+}
+.drive-mix .tb-row-text > span {
+  display: block;
+  color: var(--text-2);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+.drive-mix[aria-pressed='true'] {
+  background: var(--selected);
+}
+.drive-mix > svg {
+  color: var(--eco);
+  visibility: hidden;
+}
+.drive-mix[aria-pressed='true'] > svg {
+  visibility: visible;
+}
+@media (min-width: 1081px) {
+  .drive-panel-mix {
+    display: none;
+  }
+}
+@media (max-width: 860px), (max-width: 1000px) and (max-height: 500px) {
+  .drive-panel-mix {
+    display: none; /* it has its own row there */
   }
 }

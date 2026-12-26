@@ -10,6 +10,7 @@ import type { DriveDiscoveryResponse, DriveFit, LatLng, SpiritedDrive } from '..
 import { useAppStore } from '../../state/store';
 import { setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
 import { SAFETY_STORAGE_KEY, useSafetyStore } from './conditions/safetyStore';
+import { useDrivesUi } from './drivesUiStore';
 import { DRIVE_PREFS_STORAGE_KEY, usePreferencesStore } from './preferencesStore';
 import { PreferencesPane } from './PreferencesPane';
 import { useMyDrives } from './saved/myDrivesStore';
@@ -61,7 +62,7 @@ const pill = (name: string) => within(screen.getByRole('group', { name: 'Mix' })
 const choice = (group: string, name: string) => within(screen.getByRole('radiogroup', { name: group })).getByRole('radio', { name });
 const slider = (name: string) => screen.getByRole('slider', { name });
 const save = () => screen.queryByRole('button', { name: 'Save this mix' });
-const openPrefs = () => fireEvent.click(screen.getByRole('button', { name: 'Road preferences' }));
+const openPrefs = () => act(() => useDrivesUi.getState().openPrefs());
 const onClose = vi.fn();
 const pane = (shownCount?: number) => render(<PreferencesPane backLabel="Four good drives" shownCount={shownCount} onClose={onClose} />);
 async function search() {

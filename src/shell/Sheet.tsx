@@ -2,33 +2,41 @@
  * The card of a map screen on a phone: it lies over the bottom of the map and is dragged between three heights (a peek at
  * its title, half the screen, all of it below the top row). On a desktop the same element is an ordinary floating card.
  *
- * The drag is the browser's own scrolling, so it follows the finger and glides like any page: the card sits in a
- * see-through scroller as big as the screen, below an empty room, and scroll snapping stops it at the three heights. Past
- * the last one the same gesture scrolls the card's content. Touches beside the card go through to the map.
+ * The card is as high as what is seen of it and scrolls its own content, like any card; a finger on it moves it by touch
+ * events. It used to be a see-through scroller as big as the screen (`pointer-events: none`) that the browser's own
+ * scrolling moved: iPhones do not scroll such an element, so there the sheet was stuck. Don't go back to that; Chrome's
+ * phone emulation does not show the difference.
  *
- * Markup: the scroller (`className="sheet"`, the ref) holds one <SheetCard>. The part that stays in view at the lowest height ends
- * at the element marked `data-peek` (else the `.ws-title`). `data-sheet` on the scroller says which height it is at.
+ * Which way a touch goes is decided at its first move, the only one Safari lets a page take over:
+ * - on the handle, or while the card is not all the way up: it moves the card (up past the top it goes on into the content)
+ * - all the way up: the browser scrolls the content, and a pull down from the content's beginning lowers the card
+ * - sideways, or in a list with a scrollbar of its own: not ours, unless that list is at its end and lets go of it (`overscroll-behavior`)
+ *
+ * Markup: the card (`className="sheet"`, the ref) holds one <SheetCard>. The part that stays in view at the lowest height ends
+ * at the element marked `data-peek` (else the `.ws-title`). `data-sheet` on the card says which height it is at.
  */
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import './Sheet.css';
 
 export type SheetAt = 'peek' | 'half' | 'full';
 
-export interface SheetSizes {
-  /** The scroller's height: the sheet at its highest. */
-  port: number;
-  peek: number;
-  half: number;
+/** The three heights, px. */
+export type SheetSizes = Record<SheetAt, number>;
+
+/** Where the card was and what it showed. */
+export interface SheetPlace {
+  at: SheetAt;
+  top: number;
 }
 
-/** How far the scroller is scrolled at each height. */
-export const sheetTop = (at: SheetAt, { port, peek, half }: SheetSizes): number => (at === 'peek' ? 0 : at === 'half' ? half - peek : port - peek);
+/** A finger faster than this when it lets go throws the card to the next height, px/ms. */
+const FLICK = 0.35;
 
-/** The height it is at, or nearest to while it moves. */
-export function sheetAt(top: number, s: SheetSizes): SheetAt {
-  const up = s.peek + top;
-  if (up >= (s.half + s.port) / 2) return 'full';
-  return up >= (s.peek + s.half) / 2 ? 'half' : 'peek';
+/** Where the card goes when it is let go at height `h`, moving up at `v`. */
+export function sheetStop(h: number, v: number, s: SheetSizes, stops: readonly SheetAt[]): SheetAt {
+  if (v > FLICK) return stops.find((at) => s[at] > h) ?? 'full';
+  if (v < -FLICK) return stops.filter((at) => s[at] < h).pop() ?? 'peek';
+  return stops.reduce((best, at) => (Math.abs(s[at] - h) < Math.abs(s[best] - h) ? at : best));
 }
 
 /** From this width the sheet is a column at the left (a phone on its side, a small tablet): Sheet.css. */
@@ -45,12 +53,49 @@ const across = () => ({ side: window.innerWidth >= SIDE_W, top: window.innerWidt
 /** Too low to show anything useful at half height. */
 const LOW_WINDOW_H = 500;
 const low = () => window.innerHeight <= LOW_WINDOW_H;
-/** No scroll event for this long: it has come to rest. */
-const REST_MS = 120;
+/** How fast it glides to its height: the spring's frequency, 1/ms. */
+const PULL = 0.016;
+const FRAME_MS = 24;
+/** A touch is a tap until it has moved this far, px; the first says which way it goes. */
+const MOVED = 3;
+const DRAGGED = 8;
+/** Pulled this far past the content's beginning by the browser itself (Safari): meant to lower the card. */
+const OVERPULL = 40;
+/** The handle and a label, which stay above a field that is typed in; and where there is no room for those (TIGHT_H). */
+const FIELD_TOP = 64;
+const TIGHT_FIELD_TOP = 8;
+/** The tallest foot that sticks to the card's lower edge, with its band: with less room it would lie over the title. */
+const FOOT_H = 100;
+/** Less than this between the top row and the keyboard (a phone on its side): the card takes the row's place too, so that
+ *  the field and some suggestions fit. `data-tight` on the page, see Sheet.css and TopBar.css. */
+const TIGHT_H = 220;
+/** iPhones may still move the page for the field this long after the keyboard came, ms. */
+const KEYBOARD_MS = 600;
 
 const TYPED = 'input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit], [type=file]), textarea';
 
 const calm = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+/** What the on-screen keyboard takes from the bottom of the window (which stays as high as it was). */
+function keyboardHeight(): number {
+  const v = window.visualViewport;
+  if (!v || Math.abs(v.scale - 1) > 0.01) return 0;
+  const h = window.innerHeight - v.height - v.offsetTop;
+  return h > 80 ? Math.round(h) : 0; // less is a browser's bar coming or going
+}
+
+/** The scroller of its own that a touch began in (suggestions under an address, a long list), if any. */
+function ownScroller(target: EventTarget | null, card: HTMLElement): Element | undefined {
+  for (let el = target instanceof Element ? target : null; el && el !== card; el = el.parentElement)
+    if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
+  return undefined;
+}
+
+/** Whether a finger moving up (or down) has nothing left to scroll in it, and it lets the card go on from there. */
+function atItsEnd(list: Element, up: boolean): boolean {
+  if (getComputedStyle(list).overscrollBehaviorY !== 'auto') return false;
+  return up ? list.scrollTop + list.clientHeight >= list.scrollHeight - 1 : list.scrollTop < 1;
+}
 
 export interface Sheet {
   /** False on a desktop, where the card does not move. */
@@ -60,150 +105,338 @@ export interface Sheet {
   go: (at: SheetAt, now?: boolean) => void;
   /** Other content in the card: shows its beginning, without moving the card itself. */
   toTop: () => void;
-  /** Back to where the scroller was before, at once. */
-  backTo: (top: number) => void;
+  /** Where it is, for `backTo`. */
+  place: () => SheetPlace;
+  /** Back to where it was before. */
+  backTo: (place: SheetPlace) => void;
   /** What it hides of the map (RouteMap's `covered`). The same at full height as at half, so the map stays put. */
   covered: { left: number; top: number; bottom: number } | undefined;
 }
 
-/** `half`: the middle height, as a share of the room below the top row. */
-export function useSheet(scroller: RefObject<HTMLElement | null>, on: boolean, half = 0.52): Sheet {
+/** The middle height, as a share of the room below the top row. The same on every screen, so that the card stands still
+ *  while its content changes from one to the next. */
+const HALF = 0.54;
+/** How high the last screen's card was as it went, and when: the next one starts there. */
+let left = { h: 0, at: -Infinity };
+const NEXT_MS = 1000;
+
+export function useSheet(cardRef: RefObject<HTMLElement | null>, on: boolean): Sheet {
   const [at, setAt] = useState<SheetAt>(() => (on && low() ? 'full' : 'half'));
   const atRef = useRef(at);
   // Before it is measured: what it will come to, so the map starts out right.
-  const [cover, setCover] = useState(() => ({ peek: 80, half: Math.round((window.innerHeight - ROW_H) * half), ...across() }));
-  const sizes = useRef<SheetSizes>({ port: 0, peek: 0, half: 0 });
-
-  /** On its way up for a field: the browser scrolling that field into view may stop it halfway. */
-  const rising = useRef(false);
+  const [cover, setCover] = useState(() => ({ peek: 80, half: Math.round((window.innerHeight - ROW_H) * HALF), ...across() }));
+  /** Moves the card to the height it is at; set while it is on. */
+  const glide = useRef<((v?: number, now?: boolean) => void) | undefined>(undefined);
 
   const settle = useCallback(
     (next: SheetAt) => {
       atRef.current = next;
-      if (scroller.current) scroller.current.dataset.sheet = next;
+      const el = cardRef.current;
+      if (el) {
+        el.dataset.sheet = next;
+        // Lowered away from a field: its keyboard goes too. At the lowest height the title shows, whatever was read before.
+        const field = document.activeElement;
+        if (next !== 'full' && field instanceof HTMLElement && field.matches(TYPED) && el.contains(field)) field.blur();
+        if (next === 'peek') el.scrollTop = 0;
+      }
       setAt(next);
     },
-    [scroller],
+    [cardRef],
   );
 
   useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!on || !el || typeof ResizeObserver === 'undefined') return;
-    const card = el.querySelector<HTMLElement>(':scope > .sheet-card');
-    if (!card) return;
+    const el = cardRef.current;
+    const room = el?.parentElement;
+    if (!on || !el || !room) return;
+    const body = el.querySelector<HTMLElement>(':scope > .sheet-card');
+    if (!body) return;
+    const root = document.documentElement;
+    const sizes: SheetSizes = { peek: 0, half: 0, full: 0 };
+    /** Its height now. */
+    let h = 0;
+    let frame = 0;
     /** The map's credits ride on the sheet's edge, up to half the screen. */
     let credits: HTMLElement | null = null;
     const follow = () => {
-      const s = sizes.current;
-      const up = s.peek + el.scrollTop;
-      el.toggleAttribute('data-low', up < s.peek + 56);
-      if (!credits?.isConnected) credits = el.parentElement?.querySelector<HTMLElement>('.leaflet-control-attribution') ?? null;
-      if (credits) credits.style.transform = window.innerWidth >= SIDE_W ? '' : `translateY(${-Math.min(up, s.half)}px)`;
+      el.toggleAttribute('data-low', h < sizes.peek + 56);
+      el.toggleAttribute('data-footless', h < sizes.peek + FOOT_H);
+      if (!credits?.isConnected) credits = room.querySelector<HTMLElement>('.leaflet-control-attribution');
+      if (credits) credits.style.transform = window.innerWidth >= SIDE_W ? '' : `translateY(${-Math.min(h, sizes.half)}px)`;
     };
+    const put = (next: number) => {
+      const was = h;
+      h = Math.min(sizes.full, Math.max(sizes.peek, next));
+      if (h !== was) window.dispatchEvent(new Event('sheetmove')); // what floats over a button in it closes
+      el.style.height = `${h}px`;
+      follow();
+    };
+    const hold = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    };
+    /** A spring that starts at the finger's speed `v` (px/ms, up) and stops when it is there. */
+    glide.current = (v = 0, now = false) => {
+      hold();
+      if (now || calm() || Math.abs(sizes[atRef.current] - h) < 1) return put(sizes[atRef.current]);
+      const from = h - sizes[atRef.current];
+      // Its own clock: a frame that takes long (a new screen being built) holds it up instead of making it jump.
+      let ms = 0;
+      let last = 0;
+      const step = (t: number) => {
+        ms += last ? Math.min(FRAME_MS, t - last) : 0;
+        last = t;
+        const off = (from + (v + PULL * from) * ms) * Math.exp(-PULL * ms);
+        if (Math.abs(off) < 0.5 || off * from < 0) {
+          frame = 0;
+          return put(sizes[atRef.current]);
+        }
+        frame = requestAnimationFrame(step);
+        put(sizes[atRef.current] + off);
+      };
+      frame = requestAnimationFrame(step);
+    };
+
+    interface Drag {
+      x: number;
+      y: number;
+      /** The card's height and how far its content was scrolled when the finger came down. */
+      h: number;
+      top: number;
+      grab: boolean;
+      /** The list with a scrollbar of its own that it began in. */
+      list?: Element;
+      /** Ours, the browser's, or not known yet. */
+      ours?: boolean;
+      moved: number;
+      lastY: number;
+      lastT: number;
+      v: number;
+    }
+    let drag: Drag | undefined;
+
     const measure = () => {
-      const old = sizes.current;
-      const port = el.clientHeight;
-      const mark = card.querySelector('[data-peek], .ws-title');
-      const peek = Math.round(mark ? mark.getBoundingClientRect().bottom - card.getBoundingClientRect().top + 14 : 96);
-      const now = { port, peek: Math.min(peek, Math.round(port / 2)), half: Math.max(Math.round(port * half), Math.min(peek, port)) };
-      if (port <= 0) return;
-      const first = old.port === 0;
-      if (first || now.port !== old.port || now.peek !== old.peek || now.half !== old.half) {
-        const inContent = el.scrollTop - sheetTop('full', old);
-        sizes.current = now;
-        el.style.setProperty('--sheet-peek', `${now.peek}px`);
-        el.style.setProperty('--sheet-half', `${now.half}px`);
-        // Stay where it was: at the same height, and at the same place in the content.
-        el.scrollTop = sheetTop(atRef.current, now) + (!first && atRef.current === 'full' ? Math.max(0, inContent) : 0);
+      const keyboard = keyboardHeight();
+      const all = room.clientHeight - ROW_H;
+      if (all <= 0) return;
+      const tight = keyboard > 0 && all - keyboard < TIGHT_H;
+      const full = Math.max(1, (tight ? room.clientHeight : all) - keyboard);
+      root.toggleAttribute('data-tight', tight);
+      root.style.setProperty('--keyboard', `${keyboard}px`);
+      const mark = body.querySelector('[data-peek], .ws-title');
+      const title = Math.round(mark ? mark.getBoundingClientRect().bottom - body.getBoundingClientRect().top + 14 : 96);
+      const peek = Math.min(title, Math.round(full / 2));
+      const mid = Math.max(Math.round(all * HALF), Math.min(title, all));
+      el.style.bottom = keyboard ? `${keyboard}px` : '';
+      const first = sizes.full === 0;
+      if (first || sizes.full !== full || sizes.peek !== peek || sizes.half !== Math.min(mid, full)) {
+        Object.assign(sizes, { peek, half: Math.min(mid, full), full });
+        if (low() && atRef.current === 'half') settle('full'); // turned on its side
+        const before = first && !calm() && performance.now() - left.at < NEXT_MS ? left.h : 0;
+        if (before) {
+          put(before);
+          glide.current?.();
+        } else if (first || (!frame && !drag?.ours)) put(sizes[atRef.current]);
         const { side, top } = across();
-        setCover((c) => (c.peek === now.peek && c.half === now.half && c.side === side && c.top === top ? c : { peek: now.peek, half: now.half, side, top }));
+        setCover((c) => (c.peek === peek && c.half === mid && c.side === side && c.top === top ? c : { peek, half: mid, side, top }));
       }
       follow();
     };
-    let rest = 0;
-    const onScroll = () => {
-      follow();
-      window.clearTimeout(rest);
-      rest = window.setTimeout(() => {
-        const now = sheetAt(el.scrollTop, sizes.current);
-        const again = rising.current && now !== 'full' && card.contains(document.activeElement);
-        rising.current = false;
-        if (again) goRef.current('full');
-        else settle(now);
-      }, REST_MS);
+
+    const start = (x: number, y: number, target: EventTarget | null, t: number) => {
+      const grab = target instanceof Element && Boolean(target.closest('.sheet-grab'));
+      if (!grab && target instanceof Element && target.closest('[popover]')) return; // floats over the card
+      const list = grab ? undefined : ownScroller(target, el);
+      const moving = frame !== 0 || Math.abs(h - sizes[atRef.current]) > 1;
+      hold(); // caught on its way
+      drag = { x, y, h, top: Math.max(0, el.scrollTop), grab, list, ours: moving || undefined, moved: 0, lastY: y, lastT: t, v: 0 };
     };
-    // The keyboard takes half the screen: a field that is typed in gets the whole sheet.
+    /** Whether the card took the move. */
+    const move = (x: number, y: number, t: number, cancelable: boolean): boolean => {
+      if (!drag || drag.ours === false) return false;
+      const up = drag.y - y;
+      drag.moved = Math.max(drag.moved, Math.abs(up), Math.abs(x - drag.x));
+      if (drag.ours === undefined) {
+        if (drag.moved < MOVED) return false;
+        const sideways = Math.abs(x - drag.x) > Math.abs(up);
+        const content = !drag.grab && atRef.current === 'full' && (up > 0 || drag.top > 0);
+        const inList = drag.list && !atItsEnd(drag.list, up > 0);
+        drag.ours = !sideways && !content && !inList && cancelable;
+        if (!drag.ours) return false;
+      }
+      if (t > drag.lastT) drag.v = 0.6 * ((drag.lastY - y) / (t - drag.lastT)) + 0.4 * drag.v;
+      drag.lastY = y;
+      drag.lastT = t;
+      // Up: the card first, then its content. Down: the other way round, unless it is held by its handle.
+      const down = drag.grab ? up : Math.min(0, drag.top + up);
+      put(drag.h + (up > 0 ? up : down));
+      if (up > 0) el.scrollTop = drag.top + Math.max(0, drag.h + up - sizes.full);
+      else if (!drag.grab) el.scrollTop = Math.max(0, drag.top + up);
+      return true;
+    };
+    /** Over a keyboard, or on a phone on its side, there is no room for a middle height. */
+    const stops = (): SheetAt[] => (low() || sizes.full - sizes.half < 80 ? ['peek', 'full'] : ['peek', 'half', 'full']);
+    /** Whether it was a drag, and so not a tap. */
+    const end = (t: number): boolean => {
+      const d = drag;
+      drag = undefined;
+      if (!d) return false;
+      if (!d.ours) {
+        if (atRef.current === 'full' && el.scrollTop < -OVERPULL) goRef.current('half');
+        return false;
+      }
+      const v = t - d.lastT > 80 ? 0 : d.v;
+      if (d.moved >= DRAGGED) settle(sheetStop(h, v, sizes, stops()));
+      glide.current?.(v);
+      return d.moved >= DRAGGED;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length > 1) return void end(e.timeStamp);
+      start(e.touches[0].clientX, e.touches[0].clientY, e.target, e.timeStamp);
+      followTouch(e.target);
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const took = move(e.touches[0].clientX, e.touches[0].clientY, e.timeStamp, e.cancelable);
+      // Below its top the browser has nothing to scroll (Sheet.css): a tap that trembles there stays a tap.
+      // A list of its own would go on scrolling by itself.
+      if (took && e.cancelable && (atRef.current === 'full' || drag?.list || (drag?.moved ?? 0) >= DRAGGED)) e.preventDefault();
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (end(e.timeStamp) && e.cancelable) e.preventDefault(); // no click on what was under the finger
+    };
+    // A row that is replaced under the finger still gets the rest of the touch, but no longer passes it on to the card.
+    let lost: AbortController | undefined;
+    const followTouch = (target: EventTarget | null) => {
+      lost?.abort();
+      if (!(target instanceof Element)) return;
+      lost = new AbortController();
+      const only = (then: (e: TouchEvent) => void) => (e: Event) => {
+        if (!el.contains(target)) then(e as TouchEvent);
+      };
+      target.addEventListener('touchmove', only(onTouchMove), { passive: false, signal: lost.signal });
+      target.addEventListener('touchend', only(onTouchEnd), { signal: lost.signal });
+      target.addEventListener('touchcancel', only(onTouchEnd), { signal: lost.signal });
+    };
+    // A mouse in a narrow window: by the handle.
+    let clicks = true;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      const grab = e.target instanceof Element ? e.target.closest('.sheet-grab') : null;
+      if (!grab) return;
+      clicks = true;
+      grab.setPointerCapture(e.pointerId);
+      start(e.clientX, e.clientY, grab, e.timeStamp);
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') move(e.clientX, e.clientY, e.timeStamp, true);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') clicks = !end(e.timeStamp);
+    };
+    const onClick = (e: globalThis.MouseEvent) => {
+      if (!clicks) e.stopPropagation();
+      clicks = true;
+    };
+
     const onFocus = (e: FocusEvent) => {
-      if (!(e.target instanceof Element) || !e.target.matches(TYPED)) return;
-      if (atRef.current !== 'full') goRef.current('full');
-      rising.current = true;
+      if (!(e.target instanceof Element) || !body.contains(e.target)) return;
+      // The keyboard takes half the screen: a field that is typed in gets the whole sheet.
+      if (e.target.matches(TYPED)) {
+        if (atRef.current !== 'full') goRef.current('full');
+      } else if (atRef.current === 'peek' && !e.target.matches('.sheet-grab, h1, h2') && e.target.matches(':focus-visible')) goRef.current('half');
     };
-    const onHand = () => {
-      rising.current = false; // moved by the user from here on
+    // Something in the content was brought into view while only the title shows (find in page, a screen reader).
+    const onScroll = () => {
+      if (atRef.current === 'peek' && !drag && el.scrollTop > 8) goRef.current('half');
     };
-    const seen = new ResizeObserver(measure);
+    let visible = window.visualViewport?.height ?? 0;
+    let cameAt = -Infinity;
+    /** The keyboard came or went: the card ends above it, with the field and room for its suggestions in view. */
+    const onKeyboard = () => {
+      const before = visible;
+      visible = window.visualViewport?.height ?? 0;
+      measure();
+      if (visible < before - 80) cameAt = performance.now();
+      const field = document.activeElement;
+      if (performance.now() - cameAt > KEYBOARD_MS || !keyboardHeight() || !field?.matches(TYPED)) return;
+      // Also a field in the top row's own card.
+      const card = field.closest<HTMLElement>('.sheet, .tb-sheet');
+      if (!card) return;
+      if (card === el) glide.current?.(0, true); // still on its way up, it would not scroll as far as it has to
+      const top = Math.max(card.getBoundingClientRect().top, window.visualViewport?.offsetTop ?? 0);
+      card.scrollTop += field.getBoundingClientRect().top - top - (root.hasAttribute('data-tight') ? TIGHT_FIELD_TOP : FIELD_TOP);
+    };
+
     el.dataset.sheet = atRef.current;
     measure();
-    seen.observe(el);
-    seen.observe(card);
-    el.addEventListener('scroll', onScroll, { passive: true });
-    el.addEventListener('touchmove', onHand, { passive: true });
-    el.addEventListener('wheel', onHand, { passive: true });
-    card.addEventListener('focusin', onFocus);
+    const seen = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    seen?.observe(room);
+    seen?.observe(body);
     // Another page in the card may have its title elsewhere without being any taller.
     const swapped = new MutationObserver(measure);
-    swapped.observe(card, { childList: true, subtree: true });
+    swapped.observe(body, { childList: true, subtree: true });
     // The map may arrive later than the sheet.
     const map = new MutationObserver(() => {
       follow();
       if (credits) map.disconnect();
     });
-    const beside = el.parentElement?.querySelector(':scope > :is(.ws-map, .start-map)');
+    const beside = room.querySelector(':scope > :is(.ws-map, .start-map)');
     if (beside) map.observe(beside, { childList: true, subtree: true });
+    const off = new AbortController();
+    const { signal } = off;
+    el.addEventListener('touchstart', onTouchStart, { passive: true, signal });
+    el.addEventListener('touchmove', onTouchMove, { passive: false, signal });
+    el.addEventListener('touchend', onTouchEnd, { signal });
+    el.addEventListener('touchcancel', onTouchEnd, { signal });
+    el.addEventListener('pointerdown', onPointerDown, { signal });
+    el.addEventListener('pointermove', onPointerMove, { signal });
+    el.addEventListener('pointerup', onPointerUp, { signal });
+    el.addEventListener('pointercancel', onPointerUp, { signal });
+    el.addEventListener('click', onClick, { capture: true, signal });
+    el.addEventListener('focusin', onFocus, { signal });
+    el.addEventListener('scroll', onScroll, { passive: true, signal });
+    window.visualViewport?.addEventListener('resize', onKeyboard, { signal });
+    window.visualViewport?.addEventListener('scroll', onKeyboard, { signal });
     return () => {
-      seen.disconnect();
+      left = { h, at: performance.now() };
+      hold();
+      off.abort();
+      lost?.abort();
+      seen?.disconnect();
       swapped.disconnect();
       map.disconnect();
-      window.clearTimeout(rest);
-      el.removeEventListener('scroll', onScroll);
-      el.removeEventListener('touchmove', onHand);
-      el.removeEventListener('wheel', onHand);
-      card.removeEventListener('focusin', onFocus);
+      glide.current = undefined;
       if (credits) credits.style.transform = '';
+      el.style.height = '';
+      el.style.bottom = '';
+      el.removeAttribute('data-low');
+      el.removeAttribute('data-footless');
+      root.removeAttribute('data-tight');
+      root.style.removeProperty('--keyboard');
       delete el.dataset.sheet;
-      sizes.current = { port: 0, peek: 0, half: 0 };
     };
-  }, [scroller, on, half, settle]);
+  }, [cardRef, on, settle]);
 
   const go = useCallback(
     (next: SheetAt, now = false) => {
-      const el = scroller.current;
-      if (!on || !el) return;
-      rising.current = false; // asked for: not to be taken back for a field that still has the focus
-      const to = next === 'half' && low() ? 'full' : next;
-      settle(to);
-      el.scrollTo?.({ top: sheetTop(to, sizes.current), behavior: now || calm() ? 'auto' : 'smooth' });
+      if (!on || !cardRef.current) return;
+      settle(next === 'half' && low() ? 'full' : next);
+      glide.current?.(0, now);
     },
-    [scroller, on, settle],
+    [cardRef, on, settle],
   );
   const goRef = useRef(go);
   goRef.current = go;
   const toTop = useCallback(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const top = on ? sheetTop('full', sizes.current) : 0;
-    if (el.scrollTop > top) el.scrollTop = top;
-  }, [scroller, on]);
-
+    if (cardRef.current) cardRef.current.scrollTop = 0;
+  }, [cardRef]);
+  const place = useCallback((): SheetPlace => ({ at: atRef.current, top: cardRef.current?.scrollTop ?? 0 }), [cardRef]);
   const backTo = useCallback(
-    (top: number) => {
-      const el = scroller.current;
-      if (!el) return;
-      rising.current = false; // the field is gone
-      if (on) settle(sheetAt(top, sizes.current));
-      el.scrollTop = top;
+    (to: SheetPlace) => {
+      go(to.at);
+      if (cardRef.current) cardRef.current.scrollTop = to.top;
     },
-    [scroller, on, settle],
+    [cardRef, go],
   );
 
   const bottom = at === 'peek' ? cover.peek : cover.half;
@@ -211,7 +444,7 @@ export function useSheet(scroller: RefObject<HTMLElement | null>, on: boolean, h
     () => (!on ? undefined : cover.side ? { left: at === 'peek' ? 0 : SIDE_COVER, top: cover.top, bottom: at === 'peek' ? cover.peek : 0 } : { left: 0, top: cover.top, bottom }),
     [on, cover, at, bottom],
   );
-  return useMemo(() => ({ on, at, go, toTop, backTo, covered }), [on, at, go, toTop, backTo, covered]);
+  return useMemo(() => ({ on, at, go, toTop, place, backTo, covered }), [on, at, go, toTop, place, backTo, covered]);
 }
 
 export function SheetCard({ sheet, children }: { sheet: Sheet; children: ReactNode }) {
@@ -220,26 +453,25 @@ export function SheetCard({ sheet, children }: { sheet: Sheet; children: ReactNo
   const onClick = (e: MouseEvent) => {
     if (on && at === 'peek' && e.currentTarget.contains(e.target as Node) && !(e.target as Element).closest('a, button, input, select, textarea, summary, label')) go('half');
   };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const up = e.key === 'ArrowUp';
+    go(at === 'half' ? (up ? 'full' : 'peek') : at === 'full' && low() && !up ? 'peek' : at === (up ? 'full' : 'peek') ? at : 'half');
+  };
   return (
-    <>
+    <div className="sheet-card" onClick={onClick}>
       {on && (
-        <>
-          <i className="sheet-stop" aria-hidden />
-          <div className="sheet-room" aria-hidden />
-        </>
+        <button
+          type="button"
+          className="sheet-grab"
+          aria-expanded={at !== 'peek'}
+          aria-label={at === 'peek' ? 'Show details' : 'Show more map'}
+          onKeyDown={onKey}
+          onClick={() => go(at === 'half' || (at === 'full' && low()) ? 'peek' : 'half')}
+        />
       )}
-      <div className="sheet-card" onClick={onClick}>
-        {on && (
-          <button
-            type="button"
-            className="sheet-grab"
-            aria-expanded={at !== 'peek'}
-            aria-label={at === 'peek' ? 'Show details' : 'Show more map'}
-            onClick={() => go(at === 'half' || (at === 'full' && low()) ? 'peek' : 'half')}
-          />
-        )}
-        {children}
-      </div>
-    </>
+      {children}
+    </div>
   );
 }

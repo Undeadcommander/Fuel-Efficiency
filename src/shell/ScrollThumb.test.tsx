@@ -46,6 +46,9 @@ it('is there only while the card has more to show', () => {
   height = 428;
   act(() => resized());
   expect(rail.hidden).toBe(true);
+  height = 438; // its rows are still sliding in
+  act(() => resized());
+  expect(rail.hidden).toBe(true);
 });
 
 it('follows the card and scrolls it when dragged', () => {

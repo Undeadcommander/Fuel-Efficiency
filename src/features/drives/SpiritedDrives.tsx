@@ -8,7 +8,7 @@
  * panel is a sheet: a list of rows, and a picked drive (there or on the map) opens as a page of its own with its shape.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { DRIVE_PRESETS, filterByPreferences, type HiddenReason, type RankingPreferences } from '../../engine/drives/preferences';
+import { filterByPreferences, type HiddenReason, type RankingPreferences } from '../../engine/drives/preferences';
 import { personalizeDrives } from '../../engine/drives/personalize';
 import { createDistanceCursor } from '../../shared/distanceCursor';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
@@ -23,7 +23,13 @@ import { ScrollThumb } from '../../shell/ScrollThumb';
 import { Seg } from '../../shell/Seg';
 import { SelectMenu } from '../../shell/SelectMenu';
 import { ChevronLeft } from '../../shell/icons';
-import { SheetCard, useSheet } from '../../shell/Sheet';
+import { SheetCard, useSheet, type SheetPlace } from '../../shell/Sheet';
+import { enter } from '../../shell/enter';
+import { canMorph } from '../../shell/morph';
+import { Unfold } from '../../shell/Unfold';
+import { useExit } from '../../shell/useExit';
+import { DrawButton } from './DrawButton';
+import { growFrom, holdRow, turn } from './panelTurn';
 import { useAppStore } from '../../state/store';
 import { ScreenMap } from '../map/LazyRouteMap';
 import type { TouchClickConfirm } from '../map/RouteMap';
@@ -44,8 +50,7 @@ import { useTasteModel } from './saved/useTaste';
 import { buildDrivenRoadIndex, drivenOverlapPct, MOSTLY_DRIVEN_THRESHOLD_PCT } from '../../engine/drives/drivenOverlap';
 import { useDrivesUi } from './drivesUiStore';
 import { PreferencesPane } from './PreferencesPane';
-import { usePreferencesStore } from './preferencesStore';
-import { usePresetState } from './presetState';
+import { useMixes } from './presetState';
 import { useTransitionPrefs } from './useTransitionPrefs';
 import { useSameItems } from './renderStability';
 import { useIsNarrow } from './useIsNarrow';
@@ -56,6 +61,8 @@ import { conditionsKey, useConditionsStore } from './conditions/conditionsStore'
 import { useSafetyWeights } from './conditions/useSafetyWeights';
 import { useSafetyStore } from './conditions/safetyStore';
 import { useDriveRisks } from './conditions/useDriveRisks';
+import '../../styles/later.css';
+import '../map/marks.css';
 import './drives.css';
 import { goTo } from '../../shell/goTo';
 import './conditions/conditions.css';
@@ -86,7 +93,7 @@ const DRIVE_ENRICH_DWELL_MS = 1000;
 function NeedsCar() {
   const narrow = useIsNarrow();
   const panelRef = useRef<HTMLDivElement>(null);
-  const sheet = useSheet(panelRef, narrow, 0.42);
+  const sheet = useSheet(panelRef, narrow);
   const covered = useMemo(() => sheet.covered ?? { left: 424, top: 156, bottom: 16 }, [sheet.covered]);
   return (
     <section className="ws ws-float sd" aria-labelledby="sd-title">
@@ -175,11 +182,12 @@ export function SpiritedDrives() {
   const narrow = useIsNarrow();
   const tab = useDrivesUi((s) => s.tab);
   const prefsOpen = useDrivesUi((s) => s.prefsOpen);
-  /** The area form opened again with Change area (it is always open before the first search). */
-  const areaOpen = useDrivesUi((s) => s.areaOpen);
+  /** On a phone: the area form opened again with Change area. Elsewhere that opens the top bar's Area. */
+  const areaOpen = useDrivesUi((s) => s.areaOpen) && narrow;
+  const shows = useDrivesUi((s) => s.shows);
   const { setTab, openPrefs, closePrefs, openArea, closeArea } = useDrivesUi.getState();
   const sheet = useSheet(panelRef, narrow && Boolean(vehicle));
-  const { go: moveSheet, toTop: panelToTop, backTo: panelBackTo } = sheet;
+  const { go: moveSheet, toTop: panelToTop, place: placeOfPanel, backTo: panelBackTo } = sheet;
   /** On a phone: the picked drive is open in place of the list. */
   const [page, setPage] = useState(false);
   /** Folded away for more map (on a desktop). */
@@ -189,39 +197,52 @@ export function SpiritedDrives() {
     () => (narrow ? undefined : <EdgeTab side="bottom" open={stripOpen} what="the elevation" onToggle={() => setStripOpen((o) => !o)} />),
     [narrow, stripOpen],
   );
+  /** Where the list was when a drive was opened from it. */
+  const listPlace = useRef<SheetPlace | undefined>(undefined);
+  /** For something else than the list as it was: that place is not gone back to. */
+  const leavePage = useCallback(() => {
+    listPlace.current = undefined;
+    setPage(false);
+  }, []);
   // Never hide why a search did not work.
   useEffect(() => {
     if (status !== 'error') return;
     setPanelOpen(true);
+    leavePage();
     moveSheet('half');
-  }, [status, moveSheet]);
+  }, [status, moveSheet, leavePage]);
   const [cursor] = useState(createDistanceCursor);
   /** Picked on the map: its row is brought into view in the panel. */
   const pendingScrollId = useRef<string | undefined>(undefined);
   // Nothing in the panel stays open across a visit to another step.
   useEffect(() => () => useDrivesUi.getState().reset(), []);
   // The panel's parts replace each other: start each at its top, and give focus back to what opened the preferences.
-  const shownPart = `${tab}-${prefsOpen}-${areaOpen}`;
+  const shownPart = `${tab}-${prefsOpen}-${areaOpen}-${shows}`;
   const lastPart = useRef({ part: shownPart, prefsOpen });
   useEffect(() => {
     const last = lastPart.current;
     if (last.part === shownPart) return;
     lastPart.current = { part: shownPart, prefsOpen };
     setPanelOpen(true); // opened from the top bar
-    setPage(false);
-    if (last.prefsOpen && !prefsOpen) prefsButtonRef.current?.focus({ preventScroll: true });
+    leavePage();
+    if (last.prefsOpen && !prefsOpen) {
+      // The bar's Mix, or Area where there is no room for it.
+      const from = prefsButtonRef.current ? [prefsButtonRef.current] : document.querySelectorAll<HTMLElement>('.tb-item:is([data-part=area], [data-part=mix])');
+      from.forEach((el) => el.focus({ preventScroll: true }));
+    }
     panelToTop();
     // Forms need the room; a list is read beside the map.
     moveSheet(prefsOpen || areaOpen ? 'full' : 'half');
-  }, [shownPart, prefsOpen, areaOpen, panelToTop, moveSheet]);
-  /** Where the list was when a drive was opened from it. */
-  const listTop = useRef<number | undefined>(undefined);
+  }, [shownPart, prefsOpen, areaOpen, panelToTop, moveSheet, leavePage]);
   const openPage = useCallback(() => {
     if (!narrow) return;
-    listTop.current ??= panelRef.current?.scrollTop;
+    const place = placeOfPanel();
+    listPlace.current ??= place;
+    // Another drive picked on the map while one is open.
     panelToTop();
-    setPage(true);
-  }, [narrow, panelToTop]);
+    if (place.at === 'peek') moveSheet('half');
+    turn(() => setPage(true), 'page');
+  }, [narrow, placeOfPanel, panelToTop, moveSheet]);
   const pageOpened = useRef(false);
   useLayoutEffect(() => {
     if (page === pageOpened.current) return;
@@ -232,10 +253,10 @@ export function SpiritedDrives() {
       moveSheet('half');
       panel?.querySelector('h1')?.focus({ preventScroll: true });
     } else {
-      const top = listTop.current;
-      listTop.current = undefined;
+      const place = listPlace.current;
+      listPlace.current = undefined;
       panel?.querySelector<HTMLElement>('.dr[aria-current] .dr-row')?.focus({ preventScroll: true });
-      if (top !== undefined) panelBackTo(top);
+      if (place) panelBackTo(place);
     }
   }, [page, panelToTop, panelBackTo, moveSheet]);
 
@@ -441,11 +462,18 @@ export function SpiritedDrives() {
   useEffect(() => {
     if (shownResponse.current === baseResponse) return;
     shownResponse.current = baseResponse;
-    setPage(false);
+    leavePage();
     if (!baseResponse) return;
     panelToTop();
     moveSheet('half');
-  }, [baseResponse, panelToTop, moveSheet]);
+  }, [baseResponse, panelToTop, moveSheet, leavePage]);
+
+  // A search that began on the map (an area was drawn), or below the form: show on a phone that it is running.
+  useEffect(() => {
+    if (!loading || !narrow) return;
+    if (placeOfPanel().at === 'peek') moveSheet('half', true);
+    panelRef.current?.querySelector('.sd-status')?.scrollIntoView?.({ block: 'center' });
+  }, [loading, narrow, placeOfPanel, moveSheet]);
 
   // Stable handlers and per-drive props, so the memoized RouteMap and DriveCards skip renders caused by page chrome
   // (Change area, the tabs) and by other cards.
@@ -576,17 +604,50 @@ export function SpiritedDrives() {
     },
     [select, openPage],
   );
+  const pickInPlace = useCallback(
+    (id: string) => {
+      pendingScrollId.current = undefined;
+      holdRow(panelRef.current, id);
+      select(id);
+    },
+    [select],
+  );
+  const pickMineInPlace = useCallback((id: string) => {
+    pendingScrollId.current = undefined;
+    holdRow(panelRef.current, id);
+    setMineId(id);
+  }, []);
   // Beside the map (on a phone the drive has opened instead).
   useEffect(() => {
     const id = pendingScrollId.current;
     if (!id) return;
     pendingScrollId.current = undefined;
     if (narrow) return;
-    const row = panelRef.current?.querySelector<HTMLElement>(`[data-drive-id="${CSS.escape(id)}"]`);
-    row?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+    const reveal = () =>
+      panelRef.current
+        ?.querySelector<HTMLElement>(`[data-drive-id="${CSS.escape(id)}"]`)
+        ?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+    if (!canMorph()) return reveal();
+    // Once it has unfolded, and the one before it has folded away.
+    const t = window.setTimeout(reveal, 400);
+    return () => window.clearTimeout(t);
   }, [selectedDriveId, mineId, narrow]);
 
   const showingMine = tab === 'mine';
+  const note = useExit(drawing ? 'draw' : undoArea && !showingMine ? 'moved' : undefined, 200);
+  // The other tab's list comes from its side; new drives come up.
+  const shownList = useRef({ tab, baseResponse });
+  const tabHeight = useRef(0);
+  useLayoutEffect(() => {
+    const last = shownList.current;
+    shownList.current = { tab, baseResponse };
+    const root = rootRef.current;
+    if (last.tab !== tab) {
+      if (!narrow) growFrom(panelRef.current, tabHeight.current);
+      tabHeight.current = 0;
+      enter(root?.querySelectorAll('.sd-head > :is(p:not(.sr-only), .seg ~ *), .sd-head ~ *'), showingMine ? 18 : -18, 0);
+    } else if (baseResponse && last.baseResponse !== baseResponse) enter(root?.querySelectorAll('.sd-head > :is(h1, p:not(.sr-only)), .sd-head ~ * > .dr, .ws-strip'));
+  }, [tab, showingMine, baseResponse, narrow]);
   const pins = useMemo(
     () =>
       (showingMine ? mine.map((d) => ({ id: d.id, drive: d.drive })) : ordered.map((o) => ({ id: o.drive.route.id, drive: o.drive }))).flatMap(({ id, drive }) => {
@@ -604,6 +665,8 @@ export function SpiritedDrives() {
     [sheet.covered, panelOpen, stripShown],
   );
 
+  useFloatingCards(rootRef, panelRef, `${activeResponse?.fetchedAt} ${Boolean(stripDrive)}`, !narrow && Boolean(vehicle));
+
   if (!vehicle) return <NeedsCar />;
 
   const outside = center ? !isInUnitedStates(center) : false;
@@ -613,7 +676,7 @@ export function SpiritedDrives() {
   const find = () => void search(vehicle, style);
 
   // The area form: always open before the first search, and while the area has unsearched changes.
-  const formForced = !hasResults || stale || drawing || outside;
+  const formForced = !hasResults || (narrow && (stale || drawing || outside));
   const formOpen = formForced || areaOpen;
 
   const maxPreset = DRIVE_RADIUS_PRESETS_MI[DRIVE_RADIUS_PRESETS_MI.length - 1];
@@ -636,7 +699,6 @@ export function SpiritedDrives() {
 
   const title = hasResults && activeResponse ? drivesTitle(ordered.length, ordered[0]?.fit?.fitScore) : hasResults ? 'Drives nearby' : 'Go for a drive';
   const areaText = bounds ? 'in the area you drew' : `within ${radiusMi} mi of ${shortPlace(center?.label)}`;
-  useFloatingCards(rootRef, panelRef, `${activeResponse?.fetchedAt} ${Boolean(stripDrive)}`, !narrow);
   // Drawing an area on a phone takes the whole screen.
   const layout = narrow ? (drawing ? 'is-drawing' : '') : `${panelOpen ? '' : 'is-map-only'} ${stripOpen ? '' : 'is-strip-closed'}`;
   const strip = stripDrive && <DriveStrip drive={stripDrive} origin={showingMine ? undefined : driveOrigin} cursor={cursor} tab={stripTab} />;
@@ -659,7 +721,7 @@ export function SpiritedDrives() {
       tips={tipsById.get(drive.id)}
       planning={planningId === drive.id}
       planDisabled={planningId !== undefined}
-      onSelect={narrow ? pickRow : select}
+      onSelect={narrow ? pickRow : pickInPlace}
       onPlan={plan}
       conditions={drive.id === selectedDrive?.id && !stale && as !== 'row' ? conditionsPanel : undefined}
       scenicStops={stale ? undefined : scenicById.get(drive.id)}
@@ -673,11 +735,11 @@ export function SpiritedDrives() {
         <ScrollThumb />
         <SheetCard sheet={sheet}>
           {prefsOpen ? (
-            <PreferencesPane backLabel={title} shownCount={activeResponse ? ordered.length : undefined} onClose={closePrefs} />
+            <PreferencesPane backLabel={title} shownCount={activeResponse ? ordered.length : undefined} onClose={() => turn(closePrefs, 'back')} />
           ) : onPage ? (
             <>
               <div className="dr-page-back">
-                <button type="button" className="ws-back" onClick={() => setPage(false)}>
+                <button type="button" className="ws-back" onClick={() => turn(() => setPage(false), 'back')}>
                   <ChevronLeft size={18} /> {listTitle}
                 </button>
               </div>
@@ -699,7 +761,7 @@ export function SpiritedDrives() {
                   <p>
                     {activeResponse && !ordered.length ? `${areaText[0].toUpperCase()}${areaText.slice(1)}` : `Best fit for your ${vehicle.selection.model} first, ${areaText}`}.{' '}
                     {!formForced && (
-                      <button type="button" className="text-link" aria-expanded={areaOpen} aria-controls={formId} onClick={areaOpen ? closeArea : openArea}>
+                      <button type="button" className="text-link" aria-expanded={narrow ? areaOpen : undefined} aria-controls={narrow ? formId : undefined} onClick={!narrow ? () => useDrivesUi.setState({ askArea: true }) : areaOpen ? closeArea : openArea}>
                         {areaOpen ? 'Keep this area' : 'Change area'}
                       </button>
                     )}
@@ -714,39 +776,44 @@ export function SpiritedDrives() {
                     ['mine', 'Your drives'],
                   ]}
                   value={showingMine ? 'mine' : 'nearby'}
-                  onChange={setTab}
+                  onChange={(to) => {
+                    tabHeight.current = panelRef.current?.offsetHeight ?? 0;
+                    setTab(to);
+                  }}
                 />
-                {!showingMine && (
+                {!showingMine && narrow && (
                   <div className="sd-mixrow">
                     <MixSelect />
-                    <button ref={prefsButtonRef} type="button" className="btn" onClick={openPrefs}>
+                    <button ref={prefsButtonRef} type="button" className="btn" onClick={() => turn(openPrefs, 'page')}>
                       Road preferences
                     </button>
                   </div>
                 )}
                 <DriveNotices taste={taste} />
-                {!showingMine && formOpen && (
-                  <div id={formId} className="sd-formbox">
-                    <AreaPicker
-                      center={center}
-                      bounds={bounds}
-                      centerError={outside ? OUTSIDE_US_MESSAGE : undefined}
-                      radiusMi={radiusMi}
-                      avoidUnpaved={avoidUnpaved}
-                      startAtCenter={startAtCenter}
-                      loading={loading}
-                      locating={locating || location.status === 'locating'}
-                      locationOff={location.status === 'denied'}
-                      canFind={canFind}
-                      onCenter={(c: DriveCenter | undefined) => setCenter(c)}
-                      onRadius={setRadiusMi}
-                      onClearBounds={clearBounds}
-                      onAvoidUnpaved={setAvoidUnpaved}
-                      onStartAtCenter={setStartAtCenter}
-                      onLocate={() => void onLocate()}
-                      onFind={find}
-                    />
-                  </div>
+                {!showingMine && (
+                  <Unfold open={formOpen}>
+                    <div id={formId} className="sd-formbox">
+                      <AreaPicker
+                        center={center}
+                        bounds={bounds}
+                        centerError={outside ? OUTSIDE_US_MESSAGE : undefined}
+                        radiusMi={radiusMi}
+                        avoidUnpaved={avoidUnpaved}
+                        startAtCenter={startAtCenter}
+                        loading={loading}
+                        locating={locating || location.status === 'locating'}
+                        locationOff={location.status === 'denied'}
+                        canFind={canFind}
+                        onCenter={(c: DriveCenter | undefined) => setCenter(c)}
+                        onRadius={setRadiusMi}
+                        onClearBounds={clearBounds}
+                        onAvoidUnpaved={setAvoidUnpaved}
+                        onStartAtCenter={setStartAtCenter}
+                        onLocate={() => void onLocate()}
+                        onFind={find}
+                      />
+                    </div>
+                  </Unfold>
                 )}
                 {!showingMine && (
                   <>
@@ -758,7 +825,7 @@ export function SpiritedDrives() {
                           : 'Search finished with no drives in this area.'
                         : ''}
                     </p>
-                    {loading && (
+                    <Unfold open={loading}>
                       <div className="alert info sd-status" role="status">
                         <span className="spinner" aria-hidden />
                         <span className="grow">Scouting roads. This can take up to a minute.</span>
@@ -766,7 +833,7 @@ export function SpiritedDrives() {
                           Cancel
                         </button>
                       </div>
-                    )}
+                    </Unfold>
                     {status === 'error' && (
                       <div className="alert danger sd-status" role="alert">
                         <span className="grow">{error}</span>
@@ -775,17 +842,22 @@ export function SpiritedDrives() {
                         </button>
                       </div>
                     )}
-                    {!loading && baseResponse && stale && (
-                      <p className="alert info" role="note">
-                        You changed the area. Press “Find drives” to update the list.
-                      </p>
-                    )}
-                    {waitingForPrefetch && (
+                    <Unfold open={!loading && stale}>
+                      <div className="alert info sd-status" role="note">
+                        <span className="grow">{outside && !narrow ? OUTSIDE_US_MESSAGE : `You changed the area.${narrow ? ' Press “Find drives” to update the list.' : ''}`}</span>
+                        {!narrow && (
+                          <button type="button" className="btn sm primary" onClick={find} disabled={!canFind}>
+                            Find drives
+                          </button>
+                        )}
+                      </div>
+                    </Unfold>
+                    <Unfold open={waitingForPrefetch}>
                       <div className="alert info sd-status" role="status">
                         <span className="spinner" aria-hidden />
                         <span className="grow">{prefs.allowPopulated ? 'Adding drives through towns…' : 'Finding quieter roads away from towns…'}</span>
                       </div>
-                    )}
+                    </Unfold>
                     {prefetchFailedForView && (
                       <div className="alert danger sd-status" role="alert">
                         <span className="grow">{prefetchError ?? 'Could not load drives for this preference. Try again.'}</span>
@@ -816,7 +888,7 @@ export function SpiritedDrives() {
                   as={narrow ? 'rows' : undefined}
                   list={mine}
                   selectedId={minePicked?.id}
-                  onSelect={narrow ? onSelectMine : setMineId}
+                  onSelect={narrow ? onSelectMine : pickMineInPlace}
                   onPlan={plan}
                   planningId={planningId}
                 />
@@ -901,19 +973,20 @@ export function SpiritedDrives() {
         />
         <div className="sd-map-tools">
           {!showingMine && (
-            <button type="button" className="btn float-btn" disabled={loading} onClick={drawing ? cancelDrawing : startDrawing}>
-              {drawing ? 'Cancel drawing' : hasResults && !narrow ? 'Draw a different area' : 'Draw an area'}
-            </button>
+            <DrawButton
+              label={drawing ? 'Cancel drawing' : hasResults && !narrow ? 'Draw a different area' : 'Draw an area'}
+              disabled={loading}
+              onClick={drawing ? cancelDrawing : startDrawing}
+            />
           )}
         </div>
-        {drawing ? (
-          <p className="float-card sd-map-note" role="status">
+        {note.shown === 'draw' ? (
+          <p key="draw" className={`float-card sd-map-note ${note.leaving ? 'is-leaving' : ''}`} role="status">
             Drag on the map to draw the area to search.{!narrow && ' Press Escape to cancel.'}
           </p>
         ) : (
-          undoArea &&
-          !showingMine && (
-            <div className="float-card sd-map-note">
+          note.shown && (
+            <div key="moved" className={`float-card sd-map-note ${note.leaving ? 'is-leaving' : ''}`} inert={note.leaving}>
               <span>Search center moved.</span>
               <button type="button" className="btn sm primary" onClick={find} disabled={!canFind}>
                 Find drives here
@@ -932,25 +1005,10 @@ export function SpiritedDrives() {
   );
 }
 
-/** The mix of roads (a preset, or your own) as one short menu; Road preferences has the details. */
+/** On a phone: the mix of roads (a preset, or your own) as one short menu; Road preferences has the details. */
 function MixSelect() {
-  const { hasCustom, value } = usePresetState();
-  const { setPreset, applyCustom } = usePreferencesStore.getState();
-  return (
-    <SelectMenu
-      label="Mix of roads"
-      value={value}
-      options={[
-        ...(value === 'changed' ? [{ value: 'changed' as const, label: 'Changed mix', note: 'A mix you changed but have not saved.' }] : []),
-        ...DRIVE_PRESETS.map((p) => ({ value: p.id, label: p.label, note: p.description })),
-        ...(hasCustom ? [{ value: 'custom' as const, label: 'Your own mix', note: 'The one you saved in Road preferences.' }] : []),
-      ]}
-      onChange={(id) => {
-        if (id === 'custom') applyCustom();
-        else if (id !== 'changed') setPreset(id);
-      }}
-    />
-  );
+  const { value, options, pick } = useMixes();
+  return <SelectMenu label="Mix of roads" value={value} options={options} onChange={pick} />;
 }
 
 function Empty({ title, action, onAction, children }: { title: string; action?: string; onAction?: () => void; children: ReactNode }) {
@@ -963,7 +1021,7 @@ function Empty({ title, action, onAction, children }: { title: string; action?: 
           <button type="button" className="btn primary" onClick={onAction}>
             {action}
           </button>
-          <button type="button" className="btn" onClick={() => useDrivesUi.getState().openPrefs()}>
+          <button type="button" className="btn" onClick={() => turn(useDrivesUi.getState().openPrefs, 'page')}>
             Change preferences
           </button>
         </div>

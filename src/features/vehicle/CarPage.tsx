@@ -14,7 +14,7 @@ import type { VehicleProfile } from '../../shared/types';
 import { AppFooter } from '../../shell/AppFooter';
 import { ChevronLeft, ChevronRight } from '../../shell/icons';
 import { EdgeTab } from '../../shell/MapToggle';
-import { SheetCard, useSheet } from '../../shell/Sheet';
+import { SheetCard, useSheet, type SheetPlace } from '../../shell/Sheet';
 import { useFloatingCards } from '../../shell/useFloatingCards';
 import { useOwnerData } from '../../state/ownerData';
 import { isPlanStale, useAppStore } from '../../state/store';
@@ -36,6 +36,7 @@ import { carTipsRequested, clearCarTipsRequest } from './openTips';
 import { TuneMyCar } from './TuneMyCar';
 import { canUpdateCar } from './UpdateCar';
 import { DRIVETRAIN_LABEL, POWERTRAIN_LABEL, TRANSMISSION_LABEL } from './vehicleUi';
+import '../../styles/later.css';
 import './CarPage.css';
 
 type Listed = 'tips' | 'tune' | 'log' | 'model';
@@ -101,7 +102,7 @@ function CarEmpty() {
   const setVehicle = useAppStore((s) => s.setVehicle);
   const narrow = useIsNarrow();
   const panelRef = useRef<HTMLDivElement>(null);
-  const sheet = useSheet(panelRef, narrow, 0.66);
+  const sheet = useSheet(panelRef, narrow);
   const room = useRoomBeside(EMPTY_W);
   const covered = useMemo(() => sheet.covered ?? beside(EMPTY_W, room), [sheet.covered, room]);
   return (
@@ -161,7 +162,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
   const sheet = useSheet(panelRef, narrow);
-  const { go: moveSheet, toTop: sheetToTop, backTo: sheetBackTo } = sheet;
+  const { go: moveSheet, toTop: sheetToTop, place: placeOfSheet, backTo: sheetBackTo } = sheet;
   useFloatingCards(rootRef, mainRef, section, !narrow);
   const cards = cardsOpen ? CARDS_W : 0;
   const room = useRoomBeside(cards);
@@ -176,7 +177,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
     el.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
   }, []);
   /** Where the car's own page was when a section was opened from it. */
-  const carTop = useRef<number>(undefined);
+  const carPlace = useRef<SheetPlace>(undefined);
   /** The one opened last, whose button gets the focus back. */
   const opened = useRef<Section>('tips');
   /** What was there before one of the forms. */
@@ -185,7 +186,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
     moveFocus.current = true;
     opened.current = next;
     if (next === section && !narrow) return reveal();
-    carTop.current = panelRef.current?.scrollTop ?? 0;
+    carPlace.current = placeOfSheet();
     morph(() => {
       if (section !== 'change' && section !== 'update') setBefore(section);
       setSection(next);
@@ -235,8 +236,8 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
       moveSheet('full', canMorph());
     } else {
       focusOpener();
-      if (carTop.current === undefined) moveSheet('half', canMorph());
-      else sheetBackTo(carTop.current);
+      if (carPlace.current === undefined) moveSheet('half', canMorph());
+      else sheetBackTo(carPlace.current);
     }
   }, [onPage, sheetToTop, sheetBackTo, moveSheet, focusOpener]);
   // "Compare all five styles" elsewhere opens the 'style' step: this page, at the comparison.
@@ -250,7 +251,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
     setCardsOpen(true);
     const scroller = panelRef.current;
     const styles = stylesRef.current;
-    if (scroller && styles) sheetBackTo(scroller.scrollTop + styles.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (narrow ? GRAB_H : 0));
+    if (scroller && styles) sheetBackTo({ at: 'full', top: scroller.scrollTop + styles.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (narrow ? GRAB_H : 0) });
     setStep('vehicle'); // so that asking again works
   }, [step, onPage, narrow, sheetBackTo, setStep]);
 

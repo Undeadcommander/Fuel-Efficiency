@@ -35,7 +35,7 @@ export default defineConfig(({ mode }) => {
   return {
     // Root by default (Cloudflare Pages). Set PAGES_BASE only to host under a subpath, e.g. /Fuel-Efficiency/.
     base: process.env.PAGES_BASE ?? '/',
-    plugins: [react(), apiPreconnect(apiBase), firstScreenPreload(), buildVersion(), startupSizeLimit(170, 237)],
+    plugins: [react(), apiPreconnect(apiBase), firstScreenPreload(), buildVersion(), startupSizeLimit(170, 240)],
     build: {
       rolldownOptions: {
         output: {

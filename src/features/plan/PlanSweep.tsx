@@ -45,9 +45,6 @@ interface Picture {
   radius: string;
 }
 
-/** On a phone the panel is the see-through scroller around the card (Sheet.tsx). */
-const cardOf = (panel: HTMLElement) => (panel.querySelector('.sheet-grab') ? (panel.querySelector<HTMLElement>('.sheet-card') ?? panel) : panel);
-
 /**
  * A long plan has hundreds of rows nobody sees, all to be laid out and drawn: what is below `bottom` leaves the copy, and
  * rows above `top` are emptied but stay as high as they are now, so the ones on screen stay exactly where they are.
@@ -69,21 +66,20 @@ function picture(panel: HTMLElement): Picture | undefined {
   if (document.documentElement.dataset.morph) return undefined; // the whole panel is changing places
   // Typing or dragging in the panel (a light's chance of red): its own field must not vanish under the finger.
   if (document.activeElement?.matches('input, select, textarea') && panel.contains(document.activeElement)) return undefined;
-  const from = cardOf(panel);
-  const at = from.getBoundingClientRect();
-  const top = Math.max(0, at.top, from === panel ? 0 : (from.querySelector('.sheet-grab')?.getBoundingClientRect().bottom ?? 0));
+  const at = panel.getBoundingClientRect();
+  // A phone's sheet: below its handle, which stays (Sheet.tsx).
+  const grab = panel.querySelector('.sheet-grab');
+  const top = Math.max(0, at.top, grab?.getBoundingClientRect().bottom ?? 0);
   const height = Math.min(window.innerHeight, at.bottom) - top;
-  const style = getComputedStyle(from);
+  const style = getComputedStyle(panel);
   if (height <= 0 || at.width <= 0 || at.left >= window.innerWidth || at.left + at.width <= 0 || style.visibility === 'hidden') return undefined;
-  const card = from.cloneNode(true) as HTMLElement;
-  prune(from, card, top - 40, top + height + 40);
-  // A phone's sheet at its lowest shows only the title (Sheet.css).
-  if (panel.hasAttribute('data-low')) for (const el of card.querySelectorAll<HTMLElement>('[data-peek] ~ *')) el.style.opacity = '0';
+  const card = panel.cloneNode(true) as HTMLElement;
+  prune(panel, card, top - 40, top + height + 40);
   card.querySelector('.scroll-rail')?.remove();
   // Same-named radio buttons would take the check mark from the real ones; ids and live regions must not be there twice.
   for (const el of card.querySelectorAll('[name], [id], [role], [aria-live]')) for (const a of ['name', 'id', 'role', 'aria-live']) el.removeAttribute(a);
-  Object.assign(card.style, { top: `${at.top - top}px`, width: `${at.width}px`, height: `${at.height}px`, paddingBottom: '100vh' }); // the padding: still long enough to scroll as far
-  return { card, scrollTop: from.scrollTop, top, left: at.left, width: at.width, height, radius: from === panel ? style.borderRadius : '0' };
+  Object.assign(card.style, { top: `${at.top - top}px`, width: `${at.width}px`, height: `${at.height}px`, maxHeight: 'none', paddingBottom: '100vh' }); // the padding: still long enough to scroll as far
+  return { card, scrollTop: panel.scrollTop, top, left: at.left, width: at.width, height, radius: grab ? '0' : style.borderRadius };
 }
 
 const div = (className: string) => Object.assign(document.createElement('div'), { className });
@@ -109,7 +105,7 @@ export class PlanSweep extends Component<Props> {
     if (before.open !== this.props.open) this.end?.();
     const panel = this.props.panel.current;
     if (!was || !panel) return;
-    if (cardOf(panel) === panel) {
+    if (!panel.querySelector('.sheet-grab')) {
       this.grow?.cancel();
       const height = panel.offsetHeight;
       if (Math.abs(height - was.height) > 1)

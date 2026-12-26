@@ -38,13 +38,74 @@
   align-items: center;
   min-height: 32px;
 }
+/* One shape with its button, like the bar's other dropdowns (TopBar.css): a neck across the gap and the card. */
 .account-panel {
   position: absolute;
   right: 0;
-  top: calc(100% + var(--space-2));
+  top: calc(100% + var(--edge));
   width: min(320px, calc(100vw - 2 * var(--space-4)));
-  z-index: 1300; /* above Leaflet */
-  box-shadow: var(--shadow-md);
+  padding: 18px;
+  border-radius: var(--radius-lg) 0 var(--radius-lg) var(--radius-lg);
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px var(--border),
+    var(--shadow-md);
+  /* From under the button out to the whole card; past the edges, so that the shadow shows. */
+  animation: account-open 0.4s 0.08s cubic-bezier(0.3, 0.7, 0.2, 1) backwards;
+}
+.account-panel.is-closing {
+  animation: account-close 0.26s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+@keyframes account-open {
+  from {
+    clip-path: inset(0 0 100% 65% round var(--radius-lg));
+  }
+  to {
+    clip-path: inset(-20px -20px -40px round var(--radius-lg));
+  }
+}
+@keyframes account-close {
+  from {
+    clip-path: inset(0 round var(--radius-lg));
+  }
+  to {
+    clip-path: inset(0 0 100% 65% round var(--radius-lg));
+    opacity: 0;
+  }
+}
+.topbar:not(.is-narrow) .account-trigger[aria-expanded='true'] {
+  position: relative;
+  z-index: 1;
+  border-bottom-right-radius: 0;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  transform: none;
+}
+.topbar:not(.is-narrow) .account-trigger[aria-expanded='true']::before {
+  content: '';
+  position: absolute;
+  top: calc(100% - 1px);
+  right: -1px;
+  left: -1px;
+  height: calc(var(--edge) + 3px);
+  background: var(--surface);
+}
+.topbar:not(.is-narrow) .account-trigger[aria-expanded='true']::after {
+  content: '';
+  position: absolute;
+  top: calc(100% + 1px);
+  left: -9px;
+  width: 8px;
+  height: var(--edge);
+  background: radial-gradient(circle 8px at 0 50%, transparent 7.5px, var(--surface) 8px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .account-panel {
+    animation: none;
+  }
+  .account-panel.is-closing {
+    display: none;
+  }
 }
 /* In the phone's menu it unfolds in place. */
 .tb-sheet .account-menu {
@@ -56,6 +117,7 @@
   position: static;
   width: 100%;
   margin-top: var(--space-2);
+  padding: var(--space-3);
   box-shadow: none;
 }
 .account-name {
@@ -99,9 +161,6 @@
   border: 0;
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-md);
-}
-.account-dialog-actions {
-  justify-content: flex-end;
 }
 .account-signin-dialog {
   padding: 0;

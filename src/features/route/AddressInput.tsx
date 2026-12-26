@@ -173,6 +173,8 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
             type="text"
             role="combobox"
             autoComplete="off"
+            autoCorrect="off"
+            enterKeyHint="search"
             spellCheck={false}
             aria-autocomplete="list"
             aria-expanded={open && results.length > 0}

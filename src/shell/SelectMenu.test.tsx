@@ -68,3 +68,25 @@ it('closes on a press outside', () => {
   expect(box()).toHaveAttribute('aria-expanded', 'false');
   expect(onChange).not.toHaveBeenCalled();
 });
+
+it('closes when the card it is in moves', () => {
+  render(<Host />);
+  fireEvent.click(box());
+  fireEvent(window, new Event('sheetmove'));
+  expect(box()).toHaveAttribute('aria-expanded', 'false');
+});
+
+it('uses up the Escape that closes its list, so that the card around it stays', () => {
+  const onEscape = vi.fn();
+  render(
+    <div onKeyDown={(e) => e.key === 'Escape' && !e.defaultPrevented && onEscape()}>
+      <Host />
+    </div>,
+  );
+  fireEvent.click(box());
+  key('Escape');
+  expect(box()).toHaveAttribute('aria-expanded', 'false');
+  expect(onEscape).not.toHaveBeenCalled();
+  key('Escape');
+  expect(onEscape).toHaveBeenCalledTimes(1);
+});

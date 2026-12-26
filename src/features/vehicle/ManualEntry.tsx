@@ -2,6 +2,7 @@
 import { useId, useState } from 'react';
 import { type ManualVehicleInput, buildManualProfile } from '../../engine/vehicleProfile';
 import type { Drivetrain, Powertrain, TransmissionKind, VehicleClass, VehicleProfile } from '../../shared/types';
+import { SelectField } from '../../shell/SelectField';
 import { isMotorDriven, isPluggable } from '../../shared/powertrain';
 import { CLASS_LABEL, DRIVETRAIN_LABEL, POWERTRAIN_LABEL, TRANSMISSION_LABEL, isElectricDrive } from './vehicleUi';
 
@@ -177,7 +178,7 @@ export function ManualEntry({ prefill, onPick, submitLabel = 'Model my car' }: P
         <SelectField
           label="Powertrain"
           value={form.powertrain}
-          options={POWERTRAIN_LABEL}
+          options={Object.entries(POWERTRAIN_LABEL)}
           onChange={(v) => {
             const powertrain = v as Powertrain;
             setForm((f) => ({ ...f, powertrain, transmission: sanitizeTransmission(powertrain, f.transmission) }));
@@ -187,15 +188,15 @@ export function ManualEntry({ prefill, onPick, submitLabel = 'Model my car' }: P
           <SelectField
             label="Transmission"
             value={form.transmission}
-            options={Object.fromEntries(Object.entries(TRANSMISSION_LABEL).filter(([k]) => k !== 'single-speed'))}
+            options={Object.entries(TRANSMISSION_LABEL).filter(([k]) => k !== 'single-speed')}
             onChange={(v) => set('transmission', v as TransmissionKind)}
           />
         )}
         {!motorDriven && form.transmission !== 'cvt' && (
           <TextField label="Gears (optional)" value={form.gears} error={errors.gears} inputMode="numeric" onChange={(v) => set('gears', v)} />
         )}
-        <SelectField label="Drive" value={form.drivetrain} options={DRIVETRAIN_LABEL} onChange={(v) => set('drivetrain', v as Drivetrain)} />
-        <SelectField label="Body type" value={form.vehicleClass} options={CLASS_LABEL} onChange={(v) => set('vehicleClass', v as VehicleClass)} />
+        <SelectField label="Drive" value={form.drivetrain} options={Object.entries(DRIVETRAIN_LABEL)} onChange={(v) => set('drivetrain', v as Drivetrain)} />
+        <SelectField label="Body type" value={form.vehicleClass} options={Object.entries(CLASS_LABEL)} onChange={(v) => set('vehicleClass', v as VehicleClass)} />
       </div>
 
       <fieldset className="vp-fieldset">
@@ -300,22 +301,6 @@ function TextField({
           {error}
         </span>
       )}
-    </div>
-  );
-}
-
-function SelectField({ label, value, options, onChange }: { label: string; value: string; options: Record<string, string>; onChange: (v: string) => void }) {
-  const id = useId();
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <select id={id} className="select" value={value} onChange={(e) => onChange(e.target.value)}>
-        {Object.entries(options).map(([k, l]) => (
-          <option key={k} value={k}>
-            {l}
-          </option>
-        ))}
-      </select>
     </div>
   );
 }

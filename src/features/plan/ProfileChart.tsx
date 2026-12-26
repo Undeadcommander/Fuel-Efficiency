@@ -9,6 +9,8 @@ import type { DistanceCursor } from '../../shared/distanceCursor';
 import type { CueKind, DrivingCue, SpeedMode, SpeedProfilePoint } from '../../shared/types';
 import { formatMiles, metersToFeet, metersToMiles, msToMph } from '../../shared/units';
 import type { DistanceSpan } from './tipSpots';
+import { FOLD_MS } from '../../shell/Unfold';
+import { useExit } from '../../shell/useExit';
 import { useProfileMorph, type Lines, type MorphGeo } from './profileMorph';
 import { CUE_META, MODE_META, MODE_ORDER, cueColor, modeColor } from './cueMeta';
 
@@ -74,6 +76,7 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick, cursor, h
   const [hover, setHover] = useState<number | undefined>();
   const [stepping, setStepping] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
+  const { shown: tableThere } = useExit(tableOpen || undefined, FOLD_MS);
   const titleId = useId();
   const compact = width < 520;
   const speedH = compact ? 88 : PLOT_H;
@@ -302,7 +305,7 @@ export function ProfileChart({ profile, cues, activeCueId, onCueClick, cursor, h
       <details className="profile-table" onToggle={(e) => setTableOpen(e.currentTarget.open)}>
         <summary>Show the profile as a table</summary>
         {/* Built only while open: a long route's table is hundreds of rows re-rendered on every re-plan. */}
-        {tableOpen && <ProfileTable profile={profile} />}
+        {tableThere && <ProfileTable profile={profile} />}
       </details>
       <span className="sr-only">
         {ticks.length} cues: {Object.entries(countKinds(ticks)).map(([k, n]) => `${n} ${CUE_META[k as keyof typeof CUE_META].label.toLowerCase()}`).join(', ')}.

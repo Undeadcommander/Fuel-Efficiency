@@ -11,6 +11,8 @@ import { vehicleConfidence } from '../../engine/vehicleData/confidence';
 import { SCENIC_KIND_LABEL } from '../../shared/roadTiles';
 import type { CoachTip, DriveFit, LatLng, SpiritedDrive, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatMiles, metersToFeet } from '../../shared/units';
+import { FOLD_MS, Unfold } from '../../shell/Unfold';
+import { useExit } from '../../shell/useExit';
 import { OpenInMaps } from '../map/OpenInMaps';
 import { isElectricVehicle } from '../plan/planFormat';
 import { BestTime, NowBadge } from './conditions/DriveRisk';
@@ -47,13 +49,14 @@ export interface DriveCardProps {
   drivenOverlapPct?: number;
 }
 
-/** A closed section inside the open drive. Its content mounts only while open. */
+/** A closed section inside the open drive. Its content is there only while open (and while it folds away). */
 export function More({ title, children }: { title: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const { shown } = useExit(open || undefined, FOLD_MS);
   return (
     <details className="dr-more" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>{title}</summary>
-      {open && <div className="stack dr-more-body">{children}</div>}
+      {shown && <div className="stack dr-more-body">{children}</div>}
     </details>
   );
 }
@@ -94,11 +97,11 @@ export const DriveCard = memo(function DriveCard(p: DriveCardProps) {
           {riskNow && <NowBadge risk={riskNow} loading={p.risk?.loading} />}
         </button>
       </h2>
-      {open && (
+      <Unfold open={open}>
         <div className="dr-body stack" id={bodyId}>
           <OpenDrive {...p} />
         </div>
-      )}
+      </Unfold>
     </article>
   );
 });

@@ -91,8 +91,10 @@
   text-align: left;
   cursor: pointer;
 }
-.start-pick:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .start-pick:hover {
+    background: var(--surface-2);
+  }
 }
 .start-pick-text {
   flex: 1;
@@ -125,6 +127,18 @@
   padding: var(--space-4) var(--space-6) var(--space-5);
   border-top: 1px solid var(--border);
   background: var(--surface);
+}
+.start-nocar {
+  align-items: center;
+  padding-right: var(--space-3);
+}
+.start-nocar strong {
+  display: block;
+}
+.start-nocar > .btn {
+  border-color: transparent;
+  background: var(--warn);
+  color: var(--surface);
 }
 .start-go {
   min-height: 52px;
@@ -272,9 +286,11 @@
   line-height: 1;
   cursor: pointer;
 }
-.ai-clear:hover {
-  background: var(--surface-2);
-  color: var(--text);
+@media (hover: hover) {
+  .ai-clear:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
 }
 .ai-list {
   position: absolute;
@@ -287,13 +303,32 @@
   list-style: none;
   max-height: 280px;
   overflow: auto;
+  overscroll-behavior: contain;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
 }
+.ai-list {
+  clip-path: inset(0 -20px -30px);
+  transition:
+    clip-path 0.4s cubic-bezier(0.3, 0.7, 0.2, 1),
+    display 0.4s allow-discrete;
+}
 .ai-list[hidden] {
   display: none;
+  clip-path: inset(0 -20px 100%);
+  transition-duration: 0.26s;
+}
+@starting-style {
+  .ai-list {
+    clip-path: inset(0 -20px 100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-list {
+    transition: none;
+  }
 }
 .ai-opt {
   display: flex;
@@ -399,11 +434,16 @@
     margin-bottom: var(--space-4);
   }
   /* The band of card around it covers what scrolls underneath. */
+  .start-nocar,
   .start-go {
     position: sticky;
     bottom: var(--space-3);
     z-index: 4;
     box-shadow: 0 0 0 var(--space-3) var(--surface);
+  }
+  /* Clear of its band */
+  .start-foot > .start-nocar {
+    margin-bottom: var(--space-3);
   }
   .start-foot > .start-go:disabled {
     background: color-mix(in srgb, var(--eco) 50%, var(--surface));
@@ -419,30 +459,4 @@
   .rp-actions .btn.icon {
     width: 44px;
   }
-}
-
-/* Long traffic-source labels ("Predicted traffic for Thu, Dec 3, 5:30 PM") must wrap at 360px. */
-.rp-source {
-  white-space: normal;
-  max-width: 100%;
-  line-height: 1.35;
-}
-
-/* The top bar's trip dropdown */
-.trip-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-.trip-panel-head > h2 {
-  font-size: 1.15rem;
-}
-.trip-panel legend.label {
-  position: absolute;
-  clip-path: inset(50%);
-}
-.trip-panel-help {
-  margin: 0;
-  text-align: center;
 }

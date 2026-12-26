@@ -9,6 +9,8 @@ import './ScrollThumb.css';
 /** From the card's rounded corners, px. */
 const END = 14;
 const MIN_THUMB = 36;
+/** Rows on their way in reach up to 10px past a card that will not scroll at all (rise.css, useTabMotion.ts). */
+const SLACK = 12;
 
 export function ScrollThumb() {
   const rail = useRef<HTMLDivElement>(null);
@@ -33,7 +35,7 @@ export function ScrollThumb() {
       const all = card.scrollHeight;
       const track = view - 2 * END;
       const size = Math.max(MIN_THUMB, (track * view) / all);
-      const more = all - view > 1 && track > size;
+      const more = all - view > SLACK && track > size;
       range.current = more ? { content: all - view, thumb: track - size } : { content: 0, thumb: 0 };
       if (!more) return;
       el.hidden = false;

@@ -55,19 +55,22 @@ it('does not wait long for a screen that is still downloading', async () => {
   expect(start).not.toHaveBeenCalled();
 });
 
-it('waits for what is still moving, and can be called off until then', async () => {
+it('opens a screen whose code is there without waiting', async () => {
   vi.useFakeTimers();
   (document as unknown as Doc).startViewTransition = start;
-  goTo('vehicle', undefined, { afterMs: 240 });
-  await vi.advanceTimersByTimeAsync(200);
-  expect(step()).toBe('route');
-  stay();
-  await vi.advanceTimersByTimeAsync(300);
-  expect(step()).toBe('route');
-  goTo('drives', undefined, { afterMs: 240 });
-  await vi.advanceTimersByTimeAsync(241);
+  goTo('drives');
+  await vi.advanceTimersByTimeAsync(0);
   expect(step()).toBe('drives');
   expect(start).toHaveBeenCalledTimes(1);
+});
+
+it('can be called off until the screen opens', async () => {
+  vi.useFakeTimers();
+  (document as unknown as Doc).startViewTransition = start;
+  goTo('drives');
+  stay();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(step()).toBe('route');
 });
 
 it('moves within the Your car page without animating the whole of it', () => {

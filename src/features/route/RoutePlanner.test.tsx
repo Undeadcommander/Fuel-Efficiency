@@ -66,6 +66,17 @@ describe('RoutePlanner', () => {
     expect(screen.getByText(/Add a start and a destination/)).toBeInTheDocument();
   });
 
+  it('says so when no car is picked, and opens the car list from there', async () => {
+    useAppStore.setState({ vehicle: undefined });
+    render(<RoutePlanner />);
+    expect(screen.getByText('No car picked')).toBeInTheDocument();
+    expect(planButton()).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Pick car' }));
+    expect(await screen.findByRole('button', { name: 'Your trip' })).toBeInTheDocument();
+    act(() => useAppStore.setState({ vehicle: CIVIC_2020 }));
+    expect(screen.queryByText('No car picked')).toBeNull();
+  });
+
   it('fills start then destination from map clicks, refines labels, and plans', async () => {
     render(<RoutePlanner />);
     fireEvent.click(screen.getByText('map-click-0'));

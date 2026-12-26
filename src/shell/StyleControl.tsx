@@ -1,18 +1,20 @@
 /**
  * "How you want to drive": the level name, a bar with one stop per level from least fuel to most fun, and what the level
- * is like, in words. No MPG or cost: those belong to a planned trip.
+ * is like, in words. No MPG or cost: those belong to a planned trip. With `gauge`, a gauge above it does the same
+ * (handed in, so the start screen, which has none, doesn't download it).
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ComponentType } from 'react';
 import { EFFICIENCY_LEVELS, levelForExhilaration } from '../shared/style';
 import { useAppStore } from '../state/store';
 import './StyleControl.css';
 import { FEEL_SENTENCE } from './StyleFeel';
+import type { StyleGaugeProps } from './StyleGauge';
 
 const STYLE_COMMIT_DELAY_MS = 250;
 const LAST = EFFICIENCY_LEVELS.length - 1;
 const stopOf = (exhilaration: number) => EFFICIENCY_LEVELS.indexOf(levelForExhilaration(exhilaration));
 
-export function StyleControl({ label }: { label?: string }) {
+export function StyleControl({ label, gauge: Gauge }: { label?: string; gauge?: ComponentType<StyleGaugeProps> }) {
   const feelId = useId();
   const exhilaration = useAppStore((s) => s.style.exhilaration);
   const setExhilaration = useAppStore((s) => s.setExhilaration);
@@ -24,7 +26,6 @@ export function StyleControl({ label }: { label?: string }) {
   const pending = useRef<number | undefined>(undefined);
   const timer = useRef<number | undefined>(undefined);
   const dragging = useRef(false);
-  const barRef = useRef<HTMLDivElement>(null);
   useEffect(() => setDraft(stopOf(exhilaration)), [exhilaration]);
   const flush = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -43,25 +44,46 @@ export function StyleControl({ label }: { label?: string }) {
     window.clearTimeout(timer.current);
     if (!dragging.current) timer.current = window.setTimeout(flush, STYLE_COMMIT_DELAY_MS);
   };
-  const fromPointer = (clientX: number) => {
-    const rect = barRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0) return;
-    move(((clientX - rect.left) / rect.width) * LAST);
-  };
-
-  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    dragging.current = true;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    fromPointer(e.clientX);
-  };
-  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragging.current) fromPointer(e.clientX);
-  };
-  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging.current) return;
-    dragging.current = false;
-    e.currentTarget.releasePointerCapture?.(e.pointerId);
-    flush();
+  /** Where a finger came down that has yet to show whether it slides the knob, scrolls the card or just taps. */
+  const finger = useRef<{ x: number; y: number } | undefined>(undefined);
+  /** The bar and the gauge are dragged alike; `stopAt` says which stop a point of theirs is. */
+  const drag = (stopAt: (rect: DOMRect, x: number, y: number) => number) => {
+    const follow = (e: React.PointerEvent<Element>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width > 0) move(stopAt(rect, e.clientX, e.clientY));
+    };
+    const end = (e: React.PointerEvent<Element>) => {
+      const tapped = Boolean(finger.current) && e.type === 'pointerup';
+      finger.current = undefined;
+      if (tapped) follow(e);
+      else if (!dragging.current) return;
+      dragging.current = false;
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+      flush();
+    };
+    return {
+      onPointerDown: (e: React.PointerEvent<Element>) => {
+        if (e.pointerType === 'touch') {
+          finger.current = { x: e.clientX, y: e.clientY };
+          return;
+        }
+        dragging.current = true;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        follow(e);
+      },
+      onPointerMove: (e: React.PointerEvent<Element>) => {
+        if (finger.current) {
+          const dx = Math.abs(e.clientX - finger.current.x);
+          const dy = Math.abs(e.clientY - finger.current.y);
+          if (Math.max(dx, dy) < 4) return;
+          finger.current = undefined;
+          dragging.current = dx > dy;
+        }
+        if (dragging.current) follow(e);
+      },
+      onPointerUp: end,
+      onPointerCancel: end,
+    };
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const at = pending.current ?? draft;
@@ -78,7 +100,8 @@ export function StyleControl({ label }: { label?: string }) {
   const level = EFFICIENCY_LEVELS[draft];
 
   return (
-    <div className="style-control">
+    <div className={`style-control ${Gauge ? 'has-gauge' : ''}`}>
+      {Gauge && <Gauge stop={draft} drag={drag} />}
       <div className="style-control-head">
         {label && <span className="label">{label}</span>}
         <strong>{level.name}</strong>
@@ -88,7 +111,6 @@ export function StyleControl({ label }: { label?: string }) {
       </p>
       <div
         className="style-meter"
-        ref={barRef}
         role="slider"
         tabIndex={0}
         aria-label="Driving style, least fuel to most fun"
@@ -97,10 +119,7 @@ export function StyleControl({ label }: { label?: string }) {
         aria-valuenow={draft + 1}
         aria-valuetext={level.name}
         aria-describedby={feelId}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
+        {...drag((rect, x) => ((x - rect.left) / rect.width) * LAST)}
         onKeyDown={onKeyDown}
       >
         {EFFICIENCY_LEVELS.map((l, i) => (

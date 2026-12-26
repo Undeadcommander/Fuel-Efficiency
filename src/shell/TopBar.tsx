@@ -3,19 +3,22 @@
  * car, area, mix, style), the three places to go, and the account. On phones the summary folds into one button and the
  * places and account into a menu.
  */
-import { Suspense, useCallback, useId, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { vehicleDisplayName } from '../engine/vehicleData/modelNames';
 import { AccountControl } from '../features/account/AccountMenu';
 import { useIsNarrow } from '../features/drives/useIsNarrow';
-import { CarPanel, DrivesSummary, prefetchCar, prefetchStep, prefetchTrip, TripPanel } from '../lazyScreens';
+import { BarDropdown, CarPanel, DrivesPanel, DrivesSummary, prefetchCar, prefetchStep, prefetchStyle, prefetchTrip, StyleSettings, TripPanel } from '../lazyScreens';
 import type { HealthResponse } from '../shared/api';
 import { shortPlace } from '../shared/placeName';
 import { EFFICIENCY_LEVELS, levelForExhilaration } from '../shared/style';
 import type { VehicleProfile, Waypoint } from '../shared/types';
+import { shortDeparture } from '../features/route/departure';
 import { isPlanStale, useAppStore, type Step } from '../state/store';
+import type { BarDropdownHandle } from './BarDropdown';
 import { ChevronDown, CloseIcon, MenuIcon } from './icons';
 import { goTo, stay } from './goTo';
-import { StyleSettings } from './StyleSettings';
+import { ScrollThumb } from './ScrollThumb';
+import { StepErrorBoundary } from './StepErrorBoundary';
 import { Unfold } from './Unfold';
 import { useDismiss } from './useDismiss';
 import { useExit } from './useExit';
@@ -43,7 +46,8 @@ export function tripName(waypoints: readonly Waypoint[], fixedPath: boolean): st
 }
 
 /** One part of the joined summary box. */
-export function SummaryItem({
+function SummaryItem({
+  part,
   label,
   value,
   onClick,
@@ -54,6 +58,7 @@ export function SummaryItem({
   extra,
   room,
 }: {
+  part: Popover;
   label: string;
   value: string;
   onClick: (e: MouseEvent<HTMLButtonElement>) => void;
@@ -70,6 +75,7 @@ export function SummaryItem({
   return (
     <button
       type="button"
+      data-part={part}
       className={`tb-item ${wide ? 'is-wide' : ''} ${extra ? 'is-extra' : ''}`}
       onClick={onClick}
       onPointerEnter={onIntent}
@@ -101,13 +107,9 @@ function PlacesNav({ current, children }: { current: string; children: ReactNode
   );
 }
 
-type Popover = 'car' | 'trip' | 'leaving' | 'style';
-/** The ones that unfold inside the setup sheet on phones. */
-type BarPanel = Exclude<Popover, 'style'>;
-/** As long as the closing animation in TopBar.css. */
-const LEAVE_MS = 120;
-/** In the phone's menu: the highlight reaches the place that was tapped before the menu closes. */
-const TAP_MS = 240;
+export type Popover = 'car' | 'trip' | 'leaving' | 'style' | 'area' | 'mix';
+/** As long as the phone's sheet takes to go (tb-drop-out). */
+const SHEET_LEAVE_MS = 120;
 
 export function TopBar({ health }: { health?: HealthResponse }) {
   const narrow = useIsNarrow();
@@ -122,10 +124,8 @@ export function TopBar({ health }: { health?: HealthResponse }) {
   const hasPlan = useAppStore((s) => Boolean(s.plan && s.routes.scored.length) && !isPlanStale(s));
 
   const [open, setOpen] = useState<Popover | 'setup' | 'menu'>();
-  /** Where the open popover's button starts, px from the summary's left edge. */
-  const [openAt, setOpenAt] = useState(0);
   /** On phones: the row unfolded inside the setup sheet. */
-  const [row, setRow] = useState<BarPanel>();
+  const [row, setRow] = useState<Popover>();
   /** The place that was tapped in the phone's menu, until its screen opens. Closing the menu takes the tap back. */
   const [picked, setPicked] = useState<string>();
   const close = useCallback(() => {
@@ -133,23 +133,45 @@ export function TopBar({ health }: { health?: HealthResponse }) {
     setPicked(undefined);
     setOpen(undefined);
   }, [picked]);
-  const popover = useExit(open === 'setup' || open === 'menu' ? undefined : open, LEAVE_MS);
-  const sheet = useExit(open === 'setup' || open === 'menu' ? open : undefined, LEAVE_MS);
-  const root = useRef<HTMLElement>(null);
   const lastTrigger = useRef<HTMLElement | null>(null);
+  // The bar has other buttons then: what is open would hang from one that is gone.
+  useEffect(() => {
+    lastTrigger.current = null;
+    setRow(undefined);
+    setOpen(undefined);
+  }, [narrow]);
+  const sheet = useExit(open === 'setup' || open === 'menu' ? open : undefined, SHEET_LEAVE_MS);
+  const root = useRef<HTMLElement>(null);
   useDismiss(Boolean(open), close, root, lastTrigger);
+  const wrap = useRef<HTMLDivElement>(null);
+  const dropdown = useRef<BarDropdownHandle>(null);
+  /** Something was picked: the panel goes, and the keyboard is back at its button. */
+  const done = useCallback(() => {
+    close();
+    lastTrigger.current?.focus({ preventScroll: true });
+  }, [close]);
   const panelId = useId();
   const toggle = (id: Popover | 'setup' | 'menu') => (e: MouseEvent<HTMLButtonElement>) => {
+    if (open !== id) dropdown.current?.beforeSwitch();
     lastTrigger.current = e.currentTarget;
-    setOpenAt(e.currentTarget.offsetLeft);
     if (id === 'setup') {
       // No hover on a phone: its rows unfold smoothly only with their code there.
       prefetchCar();
       prefetchTrip();
+      prefetchStyle();
     }
     setRow(undefined);
     close();
     if (open !== id) setOpen(id);
+  };
+
+  /** Opens one from elsewhere than its button. */
+  const show = (part: Popover) => {
+    if (narrow) return setRow(part);
+    dropdown.current?.beforeSwitch();
+    lastTrigger.current = root.current!.querySelector<HTMLElement>(`[data-part=${part}]`);
+    lastTrigger.current?.focus({ preventScroll: true });
+    setOpen(part);
   };
 
   const shut = () => {
@@ -163,7 +185,7 @@ export function TopBar({ health }: { health?: HealthResponse }) {
   };
   const pick = (id: string, to: Step) => {
     if (narrow && to !== step) setPicked(id);
-    visit(to, { afterMs: narrow ? TAP_MS : 0 });
+    visit(to);
   };
   /** The trip dropdown grows into the start screen. */
   const fullScreen = () => visit('route', { kind: 'trip' });
@@ -172,27 +194,37 @@ export function TopBar({ health }: { health?: HealthResponse }) {
 
   // The start card already holds the car, trip and style, so the bar leaves them out there.
   const start = step === 'route';
-  const leaving = departAt
-    ? new Date(departAt).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', ...(departZone ? { timeZone: departZone } : {}) })
-    : 'Now';
+  const leaving = departAt ? shortDeparture(departAt, departZone) : 'Now';
   const trip = tripName(waypoints, fixedPath);
 
-  const styleItem = <SummaryItem label="Style" value={levelName} room={LEVEL_NAMES} expanded={open === 'style'} controls={panelId} onClick={toggle('style')} />;
-  const panel = (part: BarPanel) => (
-    <Suspense fallback={<span className="spinner" role="status" aria-label="Loading" />}>
-      {part === 'car' ? <CarPanel onDone={close} /> : <TripPanel key={part} part={part} onDone={close} onFullScreen={fullScreen} />}
-    </Suspense>
+  const panel = (part: Popover) => (
+    <StepErrorBoundary resetKey={part} part>
+      <Suspense fallback={<span className="spinner" role="status" aria-label="Loading" />}>
+        {part === 'car' ? (
+          <CarPanel onDone={done} />
+        ) : part === 'style' ? (
+          <StyleSettings onMore={() => visit('style')} />
+        ) : part === 'area' || part === 'mix' ? (
+          <DrivesPanel part={part} onDone={done} />
+        ) : (
+          <TripPanel key={part} part={part} health={health} onDone={done} onFullScreen={fullScreen} />
+        )}
+      </Suspense>
+    </StepErrorBoundary>
   );
-  /** The car or a part of the trip: opens its panel under the bar, or, inside the phone's sheet, right below itself. */
-  const item = (part: BarPanel, label: string, value: string) => (
+  /** The car, a part of the trip or the style: opens its panel under the bar, or, inside the phone's sheet, right below itself. */
+  const item = (part: Popover, label: string, value: string) => (
     <>
       <SummaryItem
+        part={part}
         label={label}
         value={value}
-        wide={part === 'trip'}
+        wide={part === 'trip' || part === 'area'}
+        extra={part === 'mix'}
+        room={part === 'style' && !narrow ? LEVEL_NAMES : undefined}
         expanded={(narrow ? row : open) === part}
         controls={narrow ? `${panelId}-${part}` : panelId}
-        onIntent={part === 'car' ? prefetchCar : prefetchTrip}
+        onIntent={part === 'car' ? prefetchCar : part === 'style' ? prefetchStyle : part === 'trip' || part === 'leaving' ? prefetchTrip : undefined}
         onClick={narrow ? () => setRow((r) => (r === part ? undefined : part)) : toggle(part)}
       />
       {narrow && (
@@ -204,23 +236,27 @@ export function TopBar({ health }: { health?: HealthResponse }) {
       )}
     </>
   );
+  const styleItem = item('style', 'Style', levelName);
   const carItem = item('car', 'Car', vehicle ? carName(vehicle) : 'Choose your car');
   const items: ReactNode =
     step === 'drives' ? (
       <>
         {carItem}
-        <Suspense fallback={null}>
-          <DrivesSummary onAct={close} />
-        </Suspense>
+        <StepErrorBoundary resetKey={step} optional>
+          <Suspense fallback={null}>
+            <DrivesSummary item={item} onAsk={show} />
+          </Suspense>
+        </StepErrorBoundary>
+        {styleItem}
       </>
     ) : (
       <>
         {carItem}
         {item('trip', 'Trip', trip)}
         {item('leaving', 'Leaving', leaving)}
+        {styleItem}
       </>
     );
-  const settings = <StyleSettings health={health} onMore={() => visit('style')} />;
 
   const place = picked ?? NAV.find((n) => n.steps.includes(step))?.id ?? '';
   const nav = (
@@ -286,10 +322,7 @@ export function TopBar({ health }: { health?: HealthResponse }) {
                 </div>
               </>
             ) : (
-              <>
-                <div className="tb-summary is-rows">{items}</div>
-                {settings}
-              </>
+              <div className="tb-summary is-rows">{items}</div>
             )}
           </div>
         )}
@@ -303,22 +336,20 @@ export function TopBar({ health }: { health?: HealthResponse }) {
       {start ? (
         <span className="tb-fill" />
       ) : (
-        <div className="tb-summary-wrap">
-          <div className="tb-summary">
-            {items}
-            {styleItem}
-          </div>
-          {popover.shown && (
-            <div
-              key={popover.shown}
-              className={`tb-popover is-${popover.shown} ${popover.leaving ? 'is-closing' : ''}`}
-              id={panelId}
-              style={{ '--tb-at': `${openAt}px` } as CSSProperties}
-              inert={popover.leaving}
-            >
-              {popover.shown === 'style' ? settings : panel(popover.shown)}
-            </div>
-          )}
+        <div className="tb-summary-wrap" ref={wrap}>
+          <div className="tb-summary">{items}</div>
+          <StepErrorBoundary resetKey={open ?? ''} part optional={!open}>
+            <Suspense fallback={null}>
+              <BarDropdown open={open === 'setup' || open === 'menu' ? undefined : open} id={panelId} wrap={wrap} trigger={lastTrigger} handle={dropdown}>
+                {(part) => (
+                  <>
+                    <ScrollThumb />
+                    {panel(part)}
+                  </>
+                )}
+              </BarDropdown>
+            </Suspense>
+          </StepErrorBoundary>
         </div>
       )}
       {nav}

@@ -1,19 +1,19 @@
 .unfold {
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  animation: unfold 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: unfold 0.4s cubic-bezier(0.3, 0.7, 0.2, 1);
 }
 /* Cut off only while it moves, so that lists and focus rings can reach out of it afterwards. */
 .unfold > div {
   min-height: 0;
-  animation: unfold-in 0.32s ease-out;
+  animation: unfold-in 0.4s;
 }
 .unfold.is-leaving {
   animation: fold 0.26s cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 .unfold.is-leaving > div {
   overflow: hidden;
-  animation: fold-out 0.26s ease-out forwards;
+  animation: fold-out 0.26s forwards;
 }
 .unfold.is-still,
 .unfold.is-still > div {
@@ -43,7 +43,31 @@
     opacity: 0;
   }
 }
+/* Every "show more" (details): the same movement, by the browser itself. */
+details {
+  interpolate-size: allow-keywords;
+}
+details::details-content {
+  height: 0;
+  overflow: clip;
+  overflow-clip-margin: 6px; /* focus rings */
+  transition:
+    height 0.4s cubic-bezier(0.3, 0.7, 0.2, 1),
+    opacity 0.4s,
+    content-visibility 0.4s allow-discrete;
+}
+details:not([open])::details-content {
+  opacity: 0;
+  transition-duration: 0.26s;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+details[open]::details-content {
+  height: auto;
+}
 @media (prefers-reduced-motion: reduce) {
+  details::details-content {
+    transition: none;
+  }
   .unfold,
   .unfold > div {
     animation: none !important;

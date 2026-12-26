@@ -31,6 +31,12 @@
 }
 html {
   scrollbar-color: var(--border-strong) transparent;
+  -webkit-text-size-adjust: 100%; /* iPhones enlarge some of the text on their side */
+  text-size-adjust: 100%;
+}
+/* No zoom on a double tap: + and a light's slider are tapped quickly. */
+:where(a, button, input, select, summary, label) {
+  touch-action: manipulation;
 }
 
 html,
@@ -89,11 +95,6 @@ a {
   flex-direction: column;
   gap: var(--space-3);
 }
-.stack-lg {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
 .row {
   display: flex;
   align-items: center;
@@ -111,31 +112,9 @@ a {
 .gap-sm {
   gap: var(--space-2);
 }
-.gap-md {
-  gap: var(--space-4);
-}
-.gap-lg {
-  gap: var(--space-5);
-}
 .grow {
   flex: 1 1 auto;
   min-width: 0;
-}
-.grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-4);
-}
-.grid-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-4);
-}
-@media (max-width: 720px) {
-  .grid-2,
-  .grid-3 {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* ---------- Surfaces ---------- */
@@ -148,10 +127,6 @@ a {
   flex-direction: column;
   gap: var(--space-4);
   min-width: 0;
-}
-.card.flush {
-  padding: 0;
-  overflow: hidden;
 }
 .panel {
   background: var(--surface-2);
@@ -177,9 +152,6 @@ a {
   font-size: 0.875rem;
   font-weight: 650;
   color: var(--text-3);
-}
-.mono {
-  font-family: var(--font-mono);
 }
 .sr-only {
   position: absolute;
@@ -215,8 +187,10 @@ a {
     border-color 0.15s,
     transform 0.05s;
 }
-.btn:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .btn:hover {
+    background: var(--surface-2);
+  }
 }
 .btn:active {
   transform: translateY(1px);
@@ -227,7 +201,7 @@ a {
 }
 
 /* Disclosures (details/summary): one chevron everywhere instead of the browser's triangle. Rows that draw their own at the
-   right edge (.dr-more) opt out. */
+   right edge (.dr-more, .tb-fold) opt out. */
 summary {
   cursor: pointer;
   list-style: none;
@@ -235,7 +209,7 @@ summary {
 summary::-webkit-details-marker {
   display: none;
 }
-:where(details:not(.dr-more)) > summary::before {
+:where(details:not(.dr-more, .tb-fold)) > summary::before {
   content: '';
   display: inline-block;
   width: 0.5em;
@@ -247,7 +221,7 @@ summary::-webkit-details-marker {
   transform: translate(-0.05em, -0.08em) rotate(-45deg);
   transition: transform 0.15s ease;
 }
-:where(details[open]:not(.dr-more)) > summary::before {
+:where(details[open]:not(.dr-more, .tb-fold)) > summary::before {
   transform: translate(0.05em, -0.2em) rotate(45deg);
 }
 summary:focus-visible {
@@ -347,6 +321,21 @@ summary:focus-visible {
   box-shadow:
     0 0 0 2px var(--surface),
     0 0 0 4px var(--focus);
+}
+/* Under a finger only the (bigger) thumb takes hold, as iPhones do it anyway: Android sets the value wherever a swipe that
+   scrolls the page happens to begin. */
+@media (pointer: coarse) {
+  .range {
+    --range-thumb: 28px;
+    height: 32px;
+    pointer-events: none;
+  }
+  .range::-webkit-slider-thumb {
+    pointer-events: auto;
+  }
+  .range::-moz-range-thumb {
+    pointer-events: auto;
+  }
 }
 .range:disabled {
   opacity: 0.5;
@@ -463,20 +452,19 @@ input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)):d
   color: var(--on-eco);
   font-weight: 700;
 }
-.btn.primary:hover {
-  background: var(--eco-strong);
-}
-.btn.fun {
-  background: var(--fun);
-  border-color: var(--fun);
-  color: var(--on-fun);
+@media (hover: hover) {
+  .btn.primary:hover {
+    background: var(--eco-strong);
+  }
 }
 .btn.ghost {
   background: transparent;
   border-color: transparent;
 }
-.btn.ghost:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .btn.ghost:hover {
+    background: var(--surface-2);
+  }
 }
 .btn.danger {
   color: var(--danger);
@@ -514,6 +502,21 @@ input[type='radio']:where(:not(.sr-only, .radio-seg input, .rp-seg-opt input)):d
   background: var(--surface);
   color: var(--text);
   font: inherit;
+}
+/* iPhones zoom the whole page in on a field with smaller text, and leave it so. */
+@media (max-width: 860px), (max-width: 1000px) and (max-height: 500px), (pointer: coarse) {
+  :is(.input, .select, textarea) {
+    font-size: 16px;
+  }
+  /* Safari's date fields are wider than their column and center their text. */
+  .input:is([type='date'], [type='datetime-local'], [type='time']) {
+    appearance: none;
+    min-width: 0;
+    line-height: 44px;
+  }
+  .input::-webkit-date-and-time-value {
+    text-align: left;
+  }
 }
 /* The browser's own arrow sits on the border: draw one with room beside it. */
 select.select {
@@ -556,11 +559,6 @@ select.select {
 .badge.eco {
   background: var(--eco-soft);
   color: var(--eco-strong);
-  border-color: transparent;
-}
-.badge.fun {
-  background: var(--fun-soft);
-  color: var(--fun-strong);
   border-color: transparent;
 }
 .badge.ok {
@@ -606,35 +604,6 @@ select.select {
   background: var(--danger-soft);
   color: var(--text);
   border-color: color-mix(in srgb, var(--danger) 35%, transparent);
-}
-
-/* KPI stat */
-.kpi {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.kpi .kpi-label {
-  font-size: 0.875rem;
-  color: var(--text-3);
-}
-.kpi .kpi-value {
-  font-size: 1.4rem;
-  font-weight: 750;
-  letter-spacing: -0.02em;
-}
-.kpi .kpi-sub {
-  font-size: 0.8125rem;
-  color: var(--text-2);
-}
-
-.map-placeholder {
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  color: var(--text-3);
-  border: 1px dashed var(--border);
 }
 
 .spinner {
@@ -696,9 +665,6 @@ select.select {
   border-top: 1px solid var(--border);
   background: var(--surface);
 }
-.ws-pad {
-  padding: var(--space-5) var(--space-5) var(--space-4);
-}
 .ws-title {
   font-size: 2.1rem;
   font-weight: 800;
@@ -708,26 +674,6 @@ select.select {
 }
 .ws-title:focus {
   outline: none;
-}
-/* A back link above a sub-screen's title. */
-.ws-back {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: 44px;
-  margin: -10px 0 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--eco);
-  font: inherit;
-  font-weight: 650;
-  cursor: pointer;
-}
-.ws-back:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 /* Floating surface over the map. */
 .float-card {
@@ -754,30 +700,10 @@ select.select {
   text-underline-offset: 3px;
   cursor: pointer;
 }
-.text-link:hover {
-  color: var(--eco-strong);
-}
-
-/* A round toggle: one of a few choices, or a tag that is on or off. */
-.pill {
-  appearance: none;
-  min-height: 44px;
-  padding: 0 var(--space-4);
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.pill:hover {
-  background: var(--surface-2);
-}
-.pill[aria-pressed='true'] {
-  border-color: var(--eco);
-  background: var(--eco);
-  color: var(--on-eco);
+@media (hover: hover) {
+  .text-link:hover {
+    color: var(--eco-strong);
+  }
 }
 
 /* Segmented control (src/shell/Seg.tsx): equal options, the chosen one raised on a thumb that slides between them. */
@@ -821,42 +747,6 @@ select.select {
   }
 }
 
-/* A full-width row that opens something. */
-.link-row {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  width: 100%;
-  min-height: 60px;
-  padding: var(--space-3) var(--space-5);
-  border: 0;
-  border-top: 1px solid var(--border);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.link-row:hover {
-  background: var(--surface-2);
-}
-.link-row:is([aria-current='true'], [aria-selected='true']) {
-  background: var(--selected);
-}
-.link-row:focus-visible {
-  outline-offset: -2px;
-}
-.link-row-text {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-}
-.link-row-text > strong {
-  font-weight: 700;
-}
-
 @media (max-width: 860px), (max-width: 1000px) and (max-height: 500px) {
   .ws {
     display: block;
@@ -871,16 +761,7 @@ select.select {
   .ws-strip {
     border-top: 0;
   }
-  .ws-pad {
-    padding: var(--space-4);
-  }
-  .sheet-grab + .ws-pad {
-    padding-top: var(--space-1);
-  }
   .ws-title {
     font-size: 1.7rem;
-  }
-  .link-row {
-    padding-inline: var(--space-4);
   }
 }

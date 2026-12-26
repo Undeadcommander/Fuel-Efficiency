@@ -8,6 +8,7 @@ import { useOwnerData } from '../../state/ownerData';
 import { useAppStore } from '../../state/store';
 import { CarChooser } from './CarChooser';
 import { CarPage } from './CarPage';
+import { versionItem } from './FindByModel';
 import { resetVehicleCache } from './vehicleApi';
 
 const camryRaw = (samples as Array<{ category: string; raw: Record<string, unknown> }>).find((s) => s.category === 'gas-midsize-8at')!.raw;
@@ -48,6 +49,14 @@ function mockApi(overrides: Record<string, () => Promise<Response>> = {}) {
   return fetchMock;
 }
 
+const row = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}`) });
+const choose = (field: string, option: string) => {
+  fireEvent.click(screen.getByRole('combobox', { name: field }));
+  fireEvent.click(screen.getByRole('option', { name: option }));
+};
+/** Picks from the list that is open, or about to be. */
+const pick = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
+
 beforeEach(() => {
   resetVehicleCache();
   localStorage.clear();
@@ -63,16 +72,11 @@ describe('CarChooser: find by model', () => {
   it('cascades year -> make -> model, auto-picks a single option and stores the profile', async () => {
     mockApi();
     render(<CarPage />);
-    const year = await screen.findByLabelText('Year');
-    await waitFor(() => expect(year).not.toBeDisabled());
-    fireEvent.change(year, { target: { value: '2021' } });
+    await pick('2021');
 
-    const make = screen.getByLabelText('Make');
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Toyota' })).toBeInTheDocument());
-    fireEvent.change(make, { target: { value: 'Toyota' } });
+    await pick('Toyota');
 
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Camry LE/SE' })).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'Camry LE/SE' } });
+    await pick('Camry LE/SE');
 
     await waitFor(() => expect(useAppStore.getState().vehicle?.id).toBe(`epa-${camry.id}`));
     expect(useAppStore.getState().vehicle?.ratedCombinedMpg).toBe(32);
@@ -85,42 +89,34 @@ describe('CarChooser: find by model', () => {
   it('clears make, model and version when the year changes (no stale option re-picked)', async () => {
     const fetchMock = mockApi();
     render(<CarChooser onPick={(v) => useAppStore.getState().setVehicle(v)} />);
-    const year = await screen.findByLabelText('Year');
-    await waitFor(() => expect(year).not.toBeDisabled());
-    fireEvent.change(year, { target: { value: '2021' } });
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Toyota' })).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText('Make'), { target: { value: 'Toyota' } });
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Camry LE/SE' })).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'Camry LE/SE' } });
+    await pick('2021');
+    await pick('Toyota');
+    await pick('Camry LE/SE');
     await waitFor(() => expect(useAppStore.getState().vehicle?.id).toBe(`epa-${camry.id}`));
     const recordCalls = () =>
       fetchMock.mock.calls.filter(([u]) => new RegExp(`^/api/vehicles/${camry.id}(\\?|$)`).test(String(u))).length;
     expect(recordCalls()).toBe(1);
 
-    fireEvent.change(screen.getByLabelText('Year'), { target: { value: '2022' } });
-    await waitFor(() => expect(screen.getByLabelText('Make')).not.toBeDisabled());
-    expect(screen.getByLabelText('Make')).toHaveValue('');
-    expect(screen.getByLabelText('Model')).toHaveValue('');
-    expect(screen.getByLabelText('Engine & transmission')).toHaveValue('');
-    expect(screen.queryByRole('option', { name: String(camry.id) })).not.toBeInTheDocument();
+    fireEvent.click(row('Year'));
+    await pick('2022');
+    expect(await screen.findByRole('button', { name: 'Toyota' })).toHaveAttribute('aria-pressed', 'false');
+    expect(row('Make')).toHaveTextContent('Choose a make');
+    expect(row('Model')).toBeDisabled();
+    expect(row('Engine')).toBeDisabled();
     expect(recordCalls()).toBe(1);
   });
 
   it('shows tidied model names while keeping the raw EPA value', async () => {
-    mockApi({
+    const fetchMock = mockApi({
       '/api/vehicles/makes': () => json(['Mazda']),
       '/api/vehicles/models': () => json(['3 4-Door 2WD', '3 5-Door 2WD']),
     });
     render(<CarPage />);
-    const year = await screen.findByLabelText('Year');
-    await waitFor(() => expect(year).not.toBeDisabled());
-    fireEvent.change(year, { target: { value: '2021' } });
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Mazda' })).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText('Make'), { target: { value: 'Mazda' } });
-    const sedan = await screen.findByRole('option', { name: 'Mazda3 Sedan' });
-    const hatch = screen.getByRole('option', { name: 'Mazda3 Hatchback' });
-    expect(sedan).toHaveValue('3 4-Door 2WD');
-    expect(hatch).toHaveValue('3 5-Door 2WD');
+    await pick('2021');
+    await pick('Mazda');
+    await pick('Mazda3 Hatchback');
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('options') && new URL(String(u), 'http://x').searchParams.get('model') === '3 5-Door 2WD')).toBe(true));
+    expect(row('Model')).toHaveTextContent('Mazda3 Hatchback');
   });
 
   it('shows an error with a retry when the year list fails', async () => {
@@ -130,7 +126,7 @@ describe('CarChooser: find by model', () => {
     expect(await screen.findByText(/did not respond in time/)).toBeInTheDocument();
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(screen.getByRole('option', { name: '2021' })).toBeInTheDocument());
+    expect(await screen.findByRole('button', { name: '2021' })).toBeInTheDocument();
   });
 
   it('offers manual entry, pre-filled with the year and make, when a menu fails', async () => {
@@ -139,16 +135,48 @@ describe('CarChooser: find by model', () => {
         json({ error: 'fueleconomy.gov is down for maintenance right now. Try again later.', code: 'UPSTREAM_MAINTENANCE' }, 503),
     });
     render(<CarPage />);
-    const year = await screen.findByLabelText('Year');
-    await waitFor(() => expect(year).not.toBeDisabled());
-    fireEvent.change(year, { target: { value: '2021' } });
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Toyota' })).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText('Make'), { target: { value: 'Toyota' } });
+    await pick('2021');
+    await pick('Toyota');
 
     expect(await screen.findByText(/down for maintenance/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Enter manually' }));
     expect(screen.getByRole('tab', { name: /Enter manually/ })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByLabelText(/^Make/)).toHaveValue('Toyota');
+  });
+});
+
+describe('CarChooser: the lists', () => {
+  const open = () => render(<CarChooser onPick={(v) => useAppStore.getState().setVehicle(v)} />);
+
+  it('opens the next list after each pick and puts the keyboard in it; arrows move, Escape closes only the list', async () => {
+    mockApi();
+    open();
+    expect(row('Year')).toHaveAttribute('aria-expanded', 'false'); // still loading
+    expect(await screen.findByRole('button', { name: '2022' })).not.toHaveFocus();
+    await pick('2021');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Honda' })).toHaveFocus());
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(screen.getByRole('button', { name: 'Toyota' })).toHaveFocus();
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Escape' })).toBe(false);
+    expect(row('Make')).toHaveFocus();
+    expect(row('Make')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('searches a long list, and Enter takes the first match', async () => {
+    mockApi({ '/api/vehicles/makes': () => json(['Honda', ...Array.from({ length: 14 }, (_, i) => `Make ${i}`), 'Toyota']) });
+    open();
+    await pick('2021');
+    const search = await screen.findByRole('textbox', { name: 'Find a make' });
+    fireEvent.change(search, { target: { value: 'toy' } });
+    expect(screen.queryByRole('button', { name: 'Honda' })).toBeNull();
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(row('Make')).toHaveTextContent('Toyota');
+    expect(await screen.findByRole('button', { name: 'Camry LE/SE' })).toBeInTheDocument();
+  });
+
+  it('puts the engine first and the transmission under it', () => {
+    expect(versionItem({ id: 7, label: 'Auto (S8), 4 cyl, 2.5 L' })).toEqual({ value: '7', label: '4 cyl, 2.5 L', note: 'Auto (S8)' });
+    expect(versionItem({ id: 8, label: 'Auto (A1)' })).toEqual({ value: '8', label: 'Auto (A1)' });
   });
 });
 
@@ -272,9 +300,9 @@ describe('CarChooser: manual entry', () => {
     fireEvent.change(screen.getByLabelText(/^Year/), { target: { value: '1998' } });
     fireEvent.change(screen.getByLabelText(/^Make/), { target: { value: 'Lada' } });
     fireEvent.change(screen.getByLabelText(/^Model/), { target: { value: 'Niva' } });
-    fireEvent.change(screen.getByLabelText('Transmission'), { target: { value: 'manual' } });
-    fireEvent.change(screen.getByLabelText('Drive'), { target: { value: '4wd' } });
-    fireEvent.change(screen.getByLabelText('Body type'), { target: { value: 'suv-small' } });
+    choose('Transmission', 'Manual');
+    choose('Drive', '4-wheel drive');
+    choose('Body type', 'Small SUV / crossover');
     fireEvent.click(screen.getByRole('button', { name: 'Model my car' }));
 
     const v = useAppStore.getState().vehicle!;

@@ -1,5 +1,11 @@
-/** Runs a screen change as one short animation, where the browser can (View Transitions); elsewhere it just happens. */
+/**
+ * Runs a screen change as one short animation, where the browser can (View Transitions); elsewhere it just happens. On a
+ * phone, where every screen is the same sheet over the same map, it just happens too: whatever both screens have stays as
+ * it is, the sheet glides to its new height if that is another one (Sheet.tsx) and what is new in it fades in (Sheet.css).
+ * Cross-fading pictures of the two there makes the bar and the map's buttons blink.
+ */
 import { flushSync } from 'react-dom';
+import { NARROW_QUERY } from '../features/drives/useIsNarrow';
 
 /**
  * What moves is up to the CSS of each kind (`html[data-morph='…']` in TopBar.css):
@@ -15,8 +21,10 @@ let running: object | undefined;
 /** A screen still downloading opens without the animation after this long, and says that it is loading. */
 const WAIT_MS = 400;
 
-export const canMorph = () =>
-  typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+const calm = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+const onPhone = () => typeof window !== 'undefined' && Boolean(window.matchMedia?.(NARROW_QUERY).matches);
+
+export const canMorph = () => typeof document !== 'undefined' && 'startViewTransition' in document && !onPhone() && !calm();
 
 export function morph(update: () => void, kind: MorphKind): void {
   const doc = (typeof document === 'undefined' ? undefined : document) as
@@ -44,21 +52,23 @@ export function morph(update: () => void, kind: MorphKind): void {
 
 /** Folded away on one of the two screens, the main card has nothing to turn into: it comes or goes like the others. */
 const hasMainCard = () =>
-  [...document.querySelectorAll('.start-card, .ws-panel, .sheet-card, .tb-popover')].some(
+  [...document.querySelectorAll('.start-card, .ws-panel, .tb-popover')].some(
     (el) => getComputedStyle(el).getPropertyValue('view-transition-name') === 'main-card',
   );
+
+/** Whether a screen change is worth waiting a moment for its code. */
+export const canAnimate = () => canMorph() || (onPhone() && !calm());
 
 /** `morph` once `load` (the next screen's code) is there, so that it ends on the real thing. */
 export function morphSoon(
   load: () => Promise<unknown>,
   update: () => void,
   kind: MorphKind,
-  { afterMs = 0, dropped = () => false }: { afterMs?: number; dropped?: () => boolean } = {},
+  { dropped = () => false }: { dropped?: () => boolean } = {},
 ): void {
-  if (!canMorph()) return update();
-  const after = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-  const loaded = Promise.race([load().then(() => true, () => false), after(WAIT_MS).then(() => false)]);
-  void Promise.all([loaded, afterMs ? after(afterMs) : undefined]).then(([ready]) => {
+  if (!canAnimate()) return update();
+  const late = new Promise<boolean>((r) => setTimeout(() => r(false), WAIT_MS));
+  void Promise.race([load().then(() => true, () => false), late]).then((ready) => {
     if (dropped()) return;
     if (ready) morph(update, kind);
     else update();

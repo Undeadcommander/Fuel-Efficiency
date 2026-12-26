@@ -1,10 +1,11 @@
-/** Year -> Make -> Model -> Option cascade over fueleconomy.gov. */
-import { useEffect, useId, useMemo, useState } from 'react';
+/** Year -> Make -> Model -> Option over fueleconomy.gov, one list after the other. */
+import { useEffect, useMemo, useState } from 'react';
 import { buildVehicleProfile } from '../../engine/vehicleProfile';
 import { displayModelName, displayModelNames } from '../../engine/vehicleData/modelNames';
 import type { VehicleOption } from '../../shared/api';
 import type { EpaVehicleRecord, ManualVehicleInput, VehicleProfile } from '../../shared/types';
-import { type RequestState, useRequest } from './useRequest';
+import { type PickItem, PickRow } from './PickRow';
+import { useRequest } from './useRequest';
 import { menuKeys, peekCached, prefetch, vehicleMenus } from './vehicleApi';
 
 interface Props {
@@ -15,6 +16,16 @@ interface Props {
   onManual?: (prefill: Partial<ManualVehicleInput>) => void;
 }
 
+type Row = 'year' | 'make' | 'model' | 'version';
+
+/** EPA's "Auto (S8), 4 cyl, 2.5 L" on two lines, the engine first: it is what tells most versions apart. */
+export function versionItem(o: VehicleOption): PickItem {
+  const cut = /^(?:Auto|Man)\b/i.test(o.label) ? o.label.indexOf(', ') : -1;
+  return cut < 0
+    ? { value: String(o.id), label: o.label }
+    : { value: String(o.id), label: o.label.slice(cut + 2), note: o.label.slice(0, cut) };
+}
+
 export function FindByModel({ initial, onPick, onManual }: Props) {
   const fromEpa = initial?.source === 'epa' ? initial : undefined;
   const [year, setYear] = useState<string>(fromEpa ? String(fromEpa.year) : '');
@@ -22,6 +33,14 @@ export function FindByModel({ initial, onPick, onManual }: Props) {
   const [model, setModel] = useState<string>(fromEpa?.epaModel ?? fromEpa?.model ?? '');
   const [optionId, setOptionId] = useState<string>(fromEpa?.epaId ? String(fromEpa.epaId) : '');
   const [loadId, setLoadId] = useState<string | undefined>();
+  /** The one list that is unfolded. Each pick opens the next. */
+  const [open, setOpen] = useState<Row | undefined>(fromEpa ? undefined : 'year');
+  /** The list that takes the keyboard once it has loaded: only after a pick, never on its own. */
+  const [focusOn, setFocusOn] = useState<Row>();
+  const next = (row: Row) => {
+    setOpen(row);
+    setFocusOn(row);
+  };
 
   const years = useRequest(
     'years',
@@ -86,6 +105,7 @@ export function FindByModel({ initial, onPick, onManual }: Props) {
       const only = String(options.data[0].id);
       setOptionId(only);
       setLoadId(only);
+      setOpen(undefined);
     }
   }, [options, optionId]);
 
@@ -94,11 +114,6 @@ export function FindByModel({ initial, onPick, onManual }: Props) {
     // Only when a newly fetched record arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [record.status === 'ready' ? record.data.id : undefined]);
-
-  const chooseOption = (id: string) => {
-    setOptionId(id);
-    setLoadId(id || undefined);
-  };
 
   const enterManually = onManual
     ? () => {
@@ -110,17 +125,28 @@ export function FindByModel({ initial, onPick, onManual }: Props) {
       }
     : undefined;
 
+  const rowProps = (row: Row) => ({
+    open: open === row,
+    onToggle: () => setOpen((o) => (o === row ? undefined : row)),
+    takeFocus: focusOn === row,
+    onFocused: () => setFocusOn(undefined),
+    onManual: enterManually,
+  });
+
   return (
     <div className="stack">
-      <div className="vp-cascade">
-        <CascadeSelect
+      <div className="pick-rows">
+        <PickRow
+          {...rowProps('year')}
           label="Year"
           value={year}
           placeholder="Model year"
           state={years}
-          onManual={enterManually}
           items={(years.status === 'ready' ? years.data : []).map((y) => ({ value: String(y), label: String(y) }))}
-          onChange={(v) => {
+          grid
+          onPick={(v) => {
+            next('make');
+            if (v === year) return;
             setYear(v);
             setMake('');
             setModel('');
@@ -128,48 +154,57 @@ export function FindByModel({ initial, onPick, onManual }: Props) {
             setLoadId(undefined);
           }}
         />
-        <CascadeSelect
+        <PickRow
+          {...rowProps('make')}
           label="Make"
           value={make}
           placeholder={year ? 'Choose a make' : 'Pick a year first'}
           state={makes}
-          onManual={enterManually}
           disabled={!year}
           emptyText={`fueleconomy.gov lists no makes for ${year}.`}
           items={(makes.status === 'ready' ? makes.data : []).map((m) => ({ value: m, label: m }))}
-          onChange={(v) => {
+          onPick={(v) => {
+            next('model');
+            if (v === make) return;
             setMake(v);
             setModel('');
             setOptionId('');
             setLoadId(undefined);
           }}
         />
-        <CascadeSelect
+        <PickRow
+          {...rowProps('model')}
           label="Model"
           value={model}
           placeholder={make ? 'Choose a model' : 'Pick a make first'}
           state={models}
-          onManual={enterManually}
           disabled={!make}
           emptyText={`No ${year} ${make} models are listed. Try "Enter manually".`}
           items={modelItems}
           valueLabel={model ? selectedModelLabel : undefined}
-          onChange={(v) => {
+          onPick={(v) => {
+            next('version');
+            if (v === model) return;
             setModel(v);
             setOptionId('');
             setLoadId(undefined);
           }}
         />
-        <CascadeSelect
+        <PickRow
+          {...rowProps('version')}
           label="Engine & transmission"
           value={optionId}
+          valueLabel={options.status === 'loading' ? 'Loading…' : fromEpa?.trim || 'Choose a version'}
           placeholder={model ? 'Choose a version' : 'Pick a model first'}
           state={options}
-          onManual={enterManually}
           disabled={!model}
           emptyText="No versions listed for this model. Try another model name or enter it manually."
-          items={(options.status === 'ready' ? options.data : []).map((o: VehicleOption) => ({ value: String(o.id), label: o.label }))}
-          onChange={chooseOption}
+          items={(options.status === 'ready' ? options.data : []).map(versionItem)}
+          onPick={(id) => {
+            setOpen(undefined);
+            setOptionId(id);
+            setLoadId(id);
+          }}
         />
       </div>
 
@@ -195,67 +230,6 @@ export function FindByModel({ initial, onPick, onManual }: Props) {
         Data from fueleconomy.gov covers US-market cars from 1984 on. Model names are tidied from the EPA listing; for
         example EPA's “3 5-Door” is the Mazda3 Hatchback.
       </p>
-    </div>
-  );
-}
-
-interface CascadeSelectProps {
-  label: string;
-  value: string;
-  placeholder: string;
-  state: RequestState<unknown> & { retry: () => void };
-  items: Array<{ value: string; label: string }>;
-  /** Label for a pre-filled value whose list has not loaded yet (defaults to the value). */
-  valueLabel?: string;
-  disabled?: boolean;
-  emptyText?: string;
-  /** Offered beside Retry when the list fails to load. */
-  onManual?: () => void;
-  onChange: (value: string) => void;
-}
-
-function CascadeSelect({ label, value, placeholder, state, items, valueLabel, disabled, emptyText, onManual, onChange }: CascadeSelectProps) {
-  const id = useId();
-  const loading = state.status === 'loading';
-  const empty = state.status === 'ready' && items.length === 0;
-  // Keep a pre-filled value visible while its list loads.
-  const showValueOnly = value && !items.some((i) => i.value === value);
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <div className="vp-select-wrap">
-        <select
-          id={id}
-          className="select"
-          value={value}
-          disabled={disabled || loading || empty || state.status === 'error'}
-          aria-busy={loading || undefined}
-          onChange={(e) => onChange(e.target.value)}
-        >
-          <option value="">{loading ? 'Loading…' : empty ? 'None listed' : placeholder}</option>
-          {showValueOnly && <option value={value}>{valueLabel ?? value}</option>}
-          {items.map((i) => (
-            <option key={i.value} value={i.value}>
-              {i.label}
-            </option>
-          ))}
-        </select>
-        {loading && <span className="spinner vp-select-spinner" aria-hidden />}
-      </div>
-      {state.status === 'error' && (
-        <span className="vp-field-error" role="alert">
-          {state.error}{' '}
-          <button type="button" className="btn ghost sm" onClick={state.retry}>
-            Retry
-          </button>
-          {onManual && (
-            <button type="button" className="btn ghost sm" onClick={onManual}>
-              Enter manually
-            </button>
-          )}
-        </span>
-      )}
-      {empty && emptyText && <span className="subtle">{emptyText}</span>}
     </div>
   );
 }

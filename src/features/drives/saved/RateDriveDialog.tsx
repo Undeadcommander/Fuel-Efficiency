@@ -5,6 +5,7 @@ import type { SpiritedDrive } from '../../../shared/types';
 import { Dialog } from '../../../shell/Dialog';
 import { useMyDrives } from './myDrivesStore';
 import { STAR_WORDS, Stars, Tags } from './RatingFields';
+import '../../../styles/later.css';
 import './saved.css';
 
 export function RateDriveDialog({

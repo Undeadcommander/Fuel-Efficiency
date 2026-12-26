@@ -33,6 +33,10 @@ export function departureProblem(iso: string | undefined, now = new Date()): str
   return undefined;
 }
 
+/** "Fri 5:30 PM", as the top bar says it. */
+export const shortDeparture = (iso: string, timeZone?: string) =>
+  new Date(iso).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', ...(timeZone ? { timeZone } : {}) });
+
 export function describeDeparture(iso: string, timeZone?: string): string {
   return new Date(iso).toLocaleString('en-US', {
     weekday: 'short',

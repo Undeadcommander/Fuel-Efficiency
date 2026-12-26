@@ -9,6 +9,7 @@ import type { MyDrive } from '../../../shared/api';
 import type { SpiritedDrive } from '../../../shared/types';
 import { formatMiles } from '../../../shared/units';
 import { SwitchRow } from '../../../shell/SwitchRow';
+import { Unfold } from '../../../shell/Unfold';
 import { useSessionStore } from '../../account/sessionStore';
 import { usePreferencesStore } from '../preferencesStore';
 import { SAVE_REASON, timesText } from './MyDriveActions';
@@ -193,7 +194,7 @@ function YourDrive({
           </button>
         </h2>
       )}
-      {open && (
+      <Unfold open={open}>
         <div className={page ? 'stack' : 'dr-body stack'} id={bodyId}>
           {mine.drivenCount > 0 && (
             <>
@@ -235,7 +236,7 @@ function YourDrive({
           )}
           {strip}
         </div>
-      )}
+      </Unfold>
     </article>
   );
 }

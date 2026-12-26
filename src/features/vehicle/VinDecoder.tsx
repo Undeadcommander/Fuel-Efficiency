@@ -67,7 +67,7 @@ export function VinDecoder({ onPick, onManual }: Props) {
           <label htmlFor={inputId}>Vehicle identification number (VIN)</label>
           <input
             id={inputId}
-            className="input mono vp-vin-input"
+            className="input vp-vin-input"
             value={vin}
             onChange={(e) => setVin(normalizeVinInput(e.target.value))}
             onBlur={() => setTouched(true)}

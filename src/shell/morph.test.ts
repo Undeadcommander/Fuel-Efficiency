@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { morph } from './morph';
+import { NARROW_QUERY } from '../features/drives/useIsNarrow';
+import { morph, morphSoon } from './morph';
 
 type Doc = { startViewTransition?: unknown };
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -21,6 +22,23 @@ describe('morph', () => {
     (document as unknown as Doc).startViewTransition = start;
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
     morph(update, 'screen');
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('captures nothing on a phone, but still waits a moment for the next screen', async () => {
+    const start = vi.fn();
+    (document as unknown as Doc).startViewTransition = start;
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY }));
+    const update = vi.fn();
+    morph(update, 'screen');
+    expect(update).toHaveBeenCalledTimes(1);
+    let loaded = () => {};
+    morphSoon(() => new Promise<void>((r) => (loaded = r)), update, 'screen');
+    await settle();
+    expect(update).toHaveBeenCalledTimes(1);
+    loaded();
+    await settle();
     expect(update).toHaveBeenCalledTimes(2);
     expect(start).not.toHaveBeenCalled();
   });

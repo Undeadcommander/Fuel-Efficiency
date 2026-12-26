@@ -310,3 +310,8 @@
 .sd-risk-table tr.is-missing td {
   color: var(--text-3);
 }
+.sd-tips > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}

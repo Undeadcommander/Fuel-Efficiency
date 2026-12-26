@@ -1,0 +1,128 @@
+/* The top bar's Trip and Leaving dropdowns. */
+.trip-panel-help {
+  margin: 0;
+  text-align: center;
+}
+/* The points in one box, on a line from the start to the destination. Their labels are there, only not drawn. */
+.trip-route {
+  padding: 0 4px 0 var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+.trip-route > .ai {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 0 var(--space-3);
+}
+.trip-route > .ai > * {
+  grid-column: 2;
+}
+.trip-route > .ai > .ai-label {
+  grid-area: 1 / 1;
+  height: 48px;
+  margin: 0;
+  font-size: 0;
+}
+.trip-route > .ai > .ai-row {
+  grid-area: 1 / 2;
+  align-items: center;
+  gap: 0;
+}
+.trip-route .rp-badge {
+  margin: 0;
+}
+.trip-route > .ai + .ai::before {
+  content: '';
+  position: absolute;
+  top: -11px;
+  left: 9px;
+  width: 2px;
+  height: 22px;
+  background: var(--border-strong);
+}
+.trip-route > .ai + .ai > .ai-row {
+  border-top: 1px solid var(--border);
+}
+/* A message under a point pushes the next one down: no line through it. */
+.trip-route > .ai:has(> .ai-row + *) + .ai::before {
+  display: none;
+}
+.trip-route > .ai > .ai-row + * {
+  padding-bottom: var(--space-2);
+}
+.trip-route .input {
+  height: 48px;
+  padding-left: 0;
+  border: 0;
+  background: transparent;
+  font-weight: 600;
+}
+.trip-route .input:focus {
+  box-shadow: none;
+}
+.trip-route .ai-row:has(.input:focus) {
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 -2px var(--focus);
+}
+.trip-route .btn.icon {
+  width: 44px;
+  min-height: 44px;
+  border-color: transparent;
+  background: transparent;
+}
+@media (hover: hover) {
+  .trip-route .btn.icon:hover {
+    background: var(--surface-3);
+  }
+}
+
+.leaving-panel .tb-row {
+  margin-inline: calc(var(--space-3) - var(--tb-pad));
+  padding-inline: var(--space-3);
+  width: calc(100% + 2 * (var(--tb-pad) - var(--space-3)));
+  border-radius: var(--radius-md);
+}
+.leaving-time[aria-pressed='true'],
+.leaving-panel summary.is-picked {
+  background: var(--selected);
+}
+/* For the moment the start's time zone takes: no blink. */
+.leaving-time:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+.leaving-time > svg {
+  flex: none;
+  color: var(--eco);
+  visibility: hidden;
+}
+.leaving-time[aria-pressed='true'] > svg {
+  visibility: visible;
+}
+.leaving-clock {
+  color: var(--text-2);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.leaving-note {
+  padding-inline: calc(2 * var(--space-3) - var(--tb-pad));
+  margin: 0;
+}
+.leaving-panel .tb-fold-in {
+  padding-left: 0;
+}
+.leaving-refresh {
+  padding-inline: calc(2 * var(--space-3) - var(--tb-pad)); /* level with the rows' text */
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.leaving-refresh > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.leaving-refresh > .switch-row {
+  flex: 1;
+}
