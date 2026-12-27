@@ -22,7 +22,7 @@ import { canMorph, morph, morphSoon } from '../../shell/morph';
 import { ScrollThumb } from '../../shell/ScrollThumb';
 import { SheetCard, useSheet, type SheetPlace } from '../../shell/Sheet';
 import { StyleControl } from '../../shell/StyleControl';
-import { isRestoredStart, useAppStore } from '../../state/store';
+import { takeRestoredStart, useAppStore } from '../../state/store';
 import { useIsNarrow } from '../drives/useIsNarrow';
 import { ScreenMap } from '../map/LazyRouteMap';
 import { current, LeavingField, placePoint, setSlotPoint, TripOptions, TripPoints, useTripForm } from './TripFields';
@@ -47,8 +47,7 @@ export function RoutePlanner() {
       const s = useAppStore.getState();
       if (s.location.status === 'outside-us' || s.fixedPath) return;
       // Put back after a reload, "Current location" may be where the user was hours ago.
-      const moved =
-        isRestoredStart(start.id) && start.label.startsWith('Current location') && s.routes.status !== 'loading' && haversineM(start, p) > MOVED_M;
+      const moved = takeRestoredStart(start.id) && start.label.startsWith('Current location') && haversineM(start, p) > MOVED_M;
       if (!isFilled(start) || moved) setSlotPoint(start.id, p, 'Current location');
     },
   });

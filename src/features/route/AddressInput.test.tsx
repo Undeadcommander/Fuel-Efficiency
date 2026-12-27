@@ -107,6 +107,21 @@ describe('recent places', () => {
     expect(onSelect).toHaveBeenCalledWith(HOME);
   });
 
+  it('are scrolled to by the arrow keys', () => {
+    const seen: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this.textContent ?? '');
+    };
+    try {
+      const input = mount();
+      fireEvent.focus(input);
+      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      expect(seen).toEqual(['Clear recent places']);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
   it('are not picked by a list that opens under a pointer at rest', () => {
     const onSelect = vi.fn();
     const input = mount(onSelect);

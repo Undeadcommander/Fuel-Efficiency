@@ -152,7 +152,15 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
     setOpen(false);
   };
 
+  // The arrow keys can reach rows below what the list shows.
+  const arrowed = useRef(false);
+  useEffect(() => {
+    if (arrowed.current) document.getElementById(`${listId}-${active}`)?.scrollIntoView?.({ block: 'nearest' });
+    arrowed.current = false;
+  }, [active, open, listId]);
+
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    arrowed.current = e.key === 'ArrowDown' || e.key === 'ArrowUp';
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!open && results.length) setOpen(true);

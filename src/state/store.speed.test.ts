@@ -330,6 +330,39 @@ describe('the route on screen stays', () => {
     expect(app().routes.refreshError).toMatch(/failed/);
   });
 
+  it('after a reload: also from an answer already at hand, and only until another is picked', async () => {
+    const { first, send, finish } = await streamed();
+    send(first);
+    await finish();
+    app().selectRoute(first.id);
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', { sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) } });
+    keepTripOnLeave();
+    const blank = { step: 'plan' as const, plan: undefined, routes: { status: 'idle' as const, scored: [], userSelected: false } };
+    useAppStore.setState({ ...blank, waypoints: [] });
+    restoreTripAfterReload();
+    vi.unstubAllGlobals();
+    await vi.waitFor(() => expect(app().routes.status).toBe('ready'));
+    expect(routesMock).toHaveBeenCalledTimes(2); // none for the reload
+    expect(app().plan?.routeId).toBe(first.id);
+    expect(app().routes.userSelected).toBe(true);
+    useAppStore.setState(blank);
+    await app().planRoutes();
+    expect(app().plan?.routeId).toBe(app().routes.scored[0]!.route.id);
+    expect(app().routes.userSelected).toBe(false);
+  });
+
+  it('or the plan says that it is gone', async () => {
+    const { full, first, send, finish } = await streamed();
+    send(first);
+    await finish();
+    const rest = bare();
+    routesMock.mockResolvedValueOnce({ ...rest, candidates: rest.candidates.filter((c) => c.id !== first.id) });
+    await app().planRoutes({ isRefresh: true });
+    expect(app().plan?.routeId).not.toBe(first.id);
+    expect(app().trafficNotice?.message).toContain(`"${full.candidates.find((c) => c.id === first.id)!.label}" is no longer among the routes`);
+  });
+
   it('but not for another trip, when that is refreshed', async () => {
     const { first, send, finish } = await streamed();
     send(first);

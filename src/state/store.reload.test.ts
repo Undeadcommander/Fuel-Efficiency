@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isChunkLoadError } from '../lazyImport';
 import { CIVIC_2020 } from '../shared/fixtures/vehicles';
 import { DEFAULT_STYLE } from '../shared/style';
-import { isRestoredStart, keepTripOnLeave, reloadKeepingTrip, restoreTripAfterReload, useAppStore } from './store';
+import { keepTripOnLeave, reloadKeepingTrip, restoreTripAfterReload, takeRestoredStart, useAppStore } from './store';
 
 const TRIP_KEY = 'throttle-coach.reload-trip.v1';
 const RELOADED_AT_KEY = 'throttle-coach.chunk-reload-at.v1';
@@ -173,10 +173,11 @@ describe("the user's own reload", () => {
 
   it('lets the start be located again, but not under a plan', () => {
     reload();
-    expect(isRestoredStart('a')).toBe(true);
+    expect(takeRestoredStart('a')).toBe(true);
+    expect(takeRestoredStart('a')).toBe(false); // once
     useAppStore.setState({ step: 'plan', planRoutes: vi.fn(async () => undefined) });
     reload();
-    expect(isRestoredStart('a')).toBe(false);
+    expect(takeRestoredStart('a')).toBe(false);
   });
 
   it('goes on with a plan that was being made, and does not plan a trip nobody asked to', () => {

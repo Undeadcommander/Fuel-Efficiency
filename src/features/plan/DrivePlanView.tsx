@@ -181,6 +181,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   /** Picked on the map itself: the user is looking at it, so the map stays where it is. */
   const pickOnMap = useCallback((picked: string) => swapRoute(picked), [swapRoute]);
   const panelRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const cursor = useMemo(createDistanceCursor, []);
 
   const route = selected?.route;
@@ -344,7 +345,16 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
           <span className="spinner" aria-hidden /> Comparing more routes. Yours stays unless you switch.
         </p>
       ) : (
-        other && selected && !stale && !loading && <BetterRoute shown={selected} better={other} onSwitch={pickRoute} />
+        other && selected && !stale && !loading && (
+          <BetterRoute
+            shown={selected}
+            better={other}
+            onSwitch={(id) => {
+              pickRoute(id);
+              titleRef.current?.focus({ preventScroll: true }); // the button goes away
+            }}
+          />
+        )
       )}
       {stale && !loading && (
         <div className="alert info plan-nocontrols" role="status">
@@ -374,7 +384,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
             <>
               <div className="ws-pad stack plan-head">
                 {!narrow && rating}
-                <h1 className="ws-title" data-peek>
+                <h1 className="ws-title" data-peek tabIndex={-1} ref={titleRef}>
                   {title}
                 </h1>
                 <p className="plan-lede">

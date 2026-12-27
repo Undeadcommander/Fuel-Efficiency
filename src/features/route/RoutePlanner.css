@@ -331,6 +331,7 @@
   }
 }
 .ai-opt {
+  scroll-margin-bottom: 96px; /* clear of the card's "Plan my drive" row */
   display: flex;
   align-items: baseline;
   justify-content: space-between;

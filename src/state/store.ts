@@ -542,11 +542,15 @@ function shapeOf(r: Pick<RouteCandidate, 'points' | 'lengthM'>): LatLng[] {
 }
 /** The route that follows this road, give or take a side street (the server drops near copies when all have arrived). */
 function onShape(candidates: readonly RouteCandidate[], shape: readonly LatLng[]): RouteCandidate | undefined {
-  return candidates.find((c) => {
+  let closest: RouteCandidate | undefined;
+  let least = Infinity;
+  for (const c of candidates) {
     const other = shapeOf(c);
-    const near = Math.max(150, c.lengthM * 0.01);
-    return other.length === shape.length && other.every((p, i) => haversineM(p, shape[i]!) < near);
-  });
+    if (other.length !== shape.length) continue;
+    const off = Math.max(...other.map((p, i) => haversineM(p, shape[i]!)));
+    if (off < Math.max(150, c.lengthM * 0.01) && off < least) [closest, least] = [c, off];
+  }
+  return closest;
 }
 /** The same road in a later answer. `sameIds`: of the same request, so its routes keep their ids. */
 const findRoad = (candidates: readonly RouteCandidate[], r: RouteCandidate, sameIds: boolean) =>
@@ -933,6 +937,7 @@ export const useAppStore = create<AppState>()(
           inflightSig = undefined;
           set({ routes: { ...get().routes, status: 'error', streaming: false, error } });
         };
+        if (!isRefresh) startToRelocate = undefined; // planned from: the start is the user's now
         const state0 = get();
         const { vehicle, style } = state0;
         const basicProblem = tripBasicProblem(state0);
@@ -1037,18 +1042,22 @@ export const useAppStore = create<AppState>()(
               set({ routes: { ...get().routes, status: 'error', streaming: false, error: err instanceof Error ? err.message : 'Could not plan the route.' } });
             const planCached = () => planOff(
               engine,
-              () =>
-                working.signal.aborted || planInputsKey(get()) !== inputsKey
-                  ? undefined
-                  : withSettings(cached.response.candidates.map((c) => withCachedEnrichment(c, activeDepartAt)), activeVehicle),
-              ({ scored, selectedRouteId, plan }, { candidates }) => {
+              () => {
+                if (working.signal.aborted || planInputsKey(get()) !== inputsKey) return undefined;
+                const candidates = cached.response.candidates.map((c) => withCachedEnrichment(c, activeDepartAt));
+                const keep = !isRefresh && wantedRoad?.inputsKey === inputsKey ? onShape(candidates, wantedRoad.shape) : undefined;
+                return withSettings(candidates, activeVehicle, keep?.id);
+              },
+              ({ scored, selectedRouteId, plan }, { candidates, preferRouteId }) => {
+                const picked = preferRouteId !== undefined && Boolean(wantedRoad?.picked);
+                wantedRoad = undefined;
                 set({
                   routes: {
                     status: 'ready',
                     response: { ...cached.response, candidates },
                     scored,
                     selectedRouteId,
-                    userSelected: false,
+                    userSelected: picked,
                     lastFetchedAt: cached.response.fetchedAt,
                     inputsKey,
                     fetchedFor: cached.fetchedFor,
@@ -1240,7 +1249,14 @@ export const useAppStore = create<AppState>()(
               const hadControls = (s: ScoredRoute) => completeness(curBefore.scored.find((o) => routeKey(o) === routeKey(s))?.route);
               const hasControls = (s: ScoredRoute) => completeness(scored.find((o) => routeKey(o) === routeKey(s))?.route);
               const controlsChanged = [best, prevBest].some((s) => hadControls(s) !== hasControls(s));
-              if (routeKey(best) !== routeKey(prevBest) && controlsChanged) {
+              const was = curBefore.inputsKey === inputsKey ? curBefore.scored.find((s) => s.route.id === curBefore.selectedRouteId) : undefined;
+              if (was && !keep && routeKey(was) !== routeKey(best)) {
+                trafficNotice = {
+                  at,
+                  kind: 'route-changed',
+                  message: `"${was.route.label}" is no longer among the routes. Your plan is now on "${best.route.label}".`,
+                };
+              } else if (routeKey(best) !== routeKey(prevBest) && controlsChanged) {
                 trafficNotice = {
                   at,
                   kind: 'info',
@@ -1418,6 +1434,7 @@ export const useAppStore = create<AppState>()(
         const start = path[0];
         const end = path[path.length - 1];
         const token = ++planDriveToken;
+        wantedRoad = undefined;
         const stepAtStart = get().step;
         let engine: PlanEngine | undefined;
         try {
@@ -1884,7 +1901,12 @@ export function keepTripOnLeave(): void {
 
 /** The start of a trip put back after a reload: if it says "Current location", that may be hours and miles ago. */
 let startToRelocate: string | undefined;
-export const isRestoredStart = (id: string): boolean => id === startToRelocate;
+/** Whether this is that start. Asked once: after that the start is the user's. */
+export function takeRestoredStart(id: string): boolean {
+  const is = id === startToRelocate;
+  startToRelocate = undefined;
+  return is;
+}
 
 /** After a reload: put the trip and step back (and plan, when that is what the user was doing). */
 export function restoreTripAfterReload(): void {

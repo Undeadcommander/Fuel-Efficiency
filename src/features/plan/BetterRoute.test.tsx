@@ -12,6 +12,7 @@ it('says what the other route brings and what it costs', () => {
   expect(betterRouteText(shown, route(5760, 4.5))).toEqual({ title: 'Faster route: saves 4 min and $0.50' });
   expect(betterRouteText(shown, route(5760, 5.5))).toEqual({ title: 'Faster route: saves 4 min', but: 'costs $0.50 more' });
   expect(betterRouteText(shown, route(6300, 4.2))).toEqual({ title: 'Cheaper route: saves $0.80', but: 'takes 5 min longer' });
+  expect(betterRouteText(shown, route(6720, 4.89))).toBeUndefined(); // 11 cents for 12 minutes
   expect(betterRouteText(shown, route(6300, 6, 80))).toEqual({ title: 'More fun route', but: 'takes 5 min longer and costs $1.00 more' });
   expect(betterRouteText(shown, route(5990, 4.98, 51))).toBeUndefined();
 });
