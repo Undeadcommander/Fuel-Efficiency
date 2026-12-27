@@ -14,7 +14,7 @@ vi.mock('../api/client', () => ({
   },
 }));
 
-const { useAppStore, clearSessionRouteCache, clearEnrichmentCache, setRoutePrefetchEnabled, geometryKey, DEFAULT_PRICES, loadPlanEngine } = await import('./store');
+const { useAppStore, clearSessionRouteCache, clearEnrichmentCache, setRoutePrefetchEnabled, geometryKey, DEFAULT_PRICES, loadPlanEngine, keepTripOnLeave, restoreTripAfterReload } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
 const { DEFAULT_SIGNAL_SETTINGS } = await import('../shared/signals');
 const { loadDrivePlanView } = await import('../lazyScreens');
@@ -229,6 +229,83 @@ describe('streamed candidates', () => {
     expect(routesMock.mock.calls[1][2]?.onCandidate).toBeUndefined();
     // Two-phase refresh: phase 1 only (enrich happens separately).
     expect(routesMock.mock.calls[1][2]?.enrich).toBe('none');
+  });
+});
+
+describe('the route on screen stays', () => {
+  const app = () => useAppStore.getState();
+  /** Streams the routes one by one with the plan open, the one that suits the style least first. */
+  async function streamed() {
+    const full = bare();
+    routesMock.mockResolvedValueOnce(structuredClone(full));
+    await app().planRoutes();
+    const worst = app().routes.scored.at(-1)!.route.id;
+    clearSessionRouteCache();
+    useAppStore.setState({ step: 'plan', plan: undefined, routes: { status: 'idle', scored: [], userSelected: false } });
+    const d = deferred<RouteResponse>();
+    let send!: (c: RouteCandidate) => void;
+    routesMock.mockImplementationOnce((_b, _s, opts) => ((send = opts!.onCandidate!), d.promise));
+    const done = app().planRoutes();
+    await flush();
+    const first = full.candidates.find((c) => c.id === worst)!;
+    return { full, first, send: (c: RouteCandidate) => send(structuredClone(c)), finish: async (r = full) => (d.resolve(structuredClone(r)), await done, await flush()) };
+  }
+
+  it('when better ones and their stop signs arrive, and through a refresh', async () => {
+    const { full, first, send, finish } = await streamed();
+    send(first);
+    await flush();
+    for (const c of full.candidates) if (c !== first) send(c);
+    await finish();
+    expect(app().routes.scored[0]!.route.id).not.toBe(first.id);
+    expect(app().plan?.routeId).toBe(first.id);
+    expect(app().routes.userSelected).toBe(false);
+    routesMock.mockResolvedValueOnce(bare());
+    await app().planRoutes({ isRefresh: true });
+    expect(app().plan?.routeId).toBe(first.id);
+    // Another style is a new question.
+    app().restyle();
+    await flush();
+    expect(app().plan?.routeId).toBe(app().routes.scored[0]!.route.id);
+  });
+
+  it('when the full answer has it under another name', async () => {
+    const { full, first, send, finish } = await streamed();
+    send(first);
+    await flush();
+    const renamed = { ...full, candidates: full.candidates.map((c) => (c === first ? { ...c, id: 'copy', label: 'Via another road' } : c)) };
+    await finish(renamed);
+    expect(app().plan?.routeId).toBe('copy');
+  });
+
+  it('after a reload: the plan opens on it, not on the first to arrive', async () => {
+    const { full, first, send, finish } = await streamed();
+    send(first);
+    await finish();
+    app().selectRoute(first.id);
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', { sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) } });
+    keepTripOnLeave();
+    clearSessionRouteCache();
+    useAppStore.setState({ step: 'route', waypoints: [], plan: undefined, routes: { status: 'idle', scored: [], userSelected: false } });
+    const d = deferred<RouteResponse>();
+    let again!: (c: RouteCandidate) => void;
+    routesMock.mockImplementationOnce((_b, _s, opts) => ((again = opts!.onCandidate!), d.promise));
+    restoreTripAfterReload();
+    vi.unstubAllGlobals();
+    await flush();
+    expect(app().step).toBe('plan');
+    again(structuredClone(full.candidates.find((c) => c !== first)!));
+    await flush();
+    expect(app().plan).toBeUndefined();
+    again(structuredClone(first));
+    await flush();
+    expect(app().plan?.routeId).toBe(first.id);
+    d.resolve(structuredClone(full));
+    await flush();
+    await vi.waitFor(() => expect(app().routes.streaming).toBe(false));
+    expect(app().plan?.routeId).toBe(first.id);
+    expect(app().routes.userSelected).toBe(true);
   });
 });
 

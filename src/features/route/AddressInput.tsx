@@ -1,10 +1,11 @@
 /**
  * US-only address typeahead (ARIA combobox) for one waypoint slot (WORKSTREAM B).
- * Debounced search via /api/geocode/search, keyboard navigation, loading,
- * empty and error states.
+ * Debounced search via /api/geocode/search, with the places picked before shown at once (recentPlaces.ts); keyboard
+ * navigation, loading, empty and error states.
  */
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { searchAddresses } from './geocodeApi';
+import { clearRecentPlaces, matchingRecentPlaces, recentPlaces, rememberPlace, withRecentPlaces } from './recentPlaces';
 import type { GeocodeResult } from '../../shared/api';
 import type { LatLng, Waypoint } from '../../shared/types';
 import { knownOutsideUs, useUsBoundary } from '../../shared/usBoundaryLazy';
@@ -39,7 +40,15 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
   const hintId = `${uid}-hint`;
   const [text, setText] = useState(value.label);
   const [editing, setEditing] = useState(false);
-  const [results, setResults] = useState<GeocodeResult[]>([]);
+  const [recent, setRecent] = useState<GeocodeResult[]>([]);
+  /** The last search's results; they stay while the next one runs. */
+  const [found, setFound] = useState<GeocodeResult[]>([]);
+  // Found places go below the recent ones already shown, so nothing moves under the finger.
+  const results = useMemo(() => withRecentPlaces(recent, found), [recent, found]);
+  const setResults = (next: GeocodeResult[]) => {
+    setRecent([]);
+    setFound(next);
+  };
   const [status, setStatus] = useState<Status>('idle');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -70,9 +79,14 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
   const waitForBorder = typedCoords && usBorder === 'loading';
   useEffect(() => {
     const q = text.trim();
+    // Places picked before are there at once. None is active yet: Enter must not take one the user hasn't looked at.
+    const before = editing ? matchingRecentPlaces(q) : [];
+    setRecent(before);
+    setActive(-1);
+    if (before.length) openIfFocused();
     if (!editing || q.length < 2) {
       setStatus('idle');
-      setResults([]);
+      setFound([]);
       return;
     }
     const coordMatch = q.match(COORDS_RE);
@@ -98,14 +112,14 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
       searchAddresses(q, near, controller.signal).then(
         (r) => {
           if (controller.signal.aborted) return;
-          setResults(r);
+          setFound(r);
           setStatus('ready');
-          setActive(r.length ? 0 : -1);
+          setActive((i) => (i >= 0 && i < before.length ? i : before.length + r.length ? 0 : -1));
           openIfFocused();
         },
         () => {
           if (controller.signal.aborted) return;
-          setResults([]);
+          setFound([]);
           setStatus('error');
           openIfFocused();
         },
@@ -121,6 +135,7 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
   useEffect(() => () => window.clearTimeout(blurTimer.current), []);
 
   const choose = (r: GeocodeResult) => {
+    rememberPlace(r);
     onSelect(r);
     setText(r.label);
     setEditing(false);
@@ -128,18 +143,30 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
     setResults([]);
   };
 
+  /** The list an empty field opens with: it ends with a row that clears it. */
+  const clearable = results.length > 0 && !text.trim();
+  const rows = results.length + (clearable ? 1 : 0);
+  const forget = () => {
+    clearRecentPlaces();
+    setResults([]);
+    setOpen(false);
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!open && results.length) setOpen(true);
-      setActive((i) => (results.length ? (i + 1) % results.length : -1));
+      setActive((i) => (rows ? (i + 1) % rows : -1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setActive((i) => (results.length ? (i - 1 + results.length) % results.length : -1));
+      setActive((i) => (rows ? (i <= 0 ? rows : i) - 1 : -1));
     } else if (e.key === 'Enter') {
-      if (open && results.length) {
+      if (open && active >= 0 && active === results.length && clearable) {
         e.preventDefault();
-        choose(results[Math.max(0, active)]);
+        forget();
+      } else if (open && results[active]) {
+        e.preventDefault();
+        choose(results[active]);
       } else if (editing && text.trim() !== value.label.trim()) {
         // Don't submit the planner with a half-typed address.
         e.preventDefault();
@@ -194,7 +221,12 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
             onFocus={() => {
               focusedRef.current = true;
               window.clearTimeout(blurTimer.current);
-              if (editing && results.length) setOpen(true);
+              if (editing && results.length) return setOpen(true);
+              if (text.trim()) return;
+              const all = recentPlaces();
+              setRecent(all);
+              setActive(-1);
+              setOpen(all.length > 0);
             }}
             onBlur={() => {
               focusedRef.current = false;
@@ -216,7 +248,7 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
               ×
             </button>
           )}
-          {open && (status === 'error' || (status === 'ready' && results.length === 0)) && (
+          {open && results.length === 0 && (status === 'error' || status === 'ready') && (
             <div className="ai-list ai-msg" role="status">
               {status === 'error'
                 ? 'Address search is unavailable. Pick this point on the map.'
@@ -224,6 +256,11 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
             </div>
           )}
           <ul id={listId} role="listbox" aria-label={`${label} suggestions`} className="ai-list" hidden={!open || results.length === 0}>
+            {clearable && (
+              <li role="presentation" className="ai-opt-kind ai-list-head">
+                Recent
+              </li>
+            )}
             {results.map((r, i) => (
               <li
                 key={r.id}
@@ -239,6 +276,19 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
                 <span className="ai-opt-kind">{r.kind}</span>
               </li>
             ))}
+            {clearable && (
+              <li
+                id={`${listId}-${results.length}`}
+                role="option"
+                aria-selected={active === results.length}
+                className={`ai-opt ai-forget ${active === results.length ? 'is-active' : ''}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setActive(results.length)}
+                onClick={forget}
+              >
+                Clear recent places
+              </li>
+            )}
           </ul>
         </div>
         {actions}

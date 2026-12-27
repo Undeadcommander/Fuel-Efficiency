@@ -6,6 +6,7 @@ import type { Waypoint } from '../../shared/types';
 const searchAddresses = vi.fn();
 vi.mock('./geocodeApi', () => ({ searchAddresses: (...a: unknown[]) => searchAddresses(...a) }));
 
+const { recentPlaces, rememberPlace } = await import('./recentPlaces');
 const { AddressInput, SEARCH_DEBOUNCE_MS } = await import('./AddressInput');
 
 const EMPTY: Waypoint = { id: 'w1', kind: 'start', label: '', lat: NaN, lng: NaN };
@@ -13,6 +14,7 @@ const RESULTS = [{ id: 'g1', label: '1600 Pennsylvania Ave NW, Washington, DC', 
 
 beforeEach(() => {
   vi.useFakeTimers();
+  localStorage.clear();
   searchAddresses.mockReset();
   searchAddresses.mockResolvedValue(RESULTS);
 });
@@ -21,8 +23,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function mount() {
-  render(<AddressInput label="Start" value={EMPTY} onSelect={() => undefined} onClear={() => undefined} />);
+function mount(onSelect: (r: unknown) => void = () => undefined) {
+  render(<AddressInput label="Start" value={EMPTY} onSelect={onSelect} onClear={() => undefined} />);
   return screen.getByRole('combobox', { name: /start/i });
 }
 
@@ -62,5 +64,63 @@ describe('AddressInput suggestion list', () => {
     fireEvent.change(input, { target: { value: '1600 penns' } });
     await flushSearch();
     expect(input).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+describe('recent places', () => {
+  const HOME = { id: 'h', label: '12 Penn St, Newark, DE', kind: 'Address', lat: 39.68, lng: -75.75 };
+  const WORK = { id: 'w', label: 'Union Station, Baltimore, MD', kind: 'POI', lat: 39.3, lng: -76.6 };
+  const labels = () => screen.queryAllByRole('option').map((o) => o.textContent);
+  beforeEach(() => {
+    rememberPlace(WORK);
+    rememberPlace(HOME);
+  });
+
+  it('are there when an empty field is opened, the last one first, and can be cleared with the keyboard', () => {
+    const input = mount();
+    fireEvent.focus(input);
+    expect(labels()).toEqual(['12 Penn St, Newark, DEAddress', 'Union Station, Baltimore, MDPOI', 'Clear recent places']);
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input).toHaveAttribute('aria-expanded', 'false');
+    expect(recentPlaces()).toEqual([]);
+  });
+
+  it('match while typing, before any search, and stay on top of what is found', async () => {
+    const input = mount();
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'penn' } });
+    expect(labels()).toEqual(['12 Penn St, Newark, DEAddress']);
+    expect(searchAddresses).not.toHaveBeenCalled();
+    await flushSearch();
+    expect(labels()).toEqual(['12 Penn St, Newark, DEAddress', '1600 Pennsylvania Ave NW, Washington, DCAddress']);
+  });
+
+  it('are not taken by Enter until chosen or the search is done', async () => {
+    const onSelect = vi.fn();
+    const input = mount(onSelect);
+    fireEvent.change(input, { target: { value: 'penn' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSelect).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSelect).toHaveBeenCalledWith(HOME);
+  });
+
+  it('keep the last results up while the next search runs', async () => {
+    const input = mount();
+    fireEvent.change(input, { target: { value: '1600' } });
+    await flushSearch();
+    fireEvent.change(input, { target: { value: '1600 p' } });
+    expect(input).toHaveAttribute('aria-expanded', 'true');
+    expect(labels()).toHaveLength(1);
+  });
+
+  it('survive broken storage and hold each place once, eight at most', () => {
+    for (let i = 0; i < 10; i++) rememberPlace({ ...HOME, id: `x${i}`, label: `Place ${i}`, lat: 30 + i });
+    rememberPlace({ ...HOME, id: 'other', label: 'Place 9', lat: 39 });
+    expect(recentPlaces()).toHaveLength(8);
+    localStorage.setItem('throttle-coach.recent-places.v1', '{oops');
+    expect(recentPlaces()).toEqual([]);
   });
 });

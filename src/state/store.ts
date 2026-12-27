@@ -528,6 +528,33 @@ let settleStyle: (() => void) | undefined;
 const roadOf = (r: RouteCandidate) => `${r.flavor}|${r.label}`;
 const routeKey = (s: ScoredRoute | undefined) => (s ? roadOf(s.route) : '');
 
+const SHAPE_POINTS = 9;
+/** Points at even distances along a route: enough to know its road again among other routes. */
+function shapeOf(r: Pick<RouteCandidate, 'points' | 'lengthM'>): LatLng[] {
+  const out: LatLng[] = [];
+  let i = 0;
+  for (let k = 0; k < SHAPE_POINTS && r.points.length; k++) {
+    const at = (r.lengthM * k) / (SHAPE_POINTS - 1);
+    while (i < r.points.length - 1 && r.points[i]!.distanceM < at) i++;
+    out.push({ lat: r.points[i]!.lat, lng: r.points[i]!.lng });
+  }
+  return out;
+}
+/** The route that follows this road, give or take a side street (the server drops near copies when all have arrived). */
+function onShape(candidates: readonly RouteCandidate[], shape: readonly LatLng[]): RouteCandidate | undefined {
+  return candidates.find((c) => {
+    const other = shapeOf(c);
+    const near = Math.max(150, c.lengthM * 0.01);
+    return other.length === shape.length && other.every((p, i) => haversineM(p, shape[i]!) < near);
+  });
+}
+/** The same road in a later answer. `sameIds`: of the same request, so its routes keep their ids. */
+const findRoad = (candidates: readonly RouteCandidate[], r: RouteCandidate, sameIds: boolean) =>
+  (sameIds ? candidates.find((c) => c.id === r.id) : undefined) ?? candidates.find((c) => roadOf(c) === roadOf(r)) ?? onShape(candidates, shapeOf(r));
+
+/** The road that was on screen before the page was reloaded: its trip's plan opens on it again. */
+let wantedRoad: { inputsKey: string; shape: LatLng[]; picked: boolean } | undefined;
+
 const sameInput = (a: PlanComputeInput, b: PlanComputeInput) =>
   a.vehicle === b.vehicle &&
   a.style === b.style &&
@@ -589,6 +616,15 @@ export const useAppStore = create<AppState>()(
         morphSoon(loadDrivePlanView, open, 'screen', { dropped });
       };
 
+      /**
+       * The route on screen. It stays there while others arrive or its stop signs, lights and traffic change what is best:
+       * the plan offers the better one (BetterRoute.tsx) and never swaps itself. Not while the plan is still opening.
+       */
+      const held = (): RouteCandidate | undefined => {
+        const { selectedRouteId, scored, userSelected } = get().routes;
+        return opening && !userSelected ? undefined : scored.find((x) => x.route.id === selectedRouteId)?.route;
+      };
+
       /** What to plan with the car (or `vehicle`), style, prices and lights of this moment. */
       const withSettings = (candidates: RouteCandidate[], vehicle: VehicleProfile, preferRouteId?: string): PlanComputeInput => {
         const s = get();
@@ -596,8 +632,8 @@ export const useAppStore = create<AppState>()(
       };
 
       /**
-       * Re-applies cached enrichment to the routes on screen and re-scores when anything changed. Selection follows
-       * the usual rule: a route the user picked stays picked; otherwise the best route for the style is shown.
+       * Re-applies cached enrichment to the routes on screen and re-scores when anything changed. The route on screen
+       * stays (see `held`).
        */
       const applyEnrichmentToState = (): Promise<void> | undefined => {
         if (!planEngine) return undefined;
@@ -607,9 +643,8 @@ export const useAppStore = create<AppState>()(
           if (!resp || !cur.vehicle) return undefined;
           const candidates = resp.candidates.map((c) => withCachedEnrichment(c, cur.departAt));
           if (candidates.every((c, i) => c === resp.candidates[i])) return undefined;
-          const curSel = cur.routes.scored.find((x) => x.route.id === cur.routes.selectedRouteId)?.route;
-          const keep =
-            cur.routes.userSelected && curSel ? candidates.find((c) => c.id === curSel.id) ?? candidates.find((c) => roadOf(c) === roadOf(curSel)) : undefined;
+          const shown = held();
+          const keep = shown && findRoad(candidates, shown, true);
           return withSettings(candidates, cur.vehicle, keep?.id);
         };
         return planOff(planEngine, make, ({ scored, selectedRouteId, plan }, { candidates }) => {
@@ -1076,6 +1111,9 @@ export const useAppStore = create<AppState>()(
 
         // Progressive rendering: show (and start enriching) each route the moment it is streamed.
         const provisional: RouteCandidate[] = [];
+        // After a reload the plan waits for the road that was on screen, rather than opening on another one first.
+        if (wantedRoad && wantedRoad.inputsKey !== inputsKey) wantedRoad = undefined;
+        const wanted = isRefresh ? undefined : wantedRoad;
         let finished = false;
         let showing = false;
         let enrichedFirst = false;
@@ -1083,6 +1121,7 @@ export const useAppStore = create<AppState>()(
           if (finished || controller.signal.aborted || inflight !== controller || isRefresh || flavors) return;
           if (planInputsKey(get()) !== inputsKey) return;
           provisional.push(c);
+          if (wanted && !onShape(provisional, wanted.shape)) return;
           // One at a time: a route that arrives while the worker is busy is planned right after, with the others.
           if (showing) return;
           const pending = planOff(
@@ -1091,19 +1130,22 @@ export const useAppStore = create<AppState>()(
               if (finished || controller.signal.aborted || inflight !== controller || planInputsKey(get()) !== inputsKey) return undefined;
               const cur = get().routes;
               const candidates = provisional.map((x) => withCachedEnrichment(x, activeDepartAt));
-              const keepId = cur.streaming && cur.userSelected && cur.inputsKey === inputsKey ? cur.selectedRouteId : undefined;
-              return withSettings(candidates, activeVehicle, candidates.some((x) => x.id === keepId) ? keepId : undefined);
+              const shown = cur.streaming && cur.inputsKey === inputsKey ? held() : undefined;
+              const keep = shown ? candidates.find((x) => x.id === shown.id) : wanted && onShape(candidates, wanted.shape);
+              return withSettings(candidates, activeVehicle, keep?.id);
             },
             ({ scored, selectedRouteId, plan }, { candidates, preferRouteId }) => {
               showing = false;
               const fetchedAt = new Date().toISOString();
+              const before = get().routes;
+              const picked = before.streaming && before.inputsKey === inputsKey ? before.userSelected : Boolean(wanted?.picked);
               set({
                 routes: {
                   status: 'ready',
                   response: { candidates, fetchedAt, trafficSource: activeDepartAt ? 'tomtom-predicted' : 'tomtom-live', warnings: [] },
                   scored,
                   selectedRouteId,
-                  userSelected: preferRouteId !== undefined,
+                  userSelected: picked && preferRouteId !== undefined,
                   lastFetchedAt: fetchedAt,
                   inputsKey,
                   fetchedFor: activeReqSig,
@@ -1116,7 +1158,7 @@ export const useAppStore = create<AppState>()(
               openPlan();
               if (canTwoPhase && !enrichedFirst) {
                 enrichedFirst = true;
-                requestEnrichment([provisional[0]!], activeDepartAt, inputsKey);
+                requestEnrichment([provisional.find((x) => x.id === selectedRouteId) ?? provisional[0]!], activeDepartAt, inputsKey);
               }
             },
           );
@@ -1169,9 +1211,10 @@ export const useAppStore = create<AppState>()(
             // Geometry the app already enriched (an unchanged road on refresh, a streamed route) gets it back at once.
             const candidates = response.candidates.map((c) => withCachedEnrichment(c, activeDepartAt));
             const cur = get().routes;
-            const picked = cur.userSelected && (isRefresh || cur.streaming) ? cur.scored.find((s) => s.route.id === cur.selectedRouteId)?.route : undefined;
-            const keep =
-              picked && ((cur.streaming ? candidates.find((c) => c.id === picked.id) : undefined) ?? candidates.find((c) => roadOf(c) === roadOf(picked)));
+            // (A silent refresh follows a change of style, which asks for the best route again.)
+            const stays = cur.streaming || (isRefresh && (!silent || cur.userSelected));
+            const shown = stays ? held() : undefined;
+            const keep = shown ? findRoad(candidates, shown, Boolean(cur.streaming)) : wanted && onShape(candidates, wanted.shape);
             return withSettings(candidates, activeVehicle, keep?.id);
           };
           const pending = planOff(engine, make, ({ scored, selectedRouteId, plan }, { candidates, preferRouteId }) => {
@@ -1182,6 +1225,7 @@ export const useAppStore = create<AppState>()(
             });
             const shown: RouteResponse = { ...response, candidates, warnings: [...enrichWarnings] };
             const best = scored[0];
+            const picked = now.routes.streaming || isRefresh ? now.routes.userSelected : Boolean(wanted?.picked);
             const keep = preferRouteId !== undefined ? scored.find((s) => s.route.id === preferRouteId) : undefined;
 
             // A new (non-refresh) plan starts with a clean slate.
@@ -1206,12 +1250,14 @@ export const useAppStore = create<AppState>()(
                   message: `Traffic changed: "${best.route.label}" is now the best route for your style${keep && routeKey(keep) !== routeKey(best) ? ` (you're still on "${keep.route.label}"; tap it to switch)` : ''}.`,
                 };
               } else {
-                const delta = best.route.trafficDelayS - prevBest.route.trafficDelayS;
+                const shownNow = keep ?? best;
+                const before = curBefore.scored.find((s) => s.route.id === curBefore.selectedRouteId) ?? prevBest;
+                const delta = routeKey(shownNow) === routeKey(before) ? shownNow.route.trafficDelayS - before.route.trafficDelayS : 0;
                 if (Math.abs(delta) >= 120) {
                   trafficNotice = {
                     at,
                     kind: 'delay-changed',
-                    message: `Traffic ${delta > 0 ? 'worsened' : 'eased'}: ${Math.round(Math.abs(delta) / 60)} min ${delta > 0 ? 'more' : 'less'} delay on "${best.route.label}". Your drive plan was updated.`,
+                    message: `Traffic ${delta > 0 ? 'worsened' : 'eased'}: ${Math.round(Math.abs(delta) / 60)} min ${delta > 0 ? 'more' : 'less'} delay on "${shownNow.route.label}". Your drive plan was updated.`,
                   };
                 }
               }
@@ -1226,7 +1272,7 @@ export const useAppStore = create<AppState>()(
                 response: shown,
                 scored,
                 selectedRouteId,
-                userSelected: Boolean(keep),
+                userSelected: picked && Boolean(keep),
                 lastFetchedAt: shown.fetchedAt,
                 inputsKey,
                 fetchedFor: activeReqSig,
@@ -1235,6 +1281,7 @@ export const useAppStore = create<AppState>()(
               plan,
               trafficNotice,
             });
+            wantedRoad = undefined;
             if (!isRefresh) openPlan();
 
             if (needEnrich.length) enrichSelectedFirst(needEnrich, selectedRouteId, activeDepartAt, inputsKey);
@@ -1704,13 +1751,14 @@ export function applySavedAppSettings(raw: unknown): void {
 }
 
 // ---------------------------------------------------------------------------
-// Recovering from a code chunk that failed to load (see src/lazyImport.ts)
+// Keeping this tab's trip across a reload: the user's own, or one that recovers from a code chunk that failed to load
+// (see src/lazyImport.ts). Session storage: it ends with the tab and never leaves the device.
 // ---------------------------------------------------------------------------
 
 const RELOAD_TRIP_KEY = 'throttle-coach.reload-trip.v1';
 const RELOADED_AT_KEY = 'throttle-coach.chunk-reload-at.v1';
-/** A restore older than this belongs to some earlier visit. */
-const RELOAD_TRIP_MAX_AGE_MS = 2 * 60_000;
+/** A restore older than this belongs to some earlier visit. (Phones drop a tab in the background and reload it much later.) */
+const RELOAD_TRIP_MAX_AGE_MS = 12 * 3_600_000;
 /** At most one recovery reload per this window, so a chunk that is really gone can't cause a reload loop. */
 const RELOAD_COOLDOWN_MS = 30_000;
 
@@ -1722,6 +1770,8 @@ interface ReloadTrip {
   departAt?: string;
   departTimeZone?: string;
   autoPlan?: boolean;
+  /** The road of the plan on screen, and whether the user picked it. */
+  road?: { shape: LatLng[]; picked: boolean };
 }
 
 const STEPS: readonly Step[] = ['vehicle', 'style', 'route', 'plan', 'drives'];
@@ -1739,7 +1789,7 @@ export async function reloadKeepingTrip(
   if (typeof window === 'undefined') return false;
   // An explicit "Reload page": keep the trip and reload whatever the checks below would say.
   if (opts.force) {
-    saveTripForReload(opts.autoPlan);
+    recovering = saveTripForReload(opts.autoPlan);
     window.location.reload();
     return true;
   }
@@ -1762,9 +1812,11 @@ export async function reloadKeepingTrip(
   }
   if (!reachable || (opts.stillValid && !opts.stillValid())) return false;
   if (!saveTripForReload(opts.autoPlan)) return false;
+  recovering = true;
   try {
     window.sessionStorage.setItem(RELOADED_AT_KEY, String(Date.now()));
   } catch {
+    recovering = false;
     return false;
   }
   window.location.reload();
@@ -1773,9 +1825,14 @@ export async function reloadKeepingTrip(
 
 /** One reachability check at a time (a second caller just doesn't reload). */
 let reloadCheck: Promise<boolean> | undefined;
+/** The trip was just saved for a recovery reload, with what that should do: leaving the page must not save over it. */
+let recovering = false;
 
 function saveTripForReload(autoPlan?: boolean): boolean {
   const s = useAppStore.getState();
+  const inputsKey = planInputsKey(s);
+  const shown = s.routes.inputsKey === inputsKey ? s.routes.scored.find((x) => x.route.id === s.routes.selectedRouteId)?.route : undefined;
+  const road = shown ? { shape: shapeOf(shown), picked: s.routes.userSelected } : wantedRoad?.inputsKey === inputsKey ? wantedRoad : undefined;
   const trip: ReloadTrip = {
     at: Date.now(),
     step: s.step,
@@ -1784,6 +1841,7 @@ function saveTripForReload(autoPlan?: boolean): boolean {
     ...(s.departAt ? { departAt: s.departAt } : {}),
     ...(s.departTimeZone ? { departTimeZone: s.departTimeZone } : {}),
     ...(autoPlan ? { autoPlan: true } : {}),
+    ...(road ? { road: { shape: road.shape, picked: road.picked } } : {}),
   };
   try {
     window.sessionStorage.setItem(RELOAD_TRIP_KEY, JSON.stringify(trip));
@@ -1793,8 +1851,24 @@ function saveTripForReload(autoPlan?: boolean): boolean {
   }
 }
 
-/** After a recovery reload: put the trip and step back (and plan, when that is what the user was doing). */
+/** The page is being left, maybe to load again: keeps the trip, if there is anything to keep. */
+export function keepTripOnLeave(): void {
+  if (recovering) return;
+  const s = useAppStore.getState();
+  if (s.step !== 'route' || s.waypoints.some(isPoint) || s.fixedPath?.length) {
+    // Left while "Plan my drive" was working: it goes on.
+    if (saveTripForReload(s.step === 'route' && s.routes.status === 'loading')) return;
+  }
+  try {
+    window.sessionStorage.removeItem(RELOAD_TRIP_KEY); // an older one would come back instead
+  } catch {
+    // Storage blocked: nothing was kept.
+  }
+}
+
+/** After a reload: put the trip and step back (and plan, when that is what the user was doing). */
 export function restoreTripAfterReload(): void {
+  recovering = false;
   let raw: string | null;
   try {
     raw = window.sessionStorage.getItem(RELOAD_TRIP_KEY);
@@ -1818,15 +1892,27 @@ export function restoreTripAfterReload(): void {
       )
     : [];
   const fixedPath = Array.isArray(t.fixedPath) && t.fixedPath.every(isPoint) && t.fixedPath.length >= 2 ? t.fixedPath : undefined;
-  const departAt = typeof t.departAt === 'string' && Number.isFinite(Date.parse(t.departAt)) ? t.departAt : undefined;
+  // (A departure that has passed meanwhile becomes "leave now".)
+  const departAt = typeof t.departAt === 'string' && Date.parse(t.departAt) > Date.now() ? t.departAt : undefined;
   const store = useAppStore.getState();
   const departTimeZone = departAt && typeof t.departTimeZone === 'string' ? t.departTimeZone : undefined;
   if (waypoints.length || fixedPath) useAppStore.setState({ waypoints, fixedPath, departAt, departTimeZone });
   const step = STEPS.includes(t.step as Step) ? (t.step as Step) : 'route';
-  // A plan isn't kept across the reload: go back to the route step and re-plan (once there is a car: the trip can be
-  // filled in before choosing one).
-  store.setStep(step === 'plan' ? 'route' : step);
-  if ((t.autoPlan || step === 'plan') && !tripBasicProblem(useAppStore.getState())) void useAppStore.getState().planRoutes();
+  // The plan itself isn't kept: it is made again, where the user was looking at it. (Not without a car: the trip can be
+  // filled in before choosing one.)
+  const canPlan = !tripBasicProblem(useAppStore.getState());
+  store.setStep(step === 'plan' && !canPlan ? 'route' : step);
+  if (!canPlan || !(t.autoPlan || step === 'plan')) return;
+  const shape = t.road?.shape;
+  if (Array.isArray(shape) && shape.length === SHAPE_POINTS && shape.every(isPoint)) {
+    wantedRoad = { inputsKey: planInputsKey(useAppStore.getState()), shape, picked: t.road?.picked === true };
+  }
+  void useAppStore.getState().planRoutes();
 }
 
-if (typeof window !== 'undefined') restoreTripAfterReload();
+if (typeof window !== 'undefined') {
+  restoreTripAfterReload();
+  window.addEventListener('pagehide', keepTripOnLeave);
+  // A phone may drop a tab in the background without another word.
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && keepTripOnLeave());
+}

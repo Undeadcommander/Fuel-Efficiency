@@ -30,6 +30,7 @@ import { roadKey } from '../map/geometry';
 import { ScreenMap } from '../map/LazyRouteMap';
 import { placePoint, setSlotPoint } from '../route/TripFields';
 import { isFilled } from '../route/waypoints';
+import { BetterRoute } from './BetterRoute';
 import { CueSheet } from './CueSheet';
 import { CueTimeline } from './CueTimeline';
 import { buildLegs, type Leg } from './legs';
@@ -64,7 +65,7 @@ const COUNT_WORD = ['', 'One way', 'Two ways', 'Three ways', 'Four ways', 'Five 
 
 export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   // One shallow-compared subscription per group: re-render only when a field actually changes.
-  const { scored, status, error, refreshError, response, selectedRouteId, streaming } = useAppStore(
+  const { scored, status, error, refreshError, response, selectedRouteId, streaming, userSelected } = useAppStore(
     useShallow((s) => ({
       streaming: Boolean(s.routes.streaming),
       scored: s.routes.scored,
@@ -73,6 +74,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
       refreshError: s.routes.refreshError,
       response: s.routes.response,
       selectedRouteId: s.routes.selectedRouteId,
+      userSelected: s.routes.userSelected,
     })),
   );
   const { plan, vehicle, style, waypoints, departAt, departTimeZone, autoRefresh, signals, prices } = useAppStore(
@@ -121,6 +123,12 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   const loading = status === 'loading';
   const selected = scored.find((s) => s.route.id === (plan?.routeId ?? selectedRouteId));
   const controlsLoading = useControlsLoading(selected?.route);
+  // The plan stays on its route when a better one turns up; that one is offered instead, unless the user picked theirs.
+  // Without their stop signs and lights the two can't be compared yet.
+  const best = scored[0];
+  const other = !userSelected && selected && best && best !== selected ? best : undefined;
+  const otherLoading = useControlsLoading(other?.route);
+  const comparing = streaming || Boolean(other && (controlsLoading || otherLoading));
   const level = levelById(style.levelId);
 
   const retryControls = useAppStore((s) => s.retryControls);
@@ -331,10 +339,12 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   );
   const alerts = (
     <>
-      {streaming && (
+      {comparing ? (
         <p className="muted plan-streaming" role="status" aria-live="polite">
-          <span className="spinner" aria-hidden /> Comparing more routes. Your plan updates if a better one arrives.
+          <span className="spinner" aria-hidden /> Comparing more routes. Yours stays unless you switch.
         </p>
+      ) : (
+        other && selected && !stale && !loading && <BetterRoute shown={selected} better={other} onSwitch={pickRoute} />
       )}
       {stale && !loading && (
         <div className="alert info plan-nocontrols" role="status">

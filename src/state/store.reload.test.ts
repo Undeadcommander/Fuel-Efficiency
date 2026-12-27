@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isChunkLoadError } from '../lazyImport';
 import { CIVIC_2020 } from '../shared/fixtures/vehicles';
 import { DEFAULT_STYLE } from '../shared/style';
-import { reloadKeepingTrip, restoreTripAfterReload, useAppStore } from './store';
+import { keepTripOnLeave, reloadKeepingTrip, restoreTripAfterReload, useAppStore } from './store';
 
 const TRIP_KEY = 'throttle-coach.reload-trip.v1';
 const RELOADED_AT_KEY = 'throttle-coach.chunk-reload-at.v1';
@@ -121,7 +121,7 @@ describe('restoreTripAfterReload', () => {
     restoreTripAfterReload();
     const s = useAppStore.getState();
     expect(s.waypoints).toEqual(WAYPOINTS);
-    expect(s.step).toBe('route');
+    expect(s.step).toBe('plan'); // where the user was looking at it
     expect(planRoutes).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem(TRIP_KEY)).toBeNull();
   });
@@ -138,7 +138,7 @@ describe('restoreTripAfterReload', () => {
   it('ignores stale or malformed saves', () => {
     const planRoutes = vi.fn(async () => undefined);
     useAppStore.setState({ step: 'vehicle', waypoints: [], planRoutes });
-    sessionStorage.setItem(TRIP_KEY, JSON.stringify({ at: Date.now() - 10 * 60_000, step: 'route', waypoints: WAYPOINTS }));
+    sessionStorage.setItem(TRIP_KEY, JSON.stringify({ at: Date.now() - 13 * 3_600_000, step: 'route', waypoints: WAYPOINTS }));
     restoreTripAfterReload();
     sessionStorage.setItem(TRIP_KEY, '{not json');
     restoreTripAfterReload();
@@ -147,5 +147,44 @@ describe('restoreTripAfterReload', () => {
     const s = useAppStore.getState();
     expect(s.waypoints).toEqual([]);
     expect(planRoutes).not.toHaveBeenCalled();
+  });
+});
+
+describe("the user's own reload", () => {
+  beforeEach(restoreTripAfterReload); // a new page
+  const reload = () => {
+    window.dispatchEvent(new Event('pagehide'));
+    useAppStore.setState({ step: 'route', waypoints: [], departAt: undefined });
+    restoreTripAfterReload();
+  };
+
+  it('keeps the trip and the screen', () => {
+    useAppStore.setState({ step: 'vehicle' });
+    reload();
+    expect(useAppStore.getState()).toMatchObject({ step: 'vehicle', waypoints: WAYPOINTS });
+  });
+
+  it('goes on with a plan that was being made, and does not plan a trip nobody asked to', () => {
+    const planRoutes = vi.fn(async () => undefined);
+    useAppStore.setState({ planRoutes });
+    reload();
+    expect(planRoutes).not.toHaveBeenCalled();
+    useAppStore.setState({ routes: { status: 'loading', scored: [], userSelected: false } });
+    reload();
+    expect(planRoutes).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves nothing behind for an empty start screen, not even an older trip', () => {
+    keepTripOnLeave();
+    expect(sessionStorage.getItem(TRIP_KEY)).not.toBeNull();
+    useAppStore.setState({ waypoints: [{ id: 'a', kind: 'start', label: '', lat: NaN, lng: NaN }] });
+    keepTripOnLeave();
+    expect(sessionStorage.getItem(TRIP_KEY)).toBeNull(); // so skip.js shows the opening map's picture
+  });
+
+  it('leaves now when the departure has passed', () => {
+    useAppStore.setState({ departAt: new Date(Date.now() - 60_000).toISOString() });
+    reload();
+    expect(useAppStore.getState()).toMatchObject({ waypoints: WAYPOINTS, departAt: undefined });
   });
 });
