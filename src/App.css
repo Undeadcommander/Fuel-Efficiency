@@ -112,8 +112,8 @@
   }
 }
 /* After a reload: the screen as it was (public/opening-map/last-screen.js), over the app until that shows the same. */
-.last-screen:not(.last-screen-on) body {
-  visibility: hidden;
+.last-screen:not(.last-screen-on) {
+  display: none; /* nothing at all to paint, not even a background: the browser then keeps the old page up */
 }
 #last-screen {
   position: absolute;

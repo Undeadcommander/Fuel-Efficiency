@@ -49,6 +49,8 @@ async function load() {
 it('is back at once, and goes when the app shows the same with the map where it was', async () => {
   leave();
   await load();
+  // Until it is ready there must be nothing to paint, or the browser drops the old page and the screen flashes blank.
+  expect(readFileSync('src/App.css', 'utf8')).toMatch(/\.last-screen:not\(\.last-screen-on\) \{\s*display: none;/);
   expect(page.classList.contains('last-screen-on')).toBe(true);
   expect(box()!.textContent).toContain('2 h 6 min');
   expect(box()!.querySelector<HTMLElement>('.leaflet-map-pane')!.style.left).toBe('5px');

@@ -41,6 +41,14 @@ export function picture(from: Element): string {
     const style = el.getAttribute('style');
     if (style) el.setAttribute('data-style', style);
     for (const name of ['style', 'name', 'for', 'autofocus']) el.removeAttribute(name);
+    // The hills' shading is drawn, so there is no file to fetch again: it goes along, small.
+    const shading = real instanceof HTMLCanvasElement && real.closest('.rm-relief') && smallCopy(real);
+    if (shading) {
+      const img = document.createElement('img');
+      for (const { name, value } of [...el.attributes]) img.setAttribute(name, value);
+      img.src = shading;
+      el.replaceWith(img);
+    }
     if (el.tagName === 'IMG') el.setAttribute('decoding', 'sync');
   });
   for (const el of copy.querySelectorAll('script, iframe, canvas, dialog, [aria-modal="true"], [popover]')) el.remove();
@@ -52,6 +60,17 @@ export function picture(from: Element): string {
     else el.removeAttribute('id');
   }
   return copy.innerHTML.replace(/(url\((?:&quot;|["'])?|href=")#(?=[^)"'&])/g, '$1#last-');
+}
+
+/** At half the size, which soft hills don't show, and only if it is in view: this holds up leaving the page. */
+function smallCopy(canvas: HTMLCanvasElement): string | undefined {
+  const { left, top, right, bottom } = canvas.getBoundingClientRect();
+  if (!canvas.width || right <= 0 || bottom <= 0 || left >= window.innerWidth || top >= window.innerHeight) return undefined;
+  const small = document.createElement('canvas');
+  small.width = canvas.width / 2;
+  small.height = canvas.height / 2;
+  small.getContext('2d')?.drawImage(canvas, 0, 0, small.width, small.height);
+  return small.toDataURL('image/webp', 0.6);
 }
 
 export function keepScreen(): void {
@@ -87,6 +106,7 @@ export function watchLastScreen(): void {
     // The map then shows the whole trip.
   }
   const hadMap = box.querySelector('.leaflet-container') !== null;
+  const hadHills = box.querySelector('.rm-relief img') !== null;
   let before = '';
   let upSince = 0;
   const timer = window.setInterval(() => {
@@ -96,10 +116,11 @@ export function watchLastScreen(): void {
     if (waiting || (hadMap && !shownMap.current)) return;
     upSince ||= performance.now();
     const late = performance.now() - upSince > TILES_MS;
-    const tiles = [...root().querySelectorAll('.leaflet-tile-pane img')];
+    const tiles = [...root().querySelectorAll<HTMLElement>('.leaflet-tile-pane .leaflet-tile')];
+    const there = tiles.length > 0 && (!hadHills || tiles.some((t) => t.tagName === 'CANVAS')) && tiles.every(tileUp);
     const pane = root().querySelector<HTMLElement>('.leaflet-map-pane');
     const now = `${pane?.style.transform}|${tiles.length}|${root().querySelectorAll('*').length}`;
-    const still = now === before && (!hadMap || tiles.length > 0) && tiles.every((t) => t.classList.contains('leaflet-tile-loaded')) && !root().querySelector('[aria-busy="true"]') && !moving();
+    const still = now === before && (!hadMap || there) && !root().querySelector('[aria-busy="true"]') && !moving();
     before = now;
     if (!still && !late) return;
     if (view && !late) {
@@ -117,6 +138,9 @@ export function watchLastScreen(): void {
     window.setTimeout(gone, FADE_MS + 100);
   }, POLL_MS);
 }
+
+/** Loaded, and faded in. */
+const tileUp = (tile: HTMLElement) => tile.classList.contains('leaflet-tile-loaded') && Number(tile.style.opacity || 1) === 1;
 
 /** Something in the app is still coming in (a spinner goes on forever and doesn't count). */
 const moving = () =>

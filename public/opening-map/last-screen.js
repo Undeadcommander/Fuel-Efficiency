@@ -59,7 +59,13 @@
         if (!img.complete) tiles.push(img.decode().catch(function () {}));
       });
       Promise.race([Promise.all(tiles), new Promise(function (r) { setTimeout(r, 120); })]).then(function () {
+        if (!page.classList.contains('last-screen')) return; // over already
         page.classList.add('last-screen-on');
+        each('[data-scroll]', function (el) {
+          var at = el.getAttribute('data-scroll').split(',');
+          el.scrollTop = +at[0];
+          el.scrollLeft = +at[1];
+        });
         requestAnimationFrame(function () {
           setTimeout(painted);
         });
@@ -67,11 +73,6 @@
       });
     };
     document.body.appendChild(box);
-    each('[data-scroll]', function (el) {
-      var at = el.getAttribute('data-scroll').split(',');
-      el.scrollTop = +at[0];
-      el.scrollLeft = +at[1];
-    });
     // Styles that don't come soon are not in the cache: no use waiting for them.
     setTimeout(function () {
       if (!styled) end();
