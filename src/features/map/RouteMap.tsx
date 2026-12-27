@@ -64,7 +64,7 @@ import {
 } from './geometry';
 import { NARROW_QUERY } from '../drives/useIsNarrow';
 import { prefersReducedMotion, useIsDark, useMapProviders } from './mapEnv';
-import { markMapDrawn } from './mapDrawn';
+import { markMapDrawn, markMapLeftOpening, markMapPainted } from './mapDrawn';
 import { ReliefLayer } from './ReliefLayer';
 import { typing } from '../../shell/typing';
 import { cutDissolve, dissolveTo, dissolving, guardGlide, isMapKey, onTileError, unguard } from './motion';
@@ -393,7 +393,17 @@ function RouteMapImpl({
   // The traffic-flow overlay waits for the basemap's first load (or a short fallback) so the basemap tiles get
   // the connections first; its default on/off state is unchanged.
   const [basemapLoaded, setBasemapLoaded] = useState(false);
-  const basemapHandlers = useMemo(() => ({ load: () => setBasemapLoaded(true), tileerror: onTileError }), []);
+  const basemapHandlers = useMemo(() => {
+    let drawn: unknown; // the layer that has a tile: Leaflet's `load` also comes when every tile failed
+    return {
+      tileload: (e: L.TileEvent) => void (drawn = e.target),
+      load: (e: L.LeafletEvent) => {
+        setBasemapLoaded(true);
+        if (drawn === e.target) markMapPainted();
+      },
+      tileerror: onTileError,
+    };
+  }, []);
   const basemapMounted = providers.status === 'ready';
   useEffect(() => {
     if (basemapLoaded || !basemapMounted) return;
@@ -487,6 +497,7 @@ function RouteMapImpl({
           <MapButtons position={zoomPosition} />
           <SmoothWheelZoom />
           <AutoResize />
+          <OpeningWatch elsewhere={Boolean(start.bounds ?? initialCenter)} />
           <MapillaryAttribution active={usesMapillary} />
           {/* No basemap until /api/health has answered: the map background shows, and no tiles are requested
               from a provider that is about to be replaced. */}
@@ -1225,7 +1236,7 @@ function AutoResize() {
       map.invalidateSize({ pan: false });
       // A panel folding away moves the map's left edge: what is on the map stays where it was on the screen.
       const left = el.getBoundingClientRect().left;
-      if (Math.abs(left - lastLeft) >= 1) map.panBy([left - lastLeft, 0], { animate: false });
+      if (Math.abs(left - lastLeft) >= 1) map.panBy([left - lastLeft, 0], { animate: false, noMoveStart: true });
       lastLeft = left;
     };
     const ro = new ResizeObserver(fit);
@@ -1238,6 +1249,17 @@ function AutoResize() {
       ro.disconnect();
       document.removeEventListener('focusout', done);
     };
+  }, [map]);
+  return null;
+}
+
+/** Reports when the map leaves the country view it opens with (`mapLeftOpening`). Before `FitView`, whose first move counts. */
+function OpeningWatch({ elsewhere }: { elsewhere: boolean }) {
+  const map = useMap();
+  useEffect(() => {
+    if (elsewhere) return markMapLeftOpening();
+    map.on('movestart zoomstart', markMapLeftOpening);
+    return () => void map.off('movestart zoomstart', markMapLeftOpening);
   }, [map]);
   return null;
 }
