@@ -119,6 +119,14 @@ it('is left out when a reload brings back a trip, and with broken storage shows'
   expect(skipped()).toBe(false);
 });
 
+it('is left out when a reload opens the map where the user had moved it', () => {
+  sessionStorage.setItem('throttle-coach.map-view.v1', JSON.stringify({ at: Date.now() }));
+  expect(skipped()).toBe(true);
+  sessionStorage.setItem('throttle-coach.map-view.v1', JSON.stringify({ at: Date.now() - 3_600_001 }));
+  expect(skipped()).toBe(false);
+  sessionStorage.clear();
+});
+
 it('shows again once the cache was emptied, though the note is still there', () => {
   localStorage.setItem('throttle-coach.opening-map.v1', JSON.stringify({ located: true }));
   const src = 'https://x.test/opening-map/skip.js?v=2';

@@ -66,6 +66,7 @@ import { prefetchDisallowed } from '../../lazyImport';
 import { NARROW_QUERY } from '../drives/useIsNarrow';
 import { prefersReducedMotion, reducedMotionSetting, useIsDark, useMapProviders } from './mapEnv';
 import { mapPainted, markMapDrawn, markMapLeftOpening, markMapPainted, shownMap, type MapView } from './mapDrawn';
+import { keptView, keptViewUsed } from './keptView';
 import { ReliefLayer } from './ReliefLayer';
 import { typing } from '../../shell/typing';
 import { cutDissolve, dissolveTo, dissolving, guardGlide, isMapKey, onTileError, unguard } from './motion';
@@ -457,7 +458,9 @@ function RouteMapImpl({
   // Once routes are drawn the search area is only context: no tint over the map.
   const areaClass = routes.length ? 'rm-area rm-area--done' : 'rm-area';
 
-  const start = useMemo((): { bounds?: L.LatLngBounds; center?: L.LatLng; zoom?: number } => {
+  const start = useMemo((): { bounds?: L.LatLngBounds; center?: L.LatLng; zoom?: number; kept?: MapView } => {
+    const kept = keptView();
+    if (kept) return { center: L.latLng(kept.lat, kept.lng), zoom: kept.zoom, kept };
     const b = boundsOf(routes, [...placed, ...(guidePath ?? []), ...(!routes.length && areaFit ? areaFit : [])]);
     if (b) return { bounds: L.latLngBounds([b.south, b.west], [b.north, b.east]) };
     return emptyView(initialCenter, inset);
@@ -501,7 +504,7 @@ function RouteMapImpl({
           <MapButtons position={zoomPosition} />
           <SmoothWheelZoom />
           <AutoResize />
-          <OpeningWatch elsewhere={Boolean(start.bounds ?? initialCenter)} />
+          <OpeningWatch elsewhere={Boolean(start.bounds ?? start.kept ?? initialCenter)} />
           <MapillaryAttribution active={usesMapillary} />
           {/* No basemap until /api/health has answered: the map background shows, and no tiles are requested
               from a provider that is about to be replaced. */}
@@ -641,7 +644,7 @@ function RouteMapImpl({
             })}
           </ViewportProvider>
 
-          <FitView startedEmpty={!start.bounds} routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} focus={focusRoute} inset={inset} initialCenter={initialCenter} screen={screen} backdrop={backdrop} hold={activeCueId !== undefined} />
+          <FitView startedEmpty={!start.bounds && !start.kept} startedAt={start.kept} routes={routes} waypoints={placed} guidePath={guidePath} areaCorners={areaFit} focus={focusRoute} inset={inset} initialCenter={initialCenter} screen={screen} backdrop={backdrop} hold={activeCueId !== undefined} />
           {(onMapClick || onSelectRoute) && !onAreaDraw && (
             <MapTapHandler
               key={screen}
@@ -1513,6 +1516,7 @@ function MapButtons({ position }: { position: L.ControlPosition }) {
 /** Fits the view when the visible target extent changes; with only waypoints, moves only if one is off screen or the view is far wider than the points. */
 function FitView({
   startedEmpty,
+  startedAt,
   routes,
   waypoints,
   guidePath,
@@ -1526,6 +1530,8 @@ function FitView({
 }: {
   /** The map was made with nothing to show. */
   startedEmpty: boolean;
+  /** After a reload the map was made where the user had moved it. */
+  startedAt?: MapView;
   routes: RouteCandidate[];
   waypoints: Waypoint[];
   guidePath?: LatLng[];
@@ -1567,11 +1573,44 @@ function FitView({
   const prevCount = useRef(startedEmpty ? 0 : waypoints.length);
   // A panel or strip opening beside the map changes its size after the fit. Fit again then, unless the user has
   // moved the map since.
-  const moved = useRef(false);
+  const moved = useRef(Boolean(startedAt));
+  /**
+   * What comes back by itself after a reload (the plan, the drives, a newer location) leaves the map where the user had it.
+   * `about`: what it showed then, until that is back. `acted`: the user has done something else than move the map.
+   */
+  const kept = useRef(startedAt && { about: startedAt.about === fitKey ? undefined : startedAt.about, acted: false });
+  const staysPut = () => {
+    const k = kept.current;
+    if (!k) return false;
+    if (k.about === fitKey) k.about = undefined;
+    else if (k.acted) {
+      kept.current = undefined;
+      return false;
+    }
+    moved.current = true;
+    untouched.current = false;
+    return true;
+  };
+  useEffect(() => {
+    keptViewUsed();
+    if (!kept.current) return;
+    const el = map.getContainer();
+    const onAct = (e: Event) => {
+      const at = e.target instanceof Element ? e.target : undefined;
+      const inMap = at && el.contains(at);
+      // (In the map a click counts, which places a point or picks a road, but not its zoom buttons.)
+      if (kept.current && (e.type === 'click' ? inMap && !at.closest('.leaflet-control') : !inMap)) kept.current.acted = true;
+    };
+    const types = ['pointerdown', 'keydown', 'click'] as const;
+    for (const type of types) window.addEventListener(type, onAct, true);
+    return () => types.forEach((type) => window.removeEventListener(type, onAct, true));
+  }, [map]);
+  const about = useRef(fitKey);
+  about.current = kept.current?.about ?? fitKey;
   const refit = useRef<() => void>(() => {});
   const near = useRef(initialCenter);
   /** Nothing has been fitted yet: the map shows the country, or the surroundings of `near`. */
-  const untouched = useRef(mode === 'waypoints' && !waypoints.length);
+  const untouched = useRef(!startedAt && mode === 'waypoints' && !waypoints.length);
   /** The picked route still on screen, until the whole set changes. */
   const focused = useRef<string | undefined>(undefined);
   const focusBounds = () => {
@@ -1615,7 +1654,7 @@ function FitView({
   });
   useEffect(() => {
     const mine = {
-      view: () => ({ lat: map.getCenter().lat, lng: map.getCenter().lng, zoom: map.getZoom(), moved: moved.current }),
+      view: () => ({ lat: map.getCenter().lat, lng: map.getCenter().lng, zoom: map.getZoom(), moved: moved.current, about: about.current }),
       show: ({ lat, lng, zoom, moved: byUser }: MapView) => {
         moved.current = byUser;
         map.setView([lat, lng], zoom, { animate: false });
@@ -1714,7 +1753,10 @@ function FitView({
     glideTo(map, map.unproject(map.project(toLL(near.current ?? US_CENTER), z).add(coveredShift(inset)), z), z);
   };
   useEffect(() => {
-    const recenter = () => arrive.current(true);
+    const recenter = () => {
+      kept.current = undefined;
+      arrive.current(true);
+    };
     map.on('recenter', recenter);
     return () => void map.off('recenter', recenter);
   }, [map]);
@@ -1725,6 +1767,7 @@ function FitView({
     prevMode.current = mode;
     prevCount.current = waypoints.length;
     focused.current = undefined;
+    if (staysPut()) return;
     // Once the new screen's cards have been measured.
     arriving.current = true;
     const timer = window.setTimeout(() => {
@@ -1747,6 +1790,7 @@ function FitView({
     focused.current = undefined;
     const draggedAt = pinDragged.get(map);
     pinDragged.delete(map);
+    if (staysPut()) return;
     if (draggedAt !== undefined && performance.now() - draggedAt < 200 && sameCount) {
       moved.current = true;
       resized.current = false;
@@ -1808,6 +1852,7 @@ function FitView({
   useEffect(() => {
     if (!focus) return;
     focused.current = focus.id;
+    if (kept.current && !kept.current.acted) return;
     const b = focusBounds();
     if (!b) return;
     moved.current = false;

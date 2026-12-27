@@ -18,6 +18,9 @@
       });
     }
     if (sessionStorage.getItem('throttle-coach.reload-trip.v1')) return skip();
+    // Where the user had moved the map (src/features/map/keptView.ts): it opens there.
+    var view = JSON.parse(sessionStorage.getItem('throttle-coach.map-view.v1'));
+    if (view && Date.now() - view.at < 3600000) return skip();
     var me = document.currentScript && performance.getEntriesByName(document.currentScript.src)[0];
     if (me && me.transferSize > me.encodedBodySize) return; // (a mere "not changed" answer is smaller than the file)
     var opened = JSON.parse(localStorage.getItem('throttle-coach.opening-map.v1')) || {};

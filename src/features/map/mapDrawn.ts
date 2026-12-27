@@ -25,6 +25,8 @@ export interface MapView {
   zoom: number;
   /** By the user, so the map leaves it alone. */
   moved: boolean;
+  /** What the map was about (`fitKey`). */
+  about?: string;
 }
 /** The map, for a reload (lastScreen.ts): what it shows, and back there. */
 export const shownMap: { current?: { view: () => MapView; show: (view: MapView) => void } } = {};
