@@ -20,6 +20,7 @@ function start(still = L.point(200, 300), zoom = 4, pin: L.LatLngTuple = [39, -9
   document.body.append(box);
   const map = L.map(box, { center: [39, -95], zoom, zoomSnap: 0 });
   vi.spyOn(map, 'getSize').mockImplementation(() => L.point(400, 800)); // Leaflet changes the point it gets
+  L.tileLayer('/soft/{z}/{x}/{y}.png', { zIndex: 0 }).addTo(map); // the soft map under the basemap: never drawn from
   L.tileLayer('/t/{z}/{x}/{y}.png').addTo(map);
   images.length = 0;
   L.marker(pin).addTo(map);
@@ -37,6 +38,7 @@ const run = (go: (t: number) => boolean, from: number, to: number) => {
 it('asks for the levels on the way at once, and is there in under two seconds', () => {
   const { go, scale } = start();
   const levels = new Set(images.map((i) => Number(i.src.split('/').at(-3))));
+  expect(images.every((i) => i.src.includes('/t/'))).toBe(true);
   expect(levels.has(12)).toBe(true);
   expect(levels.size).toBeGreaterThanOrEqual(4);
   images.forEach((i) => i.onload!(new Event('load')));

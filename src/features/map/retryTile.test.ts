@@ -79,4 +79,9 @@ it('covers a failed basemap tile with a coarser one until it loads or unloads', 
   host.append(img3);
   retryTile({ tile: img3, coords, target: flow } as unknown as L.TileErrorEvent);
   expect(host.querySelector('.rm-tile-fallback')).toBeNull();
+
+  // Nor does the soft map under it: its tiles are numbered two zooms out.
+  const backing = L.tileLayer('/t/{z}/{x}/{y}.png', { zIndex: 0, zoomOffset: -2 });
+  retryTile({ tile: img3, coords, target: backing } as unknown as L.TileErrorEvent);
+  expect(host.querySelector('.rm-tile-fallback')).toBeNull();
 });

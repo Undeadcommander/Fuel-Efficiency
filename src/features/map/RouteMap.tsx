@@ -62,9 +62,10 @@ import {
   thinForDisplay,
   type Bounds,
 } from './geometry';
+import { prefetchDisallowed } from '../../lazyImport';
 import { NARROW_QUERY } from '../drives/useIsNarrow';
 import { prefersReducedMotion, useIsDark, useMapProviders } from './mapEnv';
-import { markMapDrawn, markMapLeftOpening, markMapPainted } from './mapDrawn';
+import { mapPainted, markMapDrawn, markMapLeftOpening, markMapPainted } from './mapDrawn';
 import { ReliefLayer } from './ReliefLayer';
 import { typing } from '../../shell/typing';
 import { cutDissolve, dissolveTo, dissolving, guardGlide, isMapKey, onTileError, unguard } from './motion';
@@ -524,6 +525,7 @@ function RouteMapImpl({
                 eventHandlers={basemapHandlers}
               />
             ))}
+          {basemapMounted && <Preload tomtom={providers.tomtom} dark={dark} />}
           {/* Like the traffic overlay, the hills wait for the basemap. */}
           {basemapMounted && basemapLoaded && <ReliefLayer dark={dark} />}
           {flow && (
@@ -1261,6 +1263,27 @@ function OpeningWatch({ elsewhere }: { elsewhere: boolean }) {
     map.on('movestart zoomstart', markMapLeftOpening);
     return () => void map.off('movestart zoomstart', markMapLeftOpening);
   }, [map]);
+  return null;
+}
+
+/** Once the first view is there: tiles while a finger moves the map, and the soft map under the basemap (`BackingLayer.ts`; not with OpenStreetMap, whose tile policy has no room for it). */
+function Preload({ tomtom, dark }: { tomtom: boolean; dark: boolean }) {
+  const map = useMap();
+  useEffect(() => {
+    if (prefetchDisallowed()) return;
+    let alive = true;
+    let remove: (() => void) | undefined;
+    void mapPainted
+      .then(() => (alive ? import('./BackingLayer') : undefined))
+      .then(
+        (m) => void (alive && m && (remove = m.preload(map, tomtom ? api.tileUrl(dark ? 'basemap-night' : 'basemap') : undefined, onTileError))),
+        () => undefined,
+      );
+    return () => {
+      alive = false;
+      remove?.();
+    };
+  }, [map, tomtom, dark]);
   return null;
 }
 

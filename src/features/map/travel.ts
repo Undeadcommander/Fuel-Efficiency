@@ -49,7 +49,8 @@ export function travel(map: L.Map, old: HTMLElement, copy: HTMLElement, center: 
 
   let base: L.TileLayer | undefined;
   map.eachLayer((l) => {
-    if (l instanceof L.TileLayer && (l.options.zIndex ?? 1) < (base?.options.zIndex ?? 2)) base = l;
+    const at = l instanceof L.TileLayer ? (l.options.zIndex ?? 1) : 0; // 0: the soft map under the basemap
+    if (at > 0 && at < (base?.options.zIndex ?? 2)) base = l as L.TileLayer;
   });
   const levels: Level[] = [];
   const last = Math.round(zoom);

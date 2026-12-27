@@ -8,7 +8,7 @@ const MAX_UP = 3;
 
 /** Covers a failed basemap tile with a coarser one until it loads or leaves, so zooming back or switching themes leaves no hole. */
 function cover(img: HTMLImageElement, coords: L.Coords, layer: L.TileLayer & { _url?: string }): void {
-  if (!layer._url || (layer.options.zIndex ?? 1) > 1 || coords.z < 1 || !img.parentElement) return;
+  if (!layer._url || (layer.options.zIndex ?? 1) !== 1 || coords.z < 1 || !img.parentElement) return;
   covered.add(img);
   const sz = layer.getTileSize?.().x ?? 256;
   const wrap = document.createElement('div');

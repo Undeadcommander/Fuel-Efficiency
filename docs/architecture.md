@@ -75,6 +75,8 @@ Until the first basemap tiles are there, `index.html` shows a picture of the ope
 light or dark, drawn from open data by `scripts/build-opening-map.ts` (never from TomTom's map: its terms forbid keeping copies). It has to line up with
 `emptyView` in `RouteMap.tsx`: change the opening view, the start card's width or the sheet's sizes, and change `App.css` with it (`bootMap.test.ts` checks the numbers).
 `public/opening-map/skip.js` leaves the picture out before the first paint when the last visit opened at the user's location, or its tiles are under a day old.
+Under the TomTom basemap lies a soft copy of it two zooms out (`BackingLayer.ts`, zIndex 0), which shows where a fast move or a zoom out gets ahead of the sharp tiles. It comes after the first view (`mapPainted`), never on
+OpenStreetMap, Save-Data or 2G. The same file loads tiles during a drag on phones (`loadWhileMoving`), where Leaflet itself waits until the map stands still. Code that looks for "the basemap" must skip it (zIndex 0; its tile numbers are offset): see `travel.ts` and `retryTile.ts`.
 Every map shades the hills over the basemap (`src/features/map/ReliefLayer.tsx`, `relief.ts`): open elevation tiles through
 `/api/tiles/terrain` (the source sends no CORS headers), decoded by `src/shared/terrariumPng.ts` and shaded in a Web Worker (`relief.worker.ts`). Never read them back from a
 canvas: Brave alters those pixels, which turns into false peaks.
