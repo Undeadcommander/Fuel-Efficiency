@@ -116,7 +116,7 @@ describe('recent places', () => {
       const input = mount();
       fireEvent.focus(input);
       fireEvent.keyDown(input, { key: 'ArrowUp' });
-      expect(seen).toEqual(['Clear recent places']);
+      expect(seen.at(-1)).toBe('Clear recent places'); // (before that the list itself, as it opened)
     } finally {
       delete (Element.prototype as Partial<Element>).scrollIntoView;
     }

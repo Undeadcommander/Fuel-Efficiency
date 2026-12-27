@@ -188,6 +188,11 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   const road = route && roadKey(route);
   const rootRef = useRef<HTMLDivElement>(null);
   const sheet = useSheet(panelRef, narrow);
+  // All the way up, the sheet takes the place of the open list, which would lie over it.
+  const sheetFull = sheet.on && sheet.at === 'full';
+  useEffect(() => {
+    if (sheetFull) setRoutesOpen(false);
+  }, [sheetFull]);
   /** The panel, the strip and the top row float over the map (MapToggle.css). */
   const covered = useMemo(
     () => sheet.covered ?? { left: panelOpen ? 424 : 0, top: 156, bottom: stripOpen ? 290 : 16 },
@@ -539,7 +544,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
           zoomPosition="topright"
         />
         {scored.length > 0 && (
-          <section className={`float-card plan-routes ${routesOpen ? 'is-open' : ''} ${details && !narrow ? 'show-details' : ''}`} aria-labelledby="routes-h">
+          <section className={`float-card plan-routes ${routesOpen ? 'is-open' : ''} ${details && !narrow ? 'show-details' : ''}`} aria-labelledby="routes-h" onKeyDown={(e) => narrow && routesOpen && e.key === 'Escape' && setRoutesOpen(false)}>
             <ScrollThumb />
             <h2 id="routes-h" className="plan-routes-title">
               <button type="button" aria-expanded={routesOpen} onClick={() => setRoutesOpen((o) => !o)}>

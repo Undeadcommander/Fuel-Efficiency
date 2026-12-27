@@ -16,7 +16,7 @@ tells the user when they are in an unsupported area.
   at https://throttle-coach.pages.dev/ (Git-connected project `throttle-coach`, branch `main`, root `/`). Build
   command `npm ci && npm run typecheck && npm test && npm run catalog && npm run road-tiles && npm run build`, output `dist`, env
   `NODE_VERSION=22` and `VITE_API_BASE=<Worker URL>`. Security and cache headers (CSP, nosniff, Referrer-Policy,
-  Cache-Control) live in `public/_headers`; a new browser-side origin (API, tiles, images) must be added to its CSP.
+  Cache-Control) live in `public/_headers`; `public/404.html` must stay (without it missing files come back as the app and are cached); a new browser-side origin (API, tiles, images) must be added to its CSP.
   The API Worker `throttle-coach-api` deploys through **Workers Builds** (connected to the same repo, branch `main`;
   build `npm ci && npm run typecheck && npm test`, deploy `npm run worker:deploy`, which also applies D1 migrations;
   env `NODE_VERSION=22`; preview builds for other branches off), so

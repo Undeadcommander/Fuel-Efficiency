@@ -1112,6 +1112,8 @@
     left: 0;
     top: 0;
     width: 100%;
+    /* Paper is white, also when the screen is dark. */
+    color-scheme: light;
     color: CanvasText;
     background: Canvas;
     font-size: 11pt;

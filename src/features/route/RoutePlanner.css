@@ -330,6 +330,9 @@
     transition: none;
   }
 }
+.start-card .ai-list {
+  scroll-margin-bottom: 150px; /* clear of the card's foot */
+}
 .ai-opt {
   scroll-margin-bottom: 96px; /* clear of the card's "Plan my drive" row */
   display: flex;

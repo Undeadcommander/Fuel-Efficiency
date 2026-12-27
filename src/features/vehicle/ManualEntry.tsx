@@ -1,5 +1,6 @@
 /** Manual entry for cars fueleconomy.gov doesn't list (imports, very old, modified). */
 import { useId, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { type ManualVehicleInput, buildManualProfile } from '../../engine/vehicleProfile';
 import type { Drivetrain, Powertrain, TransmissionKind, VehicleClass, VehicleProfile } from '../../shared/types';
 import { SelectField } from '../../shell/SelectField';
@@ -127,8 +128,13 @@ export function ManualEntry({ prefill, onPick, submitLabel = 'Model my car' }: P
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const errs = validate(form);
+    if (Object.keys(errs).length) {
+      const form = e.currentTarget as HTMLElement;
+      flushSync(() => setErrors(errs));
+      form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      return;
+    }
     setErrors(errs);
-    if (Object.keys(errs).length) return;
     const num = (s: string) => (s === '' ? undefined : Number(s));
     const input: ManualVehicleInput = {
       year: Number(form.year),

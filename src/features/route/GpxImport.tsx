@@ -15,13 +15,13 @@ export interface ImportedPath {
   meta: GpxMeta;
 }
 
-/** Parses + validates a GPX document; throws an Error with a user-facing message. */
+/** Parses + validates a GPX document; throws a GpxParseError with a user-facing message. */
 export function importGpxText(xml: string, fileName: string): ImportedPath {
   const parsed = parseGpx(xml);
   const points = downsamplePath(parsed.points, MAX_FIXED_PATH_POINTS);
   const outside = points.find((p) => !isInUnitedStates(p));
   if (outside) {
-    throw new Error(
+    throw new GpxParseError(
       `This route leaves the United States near ${outside.lat.toFixed(3)}, ${outside.lng.toFixed(3)}. Route planning works only inside the US.`,
     );
   }

@@ -89,7 +89,7 @@ async function request<T>(path: string, init?: RequestInit & { signal?: AbortSig
     } catch {
       /* non-JSON error */
     }
-    throw new ApiRequestError(body.error ?? `The server had a problem (${res.status}). Please try again.`, res.status, body.code ?? 'HTTP_ERROR');
+    throw new ApiRequestError(typeof body.error === 'string' ? body.error : `The server had a problem (${res.status}). Please try again.`, res.status, body.code ?? 'HTTP_ERROR');
   }
   try {
     const body = (await res.json()) as T;
@@ -128,7 +128,7 @@ async function requestStreamed<T>(
     } catch {
       /* non-JSON error */
     }
-    throw new ApiRequestError(body.error ?? `The server had a problem (${res.status}). Please try again.`, res.status, body.code ?? 'HTTP_ERROR');
+    throw new ApiRequestError(typeof body.error === 'string' ? body.error : `The server had a problem (${res.status}). Please try again.`, res.status, body.code ?? 'HTTP_ERROR');
   }
   const type = res.headers?.get?.('content-type') ?? '';
   const reader = /ndjson/i.test(type) ? res.body?.getReader?.() : undefined;

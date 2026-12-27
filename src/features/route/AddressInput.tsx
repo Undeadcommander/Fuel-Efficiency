@@ -152,6 +152,11 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
     setOpen(false);
   };
 
+  // In a low window the start card's foot would cover it. (On a phone the sheet makes room for the keyboard itself.)
+  useEffect(() => {
+    if (open && rows && !window.matchMedia?.('(max-width: 860px)').matches) document.getElementById(listId)?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, rows, listId]);
+
   // The arrow keys can reach rows below what the list shows.
   const arrowed = useRef(false);
   useEffect(() => {

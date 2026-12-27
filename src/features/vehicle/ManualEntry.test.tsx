@@ -20,6 +20,12 @@ const choose = (field: string, option: string) => {
 const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Model my car' }));
 
 describe('ManualEntry powertrain switching', () => {
+  it('goes to the first field that has to be fixed', () => {
+    render(<ManualEntry onPick={vi.fn()} />);
+    submit();
+    expect(screen.getByLabelText(/^Year/)).toHaveFocus();
+  });
+
   it('drops single-speed when an EV pre-fill is switched to a gas engine', () => {
     const onPick = setup({ ...base, powertrain: 'electric', transmission: 'single-speed', drivetrain: 'rwd', vehicleClass: 'midsize' });
     choose('Powertrain', 'Gasoline');

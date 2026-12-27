@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LatLng } from '../../shared/types';
 import { haversineM } from '../../shared/geo';
+import { importGpxText } from './GpxImport';
 import { GpxParseError, downsamplePath, parseGpx, pathLengthM, simplifyPath } from './gpx';
 
 const SF_GPX_11_TWO_SEGMENTS = `<?xml version="1.0" encoding="UTF-8"?>
@@ -449,5 +450,13 @@ describe('parseGpx source fallback', () => {
   it('still reports a clear error when nothing yields two distinct points', () => {
     expect(() => parseGpx(`<gpx version="1.1"><trk><trkseg><trkpt lat="37.7" lon="-122.4"/></trkseg></trk></gpx>`)).toThrow(/at least 2 distinct/);
     expect(() => parseGpx(`<gpx version="1.1"></gpx>`)).toThrow(/no valid coordinates/);
+  });
+});
+
+describe('importGpxText', () => {
+  it('says so when the route is outside the United States, in the words the form shows', () => {
+    const paris = SF_GPX_11_TWO_SEGMENTS.replace(/lat="[\d.]+" lon="-[\d.]+"/g, 'lat="48.85" lon="2.35"').replace('lat="48.85"', 'lat="48.95"');
+    expect(() => importGpxText(paris, 'paris.gpx')).toThrow(GpxParseError);
+    expect(() => importGpxText(paris, 'paris.gpx')).toThrow(/leaves the United States/);
   });
 });

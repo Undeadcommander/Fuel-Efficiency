@@ -229,7 +229,10 @@ const CONTROL_NAME: Record<TrafficControlKind, string> = {
 };
 
 const iconCache = new Map<string, L.DivIcon>();
-function divIcon(key: string, html: string, width: number, height = width): L.DivIcon {
+function divIcon(key: string, html: string, w: number, h = w): L.DivIcon {
+  // Never harder to hit than 24 px: the drawing is centered in it.
+  const width = Math.max(24, w);
+  const height = Math.max(24, h);
   let icon = iconCache.get(key);
   if (!icon) {
     icon = L.divIcon({
