@@ -12,6 +12,8 @@ interface DrivesUiState {
   prefsOpen: boolean;
   /** On a phone: the area form was opened again after a search (it is always open before the first one). */
   areaOpen: boolean;
+  /** On a phone: the picked drive is open in place of the list (kept here for a reload only). */
+  pageOpen: boolean;
   /** Asks the top bar to open its Area. */
   askArea: boolean;
   /** Goes up each time the list is asked for from the top bar: the panel shows it, even if it was folded away. */
@@ -27,7 +29,7 @@ interface DrivesUiState {
   reset: () => void;
 }
 
-const FRESH = { tab: 'nearby' as DrivesTab, prefsOpen: false, areaOpen: false, askArea: false, shows: 0 };
+const FRESH = { tab: 'nearby' as DrivesTab, prefsOpen: false, areaOpen: false, pageOpen: false, askArea: false, shows: 0 };
 
 export const useDrivesUi = create<DrivesUiState>()((set) => ({
   ...FRESH,

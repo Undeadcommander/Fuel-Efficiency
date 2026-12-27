@@ -105,18 +105,20 @@ export function isCacheableDiscovery(response: DriveDiscoveryResponse): boolean 
   return !response.warnings.some((w) => /TomTom's twisty-road routing/.test(w));
 }
 
-/** A fresh cached response for this request, or undefined. The stored object is returned as is: treat it as read-only. */
-export function getCachedDiscovery(req: DriveDiscoveryRequest): DriveDiscoveryResponse | undefined {
+/** A fresh cached response for this request (or one up to `maxAgeMs` old), or undefined. The stored object is returned as is: treat it as read-only. */
+export function getCachedDiscovery(req: DriveDiscoveryRequest, maxAgeMs = DISCOVERY_CACHE_TTL_MS): DriveDiscoveryResponse | undefined {
   const list = load();
   const now = nowFn();
-  const fresh = list.filter((e) => now - e.at < DISCOVERY_CACHE_TTL_MS);
+  const fresh = list.filter((e) => now - e.at < maxAgeMs);
   if (fresh.length !== list.length) {
     entries = fresh;
     persist(fresh);
   }
   const key = discoveryCacheKey(req);
   const hit = fresh.find((e) => e.key === key);
-  return hit ? hit.response : undefined;
+  // The last one used goes last: `trimDiscoveryCache` keeps what is on screen.
+  if (hit) entries = [...fresh.filter((e) => e !== hit), hit];
+  return hit?.response;
 }
 
 /** Stores a response (most recent last), keeping at most DISCOVERY_CACHE_MAX_ENTRIES. */

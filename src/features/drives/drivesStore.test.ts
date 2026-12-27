@@ -6,7 +6,7 @@ import { MX5_2020 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE } from '../../shared/style';
 import type { DriveDiscoveryRequest, DriveDiscoveryResponse } from '../../shared/types';
 import { BACKGROUND_PREFETCH_DELAY_MS, keepDrivesOnLeave, restoreDrivesAfterReload, setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
-import { DISCOVERY_CACHE_TTL_MS, setDiscoveryCacheClock } from './discoveryCache';
+import { clearDiscoveryCache, DISCOVERY_CACHE_TTL_MS, setDiscoveryCacheClock } from './discoveryCache';
 import { usePreferencesStore } from './preferencesStore';
 import { getAreaRoadTiles, resetRoadTilesCache } from './roadTilesClient';
 import { encodeRoadTile, roadTileKey } from '../../shared/roadTiles';
@@ -344,6 +344,7 @@ describe('drivesStore across a reload', () => {
     restoreDrivesAfterReload();
     await vi.waitFor(() => expect(bringingBack.size).toBe(0));
   };
+
   afterEach(() => useAppStore.setState({ step: 'route', vehicle: undefined }));
 
   it('shows the same drives and the picked one, without asking the server', async () => {
@@ -358,6 +359,28 @@ describe('drivesStore across a reload', () => {
     expect(primaryCalls(discover)).toHaveLength(asked);
   });
 
+  it('keeps a changed form beside the drives of the last search, and asks the server for neither', async () => {
+    const before = await found();
+    const asked = primaryCalls(discover).length;
+    useDrivesStore.getState().setAvoidUnpaved(false);
+    useDrivesStore.getState().setRadiusMi(33);
+    await reload();
+    const now = useDrivesStore.getState();
+    expect(now.response?.drives.map((d) => d.id)).toEqual(before.drives.map((d) => d.id));
+    expect([now.avoidUnpaved, now.searchedAvoidUnpaved, now.radiusMi]).toEqual([false, true, 33]);
+    expect(primaryCalls(discover)).toHaveLength(asked);
+  });
+
+  it('brings back drives that have been on screen for longer than a new search would take from the cache', async () => {
+    await found();
+    const asked = primaryCalls(discover).length;
+    setDiscoveryCacheClock(() => Date.now() + 40 * 60_000);
+    await reload();
+    setDiscoveryCacheClock(undefined);
+    expect(useDrivesStore.getState().status).toBe('ready');
+    expect(primaryCalls(discover)).toHaveLength(asked);
+  });
+
   it('never searches on its own: not on another screen, nor for an area that was not searched', async () => {
     await found();
     const asked = primaryCalls(discover).length;
@@ -368,6 +391,7 @@ describe('drivesStore across a reload', () => {
     useAppStore.setState({ step: 'drives' });
     await found();
     useDrivesStore.getState().setCenter({ ...HERE, lat: HERE.lat + 0.5 });
+    clearDiscoveryCache();
     await reload();
     expect(useDrivesStore.getState().status).toBe('idle');
     expect(primaryCalls(discover)).toHaveLength(asked);

@@ -16,7 +16,7 @@ import { prefetchAreaWeather } from './conditions/areaWeather';
 import { pickSeedsFromTiles } from '../../engine/drives/roadTiles';
 import { peekAreaRoadTiles, prefetchAreaRoadTiles } from './roadTilesClient';
 import { isInUnitedStates } from '../../shared/usBoundary';
-import { milesToMeters } from '../../shared/units';
+import { metersToMiles, milesToMeters } from '../../shared/units';
 import { primeDriveEnergies } from '../../engine/drives/energyWorker/client';
 import { bringingBack, onLeave, useAppStore } from '../../state/store';
 import { useDrivesUi, type DrivesTab } from './drivesUiStore';
@@ -86,7 +86,8 @@ interface DrivesState {
   setStartAtCenter: (on: boolean) => void;
   select: (driveId: string | undefined) => void;
   /** Runs one search for the current area; a search already in flight is aborted first. */
-  search: (vehicle: VehicleProfile, style: DrivingStyle) => Promise<void>;
+  /** `cachedOnly`: does nothing when the answer is not in this tab's cache. */
+  search: (vehicle: VehicleProfile, style: DrivingStyle, cachedOnly?: boolean) => Promise<void>;
   /** Retries or fetches the missing complementary variant for the current settled search. */
   retryPrefetch: (vehicle: VehicleProfile, style: DrivingStyle) => Promise<void>;
   /** Aborts any in-flight background prefetch without touching the primary search. */
@@ -122,7 +123,8 @@ const idlePrefetchIfLoading = (s: DrivesState) =>
 /** Cache lookups try each request (settled area first, then the area as the user asked for it). */
 const cacheGet = (reqs: readonly DriveDiscoveryRequest[]): DriveDiscoveryResponse | undefined => {
   for (const r of reqs) {
-    const hit = getCachedDiscovery(r);
+    // After a reload the drives that were on screen come back, however long they had been there.
+    const hit = getCachedDiscovery(r, bringingBack.has('drives') ? Infinity : undefined);
     if (hit) return adaptCachedResponse(hit, r);
   }
   return undefined;
@@ -308,7 +310,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
   },
   select: (selectedDriveId) => set({ selectedDriveId }),
 
-  search: async (vehicle, style) => {
+  search: async (vehicle, style, cachedOnly) => {
     const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter } = get();
     if (!center) return;
     const primaryAvoidPopulated = !usePreferencesStore.getState().prefs.allowPopulated;
@@ -331,6 +333,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
       avoidPopulated: primaryAvoidPopulated,
       startAtCenter: reqStartAtCenter,
     };
+    if (cachedOnly && !cacheGet([primaryReq])) return void (inflight = undefined);
     // The area's weather, alerts and road tiles load alongside the search (they don't depend on the drives), so the
     // risk score and scenic stops can show with the results.
     prefetchAreaWeather(primaryReq.area);
@@ -485,29 +488,59 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
 const RELOAD_DRIVES_KEY = 'throttle-coach.reload-drives.v1';
 const RELOAD_DRIVES_MAX_AGE_MS = 3_600_000;
 
+type AreaForm = Pick<DrivesState, 'center' | 'bounds' | 'drawnRadiusM' | 'radiusMi' | 'avoidUnpaved' | 'startAtCenter'>;
+
 interface ReloadDrives {
   at: number;
-  area: Pick<DrivesState, 'center' | 'bounds' | 'drawnRadiusM' | 'radiusMi' | 'avoidUnpaved' | 'startAtCenter'>;
-  /** The drives of this very area were there, or on their way. */
-  searched: boolean;
+  area: AreaForm;
+  /** What the drives on screen were searched with, or those on their way. The form may have been changed since. */
+  searched?: AreaForm;
+  /** The form as it is: may be searched again if the cache has no answer. */
+  same: boolean;
   selectedDriveId?: string;
   tab: DrivesTab;
   prefsOpen: boolean;
+  areaOpen: boolean;
+  pageOpen: boolean;
+}
+
+/** Whether both ask for the same drives. */
+function sameSearch(a: AreaForm, b: AreaForm): boolean {
+  const asked = (f: AreaForm) => [
+    ...(f.bounds ? [f.bounds.south, f.bounds.west, f.bounds.north, f.bounds.east] : [f.center?.lat ?? 0, f.center?.lng ?? 0, f.radiusMi]).map((x) => x.toFixed(3)),
+    f.avoidUnpaved,
+    !f.bounds && f.startAtCenter,
+  ].join();
+  return asked(a) === asked(b);
 }
 
 export function keepDrivesOnLeave(): void {
-  const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter, status, response, selectedDriveId } = useDrivesStore.getState();
-  const { tab, prefsOpen } = useDrivesUi.getState();
-  const was = response?.area;
-  const radiusM = bounds ? drawnRadiusM : milesToMeters(radiusMi);
-  const same = was && center && radiusM && Math.abs(was.lat - center.lat) + Math.abs(was.lng - center.lng) < 0.002 && Math.abs(was.radiusM - radiusM) < 100;
+  const s = useDrivesStore.getState();
+  const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter } = s;
+  const { tab, prefsOpen, areaOpen, pageOpen } = useDrivesUi.getState();
+  const area: AreaForm = { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter };
+  const was = s.response?.area;
+  const searched: AreaForm | undefined =
+    s.status === 'loading'
+      ? area
+      : was && {
+          center: { lat: was.lat, lng: was.lng, label: was.label ?? center?.label ?? '' },
+          bounds: was.bounds,
+          drawnRadiusM: was.bounds && was.radiusM,
+          radiusMi: was.bounds ? radiusMi : metersToMiles(was.radiusM),
+          avoidUnpaved: s.searchedAvoidUnpaved ?? avoidUnpaved,
+          startAtCenter: s.searchedStartAtCenter ?? startAtCenter,
+        };
   const kept: ReloadDrives = {
     at: Date.now(),
-    area: { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter },
-    searched: status === 'loading' || (status === 'ready' && Boolean(same)),
-    selectedDriveId,
+    area,
+    searched,
+    same: Boolean(searched) && sameSearch(searched!, area),
+    selectedDriveId: s.selectedDriveId,
     tab,
     prefsOpen,
+    areaOpen,
+    pageOpen,
   };
   try {
     window.sessionStorage.setItem(RELOAD_DRIVES_KEY, JSON.stringify(kept));
@@ -526,22 +559,24 @@ export function restoreDrivesAfterReload(): void {
   }
   const age = Date.now() - Number(kept?.at);
   if (!kept?.area || !(age >= 0 && age < RELOAD_DRIVES_MAX_AGE_MS)) return;
-  const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter } = kept.area;
-  if (center && !(Number.isFinite(center.lat) && Number.isFinite(center.lng) && Number.isFinite(radiusMi))) return;
-  useDrivesStore.setState({ center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter });
-  useDrivesUi.setState({ tab: kept.tab === 'mine' ? 'mine' : 'nearby', prefsOpen: kept.prefsOpen === true });
+  const sound = ({ center, radiusMi }: AreaForm) => !center || [center.lat, center.lng, radiusMi].every(Number.isFinite);
+  if (!sound(kept.area)) return;
+  useDrivesStore.setState(kept.area);
+  useDrivesUi.setState({ tab: kept.tab === 'mine' ? 'mine' : 'nearby', prefsOpen: kept.prefsOpen === true, areaOpen: kept.areaOpen === true, pageOpen: kept.pageOpen === true });
   const { vehicle, style, step } = useAppStore.getState();
-  // Only where they are on screen: elsewhere it would be a search nobody asked for.
-  if (!kept.searched || !vehicle || !center || step !== 'drives') return;
+  // Only where they are on screen, and from the server only what was asked for: no search the user didn't start.
+  if (!kept.searched?.center || !sound(kept.searched) || !vehicle || step !== 'drives') return;
   bringingBack.add('drives');
-  void useDrivesStore
-    .getState()
-    .search(vehicle, style)
+  useDrivesStore.setState(kept.searched);
+  const found = useDrivesStore.getState().search(vehicle, style, !kept.same);
+  useDrivesStore.setState(kept.area); // (the search has read what it needs)
+  void found
     .then(() => {
       const { response, selectedDriveId } = useDrivesStore.getState();
       if (!selectedDriveId && response?.drives.some((d) => d.id === kept.selectedDriveId)) useDrivesStore.setState({ selectedDriveId: kept.selectedDriveId });
     })
-    .finally(() => bringingBack.delete('drives'));
+    // Once the screen has them: it takes other new drives for a new search (SpiritedDrives.tsx).
+    .finally(() => setTimeout(() => bringingBack.delete('drives')));
 }
 
 if (typeof window !== 'undefined') {

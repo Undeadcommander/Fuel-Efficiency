@@ -25,6 +25,9 @@
     painted();
     page.classList.remove('last-screen', 'last-screen-on');
     if (box) box.remove();
+    // Styles that still don't answer would keep the browser from painting anything: the app asks for them itself.
+    var late = document.querySelectorAll('link[rel=stylesheet][blocking=render]');
+    for (var i = 0; i < late.length; i++) if (!late[i].sheet) late[i].remove();
     removeEventListener('pointerdown', end, true);
     removeEventListener('wheel', end, true);
     removeEventListener('keydown', end, true);

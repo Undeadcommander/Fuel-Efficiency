@@ -6,11 +6,14 @@
 (function () {
   try {
     var last = sessionStorage.getItem('throttle-coach.last-screen.v1');
-    if (last) {
+    var s = last && JSON.parse(last);
+    // Not for another version of the app: its styles would stay, over this one's. (The build puts this behind that script.)
+    var app = document.querySelector('script[type=module][src]');
+    if (s && !(app && app.getAttribute('src') !== s.app) && Date.now() - s.at < 3600000) {
       document.documentElement.classList.add('last-screen'); // see last-screen.js
       // Nothing is painted before last-screen.js has run and the styles are there: the browser keeps the old page up.
       add('expect', '#last-screen-ready');
-      JSON.parse(last).css.forEach(function (href) {
+      s.css.forEach(function (href) {
         if (!document.querySelector('link[rel=stylesheet][href="' + href + '"]')) add('stylesheet', href);
       });
     }

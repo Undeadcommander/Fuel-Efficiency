@@ -30,7 +30,7 @@ import { Unfold } from '../../shell/Unfold';
 import { useExit } from '../../shell/useExit';
 import { DrawButton } from './DrawButton';
 import { growFrom, holdRow, turn } from './panelTurn';
-import { useAppStore } from '../../state/store';
+import { bringingBack, useAppStore } from '../../state/store';
 import { AreaDrawer } from '../map/AreaDrawer';
 import { ScreenMap } from '../map/LazyRouteMap';
 import type { TouchClickConfirm } from '../map/RouteMap';
@@ -190,7 +190,8 @@ export function SpiritedDrives() {
   const sheet = useSheet(panelRef, narrow && Boolean(vehicle));
   const { go: moveSheet, toTop: panelToTop, place: placeOfPanel, backTo: panelBackTo } = sheet;
   /** On a phone: the picked drive is open in place of the list. */
-  const [page, setPage] = useState(false);
+  const [page, setPage] = useState(() => narrow && useDrivesUi.getState().pageOpen);
+  useEffect(() => useDrivesUi.setState({ pageOpen: page }), [page]);
   /** Folded away for more map (on a desktop). */
   const [panelOpen, setPanelOpen] = useState(true);
   const [stripOpen, setStripOpen] = useState(true);
@@ -244,7 +245,7 @@ export function SpiritedDrives() {
     if (place.at === 'peek') moveSheet('half');
     turn(() => setPage(true), 'page');
   }, [narrow, placeOfPanel, panelToTop, moveSheet]);
-  const pageOpened = useRef(false);
+  const pageOpened = useRef(page);
   useLayoutEffect(() => {
     if (page === pageOpened.current) return;
     pageOpened.current = page;
@@ -456,13 +457,14 @@ export function SpiritedDrives() {
       !sameBounds(searched!.bounds, bounds) ||
       (searchedStartAtCenter !== undefined && searchedStartAtCenter !== Boolean(!bounds && startAtCenter)) ||
       (searchedAvoidUnpaved !== undefined && searchedAvoidUnpaved !== avoidUnpaved));
-  // A new result set folds the area form away.
-  useEffect(() => useDrivesUi.getState().closeArea(), [baseResponse]);
-  // On a phone it also uncovers the map, to show where they are.
+  // A new result set folds the area form away; on a phone it also uncovers the map, to show where they are. Not the ones a
+  // reload brings back: everything stays as it was.
   const shownResponse = useRef(baseResponse);
   useEffect(() => {
     if (shownResponse.current === baseResponse) return;
     shownResponse.current = baseResponse;
+    if (bringingBack.has('drives')) return;
+    useDrivesUi.getState().closeArea();
     leavePage();
     if (!baseResponse) return;
     panelToTop();
@@ -471,7 +473,7 @@ export function SpiritedDrives() {
 
   // A search that began on the map (an area was drawn), or below the form: show on a phone that it is running.
   useEffect(() => {
-    if (!loading || !narrow) return;
+    if (!loading || !narrow || bringingBack.has('drives')) return;
     if (placeOfPanel().at === 'peek') moveSheet('half', true);
     panelRef.current?.querySelector('.sd-status')?.scrollIntoView?.({ block: 'center' });
   }, [loading, narrow, placeOfPanel, moveSheet]);

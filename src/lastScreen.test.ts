@@ -94,6 +94,24 @@ it('keeps the browser from painting before it is there, and asks for the styles 
   expect(box()).toBeNull();
 });
 
+it('leaves out the styles of another version, which would stay over the new one, and those that never answer', async () => {
+  const old = document.head.appendChild(Object.assign(document.createElement('link'), { rel: 'stylesheet' }));
+  old.setAttribute('href', '/assets/old.css');
+  leave();
+  old.remove();
+  const saved = sessionStorage.getItem(KEY)!;
+  sessionStorage.setItem(KEY, JSON.stringify({ ...JSON.parse(saved), app: '/assets/index-old.js' }));
+  await load();
+  expect(document.querySelector('link[href="/assets/old.css"]')).toBeNull();
+  expect(page.className).not.toContain('last-screen');
+  sessionStorage.setItem(KEY, saved);
+  await load();
+  expect(document.querySelector('link[href="/assets/old.css"]')).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(800);
+  expect(document.querySelector('link[href="/assets/old.css"]')).toBeNull();
+  expect(page.className).not.toContain('last-screen');
+});
+
 it('is built behind the page\'s own stylesheet, so the styles it adds win over that as they do in the app', () => {
   const css = '<link rel="stylesheet" crossorigin href="/assets/index.css">';
   const built = skipScriptLast(readFileSync('index.html', 'utf8').replace(/<link rel="stylesheet"[^>]*>/g, '').replace('</head>', `${css}</head>`));
