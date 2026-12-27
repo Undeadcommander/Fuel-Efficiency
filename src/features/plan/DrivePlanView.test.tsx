@@ -129,8 +129,11 @@ describe('DrivePlanView', () => {
       const list = screen.getByRole('button', { name: /ways there$/ });
       fireEvent.click(list);
       expect(list).toHaveAttribute('aria-expanded', 'true');
-      fireEvent.keyDown(list, { key: 'Escape' });
+      const compare = screen.getByRole('button', { name: 'Compare in detail' });
+      compare.focus();
+      fireEvent.keyDown(compare, { key: 'Escape' });
       expect(list).toHaveAttribute('aria-expanded', 'false');
+      expect(list).toHaveFocus();
       fireEvent.click(list);
       fireEvent.click(screen.getByRole('button', { name: 'Compare in detail' }));
       const dialog = screen.getByRole('dialog', { name: /ways there$/ });

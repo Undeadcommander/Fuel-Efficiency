@@ -544,7 +544,15 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
           zoomPosition="topright"
         />
         {scored.length > 0 && (
-          <section className={`float-card plan-routes ${routesOpen ? 'is-open' : ''} ${details && !narrow ? 'show-details' : ''}`} aria-labelledby="routes-h" onKeyDown={(e) => narrow && routesOpen && e.key === 'Escape' && setRoutesOpen(false)}>
+          <section
+            className={`float-card plan-routes ${routesOpen ? 'is-open' : ''} ${details && !narrow ? 'show-details' : ''}`}
+            aria-labelledby="routes-h"
+            onKeyDown={(e) => {
+              if (!narrow || !routesOpen || e.key !== 'Escape') return;
+              setRoutesOpen(false);
+              e.currentTarget.querySelector('button')?.focus(); // the picked road's own button goes
+            }}
+          >
             <ScrollThumb />
             <h2 id="routes-h" className="plan-routes-title">
               <button type="button" aria-expanded={routesOpen} onClick={() => setRoutesOpen((o) => !o)}>

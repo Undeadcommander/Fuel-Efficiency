@@ -460,7 +460,9 @@ function RouteMapImpl({
 
   const start = useMemo((): { bounds?: L.LatLngBounds; center?: L.LatLng; zoom?: number; kept?: MapView } => {
     const kept = keptView();
-    if (kept) return { center: L.latLng(kept.lat, kept.lng), zoom: kept.zoom, kept };
+    // (Not with another point chosen before the map was there.)
+    const other = kept?.about?.startsWith('w:') && !routes.length && !guidePath?.length && !areaFit && kept.about !== pointsKey(placed);
+    if (kept && !other) return { center: L.latLng(kept.lat, kept.lng), zoom: kept.zoom, kept };
     const b = boundsOf(routes, [...placed, ...(guidePath ?? []), ...(!routes.length && areaFit ? areaFit : [])]);
     if (b) return { bounds: L.latLngBounds([b.south, b.west], [b.north, b.east]) };
     return emptyView(initialCenter, inset);
@@ -1513,6 +1515,11 @@ function MapButtons({ position }: { position: L.ControlPosition }) {
   return null;
 }
 
+const pointsKey = (points: readonly LatLng[]) => `w:${points.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|')}`;
+
+/** What a person uses to change something, unlike a heading or a list they scroll. */
+const CONTROLS = 'button, a, input, select, textarea, label, summary, [role=button], [role=option], [role=radio], [role=tab], [role=slider], [role=switch], [role=menuitem]';
+
 /** Fits the view when the visible target extent changes; with only waypoints, moves only if one is off screen or the view is far wider than the points. */
 function FitView({
   startedEmpty,
@@ -1566,7 +1573,7 @@ function FitView({
       ? `r:${quantizeExtentKey(routeBounds)}`
       : mode === 'area'
         ? `a:${area!.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|')}`
-        : `w:${waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('|')}`;
+        : pointsKey(waypoints);
   // What came while Leaflet was being set up (the user's location, usually) is still to be fitted.
   const prevFitKey = useRef(startedEmpty ? 'w:' : fitKey);
   const prevMode = useRef(startedEmpty ? 'waypoints' : mode);
@@ -1577,11 +1584,16 @@ function FitView({
   /**
    * What comes back by itself after a reload (the plan, the drives, a newer location) leaves the map where the user had it.
    * `about`: what it showed then, until that is back. `acted`: the user has done something else than move the map.
+   * `step`: only there; the plan changes its map while it comes back, but another step is where the user went.
    */
-  const kept = useRef(startedAt && { about: startedAt.about === fitKey ? undefined : startedAt.about, acted: false });
+  const kept = useRef(startedAt && { about: startedAt.about === fitKey ? undefined : startedAt.about, acted: false, step: useAppStore.getState().step });
   const staysPut = () => {
     const k = kept.current;
     if (!k) return false;
+    if (k.step !== useAppStore.getState().step) {
+      kept.current = undefined;
+      return false;
+    }
     if (k.about === fitKey) k.about = undefined;
     else if (k.acted) {
       kept.current = undefined;
@@ -1595,13 +1607,19 @@ function FitView({
     keptViewUsed();
     if (!kept.current) return;
     const el = map.getContainer();
+    let down: [number, number] | undefined;
     const onAct = (e: Event) => {
       const at = e.target instanceof Element ? e.target : undefined;
-      const inMap = at && el.contains(at);
-      // (In the map a click counts, which places a point or picks a road, but not its zoom buttons.)
-      if (kept.current && (e.type === 'click' ? inMap && !at.closest('.leaflet-control') : !inMap)) kept.current.acted = true;
+      if (!kept.current || !at) return;
+      const { clientX: x, clientY: y } = e as MouseEvent;
+      if (e.type === 'pointerdown') down = [x, y];
+      // In the map a click places a point or picks a road; its zoom buttons don't, nor does the click that ends a drag.
+      const acted = el.contains(at)
+        ? e.type === 'click' && !at.closest('.leaflet-control') && !(down && Math.hypot(x - down[0], y - down[1]) > 5)
+        : e.type === 'input' || (e.type === 'keydown' ? (e as KeyboardEvent).key === 'Enter' : at.closest(CONTROLS) !== null);
+      if (acted) kept.current.acted = true;
     };
-    const types = ['pointerdown', 'keydown', 'click'] as const;
+    const types = ['pointerdown', 'click', 'input', 'keydown'] as const;
     for (const type of types) window.addEventListener(type, onAct, true);
     return () => types.forEach((type) => window.removeEventListener(type, onAct, true));
   }, [map]);
