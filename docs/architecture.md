@@ -24,7 +24,7 @@ first; planning runs in a Web Worker once that has loaded (`planOff` in the stor
 main thread until then and in tests), so anything may change before its answer: `planOff` then plans again.
 The route on screen never swaps itself (`held` in the store): later routes, enrichment and traffic refreshes re-rank the list, and
 `BetterRoute.tsx` offers the best one. Only a change of style, car or price picks the best again. The trip, step and road on
-screen survive a reload (`keepTripOnLeave`, session storage); the plan is made again on that road.
+screen survive a reload (`keepTripOnLeave`, session storage); the plan is made again on that road, and a "Current location" start on the form is located again.
 Stop signs and lights come from our own US files (`server/lib/controlPacks.ts`, `npm run control-tiles`; see
 docs/data-sources.md), with the unreliable public Overpass servers only as fallback; the store retries missing ones.
 ```

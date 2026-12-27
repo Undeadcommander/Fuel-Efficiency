@@ -307,6 +307,40 @@ describe('the route on screen stays', () => {
     expect(app().plan?.routeId).toBe(first.id);
     expect(app().routes.userSelected).toBe(true);
   });
+
+  it('after a reload: routes held back for it are shown when the rest of the answer fails', async () => {
+    const { full, first, send, finish } = await streamed();
+    send(first);
+    await finish();
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', { sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) } });
+    keepTripOnLeave();
+    clearSessionRouteCache();
+    useAppStore.setState({ step: 'route', waypoints: [], plan: undefined, routes: { status: 'idle', scored: [], userSelected: false } });
+    const other = full.candidates.find((c) => c !== first)!;
+    routesMock.mockImplementationOnce(async (_b, _s, opts) => {
+      opts!.onCandidate!(structuredClone(other));
+      throw new Error('Route planning failed. Please try again.');
+    });
+    restoreTripAfterReload();
+    vi.unstubAllGlobals();
+    await vi.waitFor(() => expect(app().routes.status).toBe('ready'));
+    await vi.waitFor(() => expect(app().routes.streaming).toBe(false));
+    expect(app().plan?.routeId).toBe(other.id);
+    expect(app().routes.refreshError).toMatch(/failed/);
+  });
+
+  it('but not for another trip, when that is refreshed', async () => {
+    const { first, send, finish } = await streamed();
+    send(first);
+    await finish();
+    expect(app().plan?.routeId).toBe(first.id);
+    useAppStore.setState({ waypoints: app().waypoints.map((w) => (w.id === 'b' ? { ...w, lat: w.lat + 0.01 } : w)) });
+    routesMock.mockResolvedValueOnce(bare());
+    await app().planRoutes({ isRefresh: true });
+    expect(app().plan?.routeId).toBe(app().routes.scored[0]!.route.id);
+    expect(app().plan?.routeId).not.toBe(first.id);
+  });
 });
 
 describe('enrichment reuse by geometry', () => {

@@ -12,6 +12,7 @@
  */
 import { Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CarPane, GpxImport, loadCarPane } from '../../lazyScreens';
+import { haversineM } from '../../shared/geo';
 import type { LatLng } from '../../shared/types';
 import { AppFooter } from '../../shell/AppFooter';
 import { ChevronDown } from '../../shell/icons';
@@ -21,7 +22,7 @@ import { canMorph, morph, morphSoon } from '../../shell/morph';
 import { ScrollThumb } from '../../shell/ScrollThumb';
 import { SheetCard, useSheet, type SheetPlace } from '../../shell/Sheet';
 import { StyleControl } from '../../shell/StyleControl';
-import { useAppStore } from '../../state/store';
+import { isRestoredStart, useAppStore } from '../../state/store';
 import { useIsNarrow } from '../drives/useIsNarrow';
 import { ScreenMap } from '../map/LazyRouteMap';
 import { current, LeavingField, placePoint, setSlotPoint, TripOptions, TripPoints, useTripForm } from './TripFields';
@@ -31,6 +32,8 @@ import './RoutePlanner.css';
 
 /** Width the card takes from the map's right side on a desktop: its 520px plus the gap beside it. */
 const CARD_INSET = 556;
+/** Farther than one Wi-Fi fix strays from the next. */
+const MOVED_M = 500;
 
 export function RoutePlanner() {
   const form = useTripForm();
@@ -42,7 +45,11 @@ export function RoutePlanner() {
     onAutoLocated: (p) => {
       const start = current()[0];
       const s = useAppStore.getState();
-      if (s.location.status !== 'outside-us' && !isFilled(start) && !s.fixedPath) setSlotPoint(start.id, p, 'Current location');
+      if (s.location.status === 'outside-us' || s.fixedPath) return;
+      // Put back after a reload, "Current location" may be where the user was hours ago.
+      const moved =
+        isRestoredStart(start.id) && start.label.startsWith('Current location') && s.routes.status !== 'loading' && haversineM(start, p) > MOVED_M;
+      if (!isFilled(start) || moved) setSlotPoint(start.id, p, 'Current location');
     },
   });
   const hasPlan = routes.status === 'ready' && Boolean(routes.response) && !stale;

@@ -1122,8 +1122,11 @@ export const useAppStore = create<AppState>()(
           if (planInputsKey(get()) !== inputsKey) return;
           provisional.push(c);
           if (wanted && !onShape(provisional, wanted.shape)) return;
+          showStreamed();
+        };
+        const showStreamed = (): Promise<void> | undefined => {
           // One at a time: a route that arrives while the worker is busy is planned right after, with the others.
-          if (showing) return;
+          if (showing) return undefined;
           const pending = planOff(
             engine,
             () => {
@@ -1162,10 +1165,10 @@ export const useAppStore = create<AppState>()(
               }
             },
           );
-          if (!pending) return;
+          if (!pending) return undefined;
           showing = true;
           // A route the engine can't plan is left to the finished answer, which reports the problem.
-          void pending.catch(() => undefined).finally(() => (showing = false));
+          return pending.catch(() => undefined).finally(() => (showing = false));
         };
         for (const c of job.streamed) onStreamed(c);
         job.listeners.add(onStreamed);
@@ -1212,7 +1215,7 @@ export const useAppStore = create<AppState>()(
             const candidates = response.candidates.map((c) => withCachedEnrichment(c, activeDepartAt));
             const cur = get().routes;
             // (A silent refresh follows a change of style, which asks for the best route again.)
-            const stays = cur.streaming || (isRefresh && (!silent || cur.userSelected));
+            const stays = cur.streaming || (isRefresh && cur.inputsKey === inputsKey && (!silent || cur.userSelected));
             const shown = stays ? held() : undefined;
             const keep = shown ? findRoad(candidates, shown, Boolean(cur.streaming)) : wanted && onShape(candidates, wanted.shape);
             return withSettings(candidates, activeVehicle, keep?.id);
@@ -1292,6 +1295,18 @@ export const useAppStore = create<AppState>()(
             if (planInputsKey(get()) !== inputsKey) return settleSuperseded();
           }
         } catch (err) {
+          job.listeners.delete(onStreamed);
+          // Routes that arrived but aren't on screen yet (held back for the road from before a reload) are shown after all.
+          if (provisional.length && !get().routes.streaming && !controller.signal.aborted) {
+            wantedRoad = undefined;
+            finished = false;
+            showing = false;
+            try {
+              await showStreamed();
+            } catch {
+              // The engine can't plan them: the problem below is what there is to say.
+            }
+          }
           finished = true;
           if (controller.signal.aborted) return;
           // Ignore late responses if the user already edited the trip inputs while this request was in flight.
@@ -1320,6 +1335,7 @@ export const useAppStore = create<AppState>()(
 
       cancelPlanning: () => {
         opening = undefined;
+        wantedRoad = undefined;
         abortEnrichment();
         cancelRoutePrefetch();
         if (!inflight) return;
@@ -1836,7 +1852,7 @@ function saveTripForReload(autoPlan?: boolean): boolean {
   const trip: ReloadTrip = {
     at: Date.now(),
     step: s.step,
-    waypoints: s.waypoints.filter(isPoint),
+    waypoints: s.waypoints, // the empty ones too (their NaN becomes null): start and destination go by position
     ...(s.fixedPath?.length ? { fixedPath: s.fixedPath } : {}),
     ...(s.departAt ? { departAt: s.departAt } : {}),
     ...(s.departTimeZone ? { departTimeZone: s.departTimeZone } : {}),
@@ -1866,9 +1882,14 @@ export function keepTripOnLeave(): void {
   }
 }
 
+/** The start of a trip put back after a reload: if it says "Current location", that may be hours and miles ago. */
+let startToRelocate: string | undefined;
+export const isRestoredStart = (id: string): boolean => id === startToRelocate;
+
 /** After a reload: put the trip and step back (and plan, when that is what the user was doing). */
 export function restoreTripAfterReload(): void {
   recovering = false;
+  startToRelocate = undefined;
   let raw: string | null;
   try {
     raw = window.sessionStorage.getItem(RELOAD_TRIP_KEY);
@@ -1886,10 +1907,9 @@ export function restoreTripAfterReload(): void {
   const age = Date.now() - Number(t.at);
   if (!(age >= 0 && age < RELOAD_TRIP_MAX_AGE_MS)) return;
   const waypoints = Array.isArray(t.waypoints)
-    ? t.waypoints.filter(
-        (w): w is Waypoint =>
-          isPoint(w) && typeof w.id === 'string' && typeof w.label === 'string' && typeof w.kind === 'string',
-      )
+    ? t.waypoints
+        .filter((w) => typeof w?.id === 'string' && typeof w.label === 'string' && typeof w.kind === 'string')
+        .map((w: Waypoint) => (Number.isFinite(w.lat) && Number.isFinite(w.lng) ? w : { ...w, label: '', lat: NaN, lng: NaN }))
     : [];
   const fixedPath = Array.isArray(t.fixedPath) && t.fixedPath.every(isPoint) && t.fixedPath.length >= 2 ? t.fixedPath : undefined;
   // (A departure that has passed meanwhile becomes "leave now".)
@@ -1902,6 +1922,8 @@ export function restoreTripAfterReload(): void {
   // filled in before choosing one.)
   const canPlan = !tripBasicProblem(useAppStore.getState());
   store.setStep(step === 'plan' && !canPlan ? 'route' : step);
+  // (Not under a plan being made again: that one is for the place it started from.)
+  startToRelocate = canPlan && (t.autoPlan || step === 'plan') ? undefined : waypoints[0]?.id;
   if (!canPlan || !(t.autoPlan || step === 'plan')) return;
   const shape = t.road?.shape;
   if (Array.isArray(shape) && shape.length === SHAPE_POINTS && shape.every(isPoint)) {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CIVIC_2020 } from '../../shared/fixtures/vehicles';
 import { SAMPLE_ROUTE_RESPONSE } from '../../shared/fixtures/routes';
 import type { LatLng } from '../../shared/types';
-import { planInputsKey, useAppStore } from '../../state/store';
+import { planInputsKey, restoreTripAfterReload, useAppStore } from '../../state/store';
 import { importGpxText } from './GpxImport';
 import { usePlannerUi } from './plannerStore';
 
@@ -35,6 +35,7 @@ vi.mock('./geocodeApi', () => ({
 }));
 
 const { RoutePlanner } = await import('./RoutePlanner');
+const { resetLocationCache } = await import('./useLocationGate');
 
 const PALO_ALTO = { lat: 37.4419, lng: -122.143 };
 const SAN_MATEO = { lat: 37.5507, lng: -122.3138 };
@@ -88,6 +89,38 @@ describe('RoutePlanner', () => {
     expect(planButton()).toBeEnabled();
     fireEvent.click(planButton());
     expect(useAppStore.getState().planRoutes).toHaveBeenCalledTimes(1);
+  });
+
+  it('locates a "Current location" start again when the reloaded trip is from somewhere else', async () => {
+    const at = (p: LatLng) => {
+      vi.stubGlobal('navigator', {
+        ...navigator,
+        onLine: true,
+        permissions: { query: async () => ({ state: 'granted' }) },
+        geolocation: { getCurrentPosition: (ok: (r: unknown) => void) => ok({ coords: { latitude: p.lat, longitude: p.lng } }) },
+      });
+      resetLocationCache();
+      useAppStore.setState({ location: { status: 'unknown' } });
+    };
+    const start = (label: string) => {
+      const waypoints = [{ id: 'a', ...PALO_ALTO, label, kind: 'start' }, { id: 'b', kind: 'end', label: '', lat: null, lng: null }];
+      sessionStorage.setItem('throttle-coach.reload-trip.v1', JSON.stringify({ at: Date.now(), step: 'route', waypoints }));
+      restoreTripAfterReload();
+    };
+    try {
+      for (const [label, lat] of [['Current location (Old St)', SAN_MATEO.lat], ['Old St', PALO_ALTO.lat]] as const) {
+        at(SAN_MATEO);
+        start(label);
+        render(<RoutePlanner />);
+        await waitFor(() => expect(useAppStore.getState().location.status).toBe('in-us'));
+        await act(async () => undefined);
+        expect(useAppStore.getState().waypoints[0]!.lat).toBe(lat);
+        cleanup();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      resetLocationCache();
+    }
   });
 
   it('keeps its working look for a plan that just arrived, but not when an edit is undone', () => {

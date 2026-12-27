@@ -269,7 +269,7 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
                 aria-selected={i === active}
                 className={`ai-opt ${i === active ? 'is-active' : ''}`}
                 onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setActive(i)}
+                onMouseMove={() => setActive(i)}
                 onClick={() => choose(r)}
               >
                 <span className="ai-opt-label">{r.label}</span>
@@ -283,7 +283,7 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
                 aria-selected={active === results.length}
                 className={`ai-opt ai-forget ${active === results.length ? 'is-active' : ''}`}
                 onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setActive(results.length)}
+                onMouseMove={() => setActive(results.length)}
                 onClick={forget}
               >
                 Clear recent places

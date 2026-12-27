@@ -107,6 +107,18 @@ describe('recent places', () => {
     expect(onSelect).toHaveBeenCalledWith(HOME);
   });
 
+  it('are not picked by a list that opens under a pointer at rest', () => {
+    const onSelect = vi.fn();
+    const input = mount(onSelect);
+    fireEvent.focus(input);
+    fireEvent.mouseEnter(screen.getAllByRole('option')[1]!);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSelect).not.toHaveBeenCalled();
+    fireEvent.mouseMove(screen.getAllByRole('option')[1]!);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSelect).toHaveBeenCalledWith(WORK);
+  });
+
   it('keep the last results up while the next search runs', async () => {
     const input = mount();
     fireEvent.change(input, { target: { value: '1600' } });
