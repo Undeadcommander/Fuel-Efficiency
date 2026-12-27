@@ -74,7 +74,7 @@ stays clickable at overview zoom. The selected cue and trip pins take precedence
 Until the first basemap tiles are there, `index.html` shows a picture of the opening map (`#boot-map`; placed in `App.css`, taken away by `src/bootMap.ts`),
 light or dark, drawn from open data by `scripts/build-opening-map.ts` (never from TomTom's map: its terms forbid keeping copies). It has to line up with
 `emptyView` in `RouteMap.tsx`: change the opening view, the start card's width or the sheet's sizes, and change `App.css` with it (`bootMap.test.ts` checks the numbers).
-`public/opening-map/skip.js` leaves the picture out before the first paint when the last visit opened at the user's location, or its tiles are under a day old.
+`public/opening-map/skip.js` leaves the picture out before the first paint when the last visit opened at the user's location, or its tiles are under a day old. Not when `skip.js` itself had to be downloaded: the browser's cache is then empty (hard refresh), and the picture shows as on a first visit. Raise its `?v=` in `index.html` with every change.
 Under the TomTom basemap lies a soft copy of it two zooms out (`BackingLayer.ts`, zIndex 0), which shows where a fast move or a zoom out gets ahead of the sharp tiles. It comes after the first view (`mapPainted`), never on
 OpenStreetMap, Save-Data or 2G. The same file loads tiles during a drag on phones (`loadWhileMoving`), where Leaflet itself waits until the map stands still. Code that looks for "the basemap" must skip it (zIndex 0; its tile numbers are offset): see `travel.ts` and `retryTile.ts`.
 Every map shades the hills over the basemap (`src/features/map/ReliefLayer.tsx`, `relief.ts`): open elevation tiles through
