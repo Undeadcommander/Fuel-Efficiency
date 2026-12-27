@@ -32,6 +32,10 @@
 /opening-map/*
   Cache-Control: public, max-age=604800
 
+# The logo, on screen from the first paint.
+/favicon.svg
+  Cache-Control: public, max-age=604800
+
 /vehicles/v1/*
   Cache-Control: public, max-age=86400
 

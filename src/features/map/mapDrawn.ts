@@ -18,3 +18,13 @@ export const mapLeftOpening = new Promise<void>((resolve) => {
   left = resolve;
 });
 export const markMapLeftOpening = (): void => left();
+
+export interface MapView {
+  lat: number;
+  lng: number;
+  zoom: number;
+  /** By the user, so the map leaves it alone. */
+  moved: boolean;
+}
+/** The map, for a reload (lastScreen.ts): what it shows, and back there. */
+export const shownMap: { current?: { view: () => MapView; show: (view: MapView) => void } } = {};

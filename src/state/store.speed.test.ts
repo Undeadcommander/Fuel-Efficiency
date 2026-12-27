@@ -352,6 +352,38 @@ describe('the route on screen stays', () => {
     expect(app().routes.userSelected).toBe(false);
   });
 
+  it('after a reload: with the routes it had, without asking the server', async () => {
+    const { first, send, finish } = await streamed();
+    send(first);
+    await finish();
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', { sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) } });
+    vi.stubGlobal('document', { querySelector: () => ({ getAttribute: () => '/assets/index-1.js' }) });
+    const reload = async () => {
+      clearSessionRouteCache();
+      useAppStore.setState({ step: 'route', waypoints: [], plan: undefined, routes: { status: 'idle', scored: [], userSelected: false } });
+      restoreTripAfterReload();
+      await vi.waitFor(() => expect(app().routes.status).toBe('ready'));
+    };
+    try {
+      keepTripOnLeave();
+      const asked = routesMock.mock.calls.length;
+      const before = app().routes.lastFetchedAt;
+      await reload();
+      expect(routesMock).toHaveBeenCalledTimes(asked);
+      expect(app().plan?.routeId).toBe(first.id);
+      expect(app().routes.lastFetchedAt).toBe(before); // so old traffic is fetched again when it is due
+      // Another version of the app may not understand them.
+      keepTripOnLeave();
+      vi.stubGlobal('document', { querySelector: () => ({ getAttribute: () => '/assets/index-2.js' }) });
+      routesMock.mockResolvedValueOnce(bare());
+      await reload();
+      expect(routesMock).toHaveBeenCalledTimes(asked + 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('or the plan says that it is gone', async () => {
     const { full, first, send, finish } = await streamed();
     send(first);

@@ -111,7 +111,7 @@ export class CircuitBreaker {
 
 /** Tiny TTL cache that also de-duplicates concurrent lookups of the same key. */
 export class TtlCache<V> {
-  private readonly entries = new Map<string, { expires: number; value: Promise<V> }>();
+  private readonly entries = new Map<string, { expires: number; value: Promise<V>; settled?: boolean }>();
   private lastSweep = Date.now();
 
   constructor(
@@ -123,7 +123,15 @@ export class TtlCache<V> {
   get(key: string, load: () => Promise<V>, keep: (v: V) => boolean = () => true): Promise<V> {
     const now = Date.now();
     const hit = this.entries.get(key);
-    if (hit && hit.expires > now) return hit.value;
+    if (hit && hit.expires > now) {
+      if (hit.settled) return hit.value;
+      return hit.value.catch((err: unknown) => {
+        if (hit.settled) throw err;
+        // Not the lookup's own failure: the request it ran in is gone (Workers; see SharedInflight).
+        if (this.entries.get(key) === hit) this.entries.delete(key);
+        return this.get(key, load, keep);
+      });
+    }
     if (hit) this.entries.delete(key);
     if (now - this.lastSweep > 60_000) {
       this.lastSweep = now;
@@ -131,14 +139,22 @@ export class TtlCache<V> {
     }
 
     const value = load();
-    this.entries.set(key, { expires: now + this.ttlMs, value });
+    const entry: { expires: number; value: Promise<V>; settled?: boolean } = { expires: now + this.ttlMs, value };
+    this.entries.set(key, entry);
     const forget = () => {
       if (this.entries.get(key)?.value === value) this.entries.delete(key);
     };
     // Never cache failures, or values the caller says not to keep.
-    value.then((v) => {
-      if (!keep(v)) forget();
-    }, forget);
+    value.then(
+      (v) => {
+        entry.settled = true;
+        if (!keep(v)) forget();
+      },
+      () => {
+        entry.settled = true;
+        forget();
+      },
+    );
     if (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value;
       if (oldest !== undefined) this.entries.delete(oldest);
@@ -149,7 +165,7 @@ export class TtlCache<V> {
   /** Replaces a key's value (e.g. after a background refresh), restarting its TTL. */
   set(key: string, value: V): void {
     this.entries.delete(key);
-    this.entries.set(key, { expires: Date.now() + this.ttlMs, value: Promise.resolve(value) });
+    this.entries.set(key, { expires: Date.now() + this.ttlMs, value: Promise.resolve(value), settled: true });
   }
 
   clear() {

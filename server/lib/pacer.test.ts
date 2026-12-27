@@ -153,6 +153,17 @@ describe('SharedInflight', () => {
     await expect(pb).resolves.toBe('ok');
   });
 
+  it('starts afresh when the request that ran the task is gone', async () => {
+    const shared = new SharedInflight<string>();
+    // What Workers do: the first task's promise never settles, and waiting for it from another request throws.
+    const dead = { finally: () => ({ then: (_ok: unknown, no: (e: Error) => void) => void Promise.resolve().then(() => no(new Error('a request that has since ended'))) }) };
+    shared.run('k', new AbortController().signal, () => dead as unknown as Promise<string>).catch(() => undefined);
+    const task = vi.fn(async () => 'ok');
+    await expect(shared.run('k', new AbortController().signal, task)).resolves.toBe('ok');
+    expect(task).toHaveBeenCalledTimes(1);
+    expect(shared.size).toBe(0);
+  });
+
   it('turns a task that throws synchronously into a rejection', async () => {
     const shared = new SharedInflight<string>();
     const p = shared.run('k', new AbortController().signal, () => {

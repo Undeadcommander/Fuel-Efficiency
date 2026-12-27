@@ -24,7 +24,7 @@ first; planning runs in a Web Worker once that has loaded (`planOff` in the stor
 main thread until then and in tests), so anything may change before its answer: `planOff` then plans again.
 The route on screen never swaps itself (`held` in the store): later routes, enrichment and traffic refreshes re-rank the list, and
 `BetterRoute.tsx` offers the best one. Only a change of style, car or price picks the best again. The trip, step and road on
-screen survive a reload (`keepTripOnLeave`, session storage); the plan is made again on that road, and a "Current location" start on the form is located again.
+screen survive a reload (`keepTripOnLeave`, session storage); the plan is made again on that road from the routes it had (`saveRoutesForReload`: same app version, car, style and trip, under an hour old), without asking the server, and a "Current location" start on the form is located again.
 Stop signs and lights come from our own US files (`server/lib/controlPacks.ts`, `npm run control-tiles`; see
 docs/data-sources.md), with the unreliable public Overpass servers only as fallback; the store retries missing ones.
 ```
@@ -78,6 +78,9 @@ Until the first basemap tiles are there, `index.html` shows a picture of the ope
 light or dark, drawn from open data by `scripts/build-opening-map.ts` (never from TomTom's map: its terms forbid keeping copies). It has to line up with
 `emptyView` in `RouteMap.tsx`: change the opening view, the start card's width or the sheet's sizes, and change `App.css` with it (`bootMap.test.ts` checks the numbers).
 `public/opening-map/skip.js` leaves the picture out before the first paint when the last visit opened at the user's location, or its tiles are under a day old. Not when `skip.js` itself had to be downloaded: the browser's cache is then empty (hard refresh), and the picture shows as on a first visit. Raise its `?v=` in `index.html` with every change.
+After a reload the last screen itself is back at the first paint: `src/lastScreen.ts` keeps the app's HTML (no ids, names, scripts or passwords) in session storage on leaving, and
+`public/opening-map/last-screen.js` lays it over the app, inert, until the app shows the same (8 s at most, or the first press, key or scroll). The page's CSP forbids style attributes in HTML, so they travel as `data-style`.
+Raise its `?v=` in `index.html` with every change. Not in `npm run dev`: test it on a build. While it is up, `prefersReducedMotion` is true, so nothing glides in underneath.
 Under the TomTom basemap lies a soft copy of it two zooms out (`BackingLayer.ts`, zIndex 0), which shows where a fast move or a zoom out gets ahead of the sharp tiles. It comes after the first view (`mapPainted`), never on
 OpenStreetMap, Save-Data or 2G. The same file loads tiles during a drag on phones (`loadWhileMoving`), where Leaflet itself waits until the map stands still. Code that looks for "the basemap" must skip it (zIndex 0; its tile numbers are offset): see `travel.ts` and `retryTile.ts`.
 Every map shades the hills over the basemap (`src/features/map/ReliefLayer.tsx`, `relief.ts`): open elevation tiles through

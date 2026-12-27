@@ -73,7 +73,11 @@ export function useIsDark(): boolean {
   return dark;
 }
 
-export function prefersReducedMotion(): boolean {
+/** Also right after a reload, under the picture of the last screen (lastScreen.ts): the sooner all is in place, the better. */
+export const prefersReducedMotion = (): boolean =>
+  reducedMotionSetting() || (typeof document !== 'undefined' && document.documentElement.classList.contains('last-screen'));
+
+export function reducedMotionSetting(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
     : false;

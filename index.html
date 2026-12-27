@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="/src/shell/TopBar.css" />
     <link rel="stylesheet" href="/src/features/account/account.css" />
     <!-- Before the first paint: whether to show the picture below. -->
-    <script src="%BASE_URL%opening-map/skip.js?v=2"></script>
+    <script src="%BASE_URL%opening-map/skip.js?v=3"></script>
     <title>Throttle Coach</title>
   </head>
   <body>
@@ -65,6 +65,8 @@
         </div>
       </div>
     </div>
+    <!-- After a reload: the screen as it was, until the app shows it again (src/lastScreen.ts). -->
+    <script src="%BASE_URL%opening-map/last-screen.js?v=1"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

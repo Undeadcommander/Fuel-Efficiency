@@ -1788,7 +1788,7 @@ export function applySavedAppSettings(raw: unknown): void {
 // (see src/lazyImport.ts). Session storage: it ends with the tab and never leaves the device.
 // ---------------------------------------------------------------------------
 
-const RELOAD_TRIP_KEY = 'throttle-coach.reload-trip.v1';
+export const RELOAD_TRIP_KEY = 'throttle-coach.reload-trip.v1';
 const RELOADED_AT_KEY = 'throttle-coach.chunk-reload-at.v1';
 /** A restore older than this belongs to some earlier visit. (Phones drop a tab in the background and reload it much later.) */
 const RELOAD_TRIP_MAX_AGE_MS = 12 * 3_600_000;
@@ -1861,6 +1861,48 @@ let reloadCheck: Promise<boolean> | undefined;
 /** The trip was just saved for a recovery reload, with what that should do: leaving the page must not save over it. */
 let recovering = false;
 
+/** The plan's routes, kept beside the trip: a reload then shows the same plan at once, without asking the server. */
+const RELOAD_ROUTES_KEY = 'throttle-coach.reload-routes.v1';
+/** (Traffic older than TRAFFIC_REFRESH_MS is fetched again right after.) */
+const RELOAD_ROUTES_MAX_AGE_MS = 3_600_000;
+/** Names the app's version. */
+export const appScript = () => document.querySelector('script[type=module][src]')?.getAttribute('src') ?? '';
+
+interface ReloadRoutes {
+  at: number;
+  app: string;
+  key: string;
+  fetchedFor: RequestSignature;
+  response: RouteResponse;
+}
+
+function saveRoutesForReload(): void {
+  const { routes, vehicle, step } = useAppStore.getState();
+  const { response, fetchedFor, inputsKey } = routes;
+  try {
+    window.sessionStorage.removeItem(RELOAD_ROUTES_KEY);
+    if (step !== 'plan' || !response || !fetchedFor || !vehicle || routes.streaming || routes.partial) return;
+    if (inputsKey !== planInputsKey(useAppStore.getState())) return;
+    const kept: ReloadRoutes = { at: Date.now(), app: appScript(), key: sessionCacheKey(inputsKey, fetchedFor, vehicle.id), fetchedFor, response };
+    window.sessionStorage.setItem(RELOAD_ROUTES_KEY, JSON.stringify(kept));
+  } catch {
+    // Too much for the storage: the plan is made again.
+  }
+}
+
+/** Has them ready for `planRoutes`, as if they had just been fetched (under the same conditions: car, style, trip). */
+function restoreRoutesAfterReload(): void {
+  try {
+    const kept = JSON.parse(window.sessionStorage.getItem(RELOAD_ROUTES_KEY) ?? 'null') as ReloadRoutes | null;
+    window.sessionStorage.removeItem(RELOAD_ROUTES_KEY);
+    const age = Date.now() - Number(kept?.at);
+    if (!kept?.response?.candidates?.length || kept.app !== appScript() || !(age >= 0 && age < RELOAD_ROUTES_MAX_AGE_MS)) return;
+    setSessionCached(kept.key, kept.response, kept.fetchedFor);
+  } catch {
+    // The plan is made again.
+  }
+}
+
 function saveTripForReload(autoPlan?: boolean): boolean {
   const s = useAppStore.getState();
   const inputsKey = planInputsKey(s);
@@ -1890,7 +1932,7 @@ export function keepTripOnLeave(): void {
   const s = useAppStore.getState();
   if (s.step !== 'route' || s.waypoints.some(isPoint) || s.fixedPath?.length) {
     // Left while "Plan my drive" was working: it goes on.
-    if (saveTripForReload(s.step === 'route' && s.routes.status === 'loading')) return;
+    if (saveTripForReload(s.step === 'route' && s.routes.status === 'loading')) return saveRoutesForReload();
   }
   try {
     window.sessionStorage.removeItem(RELOAD_TRIP_KEY); // an older one would come back instead
@@ -1951,12 +1993,22 @@ export function restoreTripAfterReload(): void {
   if (Array.isArray(shape) && shape.length === SHAPE_POINTS && shape.every(isPoint)) {
     wantedRoad = { inputsKey: planInputsKey(useAppStore.getState()), shape, picked: t.road?.picked === true };
   }
+  restoreRoutesAfterReload();
   void useAppStore.getState().planRoutes();
+}
+
+/** Calls back when the page is left or hidden: a phone may drop a tab in the background without another word. */
+export function onLeave(cb: () => void): void {
+  let left = false; // a page that goes away is also hidden right after: once is enough
+  window.addEventListener('pagehide', () => {
+    left = true;
+    cb();
+  });
+  window.addEventListener('pageshow', () => (left = false));
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && !left && cb());
 }
 
 if (typeof window !== 'undefined') {
   restoreTripAfterReload();
-  window.addEventListener('pagehide', keepTripOnLeave);
-  // A phone may drop a tab in the background without another word.
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && keepTripOnLeave());
+  onLeave(keepTripOnLeave);
 }

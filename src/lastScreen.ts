@@ -1,0 +1,137 @@
+/**
+ * The screen as it was when the page was left, for a reload: public/opening-map/last-screen.js puts it back before the
+ * first paint, as a picture made of the page's own elements, and it makes way here once the app under it shows the same.
+ * Kept in this tab only (session storage), with the trip (`keepTripOnLeave` in the store), and only for an hour.
+ */
+import { shownMap, type MapView } from './features/map/mapDrawn';
+import { appScript, onLeave, RELOAD_TRIP_KEY, useAppStore } from './state/store';
+
+const KEY = 'throttle-coach.last-screen.v1';
+const POLL_MS = 60;
+/** The real screen is up, but some of its map tiles don't come: long enough. */
+const TILES_MS = 2500;
+const FADE_MS = 160;
+
+const page = document.documentElement;
+const root = () => document.getElementById('root')!;
+
+interface LastScreen {
+  at: number;
+  /** The app's script: its styles belong to it. */
+  app: string;
+  look: string;
+  css: string[];
+  html: string;
+  /** What the map showed: by itself it may show the trip from a little farther or nearer. */
+  view?: MapView;
+}
+
+/** The app's elements as HTML that shows the same without the app, and shares nothing with it (ids, radio groups). */
+export function picture(from: Element): string {
+  const copy = from.cloneNode(true) as Element;
+  const was = [...from.querySelectorAll('*')];
+  [...copy.querySelectorAll('*')].forEach((el, i) => {
+    const real = was[i]!;
+    if (real.scrollTop || real.scrollLeft) el.setAttribute('data-scroll', `${real.scrollTop},${real.scrollLeft}`);
+    if (real instanceof HTMLInputElement) {
+      el.toggleAttribute('checked', real.checked);
+      if (real.type !== 'password') el.setAttribute('value', real.value);
+    } else if (real instanceof HTMLTextAreaElement) el.textContent = real.value;
+    else if (real instanceof HTMLOptionElement) el.toggleAttribute('selected', real.selected);
+    const style = el.getAttribute('style');
+    if (style) el.setAttribute('data-style', style);
+    for (const name of ['style', 'name', 'for', 'autofocus']) el.removeAttribute(name);
+    if (el.tagName === 'IMG') el.setAttribute('decoding', 'sync');
+  });
+  for (const el of copy.querySelectorAll('script, iframe, canvas, dialog, [aria-modal="true"], [popover]')) el.remove();
+  const html = copy.innerHTML;
+  // Gradients and the like are found by id: those stay, under another name.
+  const used = new Set([...html.matchAll(/(?:url\((?:&quot;|["'])?|href=")#([^)"'&]+)/g)].map((m) => m[1]!));
+  for (const el of copy.querySelectorAll('[id]')) {
+    if (used.has(el.id)) el.id = `last-${el.id}`;
+    else el.removeAttribute('id');
+  }
+  return copy.innerHTML.replace(/(url\((?:&quot;|["'])?|href=")#(?=[^)"'&])/g, '$1#last-');
+}
+
+export function keepScreen(): void {
+  if (page.classList.contains('last-screen')) return; // reloaded again before the app was there: it still holds
+  const { step, plan } = useAppStore.getState();
+  const app = appScript();
+  try {
+    window.sessionStorage.removeItem(KEY);
+    // (What "Go for a drive" found isn't kept, so its screen would come back empty.)
+    if (!app || step === 'drives' || (step === 'plan' && !plan) || !window.sessionStorage.getItem(RELOAD_TRIP_KEY)) return;
+    const last: LastScreen = {
+      at: Date.now(),
+      app,
+      look: [window.innerWidth, window.innerHeight, window.matchMedia('(prefers-color-scheme: dark)').matches].join(),
+      css: [...document.querySelectorAll('link[rel=stylesheet]')].map((l) => l.getAttribute('href')!),
+      html: picture(root()),
+      view: shownMap.current?.view(),
+    };
+    window.sessionStorage.setItem(KEY, JSON.stringify(last));
+  } catch {
+    // Storage blocked or full: the ordinary start.
+  }
+}
+
+/** Takes the picture away once the app shows the same: the plan, with its map in place and nothing moving any more. */
+export function watchLastScreen(): void {
+  const box = document.getElementById('last-screen');
+  if (!box) return page.classList.remove('last-screen', 'last-screen-on');
+  let view: MapView | undefined;
+  try {
+    view = (JSON.parse(window.sessionStorage.getItem(KEY) ?? 'null') as LastScreen | null)?.view;
+  } catch {
+    // The map then shows the whole trip.
+  }
+  const hadMap = box.querySelector('.leaflet-container') !== null;
+  let before = '';
+  let upSince = 0;
+  const timer = window.setInterval(() => {
+    if (!box.isConnected) return window.clearInterval(timer); // the user did something
+    const { step, plan, routes } = useAppStore.getState();
+    const waiting = step === 'plan' && routes.status !== 'error' && (!plan || routes.status === 'loading');
+    if (waiting || (hadMap && !shownMap.current)) return;
+    upSince ||= performance.now();
+    const late = performance.now() - upSince > TILES_MS;
+    const tiles = [...root().querySelectorAll('.leaflet-tile-pane img')];
+    const pane = root().querySelector<HTMLElement>('.leaflet-map-pane');
+    const now = `${pane?.style.transform}|${tiles.length}|${root().querySelectorAll('*').length}`;
+    const still = now === before && (!hadMap || tiles.length > 0) && tiles.every((t) => t.classList.contains('leaflet-tile-loaded')) && !root().querySelector('[aria-busy="true"]') && !moving();
+    before = now;
+    if (!still && !late) return;
+    if (view && !late) {
+      shownMap.current?.show(view);
+      view = undefined;
+      before = '';
+      return;
+    }
+    window.clearInterval(timer);
+    putScrollBack(box);
+    page.classList.remove('last-screen', 'last-screen-on');
+    const gone = () => box.remove();
+    if (typeof box.animate !== 'function') return gone();
+    box.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, fill: 'forwards' }).onfinish = gone;
+    window.setTimeout(gone, FADE_MS + 100);
+  }, POLL_MS);
+}
+
+/** Something in the app is still coming in (a spinner goes on forever and doesn't count). */
+const moving = () =>
+  (document.getAnimations?.() ?? []).some((a) => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity);
+
+function putScrollBack(box: Element): void {
+  for (const el of box.querySelectorAll('[data-scroll]')) {
+    const alike = (within: Element) => [...within.getElementsByClassName(el.className)];
+    const real = el.className ? alike(root())[alike(box).indexOf(el)] : undefined;
+    if (real) [real.scrollTop, real.scrollLeft] = [el.scrollTop, el.scrollLeft];
+  }
+}
+
+export function startLastScreen(): void {
+  watchLastScreen();
+  // After the store's own, which keep the trip.
+  onLeave(keepScreen);
+}

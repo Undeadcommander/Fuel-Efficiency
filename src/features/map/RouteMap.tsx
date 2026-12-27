@@ -64,8 +64,8 @@ import {
 } from './geometry';
 import { prefetchDisallowed } from '../../lazyImport';
 import { NARROW_QUERY } from '../drives/useIsNarrow';
-import { prefersReducedMotion, useIsDark, useMapProviders } from './mapEnv';
-import { mapPainted, markMapDrawn, markMapLeftOpening, markMapPainted } from './mapDrawn';
+import { prefersReducedMotion, reducedMotionSetting, useIsDark, useMapProviders } from './mapEnv';
+import { mapPainted, markMapDrawn, markMapLeftOpening, markMapPainted, shownMap, type MapView } from './mapDrawn';
 import { ReliefLayer } from './ReliefLayer';
 import { typing } from '../../shell/typing';
 import { cutDissolve, dissolveTo, dissolving, guardGlide, isMapKey, onTileError, unguard } from './motion';
@@ -471,7 +471,7 @@ function RouteMapImpl({
     signals.smartDefaults !== false && Boolean(selectedControls?.some((c) => c.estimate?.sources?.includes('mapillary')));
   const simulatedTraffic = selected?.dataSource === 'simulated' && (selected?.traffic.length ?? 0) > 0;
 
-  const reduceMotion = useMemo(() => prefersReducedMotion(), []);
+  const reduceMotion = useMemo(() => reducedMotionSetting(), []);
   const style: CSSProperties = { height: typeof height === 'number' ? `${height}px` : height };
   const classes = ['rm', className, onMapClick && !onAreaDraw ? 'rm--pick' : '', !providers.tomtom && dark ? 'rm--dark-osm' : '']
     .filter(Boolean)
@@ -1610,6 +1610,19 @@ function FitView({
     wait(ms);
     return () => window.clearTimeout(timer);
   });
+  useEffect(() => {
+    const mine = {
+      view: () => ({ lat: map.getCenter().lat, lng: map.getCenter().lng, zoom: map.getZoom(), moved: moved.current }),
+      show: ({ lat, lng, zoom, moved: byUser }: MapView) => {
+        moved.current = byUser;
+        map.setView([lat, lng], zoom, { animate: false });
+      },
+    };
+    shownMap.current = mine;
+    return () => {
+      if (shownMap.current === mine) shownMap.current = undefined;
+    };
+  }, [map]);
   useEffect(() => {
     const el = map.getContainer();
     const onMoved = () => void (moved.current = true);

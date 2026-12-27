@@ -95,6 +95,15 @@ describe('TtlCache', () => {
     expect(load2).toHaveBeenCalledTimes(2);
   });
 
+  it('looks up again when the request that did is gone', async () => {
+    const cache = new TtlCache<number>(1000);
+    // What Workers do: that promise never settles, and waiting for it from another request throws.
+    const dead = { then: () => undefined, catch: (no: (e: Error) => unknown) => Promise.resolve().then(() => no(new Error('a request that has since ended'))) };
+    void cache.get('k', () => dead as unknown as Promise<number>);
+    await expect(cache.get('k', async () => 2)).resolves.toBe(2);
+    await expect(cache.get('k', async () => 3)).resolves.toBe(2);
+  });
+
   it('evicts the oldest entry when exceeding maxEntries', async () => {
     const cache = new TtlCache<string>(60_000, 3);
     const makeLoader = (val: string) => vi.fn(async () => val);

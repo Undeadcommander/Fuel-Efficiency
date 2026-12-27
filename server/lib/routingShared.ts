@@ -374,9 +374,13 @@ export class MinInterval extends WindowPacer {
  * De-duplicates identical concurrent work (e.g. two tabs planning the same
  * route). The shared task is aborted only when every waiting client has
  * aborted, so one client leaving doesn't cancel the others.
+ *
+ * On Workers a task ends with the request that started it, when that client goes away (a page reloaded while it plans):
+ * its promise then never settles, not even its own `finally`, and waiting for it from another request throws. Whoever
+ * joined it starts the task afresh.
  */
 export class SharedInflight<T> {
-  private readonly map = new Map<string, { promise: Promise<T>; controller: AbortController; refs: number }>();
+  private readonly map = new Map<string, { promise: Promise<T>; controller: AbortController; refs: number; settled?: boolean }>();
 
   /**
    * Joins (or starts) the shared task for `key`. Rejects as soon as `clientSignal` aborts, even while other
@@ -385,9 +389,10 @@ export class SharedInflight<T> {
   run(key: string, clientSignal: AbortSignal, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (clientSignal.aborted) return Promise.reject(new UpstreamError('request was cancelled', 'shared'));
     let entry = this.map.get(key);
+    let joined = true;
     if (!entry || entry.controller.signal.aborted) {
       const controller = new AbortController();
-      const created: { promise: Promise<T>; controller: AbortController; refs: number } = {
+      const created: { promise: Promise<T>; controller: AbortController; refs: number; settled?: boolean } = {
         controller,
         refs: 0,
         promise: Promise.resolve() as unknown as Promise<T>,
@@ -399,10 +404,12 @@ export class SharedInflight<T> {
         started = Promise.reject(err);
       }
       created.promise = started.finally(() => {
+        created.settled = true;
         if (this.map.get(key) === created) this.map.delete(key);
       });
       this.map.set(key, created);
       entry = created;
+      joined = false;
     }
     const shared = entry;
     shared.refs++;
@@ -428,6 +435,12 @@ export class SharedInflight<T> {
         (e: unknown) => {
           clientSignal.removeEventListener('abort', onAbort);
           released = true;
+          if (joined && !shared.settled && !clientSignal.aborted) {
+            // Not the task's own failure: the request it ran in is gone.
+            if (this.map.get(key) === shared) this.map.delete(key);
+            this.run(key, clientSignal, task).then(resolve, reject);
+            return;
+          }
           reject(e);
         },
       );

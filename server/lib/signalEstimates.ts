@@ -1193,7 +1193,12 @@ export async function populateRightOnRed(routes: RouteCandidate[], opts: RightOn
     if (mapillaryFailures.get(key)) continue; // failed recently: undecided until the negative entry expires
     const inflight = mapillaryInflight.get(key);
     if (inflight) {
-      joined.push(untilAborted(inflight, opts.signal).then((signs) => apply(targets, signs)));
+      // It never fails by itself: the request that made the call is gone (Workers; see SharedInflight). Undecided, then.
+      const orGone = inflight.catch(() => {
+        if (mapillaryInflight.get(key) === inflight) mapillaryInflight.delete(key);
+        return undefined;
+      });
+      joined.push(untilAborted(orGone, opts.signal).then((signs) => apply(targets, signs)));
       continue;
     }
     const center = targets[0].control;

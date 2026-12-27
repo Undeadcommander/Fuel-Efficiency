@@ -111,6 +111,21 @@
     --top: 578;
   }
 }
+/* After a reload: the screen as it was (public/opening-map/last-screen.js), over the app until that shows the same. */
+.last-screen:not(.last-screen-on) body {
+  visibility: hidden;
+}
+#last-screen {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 3000;
+  min-height: 100%;
+  background: var(--bg);
+}
+#last-screen * {
+  animation: none !important;
+  transition: none !important;
+}
 #boot-map ~ #root .app {
   isolation: isolate; /* over the picture */
 }

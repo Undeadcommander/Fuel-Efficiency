@@ -5,6 +5,7 @@
    raise the ?v= in index.html with every change.) */
 (function () {
   try {
+    if (sessionStorage.getItem('throttle-coach.last-screen.v1')) document.documentElement.classList.add('last-screen'); // see last-screen.js
     if (sessionStorage.getItem('throttle-coach.reload-trip.v1')) return skip();
     var me = document.currentScript && performance.getEntriesByName(document.currentScript.src)[0];
     if (me && me.transferSize > me.encodedBodySize) return; // (a mere "not changed" answer is smaller than the file)
