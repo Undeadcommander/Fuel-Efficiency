@@ -18,7 +18,8 @@ import { peekAreaRoadTiles, prefetchAreaRoadTiles } from './roadTilesClient';
 import { isInUnitedStates } from '../../shared/usBoundary';
 import { milesToMeters } from '../../shared/units';
 import { primeDriveEnergies } from '../../engine/drives/energyWorker/client';
-import { useAppStore } from '../../state/store';
+import { bringingBack, onLeave, useAppStore } from '../../state/store';
+import { useDrivesUi, type DrivesTab } from './drivesUiStore';
 import type { DriveDiscoveryRequest, DriveDiscoveryResponse, DrivingStyle, GeoBounds, LatLng, VehicleProfile } from '../../shared/types';
 
 export interface DriveCenter extends LatLng {
@@ -476,3 +477,74 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
     set({ ...initial });
   },
 }));
+
+// ---------------------------------------------------------------------------
+// Across a reload: the area and what the panel shows. The drives are found again, from this tab's cache.
+// ---------------------------------------------------------------------------
+
+const RELOAD_DRIVES_KEY = 'throttle-coach.reload-drives.v1';
+const RELOAD_DRIVES_MAX_AGE_MS = 3_600_000;
+
+interface ReloadDrives {
+  at: number;
+  area: Pick<DrivesState, 'center' | 'bounds' | 'drawnRadiusM' | 'radiusMi' | 'avoidUnpaved' | 'startAtCenter'>;
+  /** The drives of this very area were there, or on their way. */
+  searched: boolean;
+  selectedDriveId?: string;
+  tab: DrivesTab;
+  prefsOpen: boolean;
+}
+
+export function keepDrivesOnLeave(): void {
+  const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter, status, response, selectedDriveId } = useDrivesStore.getState();
+  const { tab, prefsOpen } = useDrivesUi.getState();
+  const was = response?.area;
+  const radiusM = bounds ? drawnRadiusM : milesToMeters(radiusMi);
+  const same = was && center && radiusM && Math.abs(was.lat - center.lat) + Math.abs(was.lng - center.lng) < 0.002 && Math.abs(was.radiusM - radiusM) < 100;
+  const kept: ReloadDrives = {
+    at: Date.now(),
+    area: { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter },
+    searched: status === 'loading' || (status === 'ready' && Boolean(same)),
+    selectedDriveId,
+    tab,
+    prefsOpen,
+  };
+  try {
+    window.sessionStorage.setItem(RELOAD_DRIVES_KEY, JSON.stringify(kept));
+  } catch {
+    // Storage blocked or full: "Go for a drive" starts afresh.
+  }
+}
+
+export function restoreDrivesAfterReload(): void {
+  let kept: ReloadDrives | null;
+  try {
+    kept = JSON.parse(window.sessionStorage.getItem(RELOAD_DRIVES_KEY) ?? 'null') as ReloadDrives | null;
+    window.sessionStorage.removeItem(RELOAD_DRIVES_KEY);
+  } catch {
+    return;
+  }
+  const age = Date.now() - Number(kept?.at);
+  if (!kept?.area || !(age >= 0 && age < RELOAD_DRIVES_MAX_AGE_MS)) return;
+  const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter } = kept.area;
+  if (center && !(Number.isFinite(center.lat) && Number.isFinite(center.lng) && Number.isFinite(radiusMi))) return;
+  useDrivesStore.setState({ center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter });
+  useDrivesUi.setState({ tab: kept.tab === 'mine' ? 'mine' : 'nearby', prefsOpen: kept.prefsOpen === true });
+  const { vehicle, style, step } = useAppStore.getState();
+  // Only where they are on screen: elsewhere it would be a search nobody asked for.
+  if (!kept.searched || !vehicle || !center || step !== 'drives') return;
+  bringingBack.add('drives');
+  void useDrivesStore
+    .getState()
+    .search(vehicle, style)
+    .then(() => {
+      const { response, selectedDriveId } = useDrivesStore.getState();
+      if (!selectedDriveId && response?.drives.some((d) => d.id === kept.selectedDriveId)) useDrivesStore.setState({ selectedDriveId: kept.selectedDriveId });
+    })
+    .finally(() => bringingBack.delete('drives'));
+}
+
+if (typeof window !== 'undefined') {
+  restoreDrivesAfterReload();
+  onLeave(keepDrivesOnLeave);
+}

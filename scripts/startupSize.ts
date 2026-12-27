@@ -126,6 +126,18 @@ export function firstScreenLinks(bundle: Bundle, base: string, modules: readonly
   );
 }
 
+/**
+ * Moves skip.js behind the page's own stylesheet, which Vite adds at the end of the head: after a reload the script adds
+ * the styles of the screen the page was left with, and those have to come after it, as they do when the app loads them.
+ */
+export function skipScriptLast(html: string): string {
+  const script = /[ \t]*<script src="[^"]*opening-map\/skip\.js[^"]*"><\/script>\n?/.exec(html.replaceAll('\r\n', '\n'));
+  if (!script) throw new Error('skip.js is not in index.html.');
+  const moved = html.replaceAll('\r\n', '\n').replace(script[0], '').replace('</head>', () => `${script[0].trimEnd()}\n  </head>`);
+  if (moved.lastIndexOf('rel="stylesheet"') > moved.indexOf(script[0].trim())) throw new Error('A stylesheet comes after skip.js in index.html.');
+  return moved;
+}
+
 export function firstScreenPreload(): Plugin {
   let base = '/';
   return {
@@ -136,7 +148,7 @@ export function firstScreenPreload(): Plugin {
     },
     transformIndexHtml: {
       order: 'post',
-      handler: (_html, ctx) => (ctx.bundle ? firstScreenLinks(ctx.bundle as unknown as Bundle, base) : undefined),
+      handler: (html, ctx) => (ctx.bundle ? { html: skipScriptLast(html), tags: firstScreenLinks(ctx.bundle as unknown as Bundle, base) } : undefined),
     },
   };
 }

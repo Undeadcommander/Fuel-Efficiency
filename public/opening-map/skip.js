@@ -5,17 +5,33 @@
    raise the ?v= in index.html with every change.) */
 (function () {
   try {
-    if (sessionStorage.getItem('throttle-coach.last-screen.v1')) document.documentElement.classList.add('last-screen'); // see last-screen.js
+    var last = sessionStorage.getItem('throttle-coach.last-screen.v1');
+    if (last) {
+      document.documentElement.classList.add('last-screen'); // see last-screen.js
+      // Nothing is painted before last-screen.js has run and the styles are there: the browser keeps the old page up.
+      add('expect', '#last-screen-ready');
+      JSON.parse(last).css.forEach(function (href) {
+        if (!document.querySelector('link[rel=stylesheet][href="' + href + '"]')) add('stylesheet', href);
+      });
+    }
     if (sessionStorage.getItem('throttle-coach.reload-trip.v1')) return skip();
     var me = document.currentScript && performance.getEntriesByName(document.currentScript.src)[0];
     if (me && me.transferSize > me.encodedBodySize) return; // (a mere "not changed" answer is smaller than the file)
-    var last = JSON.parse(localStorage.getItem('throttle-coach.opening-map.v1')) || {};
-    var age = Date.now() - last.at;
+    var opened = JSON.parse(localStorage.getItem('throttle-coach.opening-map.v1')) || {};
+    var age = Date.now() - opened.at;
     var look = (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') + innerWidth;
-    var cached = last.look === look && age >= 0 && age < 86400000; // the tiles' max-age
-    if (last.located || cached) skip();
+    var cached = opened.look === look && age >= 0 && age < 86400000; // the tiles' max-age
+    if (opened.located || cached) skip();
   } catch (e) {
     /* storage blocked: the picture shows */
+  }
+  function add(rel, href) {
+    var link = document.createElement('link');
+    link.rel = rel;
+    if (rel === 'stylesheet') link.crossOrigin = ''; // as the app asks for it, so that finds it loaded
+    link.setAttribute('blocking', 'render');
+    link.setAttribute('href', href);
+    document.head.appendChild(link);
   }
   function skip() {
     document.documentElement.classList.add('no-boot-map');

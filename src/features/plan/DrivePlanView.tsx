@@ -242,12 +242,13 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
     );
   };
 
+  // The keys keep the panel and its card the same elements when the plan arrives: the sheet goes on measuring them.
   if (!plan || scored.length === 0) {
     const missing = waypoints.length < 2 || !isFilled(waypoints[0]) ? 'start' : !isFilled(waypoints[waypoints.length - 1]) ? 'destination' : undefined;
     return (
       <div className="ws ws-float drive-plan is-unplanned" aria-busy={loading} ref={rootRef}>
         <div className="ws-panel sheet" ref={panelRef} key="panel">
-          <SheetCard sheet={sheet}>
+          <SheetCard sheet={sheet} key="card">
             <section className="ws-pad stack plan-state">
               {loading ? (
                 <>
@@ -377,7 +378,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
       <PlanSweep root={rootRef} panel={panelRef} plan={plan} road={road} headOnly={view === 'tips'} open={panelOpen || narrow} />
       <div className="ws-panel sheet" ref={panelRef} key="panel">
         <ScrollThumb />
-        <SheetCard sheet={sheet}>
+        <SheetCard sheet={sheet} key="card">
           {view === 'lights' ? (
             <LightsView plan={plan} route={route} loading={controlsLoading} onBack={() => show('drive')} />
           ) : (

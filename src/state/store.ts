@@ -1996,16 +1996,27 @@ export function restoreTripAfterReload(): void {
   void useAppStore.getState().planRoutes();
 }
 
-/** Calls back when the page is left or hidden: a phone may drop a tab in the background without another word. */
-export function onLeave(cb: () => void): void {
+const leaving: Array<() => void> = [];
+/**
+ * Calls back when the page is left or hidden: a phone may drop a tab in the background without another word.
+ * `last`: after all the others.
+ */
+export function onLeave(cb: () => void, last = false): void {
+  if (last) leaving.push(cb);
+  else leaving.unshift(cb);
+  if (leaving.length > 1) return;
+  const run = () => leaving.forEach((f) => f());
   let left = false; // a page that goes away is also hidden right after: once is enough
   window.addEventListener('pagehide', () => {
     left = true;
-    cb();
+    run();
   });
   window.addEventListener('pageshow', () => (left = false));
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && !left && cb());
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && !left && run());
 }
+
+/** What a reload is still bringing back besides the plan (the drives, `drivesStore.ts`): the last screen stays until then. */
+export const bringingBack = new Set<string>();
 
 if (typeof window !== 'undefined') {
   restoreTripAfterReload();

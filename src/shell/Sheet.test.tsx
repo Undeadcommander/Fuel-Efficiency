@@ -71,6 +71,17 @@ it('is lowered and raised with its handle or a tap on its title', () => {
   expect(height()).toBe('half');
 });
 
+it('comes back after a reload at the height it was at', () => {
+  const box = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'last-screen' }));
+  box.innerHTML = '<div class="sheet" data-sheet="full"></div>';
+  render(<Screen />);
+  box.remove();
+  expect(height()).toBe('full');
+  cleanup();
+  render(<Screen />);
+  expect(height()).toBe('half');
+});
+
 it('gives a field that is typed in the whole screen, and leaves the map where it was', () => {
   render(<Screen />);
   const covered = screen.getByRole('status').textContent;

@@ -91,6 +91,15 @@ describe('DrivePlanView', () => {
     expect(planRoutes).toHaveBeenCalled();
   });
 
+  it('keeps its card when the plan arrives, which the phone sheet measures', () => {
+    useAppStore.setState({ routes: { status: 'loading', scored: [], userSelected: false } });
+    const { container } = render(<DrivePlanView />);
+    const card = container.querySelector('.sheet-card');
+    act(() => void loadPlan());
+    expect(screen.getByText('Your MPG')).toBeInTheDocument();
+    expect(container.querySelector('.sheet-card')).toBe(card);
+  });
+
   it('renders route cards, KPIs, the chart and cue timeline', () => {
     const { scored, plan, selectRoute } = loadPlan();
     render(<DrivePlanView />);

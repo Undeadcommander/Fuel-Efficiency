@@ -13,11 +13,16 @@
     <link rel="stylesheet" href="/src/App.css" />
     <link rel="stylesheet" href="/src/shell/TopBar.css" />
     <link rel="stylesheet" href="/src/features/account/account.css" />
-    <!-- Before the first paint: whether to show the picture below. -->
-    <script src="%BASE_URL%opening-map/skip.js?v=3"></script>
+    <!-- Before the first paint: whether to show the picture below. The build moves it behind the app's stylesheet
+         (skipScriptLast in scripts/startupSize.ts). -->
+    <script src="%BASE_URL%opening-map/skip.js?v=5"></script>
     <title>Throttle Coach</title>
   </head>
   <body>
+    <!-- After a reload: the screen as it was, until the app shows it again (src/lastScreen.ts). First
+         in the page: some browsers drop the old page soon. -->
+    <script src="%BASE_URL%opening-map/last-screen.js?v=9"></script>
+    <i id="last-screen-ready" hidden></i>
     <!-- The opening map as a picture, until the real one has loaded (src/bootMap.ts). App.css puts it where the map will be;
          the media queries here and there belong together. Drawn by scripts/build-opening-map.ts. -->
     <picture id="boot-map" aria-hidden="true">
@@ -65,8 +70,6 @@
         </div>
       </div>
     </div>
-    <!-- After a reload: the screen as it was, until the app shows it again (src/lastScreen.ts). -->
-    <script src="%BASE_URL%opening-map/last-screen.js?v=3"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

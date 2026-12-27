@@ -119,8 +119,11 @@ const HALF = 0.54;
 let left = { h: 0, at: -Infinity };
 const NEXT_MS = 1000;
 
+/** After a reload: the height it was at, from the picture of the last screen while that is up (lastScreen.ts). */
+const beforeReload = () => document.querySelector<HTMLElement>('#last-screen .sheet')?.dataset.sheet as SheetAt | undefined;
+
 export function useSheet(cardRef: RefObject<HTMLElement | null>, on: boolean): Sheet {
-  const [at, setAt] = useState<SheetAt>(() => (on && low() ? 'full' : 'half'));
+  const [at, setAt] = useState<SheetAt>(() => (on && low() ? 'full' : (on && beforeReload()) || 'half'));
   const atRef = useRef(at);
   // Before it is measured: what it will come to, so the map starts out right.
   const [cover, setCover] = useState(() => ({ peek: 80, half: Math.round((window.innerHeight - ROW_H) * HALF), ...across() }));

@@ -129,6 +129,12 @@ export function putCachedDiscovery(req: DriveDiscoveryRequest, response: DriveDi
   persist(list);
 }
 
+/** Makes room in the tab's storage: keeps the last search only (it can have two answers, with and without busy areas). */
+export function trimDiscoveryCache(): void {
+  entries = load().slice(-2);
+  persist(entries);
+}
+
 export function clearDiscoveryCache(): void {
   entries = [];
   try {

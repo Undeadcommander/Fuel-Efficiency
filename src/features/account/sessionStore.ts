@@ -11,6 +11,20 @@ export const SESSION_STORAGE_KEY = 'throttle-coach.session.v1';
 /** Matches MY_DRIVES_CACHE_KEY in features/drives/saved/myDrivesStore.ts so sign-out clears it even when lazy-unloaded. */
 const MY_DRIVES_CACHE_KEY = 'throttle-coach.myDrives.v1';
 
+/** The server's last answer about accounts: known from the start, "Sign in" doesn't move the bar's buttons when it comes. */
+const CONFIG_KEY = 'throttle-coach.auth-config.v1';
+
+function lastConfig(): AuthConfigResponse | undefined {
+  try {
+    const c = JSON.parse(window.localStorage.getItem(CONFIG_KEY) ?? 'null') as Partial<AuthConfigResponse> | null;
+    return c && (c.googleClientId === null || typeof c.googleClientId === 'string') && typeof c.devLogin === 'boolean'
+      ? { googleClientId: c.googleClientId, devLogin: c.devLogin }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function clearMyDrivesCache(): void {
   try {
     window.localStorage.removeItem(MY_DRIVES_CACHE_KEY);
@@ -104,15 +118,22 @@ export const useSessionStore = create<SessionState>()((set, get) => {
   };
   return {
     session: loadSession(),
-    config: undefined,
+    config: lastConfig(),
     panelOpen: false,
     busy: false,
     loadConfig: () =>
       (configLoad ??= accountApi.config().then(
-        (config) => set({ config }),
+        (config) => {
+          set({ config });
+          try {
+            window.localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+          } catch {
+            /* storage unavailable: asked again next time */
+          }
+        },
         () => {
           configLoad = undefined;
-          set({ config: null });
+          set({ config: get().config ?? null }); // (the last answer still holds)
         },
       )),
     openPanel: (reason) => {

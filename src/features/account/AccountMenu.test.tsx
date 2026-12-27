@@ -36,6 +36,17 @@ describe('AccountMenu', () => {
     expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
   });
 
+  it('remembers the answer for the next visit, so the bar does not move while the server is asked again', async () => {
+    render(<AccountMenu />);
+    await waitFor(() => expect(useSessionStore.getState().config).toBeTruthy());
+    vi.resetModules();
+    fetchMock.mockImplementation(async () => json({ error: 'busy' }, 429));
+    const again = (await import('./sessionStore')).useSessionStore;
+    expect(again.getState().config).toEqual({ googleClientId: null, devLogin: true });
+    await again.getState().loadConfig();
+    expect(again.getState().config).toEqual({ googleClientId: null, devLogin: true });
+  });
+
   it('holds its place only until the server answers, also when that fails', async () => {
     fetchMock.mockImplementation(async () => json({ error: 'down' }, 500));
     const { container } = render(<AccountMenu />);

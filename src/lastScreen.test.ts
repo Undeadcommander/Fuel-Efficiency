@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 /** The last screen, back after a reload until the app shows the same: saved by lastScreen.ts, shown by last-screen.js. */
+import { skipScriptLast } from '../scripts/startupSize';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CIVIC_2020 } from './shared/fixtures/vehicles';
 import { shownMap } from './features/map/mapDrawn';
 import { keepScreen, picture, watchLastScreen } from './lastScreen';
-import { keepTripOnLeave, useAppStore } from './state/store';
+import { bringingBack, keepTripOnLeave, useAppStore } from './state/store';
 
 const KEY = 'throttle-coach.last-screen.v1';
 const page = document.documentElement;
@@ -62,15 +63,43 @@ it('is back at once, and goes when the app shows the same with the map where it 
 });
 
 it('waits for the plan, but not for ever', async () => {
+  useAppStore.setState({ step: 'plan', plan: {} as never });
   leave();
   await load();
-  useAppStore.setState({ step: 'plan', routes: { status: 'loading', scored: [], userSelected: false } });
+  useAppStore.setState({ step: 'plan', plan: undefined, routes: { status: 'loading', scored: [], userSelected: false } });
   watchLastScreen();
   await vi.advanceTimersByTimeAsync(4000);
   expect(box()).not.toBeNull();
   await vi.advanceTimersByTimeAsync(4500);
   expect(box()).toBeNull();
   expect(page.className).not.toContain('last-screen');
+});
+
+it('keeps the browser from painting before it is there, and asks for the styles the page does not have yet', async () => {
+  const have = document.head.appendChild(Object.assign(document.createElement('link'), { rel: 'stylesheet' }));
+  have.setAttribute('href', '/assets/index.css');
+  const later = document.head.appendChild(Object.assign(document.createElement('link'), { rel: 'stylesheet' }));
+  later.setAttribute('href', '/assets/plan.css');
+  leave();
+  later.remove(); // not in index.html
+  await load();
+  const links = [...document.querySelectorAll('link[blocking=render]')].map((l) => `${l.getAttribute('rel')} ${l.getAttribute('href')}`);
+  expect(links).toEqual(['expect #last-screen-ready', 'stylesheet /assets/plan.css']);
+  const html = readFileSync('index.html', 'utf8');
+  expect(html.indexOf('last-screen.js')).toBeLessThan(html.indexOf('id="last-screen-ready"'));
+  expect(html.indexOf('id="last-screen-ready"')).toBeLessThan(html.indexOf('id="boot-map"'));
+  // One that fails is not left behind as if it were loaded, and the ordinary start follows.
+  document.querySelector('link[href="/assets/plan.css"]')!.dispatchEvent(new Event('error'));
+  expect(document.querySelector('link[href="/assets/plan.css"]')).toBeNull();
+  expect(box()).toBeNull();
+});
+
+it('is built behind the page\'s own stylesheet, so the styles it adds win over that as they do in the app', () => {
+  const css = '<link rel="stylesheet" crossorigin href="/assets/index.css">';
+  const built = skipScriptLast(readFileSync('index.html', 'utf8').replace(/<link rel="stylesheet"[^>]*>/g, '').replace('</head>', `${css}</head>`));
+  expect(built.match(/skip\.js/g)).toHaveLength(1);
+  expect(built.indexOf(css)).toBeLessThan(built.indexOf('skip.js'));
+  expect(built.indexOf('skip.js')).toBeLessThan(built.indexOf('</head>'));
 });
 
 it('goes the moment the user does something', async () => {
@@ -94,14 +123,36 @@ it('is not shown for another version of the app, another window or an old visit'
   expect(page.className).not.toContain('last-screen');
 });
 
-it('is not kept without a trip, for "Go for a drive" or for a plan that is not there yet', () => {
-  leave();
-  expect(sessionStorage.getItem(KEY)).not.toBeNull();
-  for (const state of [{ step: 'drives' as const }, { step: 'plan' as const }, { step: 'route' as const, waypoints: [] }]) {
+it('is kept on every screen, with a trip or without', () => {
+  for (const state of [{ step: 'drives' as const }, { step: 'vehicle' as const }, { step: 'plan' as const }, { step: 'route' as const, waypoints: [] }]) {
+    sessionStorage.clear();
     useAppStore.setState(state);
     leave();
-    expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(sessionStorage.getItem(KEY), state.step).not.toBeNull();
   }
+});
+
+it('stays while the drives are being brought back', async () => {
+  useAppStore.setState({ step: 'drives' });
+  leave();
+  await load();
+  bringingBack.add('drives');
+  watchLastScreen();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(box()).not.toBeNull();
+  bringingBack.clear();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(box()).toBeNull();
+});
+
+it('stays when the window says "resize" without changing its size', async () => {
+  leave();
+  await load();
+  window.dispatchEvent(new Event('resize'));
+  expect(box()).not.toBeNull();
+  vi.stubGlobal('innerWidth', 500);
+  window.dispatchEvent(new Event('resize'));
+  expect(box()).toBeNull();
 });
 
 it('shares nothing with the app: no ids, radio groups, scripts, open dialogs or passwords', () => {

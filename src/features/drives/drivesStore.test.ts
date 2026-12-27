@@ -5,7 +5,7 @@ import { SAMPLE_DRIVE_CENTER, SAMPLE_DRIVE_RESPONSE } from '../../shared/fixture
 import { MX5_2020 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE } from '../../shared/style';
 import type { DriveDiscoveryRequest, DriveDiscoveryResponse } from '../../shared/types';
-import { BACKGROUND_PREFETCH_DELAY_MS, setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
+import { BACKGROUND_PREFETCH_DELAY_MS, keepDrivesOnLeave, restoreDrivesAfterReload, setBackgroundPrefetchDelayMs, useDrivesStore } from './drivesStore';
 import { DISCOVERY_CACHE_TTL_MS, setDiscoveryCacheClock } from './discoveryCache';
 import { usePreferencesStore } from './preferencesStore';
 import { getAreaRoadTiles, resetRoadTilesCache } from './roadTilesClient';
@@ -14,7 +14,7 @@ import { destination } from '../../shared/geo';
 import { __testing as energyTesting, type EnergyWorkerLike } from '../../engine/drives/energyWorker/client';
 import { handleEnergyRequest } from '../../engine/drives/energyWorker/core';
 import { driveEnergyKey, hasDriveEnergy } from '../../engine/drives/energy';
-import { useAppStore } from '../../state/store';
+import { bringingBack, useAppStore } from '../../state/store';
 
 const ALL_RES: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: SAMPLE_DRIVE_RESPONSE.drives.slice(0, 2) };
 const QUIET_RES: DriveDiscoveryResponse = { ...SAMPLE_DRIVE_RESPONSE, drives: SAMPLE_DRIVE_RESPONSE.drives.slice(2) };
@@ -323,5 +323,54 @@ describe('drivesStore drive energy', () => {
     release();
     await Promise.all([first, second]);
     expect(useDrivesStore.getState().response?.area.lat).toBeCloseTo(SAMPLE_DRIVE_CENTER.lat + 0.3, 5);
+  });
+});
+
+describe('drivesStore across a reload', () => {
+  const HERE = { ...SAMPLE_DRIVE_CENTER, label: 'Here' };
+  const app = () => useAppStore.getState();
+  const found = async () => {
+    useAppStore.setState({ step: 'drives', vehicle: MX5_2020, style: DEFAULT_STYLE });
+    useDrivesStore.getState().setCenter(HERE);
+    await useDrivesStore.getState().search(MX5_2020, DEFAULT_STYLE);
+    const { response } = useDrivesStore.getState();
+    useDrivesStore.getState().select(response!.drives[0].id);
+    return response!;
+  };
+  /** The page is left and loaded again: only the tab's storage stays. */
+  const reload = async () => {
+    keepDrivesOnLeave();
+    useDrivesStore.setState(useDrivesStore.getInitialState());
+    restoreDrivesAfterReload();
+    await vi.waitFor(() => expect(bringingBack.size).toBe(0));
+  };
+  afterEach(() => useAppStore.setState({ step: 'route', vehicle: undefined }));
+
+  it('shows the same drives and the picked one, without asking the server', async () => {
+    const before = await found();
+    const asked = primaryCalls(discover).length;
+    await reload();
+    const now = useDrivesStore.getState();
+    expect(now.status).toBe('ready');
+    expect(now.response?.drives.map((d) => d.id)).toEqual(before.drives.map((d) => d.id));
+    expect(now.selectedDriveId).toBe(before.drives[0].id);
+    expect(now.center).toEqual(HERE);
+    expect(primaryCalls(discover)).toHaveLength(asked);
+  });
+
+  it('never searches on its own: not on another screen, nor for an area that was not searched', async () => {
+    await found();
+    const asked = primaryCalls(discover).length;
+    useAppStore.setState({ step: 'route' });
+    await reload();
+    expect(useDrivesStore.getState().center).toEqual(HERE);
+    expect(useDrivesStore.getState().status).toBe('idle');
+    useAppStore.setState({ step: 'drives' });
+    await found();
+    useDrivesStore.getState().setCenter({ ...HERE, lat: HERE.lat + 0.5 });
+    await reload();
+    expect(useDrivesStore.getState().status).toBe('idle');
+    expect(primaryCalls(discover)).toHaveLength(asked);
+    expect(app().step).toBe('drives');
   });
 });

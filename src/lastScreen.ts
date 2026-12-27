@@ -3,8 +3,9 @@
  * first paint, as a picture made of the page's own elements, and it makes way here once the app under it shows the same.
  * Kept in this tab only (session storage), with the trip (`keepTripOnLeave` in the store), and only for an hour.
  */
+import { trimDiscoveryCache } from './features/drives/discoveryCache';
 import { shownMap, type MapView } from './features/map/mapDrawn';
-import { appScript, onLeave, RELOAD_TRIP_KEY, useAppStore } from './state/store';
+import { appScript, bringingBack, onLeave, useAppStore } from './state/store';
 
 const KEY = 'throttle-coach.last-screen.v1';
 const POLL_MS = 60;
@@ -21,9 +22,13 @@ interface LastScreen {
   app: string;
   look: string;
   css: string[];
+  /** The fonts in use: after a hard refresh they have to come first, or the text shows in another one. */
+  fonts: string[];
   html: string;
   /** What the map showed: by itself it may show the trip from a little farther or nearer. */
   view?: MapView;
+  /** It shows a finished plan. */
+  planned: boolean;
 }
 
 /** The app's elements as HTML that shows the same without the app, and shares nothing with it (ids, radio groups). */
@@ -81,17 +86,24 @@ export function keepScreen(): void {
   const app = appScript();
   try {
     window.sessionStorage.removeItem(KEY);
-    // (What "Go for a drive" found isn't kept, so its screen would come back empty.)
-    if (!app || step === 'drives' || (step === 'plan' && !plan) || !window.sessionStorage.getItem(RELOAD_TRIP_KEY)) return;
+    if (!app) return;
     const last: LastScreen = {
       at: Date.now(),
       app,
       look: [window.innerWidth, window.innerHeight, window.matchMedia('(prefers-color-scheme: dark)').matches].join(),
       css: [...document.querySelectorAll('link[rel=stylesheet]')].map((l) => l.getAttribute('href')!),
+      fonts: [...(document.fonts ?? [])].filter((f) => f.status === 'loaded').map((f) => `${f.style} ${f.weight.split(' ')[0]} 16px ${f.family}`),
       html: picture(root()),
       view: shownMap.current?.view(),
+      planned: step === 'plan' && plan !== undefined,
     };
-    window.sessionStorage.setItem(KEY, JSON.stringify(last));
+    const kept = JSON.stringify(last);
+    try {
+      window.sessionStorage.setItem(KEY, kept);
+    } catch {
+      trimDiscoveryCache();
+      window.sessionStorage.setItem(KEY, kept);
+    }
   } catch {
     // Storage blocked or full: the ordinary start.
   }
@@ -102,8 +114,9 @@ export function watchLastScreen(): void {
   const box = document.getElementById('last-screen');
   if (!box) return page.classList.remove('last-screen', 'last-screen-on');
   let view: MapView | undefined;
+  let planned = false;
   try {
-    view = (JSON.parse(window.sessionStorage.getItem(KEY) ?? 'null') as LastScreen | null)?.view;
+    ({ view, planned } = JSON.parse(window.sessionStorage.getItem(KEY)!) as LastScreen);
   } catch {
     // The map then shows the whole trip.
   }
@@ -114,7 +127,8 @@ export function watchLastScreen(): void {
   const timer = window.setInterval(() => {
     if (!box.isConnected) return window.clearInterval(timer); // the user did something
     const { step, plan, routes } = useAppStore.getState();
-    const waiting = step === 'plan' && routes.status !== 'error' && (!plan || routes.status === 'loading');
+    // (Left while it was still planning: that goes on in the app, to be seen there.)
+    const waiting = bringingBack.size > 0 || (planned && step === 'plan' && routes.status !== 'error' && (!plan || routes.status === 'loading'));
     if (waiting || (hadMap && !shownMap.current)) return;
     upSince ||= performance.now();
     const late = performance.now() - upSince > TILES_MS;
@@ -122,7 +136,7 @@ export function watchLastScreen(): void {
     const there = tiles.length > 0 && (!hadHills || tiles.some((t) => t.tagName === 'CANVAS')) && tiles.every(tileUp);
     const pane = root().querySelector<HTMLElement>('.leaflet-map-pane');
     const now = `${pane?.style.transform}|${tiles.length}|${root().querySelectorAll('*').length}`;
-    const still = now === before && (!hadMap || there) && !root().querySelector('[aria-busy="true"]') && !moving();
+    const still = now === before && (!hadMap || there) && ((step === 'plan' && !planned) || (!root().querySelector('[aria-busy="true"]') && !moving()));
     before = now;
     if (!still && !late) return;
     if (view && !late) {
@@ -159,5 +173,5 @@ function putScrollBack(box: Element): void {
 export function startLastScreen(): void {
   watchLastScreen();
   // After the store's own, which keep the trip.
-  onLeave(keepScreen);
+  onLeave(keepScreen, true);
 }
