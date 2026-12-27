@@ -359,6 +359,11 @@ describe('the route on screen stays', () => {
     const store = new Map<string, string>();
     vi.stubGlobal('window', { sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) } });
     vi.stubGlobal('document', { querySelector: () => ({ getAttribute: () => '/assets/index-1.js' }) });
+    const fetched = (minutesAgo: number) => {
+      const fetchedAt = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+      const { routes } = app();
+      useAppStore.setState({ routes: { ...routes, response: { ...routes.response!, fetchedAt }, lastFetchedAt: fetchedAt } });
+    };
     const reload = async () => {
       clearSessionRouteCache();
       useAppStore.setState({ step: 'route', waypoints: [], plan: undefined, routes: { status: 'idle', scored: [], userSelected: false } });
@@ -366,6 +371,7 @@ describe('the route on screen stays', () => {
       await vi.waitFor(() => expect(app().routes.status).toBe('ready'));
     };
     try {
+      fetched(1);
       keepTripOnLeave();
       const asked = routesMock.mock.calls.length;
       const before = app().routes.lastFetchedAt;
@@ -379,6 +385,12 @@ describe('the route on screen stays', () => {
       routesMock.mockResolvedValueOnce(bare());
       await reload();
       expect(routesMock).toHaveBeenCalledTimes(asked + 1);
+      // Nor is hours-old traffic brought back, however recently the page was left.
+      fetched(61);
+      keepTripOnLeave();
+      routesMock.mockResolvedValueOnce(bare());
+      await reload();
+      expect(routesMock).toHaveBeenCalledTimes(asked + 2);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -153,6 +153,8 @@ export const OVERPASS_ENDPOINTS = [
 const PACE_MS = 1_000;
 const MAX_ACTIVE_PER_ENDPOINT = 2;
 const REQUEST_TIMEOUT_MS = 7_000;
+/** A probe's longest wait for its turn and its answer, amply. */
+const PROBE_MS = 30_000;
 const OVERPASS_QUERY_TIMEOUT_S = 7;
 const CHUNK_TASK_MAX_MS = 15_000;
 /** Overpass wait once elevation is done; suburb corridors often answer in 5-6 s. */
@@ -492,8 +494,9 @@ interface EndpointState {
   blockedUntil: number;
   /** Consecutive breaker events (0 = closed); drives the escalating cool-down. */
   failures: number;
-  probing: boolean;
-  /** Increments per probe; only the latest probe may clear `probing`. */
+  /** Until when a probe is waited for (0: none). One that never reports back went with its request (Workers). */
+  probeUntil: number;
+  /** Increments per probe; only the latest probe may clear `probeUntil`. */
   probeSeq: number;
   /** EWMA of recent latencies, ms (successes, plus lower bounds from slow cancellations and time-outs). */
   ewmaMs?: number;
@@ -514,7 +517,7 @@ const makeEndpoints = (paceMs: number): EndpointState[] =>
     active: 0,
     blockedUntil: 0,
     failures: 0,
-    probing: false,
+    probeUntil: 0,
     probeSeq: 0,
     slowStrikes: 0,
     lastStrikeAt: 0,
@@ -572,10 +575,12 @@ export function overpassEndpointStatus(now = Date.now()): Array<{
   }));
 }
 
+const isProbing = (e: EndpointState, now = Date.now()) => now < e.probeUntil;
+
 /** Closed, or half-open with no probe running. */
 function isUsable(e: EndpointState, now = Date.now()): boolean {
   const state = breakerState(e, now);
-  return state === 'closed' || (state === 'half-open' && !e.probing);
+  return state === 'closed' || (state === 'half-open' && !isProbing(e, now));
 }
 
 const expectedLatencyMs = (e: EndpointState) => e.ewmaMs ?? UNKNOWN_LATENCY_MS;
@@ -607,9 +612,9 @@ function rankedEndpoints(now = Date.now()): EndpointState[] {
  */
 function earlyProbeEndpoint(now = Date.now()): EndpointState | undefined {
   // One early probe at a time across all endpoints: the rest wait out their cool-down.
-  if (endpoints.some((e) => e.probing && breakerState(e, now) === 'open')) return undefined;
+  if (endpoints.some((e) => isProbing(e, now) && breakerState(e, now) === 'open')) return undefined;
   return endpoints
-    .filter((e) => e.failures === 1 && !e.rateLimited && !e.probing && breakerState(e, now) === 'open' && now - e.openedAt >= STALE_STRIKE_PROBE_MS)
+    .filter((e) => e.failures === 1 && !e.rateLimited && !isProbing(e, now) && breakerState(e, now) === 'open' && now - e.openedAt >= STALE_STRIKE_PROBE_MS)
     .sort((a, b) => a.openedAt - b.openedAt || a.rank - b.rank)[0];
 }
 
@@ -772,7 +777,7 @@ async function attemptEndpoint(ep: EndpointState, query: string, signal: AbortSi
   const probe = ep.failures > 0; // half-open: this call is the probe
   // A token, so a stale probe settling late never clears the flag of a newer one.
   const probeToken = probe ? ++ep.probeSeq : 0;
-  if (probe) ep.probing = true;
+  if (probe) ep.probeUntil = Date.now() + PROBE_MS;
   let sentAt: number | undefined;
   try {
     await ep.pace.wait(signal); // pacer rejections have provider 'pacer' and never trip the breaker
@@ -793,7 +798,7 @@ async function attemptEndpoint(ep: EndpointState, query: string, signal: AbortSi
     throw err;
   } finally {
     ep.active--;
-    if (probe && ep.probeSeq === probeToken) ep.probing = false;
+    if (probe && ep.probeSeq === probeToken) ep.probeUntil = 0;
   }
 }
 
@@ -850,7 +855,7 @@ export const defaultOverpassFetcher: OverpassFetcher = (query, signal, hints) =>
       let ep: EndpointState | undefined;
       while (next < order.length && !ep) {
         const candidate = order[next++];
-        if (isUsable(candidate) || (candidate === earlyProbe && !candidate.probing)) ep = candidate;
+        if (isUsable(candidate) || (candidate === earlyProbe && !isProbing(candidate))) ep = candidate;
       }
       if (!ep) {
         if (running === 0) finish(() => reject(lastErr instanceof Error ? lastErr : allBlockedError()));

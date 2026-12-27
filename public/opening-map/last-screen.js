@@ -46,7 +46,11 @@
       link.setAttribute('href', href);
       waiting++;
       link.onload = ready;
-      link.onerror = end;
+      link.crossOrigin = ''; // as the app asks for it, so that finds it loaded
+      link.onerror = function () {
+        link.remove(); // or the app would take it for loaded
+        end();
+      };
       document.head.appendChild(link);
     });
     var styled = false;

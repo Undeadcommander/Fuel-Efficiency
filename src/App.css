@@ -122,6 +122,10 @@
   min-height: 100%;
   background: var(--bg);
 }
+/* A row that waits to be drawn doesn't know its height yet: the list would be scrolled to somewhere else. */
+.last-screen .cue-entry {
+  content-visibility: visible;
+}
 #last-screen * {
   animation: none !important;
   transition: none !important;

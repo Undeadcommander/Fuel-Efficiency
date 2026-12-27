@@ -28,7 +28,9 @@ interface LastScreen {
 
 /** The app's elements as HTML that shows the same without the app, and shares nothing with it (ids, radio groups). */
 export function picture(from: Element): string {
-  const copy = from.cloneNode(true) as Element;
+  // In a document of its own, which loads nothing: here every image of the copy would be asked for while the page closes.
+  const apart = document.implementation.createHTMLDocument('');
+  const copy = apart.importNode(from, true);
   const was = [...from.querySelectorAll('*')];
   [...copy.querySelectorAll('*')].forEach((el, i) => {
     const real = was[i]!;
@@ -44,7 +46,7 @@ export function picture(from: Element): string {
     // The hills' shading is drawn, so there is no file to fetch again: it goes along, small.
     const shading = real instanceof HTMLCanvasElement && real.closest('.rm-relief') && smallCopy(real);
     if (shading) {
-      const img = document.createElement('img');
+      const img = apart.createElement('img');
       for (const { name, value } of [...el.attributes]) img.setAttribute(name, value);
       img.src = shading;
       el.replaceWith(img);

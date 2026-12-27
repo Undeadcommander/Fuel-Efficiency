@@ -60,7 +60,8 @@ export class CircuitBreaker {
   private failures = 0;
   private openUntil = 0;
   private openError: UpstreamError | undefined;
-  private probing = false;
+  /** Until when a probe is waited for (0: none). One that never reports back went with its request (Workers). */
+  private probeUntil = 0;
 
   constructor(
     private readonly service: string,
@@ -71,8 +72,8 @@ export class CircuitBreaker {
   /** Throws the "unavailable" error while paused; after the pause, lets one probe through at a time. */
   check(): void {
     if (!this.openError) return;
-    if (Date.now() < this.openUntil || this.probing) throw this.openError;
-    this.probing = true;
+    if (Date.now() < this.openUntil || Date.now() < this.probeUntil) throw this.openError;
+    this.probeUntil = Date.now() + this.cooldownMs;
   }
 
   /** The upstream answered (a "no such record" answer counts: it is reachable). */
@@ -80,14 +81,14 @@ export class CircuitBreaker {
     this.failures = 0;
     this.openUntil = 0;
     this.openError = undefined;
-    this.probing = false;
+    this.probeUntil = 0;
   }
 
   failure(err: UpstreamError): void {
     if (err.code === 'NOT_FOUND') return this.success();
     // A failed probe (the breaker was already open) pauses again, whatever the count.
     const probeFailed = !!this.openError;
-    this.probing = false;
+    this.probeUntil = 0;
     this.failures++;
     const maintenance = err.code === 'UPSTREAM_MAINTENANCE';
     if (!maintenance && !probeFailed && this.failures < this.threshold) return;
@@ -101,7 +102,7 @@ export class CircuitBreaker {
 
   /** Calls currently fail fast (paused, or a probe is in flight). */
   get isOpen(): boolean {
-    return !!this.openError && (Date.now() < this.openUntil || this.probing);
+    return !!this.openError && (Date.now() < this.openUntil || Date.now() < this.probeUntil);
   }
 
   reset(): void {

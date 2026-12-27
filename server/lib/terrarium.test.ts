@@ -336,4 +336,24 @@ describe('terrarium', () => {
     expect(followUp.every((v) => Math.abs(v - 300) < 0.2)).toBe(true);
     expect(gatedFetch).toHaveBeenCalledTimes(6);
   });
+
+  it('gets its tiles even when all downloads under way belong to requests that are gone (Workers)', async () => {
+    resetTerrariumState();
+    vi.useFakeTimers();
+    try {
+      const flatTile = buildSyntheticPng(256, 256, () => 300);
+      const fetches = vi.fn((_url: string | URL) => new Promise<Response>(() => undefined)); // never settles, nor runs a finally
+      vi.stubGlobal('fetch', fetches);
+      const spots = [-120, -115, -110, -105].map((lng) => ({ lat: 40, lng }));
+      void terrariumBatchFetcher(spots).catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetches).toHaveBeenCalledTimes(4);
+      fetches.mockImplementation(async () => new Response(new Uint8Array(flatTile), { status: 200 }));
+      const later = terrariumBatchFetcher([{ lat: 35, lng: -90 }]);
+      await vi.advanceTimersByTimeAsync(2_600);
+      expect((await later)[0]).toBeCloseTo(300, 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

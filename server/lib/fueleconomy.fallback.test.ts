@@ -159,6 +159,17 @@ describe('CircuitBreaker', () => {
     breaker.failure(failed);
     expect(breaker.isOpen).toBe(false);
   });
+
+  it('sends another probe when one never reports back', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const breaker = new CircuitBreaker('fueleconomy.gov', 1, 60_000);
+    breaker.failure(new UpstreamError('HTTP 500', 502, 'UPSTREAM_FAILED'));
+    vi.setSystemTime(Date.now() + 60_000);
+    breaker.check();
+    expect(() => breaker.check()).toThrow();
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(() => breaker.check()).not.toThrow();
+  });
 });
 
 describe('CircuitBreaker after maintenance', () => {

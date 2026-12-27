@@ -25,73 +25,62 @@ const GLOBAL_TILE_FETCH_LIMIT = 4;
 const TIMEOUT_MS = 8_000;
 const MAX_MERCATOR_LAT = 85.05112878;
 
+/** How long a download counts against the limit at most. */
+const PERMIT_MS = 2_500;
+
+/**
+ * At most `limit` tile downloads at a time. On Workers a request whose client left just stops, not even running its
+ * `finally`: a permit it held counts only for PERMIT_MS, and a free one is never handed to a waiter (which may be gone
+ * too), every waiter is woken to take it.
+ */
 class TileFetchSemaphore {
-  private active = 0;
-  private readonly waiters: Array<{
-    signal: AbortSignal;
-    grant: () => void;
-    cancel: () => void;
-  }> = [];
+  /** Until when each download counts. */
+  private readonly held = new Map<symbol, number>();
+  private waiting: Array<() => void> = [];
 
   constructor(private readonly limit: number) {}
 
-  acquire(signal: AbortSignal): Promise<() => void> {
-    if (signal.aborted) {
-      return Promise.reject(new UpstreamError('Terrarium elevation request was cancelled', 'Terrarium elevation'));
+  async acquire(signal: AbortSignal): Promise<() => void> {
+    for (;;) {
+      if (signal.aborted) throw new UpstreamError('Terrarium elevation request was cancelled', 'Terrarium elevation');
+      const now = Date.now();
+      for (const [id, until] of this.held) if (until <= now) this.held.delete(id);
+      if (this.held.size < this.limit) {
+        const id = Symbol();
+        this.held.set(id, now + PERMIT_MS);
+        return () => {
+          if (this.held.delete(id)) this.wake();
+        };
+      }
+      await this.change(signal, Math.min(...this.held.values()) - now);
     }
-    if (this.active < this.limit) {
-      this.active++;
-      return Promise.resolve(this.makeRelease());
-    }
-    return new Promise<() => void>((resolve, reject) => {
-      const onAbort = () => {
-        const idx = this.waiters.indexOf(waiter);
-        if (idx >= 0) this.waiters.splice(idx, 1);
-        reject(new UpstreamError('Terrarium elevation request was cancelled', 'Terrarium elevation'));
+  }
+
+  /** Resolves when a download is done, the oldest permit is over or the caller gives up. */
+  private change(signal: AbortSignal, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        const i = this.waiting.indexOf(done);
+        if (i >= 0) this.waiting.splice(i, 1);
+        resolve();
       };
-      const waiter = {
-        signal,
-        grant: () => {
-          signal.removeEventListener('abort', onAbort);
-          resolve(this.makeRelease());
-        },
-        cancel: () => {
-          signal.removeEventListener('abort', onAbort);
-          reject(new UpstreamError('Terrarium elevation request was cancelled', 'Terrarium elevation'));
-        },
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      this.waiters.push(waiter);
+      const timer = setTimeout(done, ms);
+      signal.addEventListener('abort', done, { once: true });
+      this.waiting.push(done);
     });
   }
 
+  private wake(): void {
+    const waiting = this.waiting;
+    this.waiting = [];
+    for (const done of waiting) done();
+  }
+
   reset(): void {
-    while (this.waiters.length > 0) {
-      this.waiters.shift()!.cancel();
-    }
-    this.active = 0;
-  }
-
-  private makeRelease(): () => void {
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.active = Math.max(0, this.active - 1);
-      this.drain();
-    };
-  }
-
-  private drain(): void {
-    while (this.active < this.limit && this.waiters.length > 0) {
-      const next = this.waiters.shift()!;
-      if (next.signal.aborted) {
-        next.cancel();
-        continue;
-      }
-      this.active++;
-      next.grant();
-    }
+    this.held.clear();
+    this.wake();
   }
 }
 

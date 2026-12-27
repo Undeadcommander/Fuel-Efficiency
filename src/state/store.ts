@@ -1869,7 +1869,6 @@ const RELOAD_ROUTES_MAX_AGE_MS = 3_600_000;
 export const appScript = () => document.querySelector('script[type=module][src]')?.getAttribute('src') ?? '';
 
 interface ReloadRoutes {
-  at: number;
   app: string;
   key: string;
   fetchedFor: RequestSignature;
@@ -1883,7 +1882,7 @@ function saveRoutesForReload(): void {
     window.sessionStorage.removeItem(RELOAD_ROUTES_KEY);
     if (step !== 'plan' || !response || !fetchedFor || !vehicle || routes.streaming || routes.partial) return;
     if (inputsKey !== planInputsKey(useAppStore.getState())) return;
-    const kept: ReloadRoutes = { at: Date.now(), app: appScript(), key: sessionCacheKey(inputsKey, fetchedFor, vehicle.id), fetchedFor, response };
+    const kept: ReloadRoutes = { app: appScript(), key: sessionCacheKey(inputsKey, fetchedFor, vehicle.id), fetchedFor, response };
     window.sessionStorage.setItem(RELOAD_ROUTES_KEY, JSON.stringify(kept));
   } catch {
     // Too much for the storage: the plan is made again.
@@ -1895,7 +1894,7 @@ function restoreRoutesAfterReload(): void {
   try {
     const kept = JSON.parse(window.sessionStorage.getItem(RELOAD_ROUTES_KEY) ?? 'null') as ReloadRoutes | null;
     window.sessionStorage.removeItem(RELOAD_ROUTES_KEY);
-    const age = Date.now() - Number(kept?.at);
+    const age = Date.now() - Date.parse(kept?.response?.fetchedAt ?? '');
     if (!kept?.response?.candidates?.length || kept.app !== appScript() || !(age >= 0 && age < RELOAD_ROUTES_MAX_AGE_MS)) return;
     setSessionCached(kept.key, kept.response, kept.fetchedFor);
   } catch {
