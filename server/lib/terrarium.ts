@@ -27,60 +27,47 @@ const MAX_MERCATOR_LAT = 85.05112878;
 
 /** How long a download counts against the limit at most. */
 const PERMIT_MS = 2_500;
+const QUEUE_CHECK_MS = 15;
+/** A place in the queue whose owner hasn't looked for this long is given up. */
+const QUEUE_GONE_MS = 500;
 
 /**
- * At most `limit` tile downloads at a time. On Workers a request whose client left just stops, not even running its
- * `finally`: a permit it held counts only for PERMIT_MS, and a free one is never handed to a waiter (which may be gone
- * too), every waiter is woken to take it.
+ * At most `limit` tile downloads at a time, first come first served. On Workers a request whose client left just stops,
+ * not even running its `finally`, so nothing here relies on another request: a permit counts only for PERMIT_MS, and
+ * every waiter looks for itself whether it is its turn. (Waking waiters instead would always favor those of the request
+ * that wakes them, and a long trip would keep everybody else waiting.)
  */
 class TileFetchSemaphore {
   /** Until when each download counts. */
   private readonly held = new Map<symbol, number>();
-  private waiting: Array<() => void> = [];
+  /** When each waiter last looked, in order of arrival. */
+  private readonly queue = new Map<symbol, number>();
 
   constructor(private readonly limit: number) {}
 
   async acquire(signal: AbortSignal): Promise<() => void> {
-    for (;;) {
-      if (signal.aborted) throw new UpstreamError('Terrarium elevation request was cancelled', 'Terrarium elevation');
-      const now = Date.now();
-      for (const [id, until] of this.held) if (until <= now) this.held.delete(id);
-      if (this.held.size < this.limit) {
-        const id = Symbol();
-        this.held.set(id, now + PERMIT_MS);
-        return () => {
-          if (this.held.delete(id)) this.wake();
-        };
+    const id = Symbol();
+    try {
+      for (;;) {
+        if (signal.aborted) throw new UpstreamError('Terrarium elevation request was cancelled', 'Terrarium elevation');
+        const now = Date.now();
+        this.queue.set(id, now);
+        for (const [other, until] of this.held) if (until <= now) this.held.delete(other);
+        for (const [other, seen] of this.queue) if (now - seen > QUEUE_GONE_MS) this.queue.delete(other);
+        if ([...this.queue.keys()].indexOf(id) < this.limit - this.held.size) {
+          this.held.set(id, now + PERMIT_MS);
+          return () => void this.held.delete(id);
+        }
+        await new Promise((resolve) => setTimeout(resolve, QUEUE_CHECK_MS));
       }
-      await this.change(signal, Math.min(...this.held.values()) - now);
+    } finally {
+      this.queue.delete(id);
     }
-  }
-
-  /** Resolves when a download is done, the oldest permit is over or the caller gives up. */
-  private change(signal: AbortSignal, ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        signal.removeEventListener('abort', done);
-        const i = this.waiting.indexOf(done);
-        if (i >= 0) this.waiting.splice(i, 1);
-        resolve();
-      };
-      const timer = setTimeout(done, ms);
-      signal.addEventListener('abort', done, { once: true });
-      this.waiting.push(done);
-    });
-  }
-
-  private wake(): void {
-    const waiting = this.waiting;
-    this.waiting = [];
-    for (const done of waiting) done();
   }
 
   reset(): void {
     this.held.clear();
-    this.wake();
+    this.queue.clear();
   }
 }
 
