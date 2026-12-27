@@ -13,9 +13,25 @@
     <link rel="stylesheet" href="/src/App.css" />
     <link rel="stylesheet" href="/src/shell/TopBar.css" />
     <link rel="stylesheet" href="/src/features/account/account.css" />
+    <!-- Before the first paint: whether to show the picture below. -->
+    <script src="%BASE_URL%opening-map/skip.js"></script>
     <title>Throttle Coach</title>
   </head>
   <body>
+    <!-- The opening map as a picture, until the real one has loaded (src/bootMap.ts). App.css puts it where the map will be;
+         the media queries here and there belong together. Drawn by scripts/build-opening-map.ts. -->
+    <picture id="boot-map" aria-hidden="true">
+      <source media="(max-width: 599px) and (prefers-color-scheme: dark)" srcset="/src/opening-map/phone-dark.webp" />
+      <source media="(max-width: 599px)" srcset="/src/opening-map/phone-light.webp" />
+      <source media="(max-width: 860px) and (prefers-color-scheme: dark)" srcset="/src/opening-map/tablet-dark.webp" />
+      <source media="(max-width: 860px)" srcset="/src/opening-map/tablet-light.webp" />
+      <source media="(min-width: 861px) and (max-width: 1000px) and (min-height: 670px) and (prefers-color-scheme: dark), (min-width: 1001px) and (max-width: 1215px) and (min-height: 980px) and (prefers-color-scheme: dark), (min-height: 1457px) and (prefers-color-scheme: dark)" srcset="/src/opening-map/tall-dark.webp" />
+      <source media="(min-width: 861px) and (max-width: 1000px) and (min-height: 670px), (min-width: 1001px) and (max-width: 1215px) and (min-height: 980px), (min-height: 1457px)" srcset="/src/opening-map/tall-light.webp" />
+      <source media="(min-width: 1216px) and (max-width: 1440px) and (max-height: 900px) and (prefers-color-scheme: dark)" srcset="/src/opening-map/desktop-dark.webp" />
+      <source media="(min-width: 1216px) and (max-width: 1440px) and (max-height: 900px)" srcset="/src/opening-map/desktop-light.webp" />
+      <source media="(prefers-color-scheme: dark)" srcset="/src/opening-map/wide-dark.webp" />
+      <img src="/src/opening-map/wide-light.webp" alt="" />
+    </picture>
     <!-- The start screen's top bar, on screen while the JavaScript downloads: the desktop one and the phone one (App.css
          shows one). React replaces them on its first render, so each must match TopBar.tsx's first render
          (src/appShell.test.tsx checks). inert: nothing works yet. -->

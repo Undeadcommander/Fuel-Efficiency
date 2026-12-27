@@ -23,6 +23,7 @@
   --bg: #ffffff;
   --surface: #ffffff;
   --surface-2: #eef3f0;
+  --boot-water: #b2d4e9; /* the sea of the opening map's picture (App.css) */
   --surface-3: #e1e8e4;
   --border: #d6ded9;
   /* Outlines of controls (buttons, inputs): stronger than a divider. */
@@ -109,6 +110,7 @@
     --bg: #0b1210;
     --surface: #121c19;
     --surface-2: #1a2722;
+    --boot-water: #364962;
     --surface-3: #1f2c27;
     --border: #2c3b36;
     --border-strong: #4c6058;
@@ -165,6 +167,7 @@
   --bg: #0b1210;
   --surface: #121c19;
   --surface-2: #1a2722;
+  --boot-water: #364962;
   --surface-3: #1f2c27;
   --border: #2c3b36;
   --border-strong: #4c6058;

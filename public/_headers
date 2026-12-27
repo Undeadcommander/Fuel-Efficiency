@@ -28,6 +28,10 @@
 /fonts/*
   Cache-Control: public, max-age=2592000
 
+# skip.js, not hashed either. (An old one only shows or hides the opening map's picture; no-cache would hold up the first paint.)
+/opening-map/*
+  Cache-Control: public, max-age=604800
+
 /vehicles/v1/*
   Cache-Control: public, max-age=86400
 

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { watchBootMap } from './bootMap';
 import { ErrorBoundary } from './ErrorBoundary';
 import { startAccountSync } from './features/account/accountSync';
 
@@ -9,6 +10,8 @@ import { startAccountSync } from './features/account/accountSync';
 
 // Settings sync with a signed-in account (does nothing until someone signs in).
 startAccountSync();
+// The picture of the map in index.html makes way for the real one.
+watchBootMap();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

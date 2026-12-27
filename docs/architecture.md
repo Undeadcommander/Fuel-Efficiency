@@ -71,6 +71,10 @@ A light more likely red than green (`plansToStop` in `src/engine/cues/controls.t
 and worded as one; fuel and time stay expected values.
 Traffic controls share Leaflet's marker pane with cues. Controls sit above ordinary cues so the light editor
 stays clickable at overview zoom. The selected cue and trip pins take precedence over controls.
+Until the first basemap tiles are there, `index.html` shows a picture of the opening map (`#boot-map`; placed in `App.css`, taken away by `src/bootMap.ts`),
+light or dark, drawn from open data by `scripts/build-opening-map.ts` (never from TomTom's map: its terms forbid keeping copies). It has to line up with
+`emptyView` in `RouteMap.tsx`: change the opening view, the start card's width or the sheet's sizes, and change `App.css` with it (`bootMap.test.ts` checks the numbers).
+`public/opening-map/skip.js` leaves the picture out before the first paint when the last visit opened at the user's location, or its tiles are under a day old.
 Every map shades the hills over the basemap (`src/features/map/ReliefLayer.tsx`, `relief.ts`): open elevation tiles through
 `/api/tiles/terrain` (the source sends no CORS headers), decoded by `src/shared/terrariumPng.ts` and shaded in a Web Worker (`relief.worker.ts`). Never read them back from a
 canvas: Brave alters those pixels, which turns into false peaks.

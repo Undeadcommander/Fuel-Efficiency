@@ -30,7 +30,8 @@
 .held-map :is(.leaflet-control-zoom, .rm-ctl) {
   display: none;
 }
-.held-map:has(.rm) + .app-message {
+.held-map:has(.rm) + .app-message,
+#boot-map ~ #root .app-message {
   position: fixed;
   top: 96px;
   left: 50%;
@@ -39,6 +40,83 @@
   background: var(--surface);
   box-shadow: var(--shadow-md);
   transform: translateX(-50%);
+}
+/* index.html's picture of the opening map, exactly where RouteMap's `emptyView` puts the real one. That view is `--open`
+   wide (what the cards leave free) for 58 degrees, and never closer than zoom 4, which 659.9px reach. `--x` and `--y`: where
+   the middle of the country is on the screen. `--w`, `--left`, `--top`: the picture's width, and that point's place in it,
+   in zoom 4 pixels (CROPS in scripts/build-opening-map.ts). */
+#boot-map {
+  --open: clamp(280px, 100vw - 556px, 659.9px);
+  --x: 50vw;
+  --y: 50dvh;
+  --w: 2700;
+  --left: 1329;
+  --top: 728;
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: var(--boot-water);
+}
+.no-boot-map #boot-map {
+  display: none; /* public/opening-map/skip.js */
+}
+#boot-map img {
+  position: absolute;
+  left: calc(var(--x) - var(--open) * var(--left) / 659.9);
+  top: calc(var(--y) - var(--open) * var(--top) / 659.9);
+  width: calc(var(--open) * var(--w) / 659.9);
+  max-width: none;
+  height: auto;
+}
+@media (min-width: 1216px) and (max-width: 1440px) and (max-height: 900px) {
+  #boot-map {
+    --w: 1460;
+    --left: 729;
+    --top: 468;
+  }
+}
+/* A window too tall for the wide picture. */
+@media (min-width: 861px) and (max-width: 1000px) and (min-height: 670px), (min-width: 1001px) and (max-width: 1215px) and (min-height: 980px), (min-height: 1457px) {
+  #boot-map {
+    --top: 1428;
+  }
+}
+/* Beside or above the sheet: SIDE_COVER, TOP_COVER, THIRD_ROW_H, ROW_H and HALF in Sheet.tsx. */
+@media (max-width: 860px), (max-width: 1000px) and (max-height: 500px) {
+  #boot-map {
+    --open: clamp(280px, 100vw - 424px, 659.9px);
+    --x: calc(50vw + 212px);
+    --y: calc(50dvh + 73px);
+  }
+}
+@media (max-width: 860px) {
+  #boot-map {
+    --w: 1680;
+    --left: 1329;
+    --top: 1428;
+  }
+}
+@media (min-width: 600px) and (max-width: 779px) {
+  #boot-map {
+    --y: calc(50dvh + 103px);
+  }
+}
+@media (max-width: 599px) {
+  #boot-map {
+    --open: max(280px, 100vw);
+    --x: 50vw;
+    --y: calc(50dvh - ((100dvh - 72px) * 0.54 - 146px) / 2);
+    --w: 680;
+    --left: 339;
+    --top: 578;
+  }
+}
+#boot-map ~ #root .app {
+  isolation: isolate; /* over the picture */
+}
+/* It shows through the map until that has its tiles. */
+#boot-map ~ #root :is(.start-map-wait[aria-busy='true'], .start-map .rm, .start-map .rm-map) {
+  background: transparent;
 }
 /* index.html's stand-in for the start screen, in both layouts (the app itself picks one). */
 .topbar.boot-narrow {
