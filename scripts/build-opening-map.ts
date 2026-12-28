@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import sharp from 'sharp';
+import sharp, { type OverlayOptions } from 'sharp';
 import { reliefExaggeration, shadeRelief, tilePixelM } from '../src/features/map/relief';
 import { decodeScanlines, inflateStream, parsePng } from '../src/shared/terrariumPng';
 
@@ -109,10 +109,10 @@ async function greenery(): Promise<Float32Array> {
 }
 
 /** The hills as the app shades them at zoom 4: from the elevation tiles of zoom 3, twice their size. */
-async function relief(dark: boolean): Promise<sharp.OverlayOptions[]> {
+async function relief(dark: boolean): Promise<OverlayOptions[]> {
   const z = 3;
   const size = WORLD / 2 ** z;
-  const jobs: Array<Promise<sharp.OverlayOptions>> = [];
+  const jobs: Array<Promise<OverlayOptions>> = [];
   const [x0, y0] = [Math.floor(ALL.x / size), Math.floor(ALL.y / size)];
   for (let x = x0; x * size < ALL.x + ALL.w; x++) {
     for (let y = y0; y * size < ALL.y + ALL.h; y++) {
