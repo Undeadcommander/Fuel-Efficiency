@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Waypoint } from '../../shared/types';
+import { NARROW_QUERY } from '../drives/useIsNarrow';
 
 const searchAddresses = vi.fn();
 vi.mock('./geocodeApi', () => ({ searchAddresses: (...a: unknown[]) => searchAddresses(...a) }));
@@ -64,6 +65,33 @@ describe('AddressInput suggestion list', () => {
     fireEvent.change(input, { target: { value: '1600 penns' } });
     await flushSearch();
     expect(input).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('skips scrollIntoView on narrow or landscape-phone viewports matching NARROW_QUERY, but scrolls on desktop', async () => {
+    const scrolled: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.getAttribute('role') ?? this.tagName);
+    };
+    const origMatchMedia = window.matchMedia;
+    try {
+      vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY }));
+      const narrowInput = mount();
+      fireEvent.focus(narrowInput);
+      fireEvent.change(narrowInput, { target: { value: '1600 penn' } });
+      await flushSearch();
+      expect(scrolled).toEqual([]);
+
+      cleanup();
+      vi.stubGlobal('matchMedia', () => ({ matches: false }));
+      const desktopInput = mount();
+      fireEvent.focus(desktopInput);
+      fireEvent.change(desktopInput, { target: { value: '1600 penn' } });
+      await flushSearch();
+      expect(scrolled).toEqual(['listbox']);
+    } finally {
+      window.matchMedia = origMatchMedia;
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
   });
 });
 
