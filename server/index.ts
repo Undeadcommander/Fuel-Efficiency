@@ -1,4 +1,6 @@
 /** Server entry point. PARENT-OWNED. Loads .env (if present), then listens. */
+// Must stay first: ./app and its transitive imports read env vars (e.g. TOMTOM_QPS_LIMIT, PHOTON_BASE_URL, OSRM_BASE_URL) at import time.
+import './loadEnv';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,12 +11,6 @@ import { openSqliteDb } from './lib/sqliteDb';
 import { setUserDb } from './lib/userDb';
 import { setVehicleCatalogReader } from './lib/vehicleCatalogSource';
 import { setDevLogin } from './routes/account';
-
-try {
-  process.loadEnvFile();
-} catch {
-  // No .env file: TomTom features fall back to simulated traffic.
-}
 
 // Heights from the same source as the live site. Open-Meteo's free limit is per connection, and here the browser's own
 // weather requests share it: a day of planning locally used it up.
