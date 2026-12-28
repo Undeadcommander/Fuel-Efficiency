@@ -5,10 +5,10 @@ import { makeSyntheticRoute } from '../../shared/fixtures/routes';
 import { CIVIC_2020, MODEL3_2022, PRIUS_2021 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_SIGNAL_SETTINGS, signalKey, stopWaitS } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { DrivingCue, Prices, RouteCandidate, SignalSettings, TrafficControl } from '../../shared/types';
+import { CUE_FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { DrivingCue, RouteCandidate, SignalSettings, TrafficControl } from '../../shared/types';
 import { buildDrivePlan } from '../routePlan';
 
-const PRICES: Prices = { gasUsdPerGal: 3.5, dieselUsdPerGal: 4, electricityUsdPerKwh: 0.18 };
 const ECO = withExhilaration(DEFAULT_STYLE, 25);
 const START = { lat: 37.44, lng: -122.14 };
 

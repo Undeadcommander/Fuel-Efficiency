@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE } from '../../shared/fixtures/drives';
 import { CIVIC_2020, MODEL3_2022 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { DriveFit, Prices, SpiritedDrive } from '../../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { DriveFit, SpiritedDrive } from '../../shared/types';
 import { carTraits } from './carTraits';
 import { buildCautions } from './driveTips';
 import { roadMetrics } from './fitModel';
@@ -19,7 +20,6 @@ import {
   type DrivePreferences,
 } from './preferences';
 
-const PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 const DRIVES: SpiritedDrive[] = [SAMPLE_TWISTY_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_OPEN_ROAD_DRIVE];
 const style = withExhilaration(DEFAULT_STYLE, 60);
 const P = (o: Partial<DrivePreferences>): DrivePreferences => ({ ...DEFAULT_DRIVE_PREFERENCES, ...o });

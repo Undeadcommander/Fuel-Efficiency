@@ -9,11 +9,11 @@ import { makeSyntheticRoute, SAMPLE_ECO_ROUTE, SAMPLE_ROUTE_RESPONSE, SAMPLE_THR
 import { CIVIC_2020, F150_2019, FIXTURE_VEHICLES, MODEL3_2022, PRIUS_2021 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { DrivePlan, DrivingCue, Prices, RouteCandidate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
+import { CUE_FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { DrivePlan, DrivingCue, RouteCandidate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
 import { mphToMs } from '../../shared/units';
 import { analyzeRoute, buildDrivePlan } from '../routePlan';
 
-const PRICES: Prices = { gasUsdPerGal: 3.5, dieselUsdPerGal: 4.0, electricityUsdPerKwh: 0.18 };
 const ECO = withExhilaration(DEFAULT_STYLE, 25);
 const settings = (patch: Partial<SignalSettings> = {}): SignalSettings => ({ ...DEFAULT_SIGNAL_SETTINGS, ...patch });
 

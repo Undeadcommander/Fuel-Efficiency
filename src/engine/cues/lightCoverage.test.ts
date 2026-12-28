@@ -7,11 +7,10 @@ import { makeSyntheticRoute } from '../../shared/fixtures/routes';
 import { CIVIC_2020 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { DrivePlan, Prices, RouteCandidate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
+import { CUE_FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { DrivePlan, RouteCandidate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
 import { analyzeRoute, buildDrivePlan } from '../routePlan';
 import { REAL_ROUTES } from './fixtures/realRoutes';
-
-const PRICES: Prices = { gasUsdPerGal: 3.5, dieselUsdPerGal: 4.0, electricityUsdPerKwh: 0.18 };
 
 type Ctl = { atM: number; kind: TrafficControl['kind']; crossStreet?: string };
 

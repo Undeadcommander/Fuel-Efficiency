@@ -14,12 +14,12 @@ import {
 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_SIGNAL_SETTINGS } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { DriveFit, Prices, SignalSettings, SpiritedDrive, VehicleProfile } from '../../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { DriveFit, SignalSettings, SpiritedDrive, VehicleProfile } from '../../shared/types';
 import * as routeScoring from '../routeScoring';
 import { personalizeDrives } from './personalize';
 import { DRIVE_PRESETS } from './preferences';
 
-const PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 const DRIVES: SpiritedDrive[] = [SAMPLE_TWISTY_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_OPEN_ROAD_DRIVE];
 const style = (exhilaration: number) => withExhilaration(DEFAULT_STYLE, exhilaration);
 

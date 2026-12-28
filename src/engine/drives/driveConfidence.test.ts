@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE } from '../../shared/fixtures/drives';
 import { F150_2019, MODEL3_2022, PRIUS_2021 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { Prices, VehicleProfile } from '../../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { VehicleProfile } from '../../shared/types';
 import { buildManualProfile } from '../vehicleProfile';
 import { vehicleConfidence } from '../vehicleData/confidence';
 import { carTraits } from './carTraits';
 import { costBandText, fuelAmountBandText, fuelSummaryBandText } from './fuelBandText';
 import { personalizeDrives } from './personalize';
 
-const PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 const DRIVES = [SAMPLE_TWISTY_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_OPEN_ROAD_DRIVE];
 const style = withExhilaration(DEFAULT_STYLE, 75);
 

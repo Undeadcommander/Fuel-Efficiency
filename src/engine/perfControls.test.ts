@@ -2,11 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { CIVIC_2020 } from '../shared/fixtures/vehicles';
 import { DEFAULT_SIGNAL_SETTINGS } from '../shared/signals';
 import { DEFAULT_STYLE } from '../shared/style';
-import type { Prices } from '../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../shared/fixtures/prices';
 import { makeDenseControlRoute } from './perfRoutes';
 import { buildDrivePlan } from './routePlan';
-
-const PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 
 describe('Drive-plan engine scale checks with dense traffic controls (~800 km / ~8,000 controls)', () => {
   const route = makeDenseControlRoute();

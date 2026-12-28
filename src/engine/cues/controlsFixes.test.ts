@@ -8,7 +8,8 @@ import { makeSyntheticRoute, SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE } from '../.
 import { CIVIC_2020, F150_2019, FIXTURE_VEHICLES, MODEL3_2022, PRIUS_2021 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_SIGNAL_SETTINGS, signalKey, stopChance, stopWaitS } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { Prices, RouteCandidate, SignalSettings, TrafficControl, TrafficSection, VehicleProfile } from '../../shared/types';
+import { CUE_FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { RouteCandidate, SignalSettings, TrafficControl, TrafficSection, VehicleProfile } from '../../shared/types';
 import { mphToMs } from '../../shared/units';
 import { getPhysicsModel } from '../physics';
 import { analyzeRoute, buildDrivePlan, routeFeatures } from '../routePlan';
@@ -19,7 +20,6 @@ import { MIN_ACCEL_CUE_M, MIN_ACCEL_TARGET_MS } from './generate';
 import { planConfig, planSpeeds } from './profile';
 import { gridIndex } from './sampling';
 
-const PRICES: Prices = { gasUsdPerGal: 3.5, dieselUsdPerGal: 4.0, electricityUsdPerKwh: 0.18 };
 const ECO = withExhilaration(DEFAULT_STYLE, 25);
 
 type Ctl = { atM: number; kind: TrafficControl['kind']; crossStreet?: string };

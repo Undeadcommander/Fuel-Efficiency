@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE, SAMPLE_ROUTE_RESPONSE, SAMPLE_THRILLING_ROUTE } from '../shared/fixtures/routes';
 import { CIVIC_2020, F150_2019, FIXTURE_VEHICLES, MX5_2020, PRIUS_2021 } from '../shared/fixtures/vehicles';
 import { DEFAULT_STYLE, withExhilaration } from '../shared/style';
-import type { DrivingStyle, Prices, RouteCandidate } from '../shared/types';
+import { FIXTURE_PRICES as prices } from '../shared/fixtures/prices';
+import type { DrivingStyle, RouteCandidate } from '../shared/types';
 import { mphToMs } from '../shared/units';
 import { scoreRoutes } from './routeScoring';
 
-const prices: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 const candidates = SAMPLE_ROUTE_RESPONSE.candidates;
 const style = (x: number, prefs: Partial<DrivingStyle['preferences']> = {}): DrivingStyle => ({
   ...withExhilaration(DEFAULT_STYLE, x),

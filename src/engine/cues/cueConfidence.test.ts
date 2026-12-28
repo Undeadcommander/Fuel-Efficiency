@@ -2,12 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { SAMPLE_ROUTE_RESPONSE } from '../../shared/fixtures/routes';
 import { MODEL3_2022 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { Prices, VehicleProfile } from '../../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { VehicleProfile } from '../../shared/types';
 import { buildDrivePlan } from '../routePlan';
 import { buildManualProfile, type ManualVehicleInput } from '../vehicleProfile';
 import { vehicleConfidence } from '../vehicleData/confidence';
-
-const PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 
 const MANUAL_CAR: ManualVehicleInput = {
   year: 2020,

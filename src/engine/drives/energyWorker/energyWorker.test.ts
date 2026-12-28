@@ -3,14 +3,14 @@ import { SAMPLE_OPEN_ROAD_DRIVE, SAMPLE_SWEEPER_DRIVE, SAMPLE_TWISTY_DRIVE } fro
 import { MODEL3_2022, MX5_2020 } from '../../../shared/fixtures/vehicles';
 import { DEFAULT_SIGNAL_SETTINGS } from '../../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../../shared/style';
-import type { Prices, RouteCandidate, SpiritedDrive } from '../../../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../../../shared/fixtures/prices';
+import type { RouteCandidate, SpiritedDrive } from '../../../shared/types';
 import * as routeScoring from '../../routeScoring';
 import { computeDriveEnergy, driveEnergyKey, hasDriveEnergy } from '../energy';
 import { personalizeDrives } from '../personalize';
 import { __testing, primeDriveEnergies, type EnergyWorkerLike } from './client';
 import { handleEnergyRequest, type EnergyRequest, type EnergyResponse } from './core';
 
-const PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 const STYLE = withExhilaration(DEFAULT_STYLE, 60);
 
 /** Fresh copies, as a new discovery response would give (the energy cache is keyed by route object). */

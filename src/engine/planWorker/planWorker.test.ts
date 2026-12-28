@@ -3,14 +3,14 @@ import { SAMPLE_ROUTE_RESPONSE } from '../../shared/fixtures/routes';
 import { CIVIC_2020, PRIUS_2021 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_SIGNAL_SETTINGS } from '../../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { Prices, RouteCandidate } from '../../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { RouteCandidate } from '../../shared/types';
 import { buildDrivePlan } from '../routePlan';
 import { scoreRoutes } from '../routeScoring';
 import { __testing, computePlan, computePlanSync, planWorkerAvailable, planWorkerReady, warmPlanWorker, type PlanComputeInput, type WorkerLike } from './client';
 import { packProfile, unpackProfile } from './packProfile';
 import { createWorkerState, handleMessage, trimKeys, WORKER_ROUTES, type WorkerRequest } from './worker-core';
 
-const PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 const candidates = SAMPLE_ROUTE_RESPONSE.candidates;
 
 function input(over: Partial<PlanComputeInput> = {}): PlanComputeInput {

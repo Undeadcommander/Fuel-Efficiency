@@ -2,11 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { SAMPLE_THRILLING_ROUTE } from '../../shared/fixtures/routes';
 import { MX5_2020 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { Prices, RouteCandidate } from '../../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { RouteCandidate } from '../../shared/types';
 import { mphToMs, msToMph } from '../../shared/units';
 import { buildDrivePlan } from '../routePlan';
-
-const PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 
 describe('fun (twisty) cues quote the strictest posted limit of the section', () => {
   it('a 55 -> 35 mph twisty section says 35, never 55', () => {

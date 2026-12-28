@@ -4,10 +4,9 @@ import { CIVIC_2020, FIXTURE_VEHICLES, MODEL3_2022, MX5_2020 } from '../shared/f
 import { makeSyntheticRoute, SAMPLE_ECO_ROUTE, SAMPLE_ROUTE_RESPONSE, SAMPLE_THRILLING_ROUTE } from '../shared/fixtures/routes';
 import { destination } from '../shared/geo';
 import { mphToMs } from '../shared/units';
-import type { Prices, RouteCandidate } from '../shared/types';
+import { FIXTURE_PRICES as prices } from '../shared/fixtures/prices';
+import type { RouteCandidate } from '../shared/types';
 import { buildDrivePlan } from './routePlan';
-
-const prices: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 
 describe('buildDrivePlan', () => {
   it('produces a legal, well-formed plan for every fixture car and style', () => {

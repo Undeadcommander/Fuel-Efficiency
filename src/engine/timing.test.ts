@@ -3,16 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { CIVIC_2020 } from '../shared/fixtures/vehicles';
 import { DEFAULT_SIGNAL_SETTINGS } from '../shared/signals';
 import { DEFAULT_STYLE, withExhilaration } from '../shared/style';
-import type { Prices } from '../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../shared/fixtures/prices';
 import { makeDenseControlRoute, makePerfLongRoute } from './perfRoutes';
 import { buildDrivePlan } from './routePlan';
 import { scoreRoutes } from './routeScoring';
-
-const PRICES: Prices = {
-  gasUsdPerGal: 3.15,
-  dieselUsdPerGal: 3.7,
-  electricityUsdPerKwh: 0.17,
-};
 
 describe('Drive-plan engine timing (~100 km / ~4000 points)', () => {
   const route = makePerfLongRoute('perf-main', 'eco', 0, 0);

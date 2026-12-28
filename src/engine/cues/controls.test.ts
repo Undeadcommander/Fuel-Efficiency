@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { destination } from '../../shared/geo';
+import { CUE_FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
 import {
   makeSyntheticRoute,
   SAMPLE_ECO_ROUTE,
@@ -26,7 +27,6 @@ import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
 import type {
   DrivePlan,
   EpaVehicleRecord,
-  Prices,
   RouteCandidate,
   SignalSettings,
   TrafficControl,
@@ -42,12 +42,6 @@ import { isElectric, modelUnitsToRealWorld, realWorldFactor, round } from './est
 import { CONTROL_MERGE_RADIUS_M } from './features';
 import { planConfig, planSpeeds } from './profile';
 import { gridIndex } from './sampling';
-
-const PRICES: Prices = {
-  gasUsdPerGal: 3.5,
-  dieselUsdPerGal: 4.0,
-  electricityUsdPerKwh: 0.18,
-};
 
 const ECO_STYLE = withExhilaration(DEFAULT_STYLE, 25);
 

@@ -14,17 +14,12 @@ import {
   PRIUS_2021,
 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { Prices, SpeedProfilePoint } from '../../shared/types';
+import { FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { SpeedProfilePoint } from '../../shared/types';
 import { mphToMs } from '../../shared/units';
 import { buildDrivePlan } from '../routePlan';
 import { scoreRoutes } from '../routeScoring';
 import { MIN_CUE_GAP_M } from './generate';
-
-const PRICES: Prices = {
-  gasUsdPerGal: 3.15,
-  dieselUsdPerGal: 3.7,
-  electricityUsdPerKwh: 0.17,
-};
 
 function straightAnchors(lengthM: number, start = { lat: 37.45, lng: -122.25 }) {
   return [start, destination(start, 90, lengthM)];

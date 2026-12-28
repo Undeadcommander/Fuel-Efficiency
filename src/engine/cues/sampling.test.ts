@@ -3,12 +3,11 @@ import { destination } from '../../shared/geo';
 import { makeSyntheticRoute } from '../../shared/fixtures/routes';
 import { CIVIC_2020 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_STYLE, withExhilaration } from '../../shared/style';
-import type { Prices, RoadSection, RouteCandidate, SpeedLimitSection } from '../../shared/types';
+import { CUE_FIXTURE_PRICES as PRICES } from '../../shared/fixtures/prices';
+import type { RoadSection, RouteCandidate, SpeedLimitSection } from '../../shared/types';
 import { mphToMs } from '../../shared/units';
 import { scoreRoutes } from '../routeScoring';
 import { buildGrid, kindAt } from './sampling';
-
-const PRICES: Prices = { gasUsdPerGal: 3.5, dieselUsdPerGal: 4, electricityUsdPerKwh: 0.18 };
 
 function route(roadSections: RoadSection[], opts: { lengthM?: number; speedLimits?: SpeedLimitSection[] } = {}): RouteCandidate {
   const lengthM = opts.lengthM ?? 10000;
