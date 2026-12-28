@@ -368,7 +368,7 @@ export function useLocationGate(opts: { onAutoLocated?: (p: LatLng) => void } = 
     return () => {
       alive = false;
     };
-    // Mount-only: one automatic check per visit.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Mount-only: one automatic location check per visit; opts callback is read once.
   }, []);
 
   return { location, locate };

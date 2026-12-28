@@ -76,6 +76,7 @@ export function OpenInMaps({ route, name, size, autoCheck = true, layout = 'row'
   if (autoCheck) priorityRef.current = 'high';
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- check invalidates the memo after checkedStopsFor populates the module cache.
   const cached = useMemo(() => (hasLinks ? peekCheckedStops(route) : undefined), [route, hasLinks, check]);
   const shouldCheck = hasLinks && !cached && (autoCheck || requestedKey === routeKey);
 

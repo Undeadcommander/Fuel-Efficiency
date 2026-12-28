@@ -146,7 +146,7 @@ export function CueTimeline({
     const cue = activeCueId ? cues.find((c) => c.id === activeCueId) : undefined;
     const leg = cue && legOf(cue);
     if (leg) setLeg(leg.id, true);
-    // Only when the pick changes: the user may close that stretch again.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Only expand a leg when activeCueId changes so the user can collapse it again.
   }, [activeCueId]);
   const baseCount = windowState.routeKey === routeKey ? windowState.count : CUE_PAGE_SIZE;
   const activeIndex = useMemo(() => (activeCueId ? visible.findIndex((c) => c.id === activeCueId) : -1), [visible, activeCueId]);

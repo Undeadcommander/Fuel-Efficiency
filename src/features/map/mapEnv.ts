@@ -42,6 +42,7 @@ export function useMapProviders(): MapProviders {
     return () => {
       alive = false;
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Mount-only: fetch /api/health once if not already resolved synchronously.
   }, []);
   return state;
 }

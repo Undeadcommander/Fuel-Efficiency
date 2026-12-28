@@ -435,10 +435,12 @@ function RouteMapImpl({
 
   const areaBounds = useMemo(
     () => (area?.bounds && isValidBounds(area.bounds) ? area.bounds : undefined),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Key on the four bound numbers so identical area.bounds objects keep stable identity.
     [area?.bounds?.south, area?.bounds?.west, area?.bounds?.north, area?.bounds?.east],
   );
   const areaCircle = useMemo(
     () => (areaBounds ? undefined : validArea(area)),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Key on primitive circle fields so identical area objects keep stable identity.
     [areaBounds, area?.center.lat, area?.center.lng, area?.radiusM],
   );
   /** Two opposite corners of whatever area shape is drawn (what the map fits to). */
@@ -466,7 +468,7 @@ function RouteMapImpl({
     const b = boundsOf(routes, [...placed, ...(guidePath ?? []), ...(!routes.length && areaFit ? areaFit : [])]);
     if (b) return { bounds: L.latLngBounds([b.south, b.west], [b.north, b.east]) };
     return emptyView(initialCenter, inset);
-    // Only for the first render; later changes are handled by <FitView>.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Initial MapContainer view only; later changes are handled by <FitView>.
   }, []);
 
   const severities = useMemo(() => [...new Set((selected?.traffic ?? []).map((t) => t.severity))], [selected]);
@@ -1145,7 +1147,7 @@ function CueMarkers({
       for (const type of taking) el.removeEventListener(type, theirs);
       timers.forEach((t) => window.clearTimeout(t));
     };
-    // Re-run only when the active cue changes.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Re-run only when active?.id changes so viewport shifts or rerenders do not re-pan.
   }, [active?.id]);
 
   return (
@@ -1270,6 +1272,7 @@ function OpeningWatch({ elsewhere }: { elsewhere: boolean }) {
     if (elsewhere) return markMapLeftOpening();
     map.on('movestart zoomstart', markMapLeftOpening);
     return () => void map.off('movestart zoomstart', markMapLeftOpening);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- elsewhere is the map's initial non-opening state; only checked once per map mount.
   }, [map]);
   return null;
 }
@@ -1730,6 +1733,7 @@ function FitView({
     lastCover.current = cover;
     if (arriving.current || lastScreen.current !== screen) return; // see `arrive`
     return refitIn.current(600); // once they are in place
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Refit only on cover changes; screen is read only to defer to the screen-change effect.
   }, [cover]);
   /** Another screen shows the map now: what it has to show comes into view, unless it is already. */
   const arrive = useRef<(asked?: boolean) => void>(() => {});
@@ -1793,6 +1797,7 @@ function FitView({
       arrive.current();
     }, 60);
     return () => window.clearTimeout(timer);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Run only on screen transitions; snapshots current fitKey/mode/waypoint count into refs.
   }, [screen]);
   useEffect(() => {
     if (prevFitKey.current === fitKey) return; // MapContainer already started at these bounds (also StrictMode-safe).
@@ -1865,6 +1870,7 @@ function FitView({
       const by = coveredShift(inset);
       glideTo(map, by.x || by.y ? map.unproject(map.project(lb.getCenter(), z).add(by), z) : lb.getCenter(), z, { slow: true, placed: true });
     } else glideToBounds(map, lb, { pad: 40, inset, maxZoom: 14, placed: true });
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- fitKey is the sole refit trigger; inset and prop identity changes must not re-glide the camera.
   }, [fitKey]);
   // After the effect above, which forgets the old pick. Later changes to the routes keep the view the user has.
   useEffect(() => {
@@ -1880,6 +1886,7 @@ function FitView({
     const z = map.getZoom();
     if (inView(map, lb, inset) && Math.abs(to.zoom - z) < SAME_ZOOM) glideTo(map, map.unproject(map.project(lb.getCenter(), z).add(coveredShift(inset)), z), z);
     else glideTo(map, to.center, to.zoom);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Pan only when focus changes; later route or inset updates preserve the user's view.
   }, [focus]);
   return null;
 }

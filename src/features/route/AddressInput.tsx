@@ -129,7 +129,7 @@ export function AddressInput({ label, value, near, disabled, error, placeholder,
       controller.abort();
       window.clearTimeout(t);
     };
-    // `near` only biases ranking; don't re-search when it moves.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- near only biases ranking; waitForBorder already triggers when usBorder resolves for typed coordinates.
   }, [text, editing, waitForBorder]);
 
   useEffect(() => () => window.clearTimeout(blurTimer.current), []);

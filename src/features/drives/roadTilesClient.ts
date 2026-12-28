@@ -205,6 +205,7 @@ export function useAreaRoadTiles(area: DriveArea | undefined): RoadTile[] {
     return () => {
       cancelled = true;
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- key fingerprints the exact tile set for area; skip re-running on equivalent area objects.
   }, [key]);
 
   return tiles;
