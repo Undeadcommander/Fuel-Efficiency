@@ -1,5 +1,5 @@
 /**
- * Fuel and time for a spirited drive in one car and style (WORKSTREAM D, engine), from the shared route engine.
+ * Fuel and time for a spirited drive in one car and style, from the shared route engine.
  * Memoized per route object and settings key. The drive-energy Web Worker (energyWorker/) computes the same values off
  * the main thread and primes this cache, so personalizeDrives finds them ready.
  */

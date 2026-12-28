@@ -1,6 +1,6 @@
 /**
- * Fuel and cost text for one drive, as a low-high band at tiers 0-1 and a single value at tiers 2-3 (WORKSTREAM D,
- * engine). Pure. The band comes from `fuelBand` (vehicleData/confidence.ts), so every screen shows the same spread.
+ * Fuel and cost text for one drive, as a low-high band at tiers 0-1 and a single value at tiers 2-3.
+ * Pure. The band comes from `fuelBand` (vehicleData/confidence.ts), so every screen shows the same spread.
  */
 import type { FuelEstimate } from '../../shared/types';
 import { formatGallons, formatKwh } from '../../shared/units';

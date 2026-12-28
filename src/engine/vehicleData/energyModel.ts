@@ -1,5 +1,5 @@
 /**
- * Vehicle energy model. WORKSTREAM A.
+ * Vehicle energy model.
  *
  * Fuel power follows a Willans line, the standard engineering model of an
  * engine (or electric drive) at part load:

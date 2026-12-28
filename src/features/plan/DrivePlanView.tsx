@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: the drive-plan screen. The drive (or the car's tips for it) in a panel on the left, the map with the
+ * The drive-plan screen. The drive (or the car's tips for it) in a panel on the left, the map with the
  * route colored by what to do, and the speed/elevation strip. The map fills the window and the others are cards over it;
  * on phones one sheet that holds both. Reads everything from the app store.
  */

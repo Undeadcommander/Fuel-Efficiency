@@ -1,7 +1,7 @@
 /**
  * Efficiency <-> exhilaration levels and the math every engine shares.
- * PARENT-OWNED: workstreams read from here so cue generation, route scoring
- * and coaching all agree on what a style means.
+ * Shared semantics so cue generation, route scoring, and coaching all agree
+ * on what a style means.
  */
 import type { DrivingStyle, EfficiencyLevel, EfficiencyLevelId, StyleDynamics, StyleWeights } from './types';
 

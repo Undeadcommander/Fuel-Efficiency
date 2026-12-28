@@ -1,5 +1,5 @@
 /**
- * Display names for fueleconomy.gov model strings. WORKSTREAM A.
+ * Display names for fueleconomy.gov model strings.
  *
  * EPA names describe the listing, not the car people know: "3 5-Door 2WD" is a Mazda3 Hatchback, "Civic 4Dr" a
  * Civic Sedan. These helpers only change what is shown; menus, caches and lookups keep the raw EPA string.

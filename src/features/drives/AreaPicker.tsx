@@ -1,4 +1,4 @@
-/** Area picker for the Spirited drives finder: center (typeahead / location / map click), radius, options (WORKSTREAM D). */
+/** Area picker for the Spirited drives finder: center (typeahead / location / map click), radius, options. */
 import { useId, type FormEvent, type ReactNode } from 'react';
 import { DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
 import type { GeoBounds, Waypoint } from '../../shared/types';

@@ -1,5 +1,5 @@
 /**
- * "Go for a drive" (WORKSTREAM D, UI): pick an area (center + radius, or a box drawn on the map), find fun drives there
+ * "Go for a drive": pick an area (center + radius, or a box drawn on the map), find fun drives there
  * and see how well each suits the user's specific car at their current style. Discovery state lives in drivesStore;
  * personalization is re-run locally (useMemo) whenever the car, style, prices or signal settings change.
  *

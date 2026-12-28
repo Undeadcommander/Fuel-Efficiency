@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: longitudinal vehicle model.
+ * Longitudinal vehicle model.
  *
  * Road load:   F = m·g·Crr·cosθ + ½·ρ·Cd·A·v² + m·g·sinθ + m_eff·a
  * Wheel power: P_w = F·v   (P_w < 0 means something other than road load is

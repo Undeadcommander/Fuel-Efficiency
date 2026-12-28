@@ -1,7 +1,7 @@
 /**
  * One description of a car's character, shared by the coach, the style model and Spirited drives, so every screen
- * describes the same car the same way. WORKSTREAM A (vehicle & coach); drives/carTraits.ts and
- * styleModel.ts `carTraits` are views onto this.
+ * describes the same car the same way. `drives/carTraits.ts` and
+ * `styleModel.ts` `carTraits` are views onto this.
  */
 import { isHybridDrive, isMotorDriven } from '../../shared/powertrain';
 import type { VehicleClass, VehicleProfile } from '../../shared/types';

@@ -1,5 +1,5 @@
 /**
- * Parsers for fueleconomy.gov's free-text fields. WORKSTREAM A.
+ * Parsers for fueleconomy.gov's free-text fields.
  * The value lists these handle come from a census of the full EPA dataset
  * (see fixtures/epa-distinct-values.json).
  */

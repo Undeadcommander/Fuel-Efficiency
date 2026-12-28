@@ -1,4 +1,4 @@
-/* WORKSTREAM C: per-light editor shared by the cue chip and the map popup. */
+/* Per-light editor shared by the cue chip and the map popup. */
 .light-editor {
   display: flex;
   flex-direction: column;

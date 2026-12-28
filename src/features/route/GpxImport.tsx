@@ -1,4 +1,4 @@
-/** "Follow my exact route": GPX import with a clear way to remove it (WORKSTREAM B). */
+/** "Follow my exact route": GPX import with a clear way to remove it. */
 import { useRef, useState } from 'react';
 import { formatMiles } from '../../shared/units';
 import { isInUnitedStates } from '../../shared/usBoundary';

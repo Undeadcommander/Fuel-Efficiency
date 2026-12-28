@@ -1,6 +1,4 @@
 /**
- * WORKSTREAM B owns this file.
- *
  * Simplified US boundary (50 states + DC only; excludes PR, VI, GU, AS, MP, UM).
  *
  * Source dataset: Natural Earth 1:10m Admin 0 - Countries (without lakes cut out)

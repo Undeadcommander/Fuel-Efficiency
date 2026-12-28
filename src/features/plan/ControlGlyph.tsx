@@ -1,4 +1,4 @@
-/** WORKSTREAM C: small monochrome SVG glyphs for control cues (inherit currentColor inside .cue-dot). */
+/** Small monochrome SVG glyphs for control cues (inherit currentColor inside .cue-dot). */
 import type { TrafficControlKind } from '../../shared/types';
 
 export function ControlGlyph({ kind }: { kind: TrafficControlKind }) {

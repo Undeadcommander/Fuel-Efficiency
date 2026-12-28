@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: resamples a RouteCandidate onto a uniform ~20 m grid with
+ * Resamples a RouteCandidate onto a uniform ~20 m grid with
  * everything the speed planner needs per sample (position, elevation, grade,
  * curvature, posted limit, road kind, traffic).
  */

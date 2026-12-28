@@ -1,6 +1,6 @@
 /**
  * A small hook that keeps props stable so memoized children (the Leaflet map above all) skip renders that would change
- * nothing on screen (WORKSTREAM D). It uses React's "store information from previous renders" pattern: a set-state
+ * nothing on screen. It uses React's "store information from previous renders" pattern: a set-state
  * during render, which React applies before committing.
  */
 import { useState } from 'react';

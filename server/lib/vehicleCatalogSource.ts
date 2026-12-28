@@ -1,6 +1,6 @@
 /**
  * The static vehicle catalog (src/shared/vehicleCatalog.ts) as the API's fallback for when fueleconomy.gov fails and
- * the persistent cache has nothing. WORKSTREAM A.
+ * the persistent cache has nothing.
  *
  * - The Worker reads the files the frontend deploy publishes: `VEHICLE_CATALOG_URL` (e.g.
  *   https://throttle-coach.pages.dev/vehicles/v1), read lazily on first use (Workers forbid I/O at module scope).

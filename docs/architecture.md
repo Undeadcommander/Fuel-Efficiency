@@ -6,7 +6,7 @@ Moved out of AGENTS.md. Read the matching section before changing that area, and
 
 ```
 CarChooser    ──setVehicle(VehicleProfile)──┐
-StyleControl  ──setExhilaration─────────────┤   src/state/store.ts (parent)
+StyleControl  ──setExhilaration─────────────┤   src/state/store.ts
 RoutePlanner  ──setWaypoints → planRoutes()─┤
                                             ▼
      POST /api/routes (server: TomTom eco/fastest/thrilling + traffic, elevation)
@@ -41,58 +41,40 @@ The engine groups nearby controls into planned junctions (50 m) and folds destin
 arrival. Route comparison uses `ScoredRoute.controls` from that same analysis. The map and the lights
 list retain arrival markers for awareness.
 
-## Shell, screens & shared map
+## Shell
 
-Shell and screens ("Open map" design, 2026-12): `src/shell/TopBar.tsx` holds the setup summary (car, trip, leaving, style;
-on Go for a drive: car, area, mix, style), the three places (Plan a trip, Go for a drive, Your car) and the account; ≤860px it folds into
-one button and a menu. There is no router: `store.step` picks the screen (`route` is the landing step; `vehicle` and `style`
-both show `CarPage`), each a lazy chunk from `src/lazyScreens.ts`. The start screen (`RoutePlanner`) floats
-`.start-card` over a full-size map; the plan, Go for a drive and `CarPage` share the `.ws` layout: `.ws-panel` (left), `.ws-map` and
-`.ws-strip` (`CarPage`: `.car-main` beside the panel). The map fills the window on every screen and size, and everything else floats over it; there is no page scrolling on the map screens.
-There is one map for the whole app: `MapHost` (App.tsx, `src/features/map/mapHost.ts`) makes it once and each screen's `<ScreenMap>` (`LazyRouteMap.tsx`) borrows it, so its tiles never
-reload; on another screen it glides to what that screen shows (`arrive` / `glideTo` in `RouteMap.tsx`) or stays put (`backdrop`: Your car). `RouteMap`'s `covered` tells it what the cards hide. The recenter button beside + and − (`MapButtons`) goes back to what the screen's map is about, as `arrive` does. A new point, area or set of routes is reached in one calm glide (`glideToBounds`), never a jump; a point the user placed that is several zoom levels in is reached in a zoom drawn from tiles of the levels on the way (`travel.ts`; the wheel, a drag, a pinch or taking the point away stops it where it is, a click does not, and `guardGlide` in `dissolve.ts` keeps the same for an ordinary glide; taking one of several points away while the map moves, or after the user moved it, leaves it there; where the map's own tiles are missing on arrival, the drawn ones stay behind them; an address too far off the screen to zoom to dissolves instead), as Leaflet loads tiles only on arrival and its zoom would be a blur. Desktop: `.ws-float` (`MapToggle.css`), cards that fold away with the tab on their edge
-(`EdgeTab` in `src/shell/MapToggle.tsx`; `is-map-only` / `is-strip-closed` on the screen's root; `useFloatingCards.ts` centers the strip when the panel
-is folded or too short to reach the bottom). A card that scrolls starts with `<ScrollThumb />` (`src/shell/`), a scrollbar that takes no width.
-Phone (≤860px, or a big phone on its side: `useIsNarrow`, and the same condition in the CSS): the card is one sheet over the map with three heights
-(`useSheet` + `<SheetCard>` in `src/shell/Sheet.tsx`: the card is as high as what is seen of it and is moved by touch events, never by scrolling a see-through scroller, which iPhones refuse and Chrome's phone emulation hides; `data-peek` marks what stays visible at the lowest; it goes on behind the on-screen keyboard, and the map ignores the page's resizing while one types, `src/shell/typing.ts`). The strip is part of it, and
-a picked drive or car section opens in it as a page with a way back. From 600px wide the sheet is a column at the left. The second row holds one chip
-(routes, Draw an area) and the map's controls. `CarPage` has the car's tips, tuning, fuel log and model;
-the tips that apply to a planned drive also sit on its legs and in the plan's "Tips for your car" tab (`tipSpots.ts`).
-Changing or updating the car is a page inside the card it was opened from, never a dialog (`CarPane.tsx`: the start card, or Your car's section card).
-Car, Trip, Leaving and Style in the bar open dropdowns: `CarPanel` (`src/features/vehicle/`; also the fuel prices), `TripPanel` (shares its form parts with the start screen through
-`src/features/route/TripFields.tsx`), `LeavingPanel` (one-tap times; a plan on screen updates at once; also "Re-check traffic") and `StyleSettings` (`StyleGauge` over the slider of `StyleControl`; the
-gauge is for the pointer only and never takes focus; the start screen has the slider alone). On Go for a drive the bar has Area and Mix instead of Trip and Leaving (`DrivesPanel.tsx`; `DrivesSummary` puts them in the bar);
-there the panel has the area form only before the first search and on phones, and "Change area" opens the bar's Area. On wide screens a dropdown is one shape with its button and moves as one (`BarDropdown.tsx`, `useTabMotion.ts`); on phones
-each unfolds under its row in the setup sheet. Their shared rows and footer are in `panelParts.css`. All of it loads after the start screen, whose size limit is nearly used up.
-Cars are picked in `FindByModel` (one `PickRow` per list; each pick opens the next); a labeled select in a form is `SelectField`. `SelectMenu`'s list is a popover: it floats over its card and flips up.
-Whatever opens moves with the same timing (`unroll.ts` for select lists, `.rise` for rows, `Unfold`). A car entered by hand also gets "Update your car" under "Change car" (`UpdateCar.tsx`). "Full screen" morphs the dropdown into the start card (`src/shell/morph.ts`).
-Change screens with `goTo(step)` (`src/shell/goTo.ts`; `stay()` calls one off that is still waiting for its code), not `setStep`: the main card turns into the next screen's and the other cards come and go (`morph` kind `screen`; `page` / `back` turn a page inside one card). A part of a dropdown opens with `<Unfold>`. Nothing just appears: `<details>` fold through one rule in `Unfold.css`, new content comes in with `enter()` (`src/shell/enter.ts`), and Go for a drive's panel turns its pages with `turn()` (`panelTurn.ts`).
-On a phone nothing is captured and nothing waits: the sheet starts at the height the last screen left it at and glides to its own (the same middle height everywhere), what is new in it fades in (`fresh` in `Sheet.css`), and the bar and the map's buttons stay still. A far jump of the map there dissolves instead of zooming (`src/features/map/dissolve.ts`, loaded late through `motion.ts`).
-Elsewhere only cards are captured, the map stays live; the CSS for each kind is in `TopBar.css`, and a new card over the map needs a name there. A new road on the plan (`roadKey`, which ignores route ids: they change on every fetch) also moves the
-strip's lines (`profileMorph.ts`) and the map's line, and uncovers the panel's new text from the top (`PlanSweep.tsx`; `.plan-same`, the buttons and tabs, stays still). Any other new plan (style, car, traffic) is simply there, and after a style change that needs other routes the store
-waits up to 1.5 s for them so the road changes once.
-The style slider has one stop per level in `EFFICIENCY_LEVELS`; saved in-between values snap to the nearest on load.
-A light more likely red than green (`plansToStop` in `src/engine/cues/controls.ts`) is drawn as a stop in the plan's speeds
-and worded as one; fuel and time stay expected values.
-Traffic controls share Leaflet's marker pane with cues. Controls sit above ordinary cues so the light editor
-stays clickable at overview zoom. The selected cue and trip pins take precedence over controls.
-Until the first basemap tiles are there, `index.html` shows a picture of the opening map (`#boot-map`; placed in `App.css`, taken away by `src/bootMap.ts`),
-light or dark, drawn from open data by `scripts/build-opening-map.ts` (never from TomTom's map: its terms forbid keeping copies). It has to line up with
-`emptyView` in `RouteMap.tsx`: change the opening view, the start card's width or the sheet's sizes, and change `App.css` with it (`bootMap.test.ts` checks the numbers).
-`public/opening-map/skip.js` leaves the picture out before the first paint when the last visit opened at the user's location, or its tiles are under a day old. Not when `skip.js` itself had to be downloaded: the browser's cache is then empty (hard refresh), and the picture shows as on a first visit. Raise its `?v=` in `index.html` with every change.
-After a reload the last screen itself, whichever it was, is back at the first paint: `src/lastScreen.ts` keeps the app's HTML (no ids, names, scripts or passwords) in session storage on leaving, and
-`public/opening-map/last-screen.js` lays it over the app, inert, until the app shows the same (8 s at most, or the first press, key or scroll). The page's CSP forbids style attributes in HTML, so they travel as `data-style`.
-The map itself starts where the user had moved it (`src/features/map/keptView.ts`), whether or not that picture is used; `FitView` (`kept`) then leaves it there for whatever comes back by itself (the plan, the drives, a newer location), until the user does something that moves it.
-Until it is ready `<html>` is `display: none`: anything painted before, even a background, makes the browser drop the old page and flash blank (only a real window shows that, headless recordings mislead).
-Chromium holds the old page for half a second at most once it may paint: `skip.js` keeps it from painting until the script and its styles are there (`blocking=render`), and the wait for images stays under that. Firefox and Safari drop it at once, so there it is shown without waiting.
-The build puts `skip.js` behind the app's stylesheet (`skipScriptLast`): styles in another order break the phone's sheet, and so would another version's, so it adds none after a deploy. "Go for a drive" comes back from
-`keepDrivesOnLeave` (`drivesStore.ts`) and the drives cached in the tab. Anything that arrives late and moves the page must be remembered too (as `lastConfig` in `sessionStore.ts` does for "Sign in"). Test changes in Brave or Edge, Firefox and WebKit, on every screen.
-Raise its `?v=` in `index.html` with every change. Not in `npm run dev`: test it on a build. While it is up, `prefersReducedMotion` is true, so nothing glides in underneath.
-Under the TomTom basemap lies a soft copy of it two zooms out (`BackingLayer.ts`, zIndex 0), which shows where a fast move or a zoom out gets ahead of the sharp tiles. It comes after the first view (`mapPainted`), never on
-OpenStreetMap, Save-Data or 2G. The same file loads tiles during a drag on phones (`loadWhileMoving`), where Leaflet itself waits until the map stands still. Code that looks for "the basemap" must skip it (zIndex 0; its tile numbers are offset): see `travel.ts` and `retryTile.ts`.
-Every map shades the hills over the basemap (`src/features/map/ReliefLayer.tsx`, `relief.ts`): open elevation tiles through
-`/api/tiles/terrain` (the source sends no CORS headers), decoded by `src/shared/terrariumPng.ts` and shaded in a Web Worker (`relief.worker.ts`). Never read them back from a
-canvas: Brave alters those pixels, which turns into false peaks.
+- **Top bar:** `src/shell/TopBar.tsx` holds the setup summary (car, trip, leaving, style; on Go for a drive: car, area, mix, style), the three places (Plan a trip, Go for a drive, Your car) and the account; at ≤860px it folds into one button and a menu.
+- **Screens (no router):** `store.step` picks the screen (`route` is the landing step; `vehicle` and `style` both show `CarPage`), each loaded lazily from `src/lazyScreens.ts`. Change screens with `goTo(step)` (`src/shell/goTo.ts`; `stay()` cancels one still loading), never `setStep`.
+- **Layout:** The start screen (`RoutePlanner`) floats `.start-card` over a full-size map; the plan, Go for a drive and `CarPage` share `.ws` (`.ws-panel` on the left, `.ws-map`, `.ws-strip`; `CarPage` has `.car-main` beside the panel). The map fills the window on every screen and size with no page scroll.
+- **Desktop floating cards:** `.ws-float` (`MapToggle.css`) folds cards with `EdgeTab` (`src/shell/MapToggle.tsx`; `is-map-only` / `is-strip-closed` on the screen root). `useFloatingCards.ts` centers the strip when the panel is folded or too short to reach the bottom. Scrolling cards start with `<ScrollThumb />` (`src/shell/`), taking zero width.
+- **Bar dropdowns & shared panels:** Car, Trip, Leaving and Style open `CarPanel` (`src/features/vehicle/`, including fuel prices), `TripPanel` (shares form parts with the start screen via `src/features/route/TripFields.tsx`), `LeavingPanel` (one-tap times, instant plan update, "Re-check traffic") and `StyleSettings` (`StyleGauge` over `StyleControl`; gauge is pointer-only and never takes focus; start screen shows the slider alone). On Go for a drive, Area and Mix replace Trip and Leaving (`DrivesPanel.tsx`, `DrivesSummary`); the panel shows the area form only before the first search and on phones, and "Change area" opens the bar's Area.
+- **Dropdown shape & budget:** On wide screens a dropdown forms one shape with its button (`BarDropdown.tsx`, `useTabMotion.ts`); on phones each unfolds under its row in the setup sheet. Shared rows and footer live in `panelParts.css`. All dropdown code loads after the start screen, whose bundle budget is nearly full.
+- **Vehicle picker & car pages:** `CarPage` holds the car's tips, tuning, fuel log and model; applicable tips also appear on planned legs and in the plan's "Tips for your car" tab (`tipSpots.ts`). Changing or updating a car opens as a page inside the card (`CarPane.tsx`), never a dialog. `FindByModel` renders one `PickRow` per list (each pick opens the next); `SelectField` wraps a labeled select; `SelectMenu` floats as a popover that flips up. Hand-entered cars get "Update your car" (`UpdateCar.tsx`).
+- **Transitions & motion:** "Full screen" morphs a dropdown into the start card (`src/shell/morph.ts`). Screen transitions morph the main card (`screen`) and card pages (`page` / `back`). Dropdown sections use `<Unfold>`, `<details>` fold via `Unfold.css`, lists use `unroll.ts`, rows use `.rise`, new content uses `enter()` (`src/shell/enter.ts`), and Go for a drive turns pages with `turn()` (`panelTurn.ts`). Outside phones only cards are captured while the map stays live; CSS for each morph target lives in `TopBar.css`, and any new floating card needs a name there.
+- **Plan updates & controls:** Changing to a different road (`roadKey`, ignoring per-fetch route ids) morphs the strip (`profileMorph.ts`) and map line and uncovers new panel text (`PlanSweep.tsx`; `.plan-same` stays still). Style, car or traffic updates swap directly, and style changes requiring new routes wait up to 1.5 s so the road changes once. The style slider stops at each `EFFICIENCY_LEVELS` value (in-between saved values snap on load). A light more likely red than green (`plansToStop` in `src/engine/cues/controls.ts`) is drawn and worded as a stop while fuel and time stay expected values.
+
+## Map
+
+- **One shared map:** `MapHost` (`App.tsx`, `src/features/map/mapHost.ts`) creates the map once and each screen's `<ScreenMap>` (`LazyRouteMap.tsx`) borrows it so tiles never reload. On screen change it glides to the screen's subject (`arrive` / `glideTo` in `RouteMap.tsx`) or stays put (`backdrop` on Your car). `RouteMap`'s `covered` prop tells it what cards hide; `MapButtons` recenter calls the same `arrive` logic.
+- **Glides & tile travel:** A new point, area or set of routes glides (`glideToBounds`), never jumps. Placing a point several zoom levels in uses a multi-zoom tile travel (`travel.ts`: wheel, drag, pinch or removing the point stops it, click does not; `guardGlide` in `dissolve.ts` does the same for ordinary glides; removing one of several points mid-move or after user movement leaves the map there; drawn tiles remain behind missing tiles on arrival; far-off addresses dissolve instead).
+- **Marker stacking:** Traffic controls share Leaflet's marker pane with cues and sit above ordinary cues so the light editor stays clickable at overview zoom; the selected cue and trip pins sit above controls.
+- **Opening map picture:** Until the first basemap tiles load, `index.html` shows `#boot-map` (`App.css`, removed by `src/bootMap.ts`), light or dark, built from open data by `scripts/build-opening-map.ts` (never TomTom tiles: terms forbid copies). It must match `emptyView` in `RouteMap.tsx` — update `App.css` when changing the opening view, start card width or sheet sizes (`bootMap.test.ts` checks alignment).
+- **Backing layer & drag loading:** Under the TomTom basemap sits a soft 2-zooms-out copy (`BackingLayer.ts`, zIndex 0) that loads after `mapPainted` (never on OpenStreetMap, Save-Data or 2G). The same file loads tiles during phone drags (`loadWhileMoving`). Code inspecting "the basemap" must skip zIndex 0 (see `travel.ts` and `retryTile.ts`).
+- **Relief shading:** `src/features/map/ReliefLayer.tsx` (`relief.ts`) shades hills from open elevation tiles proxied through `/api/tiles/terrain` (no upstream CORS), decoded by `src/shared/terrariumPng.ts` in `relief.worker.ts`. Never read elevation tiles back from a canvas: Brave alters pixels and produces false peaks.
+
+## Phone sheet
+
+- **Breakpoint:** Phone layout activates at ≤860px wide or on large landscape phones (`NARROW_QUERY` / `useIsNarrow`, mirrored in CSS media queries).
+- **Touch-driven sheet:** One sheet sits over the map with three heights (`useSheet` + `<SheetCard>` in `src/shell/Sheet.tsx`). Its height tracks what is visible and moves via touch events—never by scrolling a transparent scroller, which iOS rejects and Chrome emulation hides. `data-peek` marks what stays visible at the lowest snap; the sheet extends behind the on-screen keyboard and the map ignores viewport resizes while typing (`src/shell/typing.ts`).
+- **Layout & navigation:** The strip lives inside the sheet, and a picked drive or car section opens as an in-sheet page with a back control. From 600px wide the sheet becomes a left column. The second row holds one chip (routes, Draw an area) plus the map buttons.
+- **Phone motion:** Screen transitions capture nothing and wait for nothing: the sheet glides from the previous screen's height to the shared middle height, new content fades in (`fresh` in `Sheet.css`), and the bar and map buttons stay still. Far map jumps dissolve instead of zooming (`src/features/map/dissolve.ts`, loaded late through `motion.ts`).
+
+## Reload
+
+- **Opening-map skip:** `public/opening-map/skip.js` skips `#boot-map` before first paint when the last visit opened at the user's location or tiles are under a day old—except on hard refresh when `skip.js` itself was re-downloaded. Raise its `?v=` in `index.html` on every change.
+- **Last-screen overlay:** On reload, `src/lastScreen.ts` saves sanitized HTML (no ids, names, scripts or passwords; inline styles moved to `data-style` for CSP) in session storage on leave, and `public/opening-map/last-screen.js` overlays it inertly until the app renders the matching screen (up to 8 s, or first press/key/scroll). Raise its `?v=` in `index.html` on every change, and test on a production build (not `npm run dev`). While active, `prefersReducedMotion` is true so nothing glides underneath.
+- **No blank flash:** `<html>` stays `display: none` until ready—any earlier paint drops the previous page and flashes blank (test in a real browser window across Brave/Edge, Firefox and WebKit on every screen; headless recordings can miss it). Chromium holds the old page for at most 0.5 s once paintable (`skip.js` uses `blocking=render` and stays under that budget); Firefox and Safari drop immediately so the overlay shows without waiting.
+- **Style order & late state:** The build places `skip.js` after the app stylesheet (`skipScriptLast`), because reordered or cross-deploy styles break the phone sheet (so no overlay is applied after a deploy). `src/features/map/keptView.ts` restores the map position (`FitView` keeps it until user interaction). Go for a drive restores via `keepDrivesOnLeave` (`drivesStore.ts`) and tab-cached drives; late-arriving UI elements that shift layout must also be remembered (like `lastConfig` in `sessionStore.ts` for "Sign in").
 
 ## Go for a drive (discovery)
 
@@ -172,27 +154,54 @@ precise-looking numbers built on class averages.
 
 The Worker's Cron Trigger (`wrangler.jsonc`, `server/lib/catalogRefresh.ts`) rebuilds the frontend through a Pages deploy hook (Worker secret `PAGES_DEPLOY_HOOK_URL`, set with `wrangler secret put`; deploys neither set nor clear it) when fueleconomy.gov is reachable and the live vehicle catalog is missing, empty or was carried over during an outage (empty/carried over: retried every other day), or is older than EPA's dataset. No push is needed for fresh EPA data.
 
+## Server modules
+
+One-line guide to server-side modules not detailed above (all under `server/lib/` unless noted):
+
+- `userDataCrypto.ts`: AES-GCM at-rest encryption and key-rotation sweep for synced `settings` / `my_drives` rows — read first before touching account storage, secrets, or Worker deploys/rollbacks (see `AGENTS.md`).
+- `userDb.ts`: Runtime-agnostic async DB interface bridging Cloudflare D1 and local `node:sqlite`; read when changing SQL queries or DB binding.
+- `sqliteDb.ts`: Node-only `node:sqlite` implementation and migration runner (`server/index.ts` and tests only; never import from `server/app.ts` or Worker code).
+- `accounts.ts`: User, hashed-session, settings, and `my_drives` compare-and-set queries on `userDb`; read when changing account persistence or sync semantics.
+- `googleAuth.ts`: Zero-dependency WebCrypto RS256 verification of Google Identity Services ID tokens; read when changing Google sign-in.
+- `controlTiles.ts`: Static 0.1° OSM traffic-control tile reader, bounded LRU cache, and `SharedInflight` loader fed by `controlPacks.ts` (or optional R2); read when changing control-tile loading or caching.
+- `controlTileCodec.ts`: Compact delta-encoded binary/JSON codec for control tiles; read when changing tile serialization or `scripts/build-control-tiles.ts`.
+- `routingShared.ts`: Shared HTTP timeout/retry, circuit breaker, `TtlLru`, `SharedInflight`, pacing, road labels, geometry, and fuel helpers for routing providers (never logs URLs with keys); read before touching provider HTTP or caching.
+- `valhalla.ts`: Optional keyless Valhalla `/route` adapter (`VALHALLA_BASE_URL`); read when changing fallback routing or Valhalla support.
+- `terrarium.ts`: AWS Open Data Terrarium DEM tile fetcher and 96-tile decimeter cache (shares PNG decoder with `src/shared/terrariumPng.ts`); read when changing route elevation.
+- `driveConditions.ts`: TomTom live incidents, fixed-path drive delays, and 48 h busyness model for `POST /api/drives/conditions`; read when changing spirited-drive traffic conditions.
+- `tomtomUsage.ts`: Per-UTC-day and per-anonymous-client TomTom call accounting and daily budget tracking; read when adding or gating TomTom API calls.
+- `edgeCache.ts`: Runtime-agnostic persistent cache hook bound by `worker/index.ts` (no-op on Node; never import `cloudflare:*` in `server/`); read when caching across Worker requests.
+- `keepAlive.ts`: Registers trailing background promises with Cloudflare `waitUntil` (no-op on Node; keeps `cloudflare:*` out of `server/`); read when spawning fire-and-forget server work.
+- `rateLimit.ts`: Per-IP token-bucket Express middleware protecting TomTom quota and public fallbacks; read when adding or tuning API routes.
+- `exportCheck.ts`: Server endpoint logic for `POST /api/export-stops` (verifies Google/Apple Maps waypoints against OSRM); read when changing map-export verification.
+- `vehicleCatalog.ts`: Pure helpers and ZIP/CSV parsing for the deploy-time EPA vehicle catalog (no network/FS); read when changing catalog generation or parsing.
+- `vehicleCatalogSource.ts`: Lazy static catalog reader (`VEHICLE_CATALOG_URL` or local `public/vehicles/v1`) used as fallback when fueleconomy.gov fails; read when changing vehicle fallback lookup.
+- `worker/index.ts`: Cloudflare Worker entry wrapping `server/app.ts` via `cloudflare:node`, binding D1/KV/secrets/packs/Cron Trigger (`catalogRefresh`) and gzipping streamed routes; read before changing bindings, CORS, or Worker startup.
+
+## Things the compiler cannot check
+
+- **Hand-kept copies:**
+  - `public/privacy.css` repeats design palette colors in hex — update it manually when changing tokens in `src/styles/tokens.css`.
+  - `public/opening-map/*.js` repeat storage keys from `src/` and require bumping their `?v=` query strings in `index.html` on every edit.
+- **CSS class names depended on by JS:** search `querySelector` and `closest` before renaming a class:
+  - `.sheet-grab` (`src/features/plan/PlanSweep.tsx`: its presence distinguishes a phone sheet from a desktop card)
+  - `.ws-panel` (`src/features/plan/CueTimeline.tsx`)
+  - `.tb-item[data-part]` (`src/features/drives/SpiritedDrives.tsx`)
+  - `.start-card, .ws-panel, .tb-popover` (`src/shell/morph.ts`)
+  - `.ws-map, .start-map` (`src/shell/Sheet.tsx`)
+
 ## Ownership (parallel delegates only)
 
-This section applies only when the work is split between parallel delegates and your brief assigns you a workstream;
-then edit only what you own. An agent working alone may edit any file the task needs, and can read the table as a map of the code.
+Only applies when a brief assigns parallel workstreams; solo agents may edit any file and use the table as a code map.
 
-| Owner | Files |
+| Area | Paths |
 |---|---|
-| **Parent** (contracts, shell) | `src/shell/**`, `src/lazyScreens.ts`, `src/shared/types.ts`, `src/shared/api.ts`, `src/shared/style.ts`, `src/shared/units.ts`, `src/shared/geo.ts`, `src/shared/signals.ts`, `src/shared/fixtures/**`, `src/state/**`, `src/api/client.ts`, `src/App.tsx`, `src/App.css`, `src/main.tsx`, `src/styles/**`, `server/app.ts`, `server/index.ts`, `server/lib/populationGridData.ts` (generated by `scripts/build-population-grid.mjs`), `scripts/**`, `package.json`*, configs, docs |
-| **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/fueleconomy.ts`, `server/lib/vpic.ts`, `src/engine/vehicleProfile.ts`, `src/engine/coach.ts`, `src/engine/vehicleData/**`, `src/features/vehicle/**`, `src/features/coach/**` |
-| **B: Map, Routing & Traffic** | `server/routes/routing.ts`, `server/lib/tomtom.ts`, `server/lib/osrm.ts`, `server/lib/elevation.ts`, `server/lib/simulatedTraffic.ts`, `server/lib/trafficControls.ts`, `server/lib/signalEstimates.ts`, `src/shared/usBoundary.ts`, `src/shared/usBoundaryData.ts`, `src/features/map/**`, `src/features/route/**` |
-| **C: Drive-plan engine** | `src/engine/physics.ts`, `src/engine/routePlan.ts`, `src/engine/routeScoring.ts`, `src/engine/cues/**`, `src/features/plan/**` |
-| **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/driveDiscovery.ts`, `server/lib/loopDetours.ts`, `server/lib/roadCharacter.ts`, `server/lib/populationGrid.ts`, `src/engine/drives/**`, `src/features/drives/**` |
+| **Core / Shell** | `src/shell/**`, `src/lazyScreens.ts`, `src/shared/{types,api,style,units,geo,signals}.ts`, `src/shared/fixtures/**`, `src/state/**`, `src/api/client.ts`, `src/App.{tsx,css}`, `src/main.tsx`, `src/styles/**`, `server/{app,index,loadEnv}.ts`, `server/lib/populationGridData.ts`, `scripts/**`, configs, docs |
+| **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/{fueleconomy,vpic}.ts`, `src/engine/{vehicleProfile,coach}.ts`, `src/engine/vehicleData/**`, `src/features/{vehicle,coach}/**` |
+| **B: Map, Routing & Traffic** | `server/routes/routing.ts`, `server/lib/{tomtom,osrm,elevation,simulatedTraffic,trafficControls,controlTiles,signalEstimates}.ts`, `src/shared/usBoundary*.ts`, `src/features/{map,route}/**` |
+| **C: Drive-plan engine** | `src/engine/{physics,routePlan,routeScoring}.ts`, `src/engine/cues/**`, `src/features/plan/**` |
+| **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/{driveDiscovery,loopDetours,roadCharacter,populationGrid}.ts`, `src/engine/drives/**`, `src/features/drives/**` |
 
-\* Workstreams may `npm install` a dependency if truly needed. Mention it in the final report, because the parent
-resolves `package.json` / `package-lock.json` merges.
-
-Rules:
-- **Keep every exported signature** of the stub you replace (the store and other workstreams call it).
-- Parent-owned contracts are read-only. If you truly need a new **optional** field, add it at the end of the
-  interface with `// added by <workstream>` and list it in your final report.
-- Need extra UI state? Keep it local (component state or a small store inside your feature dir).
-- Need an extra API helper? Put it in your feature dir (e.g. `src/features/route/api.ts`), not `src/api/client.ts`.
-- New files go inside your owned paths. Tests sit beside the code (`*.test.ts` / `*.test.tsx`).
-
+When assigned a workstream:
+- Edit only your owned paths; keep existing exported signatures and treat shared contracts as read-only (list any needed optional contract field additions in your final report).
+- Keep extra UI state, API helpers, new files, and co-located tests inside your owned paths; mention any added npm dependency in your final report so the coordinator resolves lockfile merges.

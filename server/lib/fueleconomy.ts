@@ -1,5 +1,5 @@
 /**
- * fueleconomy.gov REST client (https://www.fueleconomy.gov/feg/ws/). WORKSTREAM A.
+ * fueleconomy.gov REST client (https://www.fueleconomy.gov/feg/ws/).
  *
  * - Menus: vehicle/menu/{year,make,model,options}. `menuItem` is an array, a
  *   single object (one entry), or the whole body is `null` (empty menu).
@@ -576,7 +576,7 @@ export function mapEpaRecord(raw: RawRecord): EpaVehicleRecord {
     co2GramsPerMile: co2 !== undefined && co2 >= 0 && (co2 > 0 || isEv || /fcv/i.test(atvType ?? '')) ? co2 : undefined,
   };
 
-  // Optional extras (added by workstream A, see src/shared/types.ts).
+  // Optional extras (see src/shared/types.ts).
   const cityA = positive(num(raw, 'cityA08'));
   const hwyA = positive(num(raw, 'highwayA08'));
   const combA = positive(num(raw, 'combA08'));

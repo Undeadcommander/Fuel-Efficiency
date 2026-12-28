@@ -1,7 +1,7 @@
 /**
  * Hand-built VehicleProfile fixtures for tests and for developing engines in
  * parallel. Physics numbers are reasonable published/estimated values, not
- * EPA records. PARENT-OWNED (workstreams may add new fixtures in their own dirs).
+ * EPA records.
  */
 import type { VehicleProfile } from '../types';
 

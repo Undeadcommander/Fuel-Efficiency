@@ -1,5 +1,5 @@
 /**
- * Traffic-control helpers shared by the engine, store and UI. PARENT-OWNED.
+ * Traffic-control helpers shared by the engine, store and UI.
  *
  * The user sets how often traffic lights are red on arrival (a default plus
  * per-light overrides); stop signs and all-way stops are always a full stop.

@@ -1,6 +1,6 @@
 /**
  * Deterministic spirited-drive fixtures shaped exactly like a real DriveDiscoveryResponse, so the drives engine and
- * UI can be built and tested before live discovery exists. PARENT-OWNED. Character numbers are hand-set to match
+ * UI can be built and tested before live discovery exists. Character numbers are hand-set to match
  * each route's synthetic shape (they are what the server would report, not recomputed here).
  */
 import type { DriveDiscoveryResponse, SpiritedDrive } from '../types';

@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM A (vehicle & coach): turns an EPA record (or manual entry) into a
+ * Turns an EPA record (or manual entry) into a
  * VehicleProfile with physically sensible estimates for everything the EPA
  * doesn't publish. Every estimate is explained in `assumptions`.
  */

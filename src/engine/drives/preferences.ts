@@ -6,8 +6,6 @@
  *   hills, stops tolerance, highway use.
  * - `allowPopulated` is applied by the server during discovery (DriveDiscoveryRequest.avoidPopulated), so changing it
  *   needs a new search; everything else re-ranks the drives already loaded, instantly.
- *
- * CONTRACT (parent-owned shape): keep these exported names and signatures.
  */
 import type { DriveFit, SpiritedDrive } from '../../shared/types';
 import type { Factor, RoadMetrics } from './fitModel';

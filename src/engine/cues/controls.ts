@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: traffic-control cost model.
+ * Traffic-control cost model.
  *
  * Each intersection (a ControlSite, see features.ts) costs two parts:
  *  (a) the maneuver: slow to a stop and pull away again, minus cruising through as planned. Simulated with the

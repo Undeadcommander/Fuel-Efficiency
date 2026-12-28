@@ -1,4 +1,4 @@
-/** Spirited-drive preferences, persisted per device (WORKSTREAM D). Storage failures never break the app. */
+/** Spirited-drive preferences, persisted per device. Storage failures never break the app. */
 import { create } from 'zustand';
 import {
   DEFAULT_DRIVE_PREFERENCES,

@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: vehicle- and style-specific phrasing for driving cues.
+ * Vehicle- and style-specific phrasing for driving cues.
  * Everything here stays legal: speeds are never above the posted limit and
  * "fun" means engaging technique, not speed.
  */

@@ -1,7 +1,4 @@
-/**
- * Typed fetch helpers for every /api endpoint. PARENT-OWNED.
- * Workstreams that need extra endpoints add helpers in their own feature dir.
- */
+/** Typed fetch helpers for /api endpoints. */
 import type {
   ApiError,
   GeocodeResult,

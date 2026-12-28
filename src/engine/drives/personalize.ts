@@ -1,5 +1,5 @@
 /**
- * Personalizes discovered spirited drives for one car and style (WORKSTREAM D, engine). Pure and synchronous; the
+ * Personalizes discovered spirited drives for one car and style. Pure and synchronous; the
  * UI re-runs it whenever the car, style or prices change (no refetch).
  *
  * Fit model (all explainable, see fitModel.ts):

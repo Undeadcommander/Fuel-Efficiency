@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: per-light editor (red chance + wait at a red), shared by the cue-list chip
+ * Per-light editor (red chance + wait at a red), shared by the cue-list chip
  * and the map's control popup. Fields commit on Enter / blur only (each commit re-plans).
  */
 import { useId, useRef, type Ref } from 'react';

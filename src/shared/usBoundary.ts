@@ -1,6 +1,4 @@
 /**
- * WORKSTREAM B (map, routing & traffic) owns this file.
- *
  * "Is this point inside the United States (50 states + DC)?" Used by the
  * planner's location gate, per-waypoint validation, the store, and the server.
  *

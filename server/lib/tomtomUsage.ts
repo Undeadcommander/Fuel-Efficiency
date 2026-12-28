@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B (Part 2): TomTom call accounting, per UTC day and per anonymous client.
+ * TomTom call accounting, per UTC day and per anonymous client.
  *
  * The free tier is a budget of TomTom *calls* per day (2,500 routing + search transactions; map tiles have their
  * own larger allowance), not plans: one plan costs 2 routing calls (eco, fastest + alternatives) and a third

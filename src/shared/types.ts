@@ -1,8 +1,5 @@
 /**
- * Shared contract between every workstream. PARENT-OWNED: workstreams must not
- * change existing fields. If you truly need a new optional field, add it at the
- * end of an interface with a `// added by <workstream>` comment and call it out
- * in your final report.
+ * Shared types across the client, engine, and server.
  *
  * Units: everything internal is SI (meters, seconds, m/s, kg, liters, kWh).
  * The UI converts to US units (miles, mph, gallons, MPG) via src/shared/units.ts.
@@ -75,7 +72,7 @@ export interface VehicleSelection {
    * The raw fueleconomy.gov model name (e.g. "3 5-Door 2WD") when `model` holds the cleaned display name
    * ("Mazda3 Hatchback"). Menus and re-selection key on this raw value.
    */
-  epaModel?: string; // added by A (vehicle & coach)
+  epaModel?: string;
 }
 
 /** Normalized record from fueleconomy.gov (https://www.fueleconomy.gov/feg/ws/). */
@@ -111,17 +108,17 @@ export interface EpaVehicleRecord {
   kwhPer100Mi?: number;
   co2GramsPerMile?: number;
   /** PHEV electric-only MPGe (EPA cityA08/highwayA08/combA08). For PHEVs the MPG fields above are gas-only. */
-  electricMpge?: { city: number; highway: number; combined: number }; // added by A (vehicle & coach)
+  electricMpge?: { city: number; highway: number; combined: number };
   /** PHEV: the engine may start during EV-mode driving (e.g. under hard acceleration). */
-  phevBlended?: boolean; // added by A (vehicle & coach)
+  phevBlended?: boolean;
   /** Engine shuts off cylinders at light load (EPA cylDeact). */
-  cylinderDeactivation?: boolean; // added by A (vehicle & coach)
+  cylinderDeactivation?: boolean;
 }
 
 /**
- * Everything the engines need to reason about a specific car. Produced by the
- * vehicle workstream (src/engine/vehicleProfile.ts); physics values are
- * estimates and every estimate must be listed in `assumptions`.
+ * Everything the engines need to reason about a specific car. Produced by
+ * `src/engine/vehicleProfile.ts`; physics values are estimates and every
+ * estimate must be listed in `assumptions`.
  */
 export interface VehicleProfile {
   /** Stable key, e.g. "epa-41185" or "manual-2019-mazda-mx-5". */
@@ -267,10 +264,7 @@ export interface OwnerTuning {
   chargeHold?: boolean;
   /** Holds the car at a stop without the brake pedal. */
   autoHold?: boolean;
-  /**
-   * Tires on the car now. 'stock' (or unset) = the tires it came with; the others are the owner's own choice.
-   * 'all-season' and 'performance' added by D (spirited-drive safety scoring).
-   */
+  /** Tires on the car now. 'stock' (or unset) = the tires it came with; the others are the owner's own choice. */
   tires?: 'stock' | 'all-season' | 'performance' | 'winter' | 'all-terrain';
 }
 
@@ -550,7 +544,7 @@ export interface RouteCandidate {
    * Set only when `trafficControls` is known for part of the route: the stretches (same distance axis) whose stop
    * signs and lights could not be loaded. Absence there proves nothing; the engine estimates them from known roads.
    */
-  trafficControlsUnknownSpans?: Array<{ startM: number; endM: number }>; // added by B (partial traffic controls)
+  trafficControlsUnknownSpans?: Array<{ startM: number; endM: number }>;
 }
 
 export interface RouteRequest {
@@ -714,7 +708,7 @@ export interface DrivePlan {
 }
 
 // ---------------------------------------------------------------------------
-// Spirited drives: discover fun roads in an area (workstream D)
+// Spirited drives: discover fun roads in an area
 // ---------------------------------------------------------------------------
 
 /** An axis-aligned lat/lng box (degrees). south < north, west < east (boxes never cross the antimeridian). */
@@ -809,9 +803,9 @@ export interface SpiritedDrive {
   /** 1-5 best stretches, ascending by startDistanceM. */
   highlights: DriveHighlight[];
   /** Straight-line distance from the search area center to where this drive starts, meters. */
-  startDistanceM?: number; // added by D (remote loop starts)
+  startDistanceM?: number;
   /** Road name where this drive begins, when known (helpful when the drive starts away from the center). */
-  startRoad?: string; // added by D (remote loop starts)
+  startRoad?: string;
 }
 
 export interface DriveDiscoveryRequest {
@@ -830,7 +824,7 @@ export interface DriveDiscoveryRequest {
    * Require every loop to start and end at `area` (default false: loops may also start elsewhere inside the area
    * so better or quieter roads away from the user's location can be found).
    */
-  startAtCenter?: boolean; // added by D (remote loop starts)
+  startAtCenter?: boolean;
   /**
    * Curvy road stretches the browser found in the road tiles (src/shared/roadTiles.ts), best first. Discovery routes
    * some of its loops along them; the rest are found the usual way. Seeds outside the area are ignored.
@@ -859,7 +853,7 @@ export interface DriveDiscoveryResponse {
    * Traffic conditions for these drives (incidents looked up while the loops were searched, and busyness), so the
    * risk score shows with the drives. Absent when the lookup wasn't ready in time; the client then loads them.
    */
-  conditions?: DriveConditionsResponse; // added by D (instant conditions)
+  conditions?: DriveConditionsResponse;
 }
 
 /** How well one drive suits the user's specific car and style (client-side engine output). */

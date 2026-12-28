@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: ranks candidate routes for the user's car and style.
+ * Ranks candidate routes for the user's car and style.
  *
  * Per candidate: fuel (from the drive-plan estimate for this car & style),
  * time (provider time incl. traffic, adjusted for the style's speeds), a

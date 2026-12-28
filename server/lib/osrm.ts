@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B: keyless routing fallback on the public OSRM demo server
+ * Keyless routing fallback on the public OSRM demo server
  * (router.project-osrm.org, OpenStreetMap data, car profile).
  *
  * The demo has no traffic, no `maxspeed` annotation, no road `classes` and no

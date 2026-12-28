@@ -1,5 +1,5 @@
 /**
- * NHTSA vPIC VIN decoding + matching to fueleconomy.gov options. WORKSTREAM A.
+ * NHTSA vPIC VIN decoding + matching to fueleconomy.gov options.
  * https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/{vin}?format=json
  */
 import type { VehicleOption, VinDecodeResult } from '../../src/shared/api';

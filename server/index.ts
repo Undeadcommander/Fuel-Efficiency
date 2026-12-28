@@ -1,4 +1,4 @@
-/** Server entry point. PARENT-OWNED. Loads .env (if present), then listens. */
+/** Server entry point. Loads .env (if present), then listens. */
 // Must stay first: ./app and its transitive imports read env vars (e.g. TOMTOM_QPS_LIMIT, PHOTON_BASE_URL, OSRM_BASE_URL) at import time.
 import './loadEnv';
 import { existsSync } from 'node:fs';

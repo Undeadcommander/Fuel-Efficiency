@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: turns a planned speed profile into DrivingCues that say
+ * Turns a planned speed profile into DrivingCues that say
  * exactly where and how to accelerate, cruise, coast, brake and stop, plus
  * hills, traffic and (at spirited/exhilarating) fun-but-legal technique.
  */

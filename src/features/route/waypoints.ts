@@ -1,5 +1,5 @@
 /**
- * Pure waypoint-list logic for the planner (WORKSTREAM B).
+ * Pure waypoint-list logic for the planner.
  *
  * The store's `waypoints` doubles as the planner's slot list: an empty slot is
  * a Waypoint with NaN lat/lng (the store's planRoutes() already ignores

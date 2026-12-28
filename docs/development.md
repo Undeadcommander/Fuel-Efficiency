@@ -38,4 +38,4 @@ Copy `.env.example` to `.env`; every variable is explained there. Never commit `
 - [Data sources](data-sources.md): every source, which key it needs, and how the prebuilt data files are made.
 - [Vehicle personalization](vehicle-personalization.md): how a car's profile, traits and advice are built.
 - [Performance audit](audits/performance-audit.md): measurements and fixes from December 2026.
-- [Orchestrator V2 notes](../ORCHESTRATOR_V2_NOTES.md): a history of how the project was built.
+- [Orchestrator V2 notes](history/ORCHESTRATOR_V2_NOTES.md): a history of how the project was built.

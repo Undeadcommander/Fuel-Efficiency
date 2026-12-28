@@ -50,7 +50,7 @@ Vitest (+ Testing Library, jsdom per file via `// @vitest-environment jsdom`).
 ## Architecture (details on demand)
 
 Read the matching section of [docs/architecture.md](docs/architecture.md) before changing that area, and update it when behavior changes:
-`Data flow & route streaming` · `Shell, screens & shared map` · `Go for a drive (discovery)` · `Accounts & sync` · `Conditions & risk` · `Vehicle personalization` · `Ownership` (only when a brief assigns you a workstream).
+`Data flow & route streaming` · `Shell` · `Map` · `Phone sheet` · `Reload` · `Go for a drive (discovery)` · `Accounts & sync` · `Conditions & risk` · `Vehicle personalization` · `Server modules` · `Things the compiler cannot check` · `Ownership` (only when a brief assigns you a workstream).
 Before changing a car's profile, traits or advice, read `docs/vehicle-personalization.md`.
 
 Rules that are easy to break:

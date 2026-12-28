@@ -1,5 +1,5 @@
 /**
- * Spirited-drive discovery (WORKSTREAM D, server).
+ * Spirited-drive discovery.
  * POST /api/drives/discover    body DriveDiscoveryRequest  -> DriveDiscoveryResponse
  * POST /api/drives/conditions  body DriveConditionsRequest -> DriveConditionsResponse (live traffic + busyness model)
  */

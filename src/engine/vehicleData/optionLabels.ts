@@ -1,5 +1,5 @@
 /**
- * Tell apart fueleconomy.gov options that share an identical menu label. WORKSTREAM A.
+ * Tell apart fueleconomy.gov options that share an identical menu label.
  *
  * The options menu often lists several versions with the same text (e.g. two "Auto (S6), 4 cyl, 2.5 L" for a Mazda3)
  * that differ only in record fields (turbo, cylinder deactivation, mild hybrid, start-stop, MPG). Pure: callers pass

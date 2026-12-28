@@ -1,5 +1,5 @@
 /**
- * /api/vehicles: fueleconomy.gov menus + records and NHTSA VIN decoding. WORKSTREAM A.
+ * /api/vehicles: fueleconomy.gov menus + records and NHTSA VIN decoding.
  * Contract: src/shared/api.ts. Errors use the ApiError JSON shape.
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';

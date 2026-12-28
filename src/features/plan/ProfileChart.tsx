@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: the strip under the map. Planned speed over the shape of the land, with the posted limit as a step
+ * The strip under the map. Planned speed over the shape of the land, with the posted limit as a step
  * line, a band showing what to do (accelerate/cruise/coast/brake/stopped) and cue ticks along the bottom. A readout
  * line follows the pointer, the arrow keys or the picked cue, and moves a dot along the route on the map; a table view
  * serves screen readers and anyone who prefers numbers.

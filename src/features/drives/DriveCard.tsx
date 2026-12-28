@@ -1,5 +1,5 @@
 /**
- * One drive in the Go for a drive list (WORKSTREAM D). Closed, it is a row: number (as on the map), name, length and time,
+ * One drive in the Go for a drive list. Closed, it is a row: number (as on the map), name, length and time,
  * and whether now is a good moment. Picked, it opens in place: why it suits the car, the best time to go, the numbers,
  * Plan and Save, then details. On a phone it opens as a page of its own (`as`).
  */

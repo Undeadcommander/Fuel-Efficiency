@@ -1,4 +1,4 @@
-/** WORKSTREAM C: printable cue sheet (hidden on screen, the only thing printed while the plan is open). */
+/** Printable cue sheet (hidden on screen, the only thing printed while the plan is open). */
 import { memo, useMemo } from 'react';
 import { validControls } from '../../engine/cues/features';
 import { isLight, signalKey } from '../../shared/signals';

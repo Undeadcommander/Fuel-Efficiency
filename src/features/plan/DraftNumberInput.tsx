@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: a number input that keeps what the user is typing and commits sparingly.
+ * A number input that keeps what the user is typing and commits sparingly.
  *
  * Each commit re-plans the route (100-800 ms), so typing "100" must not commit "1", "10" and
  * "100". The field commits on Enter, on blur, on unmount with an unsaved edit, and (only when

@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B: routing, geocoding and map tiles (contract: src/shared/api.ts).
+ * Routing, geocoding and map tiles (contract: src/shared/api.ts).
  *
  *   POST /api/routes                      RouteRequest -> RouteResponse
  *   GET  /api/geocode/search?q=&lat=&lng= -> GeocodeResult[] (US only)

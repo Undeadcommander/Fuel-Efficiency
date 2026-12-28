@@ -1,7 +1,6 @@
 /**
  * Deterministic synthetic routes shaped exactly like real RouteCandidates, so
  * the plan engine and UI can be built before live routing exists.
- * PARENT-OWNED.
  */
 import { bearingDeg, destination, haversineM, pointAtDistance } from '../geo';
 import { mphToMs } from '../units';

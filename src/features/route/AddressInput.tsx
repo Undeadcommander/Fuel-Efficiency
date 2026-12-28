@@ -1,5 +1,5 @@
 /**
- * US-only address typeahead (ARIA combobox) for one waypoint slot (WORKSTREAM B).
+ * US-only address typeahead (ARIA combobox) for one waypoint slot.
  * Debounced search via /api/geocode/search, with the places picked before shown at once (recentPlaces.ts); keyboard
  * navigation, loading, empty and error states.
  */

@@ -1,4 +1,4 @@
-/** Small UI store local to the route planner (WORKSTREAM B). Survives step changes, not reloads. */
+/** Small UI store local to the route planner. Survives step changes, not reloads. */
 import { create } from 'zustand';
 import type { LatLng } from '../../shared/types';
 

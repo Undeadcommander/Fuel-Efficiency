@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B: helpers shared by the routing providers (TomTom, OSRM,
+ * Helpers shared by the routing providers (TomTom, OSRM,
  * Open-Meteo, Photon): HTTP with time-outs, small caches, route labels,
  * de-duplication and section utilities. Nothing here logs URLs, because
  * TomTom URLs carry the API key.
@@ -464,9 +464,9 @@ export interface RoadStretch {
   startDistanceM: number;
   endDistanceM: number;
   /** Side streets passed along this stretch (OSRM step intersections after the maneuver point). */
-  crossings?: number; // added by B (OSRM road detail)
+  crossings?: number;
   /** Typical OSRM speed (m/s) before the limit estimate: keeps the residential (~25 km/h) vs faster-road difference. */
-  rawSpeedMs?: number; // added by B (OSRM road detail)
+  rawSpeedMs?: number;
 }
 
 const SUFFIXES: Array<[RegExp, string]> = [

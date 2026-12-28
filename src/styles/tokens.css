@@ -1,5 +1,5 @@
 /*
- * Design tokens. PARENT-OWNED. Use these variables everywhere; never hard-code
+ * Design tokens. Use these variables everywhere; never hard-code
  * colors in feature CSS. Dark mode follows the OS unless data-theme is set.
  */
 :root {

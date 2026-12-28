@@ -1,4 +1,4 @@
-/** WORKSTREAM C: the candidate routes as a radio list, best for the user's style first. */
+/** The candidate routes as a radio list, best for the user's style first. */
 import type { KeyboardEvent } from 'react';
 import { unknownControlSpans } from '../../engine/cues/features';
 import type { ScoredRoute, VehicleProfile } from '../../shared/types';

@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B: TomTom Routing API v1 (calculateRoute), Search API v2 (fuzzy
+ * TomTom Routing API v1 (calculateRoute), Search API v2 (fuzzy
  * search, reverse geocode) and raster tiles (Map Display v1, Traffic v4).
  * Parameter names follow docs.tomtom.com "TomTom Maps" (non-Orbis) reference
  * pages, checked 2026-12. The key is read from process.env.TOMTOM_API_KEY on

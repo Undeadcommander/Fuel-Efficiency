@@ -1,4 +1,4 @@
-/** WORKSTREAM C: labels, glyphs and color tokens for cue kinds and speed modes. */
+/** Labels, glyphs and color tokens for cue kinds and speed modes. */
 import type { CueKind, DrivingCue, SpeedMode, TrafficControlKind } from '../../shared/types';
 
 export const CUE_META: Record<CueKind, { label: string; glyph: string }> = {

@@ -1,4 +1,4 @@
-/** Express app factory. PARENT-OWNED. Workstreams only edit their own routers. */
+/** Express app factory mounting the API routers and middleware. */
 import compression from 'compression';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';

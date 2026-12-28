@@ -1,4 +1,4 @@
-/* "Your car" (workstream A). Tokens from src/styles/tokens.css only. */
+/* "Your car". Tokens from src/styles/tokens.css only. */
 /* On a desktop two cards side by side over the map, and one tab on the edge of the outer one that folds both. */
 @media screen and (min-width: 861px) and (min-height: 501px), screen and (min-width: 1001px) {
   .carpage {

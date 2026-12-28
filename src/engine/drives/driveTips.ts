@@ -1,5 +1,5 @@
 /**
- * Car-specific how-to tips and cautions for one spirited drive (WORKSTREAM D, engine). Pure text rules.
+ * Car-specific how-to tips and cautions for one spirited drive. Pure text rules.
  * Safety: every tip stays legal and sane (posted limits, own lane, smooth inputs). No tip asks for speed beyond
  * what the road and the posted limit allow.
  */

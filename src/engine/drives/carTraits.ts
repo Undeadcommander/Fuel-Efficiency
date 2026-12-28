@@ -1,5 +1,5 @@
 /**
- * Car traits used by the spirited-drive fit model (WORKSTREAM D, engine). Pure: derived only from a VehicleProfile.
+ * Car traits used by the spirited-drive fit model. Pure: derived only from a VehicleProfile.
  * Everything here is an explainable rule of thumb, not physics (fuel and time come from the shared route engine).
  */
 import type { Drivetrain, Powertrain, TransmissionKind, VehicleClass, VehicleProfile } from '../../shared/types';

@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B: per-light signal timing & red-chance estimates + "No turn on red"
+ * Per-light signal timing & red-chance estimates + "No turn on red"
  * detection (NYC city-wide ban + Mapillary Graph API v4 `map_features`).
  *
  * Pure FHWA Signal Timing Manual (STM, 2nd Ed.) & Highway Capacity Manual (HCM,

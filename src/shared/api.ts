@@ -1,5 +1,5 @@
 /**
- * HTTP contract between the React client and the Express server. PARENT-OWNED.
+ * HTTP contract between the React client and the Express server.
  * Every endpoint lives under /api. The server keeps third-party keys (TomTom)
  * private: the browser never sees them.
  */
@@ -22,7 +22,7 @@ export interface HealthResponse {
   trafficSource: TrafficSource;
 }
 
-// ----- Vehicles (workstream A: server/routes/vehicles.ts) -------------------
+// ----- Vehicles (server/routes/vehicles.ts) ---------------------------------
 // GET /api/vehicles/years                          -> number[] (newest first)
 // GET /api/vehicles/makes?year=2021                -> string[]
 // GET /api/vehicles/models?year=2021&make=Toyota   -> string[]
@@ -36,7 +36,7 @@ export interface VehicleOption {
   /** e.g. "Auto (S8), 4 cyl, 2.5 L". */
   label: string;
   /** Raw fueleconomy.gov model name this option belongs to (VIN matches can span several models). */
-  model?: string; // added by A (vehicle & coach)
+  model?: string;
 }
 
 export interface VinDecodeResult {
@@ -52,21 +52,21 @@ export interface VinDecodeResult {
   cylinders?: number;
   fuelType?: string;
   driveType?: string;
-  horsepower?: number; // added by A (vehicle & coach)
+  horsepower?: number;
   /** NHTSA body class, e.g. "Sedan/Saloon", "Pickup". */
-  bodyClass?: string; // added by A (vehicle & coach)
+  bodyClass?: string;
   /** NHTSA electrification, e.g. "BEV (Battery Electric Vehicle)", "Strong HEV (Hybrid Electric Vehicle)". */
-  electrificationLevel?: string; // added by A (vehicle & coach)
-  transmissionStyle?: string; // added by A (vehicle & coach)
-  transmissionSpeeds?: number; // added by A (vehicle & coach)
-  turbo?: boolean; // added by A (vehicle & coach)
+  electrificationLevel?: string;
+  transmissionStyle?: string;
+  transmissionSpeeds?: number;
+  turbo?: boolean;
   /** Plain-English decode caveats, e.g. a failed check digit or no EPA match. */
-  warnings?: string[]; // added by A (vehicle & coach)
+  warnings?: string[];
 }
 
 export type VehicleRecordResponse = EpaVehicleRecord;
 
-// ----- Routing, geocoding, tiles (workstream B: server/routes/routing.ts) ----
+// ----- Routing, geocoding, tiles (server/routes/routing.ts) -----------------
 // POST /api/routes            body RouteRequest -> RouteResponse
 // GET  /api/geocode/search?q=&lat=&lng=         -> GeocodeResult[]  (US only)
 // GET  /api/geocode/reverse?lat=&lng=           -> ReverseGeocodeResult
@@ -97,7 +97,7 @@ export type TileLayer = 'basemap' | 'basemap-night' | 'traffic-flow' | 'traffic-
 /** Deepest `terrain` zoom served. */
 export const TERRAIN_MAX_ZOOM = 12;
 
-// ----- Spirited drives (workstream D: server/routes/drives.ts) ---------------
+// ----- Spirited drives (server/routes/drives.ts) ----------------------------
 // POST /api/drives/discover   body DriveDiscoveryRequest -> DriveDiscoveryResponse
 //   400 BAD_REQUEST (bad body) · 400 OUTSIDE_US (center outside the US) · 502 UPSTREAM_FAILED (no routing provider)
 
@@ -110,7 +110,7 @@ export const MAX_DRIVES_PER_SEARCH = 6;
 /** Road-tile seeds one search uses (DriveDiscoveryRequest.seeds); the rest of its loops are found the usual way. */
 export const MAX_DRIVE_SEEDS = 4;
 
-// ----- Maps export check (workstream B: server/routes/routing.ts) -------------
+// ----- Maps export check (server/routes/routing.ts) -------------------------
 // POST /api/export-stops   body ExportStopsRequestBody -> ExportStopsResponseBody
 //   400 BAD_REQUEST (bad body) · 400 OUTSIDE_US (route start outside the US)
 //   If the check router is down the server still answers 200 with unverified stops (verified: false); 502 UPSTREAM_FAILED

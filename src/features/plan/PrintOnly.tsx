@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: mounts its children only while the page is printing. The cue sheet is hidden
+ * Mounts its children only while the page is printing. The cue sheet is hidden
  * on screen, yet on a long route it is 1,000+ table rows that every re-plan would re-render.
  * `beforeprint` fires before the print layout is made, and flushSync renders in time for it.
  */

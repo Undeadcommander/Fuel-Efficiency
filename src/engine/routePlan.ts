@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: drive-plan engine.
+ * Drive-plan engine.
  *
  * buildDrivePlan(route, vehicle, style, prices) samples the route every ~20 m,
  * plans a legal target speed (limit × style, curves, traffic, stops, hills),

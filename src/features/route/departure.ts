@@ -1,4 +1,4 @@
-/** Departure-time helpers for the planner (WORKSTREAM B). */
+/** Departure-time helpers for the planner. */
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const pad4 = (n: number) => String(n).padStart(4, '0');

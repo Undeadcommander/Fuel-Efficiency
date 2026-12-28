@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B owns src/features/route/**. The start screen: a map with one card over it that asks for the car, the
+ * The start screen: a map with one card over it that asks for the car, the
  * trip and the driving style.
  *  (a) location gate + "Unsupported area" banner outside the US,
  *  (b) start / stops / destination with US-only typeahead, locate, reorder,

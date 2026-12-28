@@ -1,4 +1,4 @@
-/** Pure helpers for drawing routes on the map (WORKSTREAM B). */
+/** Pure helpers for drawing routes on the map. */
 import { indexAtDistance, pointAtDistance } from '../../shared/geo';
 import type { CueKind, DrivingCue, LatLng, RouteCandidate, RoutePoint, TrafficControl } from '../../shared/types';
 

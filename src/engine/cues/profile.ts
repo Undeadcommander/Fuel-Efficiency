@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: speed planner. Builds a target speed for every grid sample,
+ * Speed planner. Builds a target speed for every grid sample,
  * runs a forward (acceleration-limited) and a backward (deceleration, prefers
  * coasting) pass, labels modes and integrates fuel/time with the physics model.
  *

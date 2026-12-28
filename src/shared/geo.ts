@@ -1,4 +1,4 @@
-/** Small geodesy helpers shared by routing and plan engines. PARENT-OWNED. */
+/** Small geodesy helpers shared by routing and plan engines. */
 import type { DriveArea, GeoBounds, LatLng, RoutePoint } from './types';
 
 const R = 6371008.8; // mean Earth radius, m

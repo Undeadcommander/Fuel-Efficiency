@@ -1,4 +1,4 @@
-/** WORKSTREAM C: display helpers for plan numbers (US units, gal vs kWh). */
+/** Display helpers for plan numbers (US units, gal vs kWh). */
 import { bandText, costBand, fuelBand, rangeText, vehicleConfidence } from '../../engine/vehicleData/confidence';
 import type { FuelEstimate, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatGallons, formatKwh, formatMpg, formatUsd, litersToGallons, metersToMiles } from '../../shared/units';

@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: driving cues in the drive's named stretches (or by mile without them); click to focus a cue on the map
+ * Driving cues in the drive's named stretches (or by mile without them); click to focus a cue on the map
  * and chart.
  */
 import { scrollToRow } from './scrollToRow';

@@ -1,5 +1,5 @@
 /**
- * Helpers for lazily imported chunks. PARENT-OWNED.
+ * Helpers for lazily imported chunks.
  *
  * Chromium remembers a failed dynamic import, and every chunk that failed with it, for the life of the page: calling
  * import() again rejects at once without touching the network, even after the connection is back (a cache-busted

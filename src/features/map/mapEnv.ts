@@ -1,4 +1,4 @@
-/** Map environment hooks: which tile provider to use and whether the UI is dark (WORKSTREAM B). */
+/** Map environment hooks: which tile provider to use and whether the UI is dark. */
 import { useEffect, useState } from 'react';
 import { getHealth } from '../../api/client';
 

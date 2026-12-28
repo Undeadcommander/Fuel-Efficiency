@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM A: "Your car". Like the other places, cards over a map (of the current trip, if there is one): the car, what
+ * "Your car". Like the other places, cards over a map (of the current trip, if there is one): the car, what
  * each driving style costs in it and how to accelerate in one, the picked section (tips, tuning, fuel log, how it is
  * modeled) in the one beside it. On a phone both are one sheet, where a section opens as a page of its own. Without a car
  * it asks for one.

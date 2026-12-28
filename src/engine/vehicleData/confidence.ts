@@ -1,5 +1,5 @@
 /**
- * How much the app knows about a car, and how precise its advice may sound. WORKSTREAM A (vehicle & coach), shared
+ * How much the app knows about a car, and how precise its advice may sound. Shared
  * by the coach, route cues, Spirited drives and the vehicle UI. Design: docs/vehicle-personalization.md (phase 3).
  *
  * The tier is computed from `VehicleProfile.provenance`, never set by hand:

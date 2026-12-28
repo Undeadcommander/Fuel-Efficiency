@@ -1,6 +1,6 @@
 /**
  * Tiny per-IP token-bucket rate limiter (no dependency). Protects the TomTom
- * free quota and the polite public fallbacks from bursts or abuse. PARENT-OWNED.
+ * free quota and the polite public fallbacks from bursts or abuse.
  */
 import type { NextFunction, Request, Response } from 'express';
 import type { ApiError } from '../../src/shared/api';

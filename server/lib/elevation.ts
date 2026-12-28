@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B: route elevation.
+ * Route elevation.
  *
  * With ELEVATION_PROVIDER=terrarium (production), AWS Terrarium DEM tiles come first and the APIs below are
  * the fallbacks, in order. Otherwise Open-Meteo is first.

@@ -1,6 +1,6 @@
 /**
  * Personalization phase 4: the owner's "Tune for my car" answers and fuel log, applied to a VehicleProfile.
- * WORKSTREAM A (engine). Pure; storage lives in src/state/ownerData.ts. See docs/vehicle-personalization.md.
+ * Pure; storage lives in src/state/ownerData.ts. See docs/vehicle-personalization.md.
  *
  * - Weight and horsepower rebuild the profile from its source (EPA record + VIN facts, or the manual-entry form),
  *   so the energy model is recalibrated around the real figures.

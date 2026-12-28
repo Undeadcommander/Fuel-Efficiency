@@ -1,5 +1,5 @@
 /**
- * Objective, vehicle-independent description of how good a drive's roads are to drive (WORKSTREAM D, server).
+ * Objective, vehicle-independent description of how good a drive's roads are to drive.
  * Pure functions over a RouteCandidate: corners (count, radius), elevation, road kinds, posted limits and stops,
  * a 0-100 fun score used to rank drives, and the drive's best stretches ("highlights").
  * The client personalizes these numbers for a specific car (src/engine/drives/personalize.ts).

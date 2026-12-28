@@ -1,6 +1,6 @@
 /**
- * App-wide state. PARENT-OWNED: workstreams use the selectors/actions below and
- * keep any extra UI state local to their own components.
+ * App-wide state. Components use the selectors/actions below and keep local UI
+ * state in their own feature modules.
  *
  * Flow: vehicle -> style -> waypoints -> planRoutes() [server candidates ->
  * scoreRoutes() -> best route -> buildDrivePlan()]. Traffic refreshes re-run

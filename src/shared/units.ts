@@ -1,4 +1,4 @@
-/** Unit conversions & US-unit formatting. PARENT-OWNED. Internal math is SI. */
+/** Unit conversions & US-unit formatting. Internal math is SI. */
 
 export const MS_PER_MPH = 0.44704;
 export const M_PER_MILE = 1609.344;

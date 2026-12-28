@@ -1,5 +1,5 @@
 /**
- * Browser-local cache of spirited-drive discovery responses (WORKSTREAM D).
+ * Browser-local cache of spirited-drive discovery responses.
  *
  * A repeat search, or toggling back to a variant/area searched earlier, renders instantly with no network call.
  * Per-user and per-browser only (memory + sessionStorage): nothing here is shared between users, which keeps it within

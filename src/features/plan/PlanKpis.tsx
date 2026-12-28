@@ -1,4 +1,4 @@
-/** WORKSTREAM C: headline numbers for the selected plan vs a typical driver. */
+/** Headline numbers for the selected plan vs a typical driver. */
 import { isLight } from '../../shared/signals';
 import type { DrivePlan, VehicleProfile } from '../../shared/types';
 import { formatDuration, formatUsd } from '../../shared/units';

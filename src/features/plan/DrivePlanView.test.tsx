@@ -10,7 +10,7 @@ import type { RouteMapProps } from '../map/RouteMap';
 import { DEFAULT_PRICES, useAppStore } from '../../state/store';
 import { DrivePlanView } from './DrivePlanView';
 
-// The real map (Leaflet) is another workstream's; the plan view only needs its props contract.
+// Mock Leaflet's RouteMap: the plan view tests only need its props contract.
 const mapProps: { last?: RouteMapProps } = {};
 vi.mock('../map/RouteMap', () => ({
   RouteMap: (props: RouteMapProps) => {

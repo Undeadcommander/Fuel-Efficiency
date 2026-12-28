@@ -1,5 +1,5 @@
 /**
- * Spirited-drive discovery (WORKSTREAM D, server): finds fun loops in an area (center + radius, or a drawn box).
+ * Spirited-drive discovery: finds fun loops in an area (center + radius, or a drawn box).
  *
  * 1. Lay out closed loop skeletons across the area: by default a mix of center-anchored loops and offset (remote) loops
  *    placed in outer sectors of the area so good driving roads do not have to start at the user's doorstep (or all

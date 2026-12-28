@@ -1,4 +1,4 @@
-/** WORKSTREAM C: where the traffic data comes from, when it was fetched, and a manual refresh. */
+/** Where the traffic data comes from, when it was fetched, and a manual refresh. */
 import type { TrafficSource } from '../../shared/types';
 import { clockTime } from './planFormat';
 

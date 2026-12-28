@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B: server side of the "Open in Google/Apple Maps" stop check (POST /api/export-stops).
+ * Server side of the "Open in Google/Apple Maps" stop check (POST /api/export-stops).
  * The algorithm lives in src/shared/mapLinks.ts (refineExportStops); this file supplies the OSRM router it calls
  * and validates the request body.
  */

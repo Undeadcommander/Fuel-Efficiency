@@ -1,5 +1,5 @@
 /**
- * Typical physical properties per EPA size class (2015+ vehicles). WORKSTREAM A.
+ * Typical physical properties per EPA size class (2015+ vehicles).
  * Sources: published curb weights, drag coefficients and frontal areas of the
  * best-selling models in each class (e.g. Civic/Corolla, Camry/Accord,
  * RAV4/CR-V, Tahoe/Expedition, F-150/Silverado, Odyssey/Sienna), cross-checked

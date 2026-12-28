@@ -1,4 +1,4 @@
-/** Thin, cached wrappers over the geocoding endpoints (WORKSTREAM B). */
+/** Thin, cached wrappers over the geocoding endpoints. */
 import { api } from '../../api/client';
 import type { GeocodeResult, ReverseGeocodeResult } from '../../shared/api';
 import type { LatLng } from '../../shared/types';

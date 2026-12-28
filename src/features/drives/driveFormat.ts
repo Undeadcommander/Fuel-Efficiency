@@ -1,4 +1,4 @@
-/** Pure display helpers for the Spirited drives UI (WORKSTREAM D). */
+/** Pure display helpers for the Spirited drives UI. */
 import { bearingDeg, haversineM } from '../../shared/geo';
 import { formatMiles, metersToMiles } from '../../shared/units';
 import type { DriveFit, DriveHighlightKind, GeoBounds, LatLng, RoadCharacter, SpiritedDrive } from '../../shared/types';

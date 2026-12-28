@@ -1,4 +1,4 @@
-/** Local (non-persisted) state of the Spirited drives finder (WORKSTREAM D). Survives leaving and returning to the step. */
+/** Local (non-persisted) state of the Spirited drives finder. Survives leaving and returning to the step. */
 import { create } from 'zustand';
 import { api, ApiRequestError } from '../../api/client';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';

@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B: simulated traffic for the keyless fallback (OSRM routes).
+ * Simulated traffic for the keyless fallback (OSRM routes).
  *
  * Deterministic and explainable: congestion = time-of-day demand at the
  * departure's local time (weekday rush hours, weekend midday) x how

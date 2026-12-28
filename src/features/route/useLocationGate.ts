@@ -1,5 +1,5 @@
 /**
- * Location gate (WORKSTREAM B): checks whether the user is in the US.
+ * Location gate: checks whether the user is in the US.
  *
  * Speed optimizations:
  * - `prewarmLocation()` starts silently on app mount when permission is already granted

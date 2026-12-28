@@ -1,5 +1,5 @@
 /**
- * Fuel facts and MPG <-> per-100-km conversions for every fuel kind. WORKSTREAM A.
+ * Fuel facts and MPG <-> per-100-km conversions for every fuel kind.
  * Consumption is always "per100km" in the fuel's own unit (L, kWh or kg);
  * ratings are MPG for liquid fuels and MPGe for electricity, hydrogen and CNG.
  */

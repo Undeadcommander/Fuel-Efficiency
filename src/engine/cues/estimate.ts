@@ -1,4 +1,4 @@
-/** WORKSTREAM C: fuel quantity -> FuelEstimate (MPG/MPGe, cost, CO2) per fuel kind. */
+/** Fuel quantity -> FuelEstimate (MPG/MPGe, cost, CO2) per fuel kind. */
 import type { FuelEstimate, Prices, VehicleProfile } from '../../shared/types';
 import {
   CO2_KG_PER_GAL_DIESEL,

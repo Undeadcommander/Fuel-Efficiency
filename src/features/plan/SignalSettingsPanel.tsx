@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: global traffic-light settings: red chance, pedestrian-light chance and the
+ * Global traffic-light settings: red chance, pedestrian-light chance and the
  * typical wait at a red. Sliders debounce + commit on release, and number fields commit
  * after a typing pause or on Enter/blur, so neither re-plans on every pixel or keystroke.
  */

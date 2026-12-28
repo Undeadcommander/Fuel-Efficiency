@@ -1,6 +1,6 @@
 /**
  * What a driving style means for one specific car: expected MPG, launch
- * behaviour (throttle, shift rpm, 0-45 time) and energy cost. WORKSTREAM A.
+ * behaviour (throttle, shift rpm, 0-45 time) and energy cost.
  *
  * Expected MPG is anchored to the EPA label: the label is what a typical
  * driver gets, so we simulate the same trips driven "typically" and in the

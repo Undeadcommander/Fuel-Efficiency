@@ -1,5 +1,7 @@
 # Performance audit: Throttle Coach (2026-12-08)
 
+> **Historical (December 2026):** kept for context; the single 852 KB bundle and other bottlenecks measured here have since been resolved.
+
 The goal: every action should feel instant. This report lists every slowdown found, with measurements where
 they were possible, ranked by how much waiting the user actually feels. Section 9 tracks what was fixed.
 

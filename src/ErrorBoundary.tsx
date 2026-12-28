@@ -1,4 +1,4 @@
-/** Top-level safety net: a render error shows a recovery card instead of a blank page. PARENT-OWNED. */
+/** Top-level safety net: a render error shows a recovery card instead of a blank page. */
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 const STORAGE_KEY = 'throttle-coach';

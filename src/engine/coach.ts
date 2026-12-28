@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM A (vehicle & coach): personalized coaching for one car at one
+ * Personalized coaching for one car at one
  * point on the efficiency <-> exhilaration scale. Every number in the text is
  * computed from the car's own profile (energy model, power, weight, gearing).
  *

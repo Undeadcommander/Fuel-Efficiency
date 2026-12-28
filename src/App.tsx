@@ -1,4 +1,4 @@
-/** App shell: top bar, the current screen, notices and the sign-in dialog. PARENT-OWNED. */
+/** App shell: top bar, the current screen, notices and the sign-in dialog. */
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { getHealth } from './api/client';
 import { AccountDialogs } from './features/account/AccountMenu';

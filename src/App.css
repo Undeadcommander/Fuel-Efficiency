@@ -1,4 +1,4 @@
-/* App frame. PARENT-OWNED. The frame fills the window and each screen scrolls inside its own cards. */
+/* App frame. The frame fills the window and each screen scrolls inside its own cards. */
 .app {
   position: relative;
   display: flex;

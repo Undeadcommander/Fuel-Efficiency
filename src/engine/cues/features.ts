@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM C: road features the planner and the scorer reason about:
+ * Road features the planner and the scorer reason about:
  * hills (climbs/descents), twisty sections, stops and slow maneuvers.
  */
 import { CONTROL_CLUSTER_RADIUS_M, stopWaitS } from '../../shared/signals';

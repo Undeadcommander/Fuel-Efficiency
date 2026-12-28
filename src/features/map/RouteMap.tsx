@@ -1,8 +1,8 @@
 /**
- * WORKSTREAM B owns src/features/map/**. Leaflet route map.
+ * Leaflet route map.
  *
- * RouteMapProps is a contract used by workstream C (DrivePlanView): every
- * original prop keeps its meaning; new props are optional.
+ * RouteMapProps is shared across screens (RoutePlanner, DrivePlanView, SpiritedDrives):
+ * every original prop keeps its meaning; new props are optional.
  *
  * - Basemap via the /api/tiles proxy (TomTom; night style in dark mode) or
  *   OpenStreetMap tiles when the server has no TomTom key, with shaded hills on top (ReliefLayer).
@@ -90,7 +90,6 @@ export interface RouteMapProps {
   /** CSS height, default 420px. */
   height?: number | string;
   className?: string;
-  // ---- added by workstream B (all optional) ----
   /** Makes waypoint pins draggable; reports the new position. */
   onWaypointMove?: (waypointId: string, p: LatLng) => void;
   /** A user-supplied path (GPX import) drawn as a dashed guide line. */
@@ -111,7 +110,7 @@ export interface RouteMapProps {
    * A search area drawn as a non-interactive shape; fitted when no routes are shown. With a valid
    * `bounds` it is drawn as that rectangle (instead of the circle) and fitted to it.
    */
-  area?: { center: LatLng; radiusM: number; bounds?: GeoBounds }; // added by D (spirited drives)
+  area?: { center: LatLng; radiusM: number; bounds?: GeoBounds };
   /**
    * Draw mode: when defined, dragging on the map draws a rectangle and reports it on release
    * (drags under 12 px are ignored). Map panning and `onMapClick` are off while it is defined. Needs `AreaDrawer`.
@@ -125,14 +124,14 @@ export interface RouteMapProps {
    * Risky stretches of the selected route (spirited-drive safety scoring), drawn as a dashed overlay with a tooltip.
    * Same distance axis as the route's points.
    */
-  hazards?: RouteHazard[]; // added by D (spirited-drive safety scoring)
+  hazards?: RouteHazard[];
   /** Scenic stops (viewpoints, waterfalls, parks, picnic spots) near the selected drive. */
-  scenicStops?: ScenicPoint[]; // added by D (spirited drives V2: road tiles)
+  scenicStops?: ScenicPoint[];
   /**
    * With `onMapClick`: a finger tap on the map asks first (a popup at the tapped point with this prompt and a confirm
    * button) and reports the point only once confirmed. Mouse and pen clicks report at once, as without it.
    */
-  touchClickConfirm?: TouchClickConfirm; // added by D (spirited drives: accidental taps on phones)
+  touchClickConfirm?: TouchClickConfirm;
   /** What to do along the selected route: draws it in the cue colors instead of one color. */
   modeBands?: ReadonlyArray<{ mode: SpeedMode; startM: number; endM: number }>;
   /** Stretches of the selected route to mark (where the picked tip applies). */

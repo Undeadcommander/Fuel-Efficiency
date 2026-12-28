@@ -1,5 +1,5 @@
 /**
- * WORKSTREAM B: OpenStreetMap traffic controls (stop signs, traffic lights, yields).
+ * OpenStreetMap traffic controls (stop signs, traffic lights, yields).
  *
  * Queries the public Overpass API around the non-motorway stretches of the
  * route candidates, matches nodes to each route polyline by proximity +
