@@ -2,14 +2,14 @@
  * The trip form's parts, shared by the start screen and the top bar's trip dropdown: start, stops and destination, when
  * to leave, and which roads to avoid. useTripForm() holds what both need to know about the trip.
  */
-import { useEffect, useId, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { haversineM } from '../../shared/geo';
 import { rangeFill } from '../../shared/rangeFill';
 import type { LatLng, Waypoint } from '../../shared/types';
 import { knownOutsideUs, useUsBoundary } from '../../shared/usBoundaryLazy';
 import type { SwitchRow } from '../../shell/SwitchRow';
-import { isPlanStale, useAppStore } from '../../state/store';
+import { isPlanStale, useAppStore, type TripUndo } from '../../state/store';
 import { AddressInput } from './AddressInput';
 import { defaultDepartTime, departureProblem, describeDeparture, fromZonedInputValue, toZonedInputValue, zoneAbbreviation } from './departure';
 import { reverseGeocode } from './geocodeApi';
@@ -37,7 +37,14 @@ import './RoutePlanner.css';
 export const OUTSIDE_US_POINT = 'Outside the US, not supported';
 
 export const current = () => ensureSlots(useAppStore.getState().waypoints);
-const commit = (next: Waypoint[]) => useAppStore.getState().setWaypoints(withKinds(next));
+const commit = (next: Waypoint[], undo?: Pick<TripUndo, 'note' | 'from'>) => useAppStore.getState().setWaypoints(withKinds(next), undo);
+/** The same, with an offer to undo it: "Stop 2 removed." */
+const commitUndoable = (next: Waypoint[], id: string, did: string, from: TripUndo['from'] = 'list') => {
+  const list = current();
+  const i = list.findIndex((w) => w.id === id);
+  // Nothing is lost with an empty field.
+  commit(next, i >= 0 && isFilled(list[i]) ? { note: `${slotName(list, i)} ${did}.`, from } : undefined);
+};
 
 /** Replaces a slot's placeholder label with a reverse-geocoded one, if the slot hasn't moved since. */
 async function refineLabel(id: string, p: LatLng, prefix?: string) {
@@ -60,10 +67,16 @@ export function placePoint(p: LatLng, prefix?: string): string | undefined {
   return id;
 }
 
-export function setSlotPoint(id: string, p: LatLng, prefix?: string) {
-  commit(updateSlot(current(), id, { lat: p.lat, lng: p.lng, label: prefix ?? `Dropped pin (${coordLabel(p)})` }));
+/** `undoFrom`: the user moved the point there, and is offered to undo it. */
+export function setSlotPoint(id: string, p: LatLng, prefix?: string, undoFrom?: TripUndo['from']) {
+  const next = updateSlot(current(), id, { lat: p.lat, lng: p.lng, label: prefix ?? `Dropped pin (${coordLabel(p)})` });
+  if (undoFrom) commitUndoable(next, id, 'moved', undoFrom);
+  else commit(next);
   void refineLabel(id, p, prefix);
 }
+
+/** The user dragged a pin. */
+export const dragSlotPoint = (id: string, p: LatLng) => setSlotPoint(id, p, undefined, 'map');
 
 export type TripForm = ReturnType<typeof useTripForm>;
 
@@ -162,19 +175,42 @@ export interface TripPointsProps {
   locate: () => Promise<LatLng | undefined>;
   /** With these icons: as one box with the points on a line (the top bar's dropdown); otherwise labeled fields one below the other. */
   joined?: { plus: ReactNode; swap: ReactNode };
+  /** The offer to undo the last change is shown somewhere else. */
+  undoElsewhere?: boolean;
 }
 
-export function TripPoints({ form, location, locate, joined }: TripPointsProps) {
+/** "Stop 2 removed. Undo", until the trip changes again. */
+export function TripUndoNote({ className = '', onUndone }: { className?: string; onUndone?: () => void }) {
+  const note = useAppStore((s) => s.tripUndo?.note);
+  return note ? (
+    <div className={`row gap-sm muted ${className}`} role="status">
+      {note}
+      <button
+        type="button"
+        className="btn sm"
+        onClick={() => {
+          useAppStore.getState().undoTrip();
+          onUndone?.();
+        }}
+      >
+        Undo
+      </button>
+    </div>
+  ) : null;
+}
+
+export function TripPoints({ form, location, locate, joined, undoElsewhere }: TripPointsProps) {
   const { slots, filled, locked } = form;
+  const root = useRef<HTMLFieldSetElement>(null);
   const [locatingFor, setLocatingFor] = useState<string>();
   const locateInto = async (slotId: string) => {
     setLocatingFor(slotId);
     const p = await locate();
     setLocatingFor(undefined);
-    if (p && !knownOutsideUs(p)) setSlotPoint(slotId, p, 'Current location');
+    if (p && !knownOutsideUs(p)) setSlotPoint(slotId, p, 'Current location', 'list');
   };
 
-  const reverse = () => commit(reverseSlots(current()));
+  const reverse = () => commit(reverseSlots(current()), filled.length ? { note: 'Trip reversed.', from: 'list' } : undefined);
   /** With no stops the box has room for it, beside the destination. */
   const reverseInside = joined && slots.length < 3;
 
@@ -189,7 +225,7 @@ export function TripPoints({ form, location, locate, joined }: TripPointsProps) 
           error={isFilled(w) && knownOutsideUs(w) ? OUTSIDE_US_POINT : undefined}
           placeholder={i === 0 ? 'Address or place' : i === slots.length - 1 ? 'Where to?' : 'Stop along the way'}
           onSelect={(r) => commit(updateSlot(current(), w.id, { lat: r.lat, lng: r.lng, label: r.label }))}
-          onClear={() => commit(clearSlot(current(), w.id))}
+          onClear={() => commitUndoable(clearSlot(current(), w.id), w.id, 'cleared')}
           actions={
             locked || (i > 0 && slots.length < 3 && !reverseInside) ? null : (
               <div className="rp-actions">
@@ -215,7 +251,7 @@ export function TripPoints({ form, location, locate, joined }: TripPointsProps) 
                     <button
                       type="button"
                       className="btn icon"
-                      onClick={() => commit(moveSlot(current(), w.id, -1))}
+                      onClick={() => commitUndoable(moveSlot(current(), w.id, -1), w.id, 'moved up')}
                       disabled={i === 0}
                       aria-label={`Move ${slotName(slots, i).toLowerCase()} up`}
                       title="Move up"
@@ -225,7 +261,7 @@ export function TripPoints({ form, location, locate, joined }: TripPointsProps) 
                     <button
                       type="button"
                       className="btn icon"
-                      onClick={() => commit(moveSlot(current(), w.id, 1))}
+                      onClick={() => commitUndoable(moveSlot(current(), w.id, 1), w.id, 'moved down')}
                       disabled={i === slots.length - 1}
                       aria-label={`Move ${slotName(slots, i).toLowerCase()} down`}
                       title="Move down"
@@ -235,7 +271,7 @@ export function TripPoints({ form, location, locate, joined }: TripPointsProps) 
                     <button
                       type="button"
                       className="btn icon"
-                      onClick={() => commit(removeSlot(current(), w.id))}
+                      onClick={() => commitUndoable(removeSlot(current(), w.id), w.id, 'removed')}
                       aria-label={`Remove ${slotName(slots, i).toLowerCase()}`}
                       title="Remove"
                     >
@@ -250,9 +286,11 @@ export function TripPoints({ form, location, locate, joined }: TripPointsProps) 
   ));
 
   return (
-    <fieldset className="rp-fieldset stack gap-sm" disabled={locked}>
+    <fieldset className="rp-fieldset stack gap-sm" disabled={locked} ref={root} tabIndex={-1}>
       <legend className="sr-only">Route points</legend>
       {joined ? <div className="trip-route">{points}</div> : points}
+      {/* Its button goes away when pressed: the keyboard stays with the points. */}
+      {!locked && !undoElsewhere && <TripUndoNote onUndone={() => root.current?.focus({ preventScroll: true })} />}
       {!locked && joined && (
         <div className="tb-row-pair">
           <button type="button" className="tb-row" onClick={() => commit(addStop(current()))} disabled={slots.length >= MAX_WAYPOINT_SLOTS}>

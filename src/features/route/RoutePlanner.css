@@ -36,6 +36,9 @@
   font-size: 0.875rem;
   pointer-events: none;
 }
+.start-hint > .btn {
+  pointer-events: auto;
+}
 .start-scroll {
   flex: 1 1 auto;
   display: flex;
@@ -153,6 +156,9 @@
   margin: 0;
   padding: 0;
   min-width: 0;
+}
+.rp-fieldset:focus {
+  outline: none;
 }
 .rp-fieldset > legend {
   padding: 0;
@@ -408,6 +414,7 @@
     bottom: auto;
     left: var(--chip-left, var(--edge));
     display: flex;
+    flex-wrap: wrap; /* the Undo button under its text */
     align-items: center;
     max-width: calc(100% - var(--chip-left, var(--edge)) - var(--ctl-w) - 2 * var(--edge));
     min-height: var(--chip-h);

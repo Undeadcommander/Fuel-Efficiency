@@ -16,6 +16,8 @@ RoutePlanner  ──setWaypoints → planRoutes()─┤
                                             ▼
      DrivePlanView (+ RouteMap with cue markers). Traffic auto-refresh re-runs planRoutes().
      Taking a point away clears the plan (`setWaypoints`); its map then takes clicks for the missing point.
+     Moving, clearing or removing a point leaves `tripUndo` (last change only) until the points change again, the trip is
+     planned or the screen changes; `undoTrip` puts the points back, and the cleared plan if no setting changed since.
 
 Latency (see docs/audits/performance-audit.md): once the trip is complete the store prefetches routes (planRoutes joins the
 in-flight job); `?stream=1` streams each candidate as NDJSON so the first route renders as a plan before the rest

@@ -41,6 +41,7 @@ beforeEach(() => {
     routes: { status: 'idle', scored: [], userSelected: false },
     plan: undefined,
     trafficNotice: undefined,
+    tripUndo: undefined,
   });
 });
 
@@ -118,6 +119,142 @@ describe('taking a point away', () => {
     expect(s.plan).toBeUndefined();
     expect(s.routes).toEqual({ status: 'idle', scored: [], userSelected: false });
     expect(s.waypoints[0]).toEqual(a);
+  });
+});
+
+describe('undoing a change to the points', () => {
+  const app = () => useAppStore.getState();
+  const undo = { note: 'Destination cleared.', from: 'list' as const };
+  const clearEnd = () => app().setWaypoints([app().waypoints[0], { ...app().waypoints[1], lat: NaN, lng: NaN, label: '' }], undo);
+
+  it('puts the point back with the plan it cleared, without asking for routes again', async () => {
+    await planOnce();
+    const { waypoints, routes } = app();
+    const second = routes.scored[1].route.id;
+    app().selectRoute(second);
+    clearEnd();
+    expect(app().plan).toBeUndefined();
+    app().undoTrip();
+    expect(app().waypoints).toEqual(waypoints);
+    expect(app().plan?.routeId).toBe(second);
+    expect(app().routes).toMatchObject({ status: 'ready', selectedRouteId: second, userSelected: true });
+    expect(isPlanStale(app())).toBe(false);
+    expect(app().tripUndo).toBeUndefined();
+    expect(routesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts back only the point once a setting changed', async () => {
+    await planOnce();
+    const { waypoints } = app();
+    clearEnd();
+    app().setPrices({ gasUsdPerGal: 9 });
+    app().undoTrip();
+    expect(app().waypoints).toEqual(waypoints);
+    expect(app().plan).toBeUndefined();
+    expect(app().routes.status).toBe('idle');
+  });
+
+  it('drops the answer of a refresh that was running when the point went', async () => {
+    await planOnce();
+    const d = deferred<RouteResponse>();
+    routesMock.mockReturnValueOnce(d.promise);
+    const pending = app().planRoutes({ isRefresh: true });
+    clearEnd();
+    app().undoTrip();
+    expect(app().routes.status).toBe('ready');
+    const { response } = app().routes;
+    d.resolve(fresh());
+    await pending;
+    expect(app().routes.response).toBe(response);
+    expect(app().routes.status).toBe('ready');
+  });
+
+  it('asks again for the routes of a new style that were on their way when the point went', async () => {
+    await planOnce();
+    app().setStep('plan');
+    routesMock.mockReturnValueOnce(deferred<RouteResponse>().promise);
+    app().setStylePreferences({ avoidHighways: true });
+    expect(routesMock).toHaveBeenCalledTimes(2);
+    clearEnd();
+    routesMock.mockResolvedValueOnce(fresh());
+    app().undoTrip();
+    expect(app().plan).toBeDefined();
+    expect(routesMock).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(app().routes.fetchedFor?.avoidHighways).toBe(true));
+    expect(app().routes.status).toBe('ready');
+  });
+
+  it('asks again for the rest of the routes when only some had arrived', async () => {
+    await planOnce();
+    app().setStep('plan');
+    useAppStore.setState({ routes: { ...app().routes, partial: true } });
+    clearEnd();
+    routesMock.mockResolvedValueOnce(fresh());
+    app().undoTrip();
+    expect(routesMock).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(app().routes.partial).toBeFalsy());
+  });
+
+  it('stays on the road on screen when the rest of the routes arrive after an undo', async () => {
+    await planOnce();
+    app().setStep('plan');
+    const second = app().routes.scored[1].route;
+    app().selectRoute(second.id);
+    useAppStore.setState({ routes: { ...app().routes, partial: true, userSelected: false } });
+    clearEnd();
+    routesMock.mockResolvedValueOnce(fresh());
+    app().undoTrip();
+    await vi.waitFor(() => expect(app().routes.partial).toBeFalsy());
+    expect(app().plan?.routeId).toBe(second.id);
+  });
+
+  it('asks for the rest of the routes on the way back to the plan after an undo on the start screen', async () => {
+    await planOnce();
+    app().setStep('route');
+    useAppStore.setState({ routes: { ...app().routes, partial: true } });
+    clearEnd();
+    app().undoTrip();
+    expect(routesMock).toHaveBeenCalledTimes(1);
+    routesMock.mockResolvedValueOnce(fresh());
+    app().setStep('plan');
+    expect(routesMock).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(app().routes.partial).toBeFalsy());
+  });
+
+  it('ends the offer when a refresh plans the changed trip, not when it only updates the traffic', async () => {
+    await planOnce();
+    app().setWaypoints([...app().waypoints], undo);
+    routesMock.mockResolvedValueOnce(fresh());
+    await app().planRoutes({ isRefresh: true, fresh: true });
+    expect(app().tripUndo).toBeDefined();
+    app().setWaypoints([app().waypoints[0], { ...app().waypoints[1], lat: 37.6 }], undo);
+    routesMock.mockResolvedValueOnce(fresh());
+    await app().planRoutes({ isRefresh: true, fresh: true });
+    expect(app().tripUndo).toBeUndefined();
+  });
+
+  it('keeps the offer when a label is refined, and the refined label when undone', () => {
+    const [a, b] = app().waypoints;
+    app().setWaypoints([a, { ...b, lat: 37.6, label: 'Dropped pin' }], undo);
+    app().setWaypoints([{ ...a, label: 'Palo Alto, CA' }, app().waypoints[1]]);
+    expect(app().tripUndo).toBeDefined();
+    app().undoTrip();
+    expect(app().waypoints).toEqual([{ ...a, label: 'Palo Alto, CA' }, b]);
+  });
+
+  it('ends the offer with another change, a new plan or another screen', async () => {
+    const moved = () => app().setWaypoints([app().waypoints[0], { ...app().waypoints[1], lat: app().waypoints[1].lat + 0.01 }], undo);
+    moved();
+    app().setWaypoints([...app().waypoints].reverse());
+    expect(app().tripUndo).toBeUndefined();
+    moved();
+    app().setStep('route');
+    expect(app().tripUndo).toBeDefined();
+    app().setStep('drives');
+    expect(app().tripUndo).toBeUndefined();
+    moved();
+    await planOnce();
+    expect(app().tripUndo).toBeUndefined();
   });
 });
 

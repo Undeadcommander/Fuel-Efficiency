@@ -17,7 +17,7 @@ import L from 'leaflet';
 import { createContext, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { Circle, CircleMarker, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { api } from '../../api/client';
-import { validControls } from '../../engine/cues/features';
+import { validControls } from '../../engine/cues/validControls';
 import type { DistanceCursor } from '../../shared/distanceCursor';
 import { isValidBounds } from '../../shared/geo';
 import { SCENIC_KIND_LABEL, type ScenicKind, type ScenicPoint } from '../../shared/roadTiles';

@@ -52,6 +52,7 @@ beforeEach(() => {
     departAt: undefined,
     location: { status: 'unknown' },
     routes: { status: 'idle', scored: [], userSelected: false },
+    tripUndo: undefined,
     planRoutes: vi.fn(async () => undefined),
   });
   usePlannerUi.setState({ gpx: undefined, departMode: 'now' });
@@ -209,6 +210,31 @@ describe('RoutePlanner', () => {
     expect(useAppStore.getState().waypoints[1]).toMatchObject(SAN_MATEO);
     fireEvent.click(screen.getByRole('button', { name: 'Remove destination' }));
     expect(useAppStore.getState().waypoints).toHaveLength(2);
+  });
+
+  it('offers to undo the last removed, moved or cleared point', () => {
+    render(<RoutePlanner />);
+    fireEvent.click(screen.getByText('map-click-0'));
+    fireEvent.click(screen.getByText('map-click-1'));
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear destination' }));
+    expect(screen.getByText('Destination cleared.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(useAppStore.getState().waypoints[1]).toMatchObject(SAN_MATEO);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add stop' }));
+    // An empty stop is nothing to miss.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove stop 1' }));
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add stop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move destination up' }));
+    expect(screen.getByText('Destination moved up.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove stop 1' }));
+    expect(screen.getByText('Stop 1 removed.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(useAppStore.getState().waypoints).toHaveLength(3);
+    expect(useAppStore.getState().waypoints[1]).toMatchObject(SAN_MATEO);
   });
 
   it('changes the car inside the card and comes back to the trip as it was left', async () => {

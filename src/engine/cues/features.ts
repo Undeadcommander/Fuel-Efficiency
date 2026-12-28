@@ -5,6 +5,9 @@
 import { CONTROL_CLUSTER_RADIUS_M, stopWaitS } from '../../shared/signals';
 import type { Maneuver, RouteCandidate, TrafficControl, TrafficControlKind } from '../../shared/types';
 import { gridIndex, type RouteGrid } from './sampling';
+import { validControls } from './validControls';
+
+export { validControls };
 
 export interface Hill {
   kind: 'climb' | 'descent';
@@ -184,35 +187,7 @@ export interface ControlSite {
   inJam: boolean;
 }
 
-const CONTROL_KINDS: ReadonlySet<string> = new Set<TrafficControlKind>(['signal', 'stop-sign', 'all-way-stop', 'yield', 'pedestrian-signal']);
 const KIND_RANK: Record<TrafficControlKind, number> = { 'all-way-stop': 0, 'stop-sign': 1, signal: 2, 'pedestrian-signal': 3, yield: 4 };
-
-const validCache = new WeakMap<RouteCandidate, TrafficControl[] | undefined>();
-
-/**
- * route.trafficControls without malformed entries (non-finite distance or position, unknown kind), sorted along the route.
- * undefined when the lookup is unknown (missing / not an array). Every engine reader goes through this.
- */
-export function validControls(route: RouteCandidate): TrafficControl[] | undefined {
-  if (validCache.has(route)) return validCache.get(route);
-  const raw: unknown = route.trafficControls;
-  const out = Array.isArray(raw)
-    ? (raw as unknown[])
-        .filter(
-          (c): c is TrafficControl =>
-            !!c &&
-            typeof c === 'object' &&
-            Number.isFinite((c as TrafficControl).distanceM) &&
-            // signalKey() and the map format lat/lng: a NaN/null position must not crash the plan or the cue list.
-            Number.isFinite((c as TrafficControl).lat) &&
-            Number.isFinite((c as TrafficControl).lng) &&
-            CONTROL_KINDS.has((c as TrafficControl).kind),
-        )
-        .sort((a, b) => a.distanceM - b.distanceM)
-    : undefined;
-  validCache.set(route, out);
-  return out;
-}
 
 export interface UnknownSpan {
   startM: number;

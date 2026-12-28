@@ -28,7 +28,7 @@ import { useIsNarrow } from '../drives/useIsNarrow';
 import { OpenInMaps } from '../map/OpenInMaps';
 import { roadKey } from '../map/geometry';
 import { ScreenMap } from '../map/LazyRouteMap';
-import { placePoint, setSlotPoint } from '../route/TripFields';
+import { dragSlotPoint, placePoint, TripUndoNote } from '../route/TripFields';
 import { isFilled } from '../route/waypoints';
 import { BetterRoute } from './BetterRoute';
 import { CueSheet } from './CueSheet';
@@ -182,6 +182,8 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   const pickOnMap = useCallback((picked: string) => swapRoute(picked), [swapRoute]);
   const panelRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  /** The button goes away when pressed: the keyboard goes to what came back. */
+  const afterUndo = () => requestAnimationFrame(() => (titleRef.current ?? panelRef.current?.querySelector('button'))?.focus({ preventScroll: true }));
   const cursor = useMemo(createDistanceCursor, []);
 
   const route = selected?.route;
@@ -274,6 +276,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
                       Edit the route
                     </button>
                   </div>
+                  <TripUndoNote onUndone={afterUndo} />
                 </>
               ) : !waypoints.some(isFilled) ? (
                 <>
@@ -284,11 +287,13 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
                       Plan a route
                     </button>
                   </div>
+                  <TripUndoNote onUndone={afterUndo} />
                 </>
               ) : missing ? (
                 <>
                   <h1 data-peek>Pick your {missing}</h1>
                   <p className="muted">{narrow ? 'Tap' : 'Click'} the map, or type an address under Trip at the top.</p>
+                  <TripUndoNote onUndone={afterUndo} />
                 </>
               ) : (
                 <>
@@ -299,6 +304,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
                       Plan my drive
                     </button>
                   </div>
+                  <TripUndoNote onUndone={afterUndo} />
                 </>
               )}
             </section>
@@ -308,7 +314,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
           <ScreenMap
             waypoints={waypoints}
             onMapClick={loading ? undefined : placeOnMap}
-            onWaypointMove={loading ? undefined : setSlotPoint}
+            onWaypointMove={loading ? undefined : dragSlotPoint}
             height="100%"
             showLegend={false}
             covered={unplannedCover}
@@ -363,11 +369,12 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
         )
       )}
       {stale && !loading && (
-        <div className="alert info plan-nocontrols" role="status">
-          <span>You changed the trip. This is still the plan for the old one.</span>
+        <div className="alert info plan-nocontrols">
+          <span role="status">You changed the trip. This is still the plan for the old one.</span>
           <button type="button" className="btn sm" onClick={() => void planRoutes()}>
             Update it
           </button>
+          <TripUndoNote onUndone={afterUndo} />
         </div>
       )}
       {(refreshError || (status === 'error' && error)) && (

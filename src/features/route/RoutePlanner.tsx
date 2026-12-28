@@ -25,7 +25,7 @@ import { StyleControl } from '../../shell/StyleControl';
 import { takeRestoredStart, useAppStore } from '../../state/store';
 import { useIsNarrow } from '../drives/useIsNarrow';
 import { ScreenMap } from '../map/LazyRouteMap';
-import { current, LeavingField, placePoint, setSlotPoint, TripOptions, TripPoints, useTripForm } from './TripFields';
+import { current, dragSlotPoint, LeavingField, placePoint, setSlotPoint, TripOptions, TripPoints, TripUndoNote, useTripForm } from './TripFields';
 import { useLocationGate } from './useLocationGate';
 import { isFilled, MAX_WAYPOINT_SLOTS } from './waypoints';
 import './RoutePlanner.css';
@@ -93,7 +93,10 @@ export function RoutePlanner() {
 
   // Stable between renders (until `locked` flips) so the memoized map keeps its Leaflet listeners.
   const onMapClick = useMemo(() => (locked ? undefined : (p: LatLng) => void placePoint(p)), [locked]);
-  const onWaypointMove = useMemo(() => (locked ? undefined : (id: string, p: LatLng) => setSlotPoint(id, p)), [locked]);
+  const onWaypointMove = useMemo(() => (locked ? undefined : dragSlotPoint), [locked]);
+
+  // Over the map when the list of points is out of sight, or may be: a pin dragged on a phone, or the card folded away.
+  const undoOnMap = useAppStore((s) => Boolean(s.tripUndo) && (narrow ? s.tripUndo?.from === 'map' : !cardOpen)) && !locked;
 
   const mapHint = locked
     ? 'Showing your imported path. Remove it to place points on the map.'
@@ -132,7 +135,8 @@ export function RoutePlanner() {
           ariaLabel="Route planning map. Click to place points."
         />
         {/* On a phone the hint would cover the pins once both ends are set. */}
-        {!(narrow && filled.length > 1) && (
+        {undoOnMap && <TripUndoNote className="start-hint float-card" onUndone={() => document.querySelector<HTMLElement>('.start .edge-tab')?.focus()} />}
+        {!undoOnMap && !(narrow && filled.length > 1) && (
           <p className="start-hint float-card" aria-live="polite">
             {mapHint}
           </p>
@@ -194,7 +198,7 @@ export function RoutePlanner() {
               onSubmit={form.onSubmit}
               noValidate
             >
-              <TripPoints form={form} location={location} locate={locate} />
+              <TripPoints form={form} location={location} locate={locate} undoElsewhere={undoOnMap} />
               {locked && gpxImport}
 
               <div className="field">

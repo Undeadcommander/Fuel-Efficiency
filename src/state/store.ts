@@ -98,6 +98,19 @@ export interface TrafficNotice {
   kind: 'route-changed' | 'delay-changed' | 'info';
 }
 
+const PLAN_SETTINGS = ['vehicle', 'style', 'prices', 'signals', 'departAt'] as const;
+
+/** The last change to the trip's points that can be taken back, and what it changed. */
+export interface TripUndo {
+  /** What happened, for the user: "Stop 2 removed." */
+  note: string;
+  /** Where the user did it. */
+  from: 'list' | 'map';
+  waypoints: Waypoint[];
+  /** The plan that went with a point taken away, and the settings it was made for. */
+  dropped?: Pick<AppState, 'plan' | 'routes' | (typeof PLAN_SETTINGS)[number]>;
+}
+
 export interface AppState {
   step: Step;
   vehicle?: VehicleProfile;
@@ -134,7 +147,12 @@ export interface AppState {
   clearSignalOverrides: () => void;
   /** Ask again now for stop signs and lights the plan on screen is missing. */
   retryControls: () => void;
-  setWaypoints: (waypoints: Waypoint[]) => void;
+  tripUndo?: TripUndo;
+
+  /** `undo`: offer to take this change back. Any other change of the points ends the offer (a better label doesn't). */
+  setWaypoints: (waypoints: Waypoint[], undo?: Pick<TripUndo, 'note' | 'from'>) => void;
+  /** Takes back the change in `tripUndo`, together with the plan it cleared if nothing else changed since. */
+  undoTrip: () => void;
   setFixedPath: (path: LatLng[] | undefined) => void;
   setDepartAt: (iso: string | undefined) => void;
   setDepartTimeZone: (timeZone: string | undefined) => void;
@@ -478,6 +496,9 @@ function startRouteJob(
 /** The points that are filled in; an empty field is a waypoint without a place. */
 const usablePoints = (list: readonly Waypoint[]) => list.filter((w) => Number.isFinite(w.lat) && Number.isFinite(w.lng));
 
+const samePoint = (a: Waypoint, b: Waypoint) => a.id === b.id && Object.is(a.lat, b.lat) && Object.is(a.lng, b.lng);
+const samePoints = (a: readonly Waypoint[], b: readonly Waypoint[]) => a.length === b.length && a.every((w, i) => samePoint(w, b[i]!));
+
 /** Fast synchronous trip validation (everything except the US polygon check, which lives in the lazy engine). */
 function tripBasicProblem(s: Pick<AppState, 'vehicle' | 'waypoints' | 'fixedPath'>): string | undefined {
   if (!s.vehicle) return 'Pick your car first.';
@@ -814,7 +835,7 @@ export const useAppStore = create<AppState>()(
 
       setStep: (step) => {
         opening = undefined; // a plan about to open must not take the user away from here
-        set({ step });
+        set(step === get().step ? { step } : { step, tripUndo: undefined });
         // Warm the engine (once there is a connection: a failed chunk can't be retried in this page, see lazyImport.ts).
         if ((step === 'route' || step === 'drives') && !prefetchDisallowed()) void whenOnline().then(loadPlanEngine).catch(() => undefined);
         if (step === 'route') scheduleRoutePrefetch();
@@ -824,7 +845,8 @@ export const useAppStore = create<AppState>()(
         const fetchedFor = inflight ? inflightSig : s.routes.fetchedFor;
         if (step !== 'plan' || !s.routes.response || !fetchedFor || isPlanStale(s)) return;
         const fixed = Boolean(s.fixedPath?.length);
-        if (needsRefetch(fetchedFor, s.style, fixed)) {
+        // (Or routes were still on their way when the last request ended.)
+        if (needsRefetch(fetchedFor, s.style, fixed) || (s.routes.partial && !inflight)) {
           const flavors = onlyThrillUpgraded(fetchedFor, s.style, fixed) ? (['thrilling'] as RouteFlavor[]) : undefined;
           void get().planRoutes({ isRefresh: true, silent: true, flavors });
         }
@@ -905,16 +927,46 @@ export const useAppStore = create<AppState>()(
         get().restyle();
       },
       // Editing the trip makes any traffic notice about the old plan meaningless.
-      setWaypoints: (waypoints) => {
+      setWaypoints: (waypoints, undo) => {
         const s = get();
         // A point was taken away: the routes through it go with it. (A moved one keeps them until the trip is planned again.)
         const gone = Boolean(s.routes.response) && !s.fixedPath?.length && usablePoints(waypoints).length < usablePoints(s.waypoints).length;
         if (gone) s.cancelPlanning();
+        // Read again: cancelling settles a request that was running.
+        const dropped = gone ? get() : undefined;
         set({
           ...clearNoticeIfInputsChanged(s, { waypoints }),
+          ...(undo ? { tripUndo: { ...undo, waypoints: s.waypoints, dropped } } : samePoints(waypoints, s.waypoints) ? {} : { tripUndo: undefined }),
           ...(gone ? { plan: undefined, routes: { status: 'idle' as const, scored: [], userSelected: false } } : {}),
         });
         scheduleRoutePrefetch();
+      },
+      undoTrip: () => {
+        const s = get();
+        const undo = s.tripUndo;
+        if (!undo) return;
+        // A point's address may have been looked up since.
+        const waypoints = undo.waypoints.map((w) => {
+          const now = s.waypoints.find((x) => samePoint(x, w));
+          return now ? { ...w, label: now.label } : w;
+        });
+        const d = undo.dropped;
+        const back =
+          d && !s.routes.response && PLAN_SETTINGS.every((k) => d[k] === s[k]) ? { plan: d.plan, routes: d.routes } : undefined;
+        if (back) s.cancelPlanning(); // a request for the shorter trip must not answer over it
+        set({ ...clearNoticeIfInputsChanged(s, { waypoints }), ...back, tripUndo: undefined });
+        scheduleRoutePrefetch();
+        const { response, selectedRouteId, inputsKey, fetchedFor, partial } = get().routes;
+        if (!back || !response || !inputsKey) return;
+        // A setting changed just before the point went may not have reached the plan yet.
+        get().restyle({ keepSelection: true });
+        // Its stop signs, lights and hills may have arrived since, or their request ended with the plan.
+        void applyEnrichmentToState()?.catch(() => undefined);
+        if (typeof api.enrichRoutes === 'function') enrichSelectedFirst(response.candidates, selectedRouteId, s.departAt, inputsKey);
+        // Routes for a new style, or the rest of them, were still on their way when the point went: ask again.
+        if (s.step === 'plan' && !isPlanStale(get()) && (partial || (fetchedFor && needsRefetch(fetchedFor, s.style)))) {
+          void get().planRoutes({ isRefresh: true, silent: true });
+        }
       },
       setFixedPath: (fixedPath) => {
         set(clearNoticeIfInputsChanged(get(), { fixedPath }));
@@ -938,6 +990,8 @@ export const useAppStore = create<AppState>()(
           set({ routes: { ...get().routes, status: 'error', streaming: false, error } });
         };
         if (!isRefresh) startToRelocate = undefined; // planned from: the start is the user's now
+        // The changed trip is planned now, also by a refresh of the old plan.
+        if (get().tripUndo && (!isRefresh || isPlanStale(get()))) set({ tripUndo: undefined });
         const state0 = get();
         const { vehicle, style } = state0;
         const basicProblem = tripBasicProblem(state0);
@@ -1223,8 +1277,9 @@ export const useAppStore = create<AppState>()(
             // Geometry the app already enriched (an unchanged road on refresh, a streamed route) gets it back at once.
             const candidates = response.candidates.map((c) => withCachedEnrichment(c, activeDepartAt));
             const cur = get().routes;
-            // (A silent refresh follows a change of style, which asks for the best route again.)
-            const stays = cur.streaming || (isRefresh && cur.inputsKey === inputsKey && (!silent || cur.userSelected));
+            // (A silent refresh follows a change of style, which asks for the best route again, or only brings the missing ones.)
+            const onlyMissing = cur.partial && cur.fetchedFor && !needsRefetch(cur.fetchedFor, get().style);
+            const stays = cur.streaming || (isRefresh && cur.inputsKey === inputsKey && (!silent || cur.userSelected || onlyMissing));
             const shown = stays ? held() : undefined;
             const keep = shown ? findRoad(candidates, shown, Boolean(cur.streaming)) : wanted && onShape(candidates, wanted.shape);
             return withSettings(candidates, activeVehicle, keep?.id);
@@ -1481,6 +1536,7 @@ export const useAppStore = create<AppState>()(
             const inputsKey = planInputsKey({ waypoints, fixedPath: path, departAt });
             set({
               waypoints,
+              tripUndo: undefined,
               fixedPath: path,
               routes: {
                 status: 'ready',
