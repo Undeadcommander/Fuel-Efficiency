@@ -40,15 +40,22 @@ describe('MinInterval', () => {
   });
 
   it('gives an aborted slot back so the next caller is not delayed by it', async () => {
-    const pace = new MinInterval(200, 5);
-    await pace.wait();
-    const c = new AbortController();
-    const waiting = pace.wait(c.signal);
-    c.abort();
-    await expect(waiting).rejects.toThrow(/cancelled/);
-    const t0 = Date.now();
-    await pace.wait();
-    expect(Date.now() - t0).toBeLessThan(260);
+    vi.useFakeTimers();
+    try {
+      const pace = new MinInterval(200, 5);
+      await pace.wait();
+      const c = new AbortController();
+      const waiting = pace.wait(c.signal);
+      c.abort();
+      await expect(waiting).rejects.toThrow(/cancelled/);
+      const t0 = Date.now();
+      const next = pace.wait();
+      await vi.advanceTimersByTimeAsync(200);
+      await next;
+      expect(Date.now() - t0).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

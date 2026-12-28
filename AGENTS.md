@@ -8,7 +8,7 @@ tells the user when they are in an unsupported area.
 ## Environment (this machine)
 
 - `npm install` (a fresh worktree needs it; `npm run control-tiles` too, for stop signs and lights), `npm run dev` (API :8787 + Vite :5173 with an `/api` proxy),
-  `npm test`, `npm run typecheck`, `npm run build`.
+  `npm test`, `npm run test:perf` (engine timing; run after engine changes), `npm run lint`, `npm run typecheck`, `npm run build`.
 - `TOMTOM_API_KEY` lives in `.env` (gitignored, see `.env.example`), and local Worker secrets live in `.dev.vars` (gitignored). Never commit keys or send them to the browser.
   New git worktrees do not inherit gitignored files automatically; the T3 `Install deps & env` worktree setup script copies `.env` and `.dev.vars` from the main checkout when missing.
   Without a key the server must fall back to OpenStreetMap routing (OSRM) plus **simulated** traffic, labeled as such.

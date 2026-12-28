@@ -339,19 +339,26 @@ describe('terrarium', () => {
 
   it('lets another request have its turn while a long trip downloads', async () => {
     resetTerrariumState();
-    const flatTile = buildSyntheticPng(256, 256, () => 300);
-    const urls: string[] = [];
-    vi.stubGlobal('fetch', async (url: string | URL) => {
-      urls.push(String(url));
-      await new Promise((r) => setTimeout(r, 20));
-      return new Response(new Uint8Array(flatTile), { status: 200 });
-    });
-    const long = terrariumBatchFetcher(Array.from({ length: 16 }, (_, i) => ({ lat: 40, lng: -120 + i })));
-    const short = terrariumBatchFetcher([{ lat: 30, lng: -90 }]);
-    await short;
-    expect(urls.length).toBeLessThan(14);
-    await long;
-    expect(urls).toHaveLength(17);
+    vi.useFakeTimers();
+    vi.stubGlobal('DecompressionStream', undefined);
+    try {
+      const flatTile = buildSyntheticPng(256, 256, () => 300);
+      const urls: string[] = [];
+      vi.stubGlobal('fetch', async (url: string | URL) => {
+        urls.push(String(url));
+        await new Promise((r) => setTimeout(r, 20));
+        return new Response(new Uint8Array(flatTile), { status: 200 });
+      });
+      const long = terrariumBatchFetcher(Array.from({ length: 16 }, (_, i) => ({ lat: 40, lng: -120 + i })));
+      const short = terrariumBatchFetcher([{ lat: 30, lng: -90 }]);
+      const urlsAtShort = short.then(() => urls.length);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await urlsAtShort).toBeLessThan(14);
+      await long;
+      expect(urls).toHaveLength(17);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('gets its tiles even when all downloads under way belong to requests that are gone (Workers)', async () => {

@@ -71,12 +71,22 @@ describe('roadTilesClient', () => {
   });
 
   it('does not wait past the timeout for slow tiles so discovery has no added latency', async () => {
-    setRoadTileWaitMs(20);
-    vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise<Response>(() => undefined));
-    const t0 = Date.now();
-    prefetchAreaRoadTiles(AREA);
-    const tiles = await getAreaRoadTiles(AREA);
-    expect(tiles).toEqual([]);
-    expect(Date.now() - t0).toBeLessThan(200);
+    vi.useFakeTimers();
+    try {
+      setRoadTileWaitMs(20);
+      vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise<Response>(() => undefined));
+      prefetchAreaRoadTiles(AREA);
+      let settled = false;
+      const pending = getAreaRoadTiles(AREA).then((tiles) => {
+        settled = true;
+        return tiles;
+      });
+      await vi.advanceTimersByTimeAsync(19);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
