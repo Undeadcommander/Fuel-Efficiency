@@ -4,12 +4,8 @@
  * private: the browser never sees them.
  */
 import type {
-  DriveDiscoveryRequest,
-  DriveDiscoveryResponse,
   EpaVehicleRecord,
   LatLng,
-  RouteRequest,
-  RouteResponse,
   SpiritedDrive,
   TrafficSource,
 } from './types';
@@ -77,9 +73,6 @@ export type VehicleRecordResponse = EpaVehicleRecord;
 // GET  /api/geocode/timezone?lat=&lng=         -> TimeZoneResult (offline lookup, no upstream call)
 // GET  /api/tiles/:layer/:z/:x/:y.png           -> image/png  (layer: TileLayer)
 
-export type RoutesRequestBody = RouteRequest;
-export type RoutesResponseBody = RouteResponse;
-
 export interface GeocodeResult extends LatLng {
   id: string;
   label: string;
@@ -107,9 +100,6 @@ export const TERRAIN_MAX_ZOOM = 12;
 // ----- Spirited drives (workstream D: server/routes/drives.ts) ---------------
 // POST /api/drives/discover   body DriveDiscoveryRequest -> DriveDiscoveryResponse
 //   400 BAD_REQUEST (bad body) · 400 OUTSIDE_US (center outside the US) · 502 UPSTREAM_FAILED (no routing provider)
-
-export type DrivesDiscoverRequestBody = DriveDiscoveryRequest;
-export type DrivesDiscoverResponseBody = DriveDiscoveryResponse;
 
 /** Allowed search radius, meters (5 to 60 miles). The server clamps into this range. */
 export const DRIVE_RADIUS_LIMITS_M = { min: 8_047, max: 96_561 } as const;

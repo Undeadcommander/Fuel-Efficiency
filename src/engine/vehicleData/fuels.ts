@@ -3,7 +3,7 @@
  * Consumption is always "per100km" in the fuel's own unit (L, kWh or kg);
  * ratings are MPG for liquid fuels and MPGe for electricity, hydrogen and CNG.
  */
-import type { FuelKind, Prices, VehicleProfile } from '../../shared/types';
+import type { FuelKind, Prices } from '../../shared/types';
 import { KWH_PER_GGE, L_PER_GALLON } from '../../shared/units';
 
 export interface FuelInfo {
@@ -88,9 +88,5 @@ export function costPer100Mi(rating: number, kind: FuelKind, prices: Prices): nu
   if (!(rating > 0)) return 0;
   return unitsPer100Mi(rating, kind) * pricePerUnit(kind, prices);
 }
-
-/** Per-100-km figure for a profile's fuel at a given MPG/MPGe. */
-export const profileRatingToPer100km = (v: Pick<VehicleProfile, 'fuel'>, rating: number) =>
-  ratingToPer100km(rating, v.fuel.kind);
 
 export { KM_PER_100MI, MI_PER_100KM };

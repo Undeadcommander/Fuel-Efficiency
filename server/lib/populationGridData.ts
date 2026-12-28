@@ -3,7 +3,7 @@
  *
  * Coarse US population-density grid. Source: US Census Bureau, 2020 Census Centers of Population by block group
  * (public domain), https://www2.census.gov/geo/docs/reference/cenpop2020/blkgrp/CenPop2020_Mean_BG.txt
- * Generated: 2026-12-05. 203872 stored cells.
+ * Generated: 2026-12-28. 203872 stored cells.
  *
  * Cell id = floor((lat - 18) / 0.02) * 18000 + floor((lng - (-180)) / 0.02).
  * Classes by people per km2: 1 >= 40 (rural residential), 2 >= 150 (town / suburb), 3 >= 600 (urban).
@@ -13,7 +13,6 @@ export const POP_GRID_CELL_DEG = 0.02;
 export const POP_GRID_LAT0 = 18;
 export const POP_GRID_LNG0 = -180;
 export const POP_GRID_COLS = 18000;
-export const POP_GRID_CLASS_MIN_PER_KM2 = [0, 40, 150, 600] as const;
 export const POP_GRID_DATA =
   'kIzBAgQEwAEE9LAEBAQEmAEEBAQUBAQEBOiwBAQEBASYAQQEBAQEBAQEBAQE7LAEBAQEBJgBBAQEBAUFBQQEBATssAQEBKABBAQEBAQFBQQEBOywBAUEqAEE' +
   'BAQFBQUFBATtsAQFBKwBBAQFBQUFBe2wBAYFsAEEBAQFBAUE7rAEBQSoAQgEDPSwBAUFBKQBBAQEhLEEBQUEnAEEBAUGBQT8sAQFBQUEBJgBBAUFBgYF/LAE' +

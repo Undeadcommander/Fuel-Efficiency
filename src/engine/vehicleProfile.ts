@@ -28,7 +28,6 @@ import {
   calibrate,
   combineRatings,
   consumptionCurve,
-  cruiseBaseWeight,
   estimateRatings,
   fitToCurve,
   priorsFor,
@@ -842,12 +841,6 @@ export function energyModelFor(v: VehicleProfile): EnergyModel {
     large: !['compact', 'midsize', 'large', 'sports', 'wagon'].includes(v.vehicleClass),
   });
   return fitToCurve(shape, priors, v.constantSpeedConsumption);
-}
-
-/** Share of fuel spent on friction/idle (vs. moving the car) at a steady speed. */
-export function baseLossShare(m: EnergyModel, v: number): number {
-  const fuelKw = (steadyPer100km(m, v) * (FUELS[m.fuelKind].energyMjPerUnit / 3.6) * v * 3.6) / 100;
-  return clamp((m.baseKw * cruiseBaseWeight(m, v)) / fuelKw, 0, 1);
 }
 
 // ---------------------------------------------------------------------------

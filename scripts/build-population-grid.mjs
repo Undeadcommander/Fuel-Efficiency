@@ -157,7 +157,6 @@ export const POP_GRID_CELL_DEG = ${CELL_DEG};
 export const POP_GRID_LAT0 = ${LAT0};
 export const POP_GRID_LNG0 = ${LNG0};
 export const POP_GRID_COLS = ${COLS};
-export const POP_GRID_CLASS_MIN_PER_KM2 = [0, ${CLASS_MIN[1]}, ${CLASS_MIN[2]}, ${CLASS_MIN[3]}] as const;
 export const POP_GRID_DATA =
 ${chunks.map((c) => `  '${c}'`).join(' +\n')};
 `;

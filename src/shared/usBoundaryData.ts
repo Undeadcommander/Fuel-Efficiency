@@ -172,4 +172,3 @@ export const US_BOUNDARY_RINGS: readonly string[] = [
   "qse_@c{giBpKw^nJwNbE_DrFaAxFh@pEjCdCvEuBd_AyDfP}DbDoFdAwFa@yI}CaCmCgJoV",
   "cjj_@avphBx@cRsFcSyAmNC{bAtCmMdLyVfD_FrKwCsCsWzAgFjDkDpBuRjFwPtI{HxNStIrCd@wa@{Ao^xB_FjEyCxFu@vWpIpGvLfAxGfAdk@hEdDlBfF@~FyPt[gC~OdBdH|FtDxGf@`IdHpE`b@i@dNyAfDqRvSfKl\\hQhUvO~[yAn\\iFnKuEdBqIYnAfIu@`M`DdHf@tH_K`h@qEfDeRXsDeBoEyGyH{ABv]lDnn@yCjNmJtFsLcA}DoDdG`a@?rGeDhOGlT}FvNoKtD_LkC_]gs@yY{eA_@sGtCig@gGcSYkJ~GmoAfE}M",
 ];
-export const US_BOUNDARY_SOURCE = 'Natural Earth 1:10m admin-0 countries (public domain), buffered/simplified — see header';

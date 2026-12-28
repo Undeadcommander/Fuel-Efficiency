@@ -1,7 +1,6 @@
 /** Text and class helpers for the spirited-drive risk UI (times are shown in the drive area's own time zone). */
-import { localDay, type RiskBand, type RiskVerdict, type RiskWindow } from '../../../engine/drives/safety/risk';
+import { localDay, type RiskVerdict, type RiskWindow } from '../../../engine/drives/safety/risk';
 
-export const BAND_BADGE: Record<RiskBand, string> = { low: 'ok', moderate: 'warn', elevated: 'fun', high: 'danger' };
 export const VERDICT_ALERT: Record<RiskVerdict, string> = { go: 'info', care: 'warn', 'not-advised': 'danger', unknown: 'warn' };
 
 const formats = new Map<string, Intl.DateTimeFormat>();

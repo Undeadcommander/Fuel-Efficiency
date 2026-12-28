@@ -16,8 +16,6 @@ import { packTile, unpackTile, type PackedTile } from './controlTileCodec';
 import { mapLimit, SharedInflight, TtlLru } from './routingShared';
 import type { OverpassNode, OverpassWay } from './trafficControls';
 
-export const TILE_SIZE_DEG = 0.1;
-
 const TILE_READ_CONCURRENCY = 12;
 const TILE_CACHE_MAX_ENTRIES = 128;
 /** Tiles turned from JSON into arrays at once, per request: a dense city tile is several MB of text while that runs. */
@@ -78,12 +76,6 @@ export interface ControlsTileReader {
   getTile(key: string, signal?: AbortSignal): Promise<Uint8Array | ArrayBuffer | null>;
 }
 
-export interface TileRef {
-  key: string;
-  latIdx: number;
-  lngIdx: number;
-}
-
 export interface DecodedControlsTile {
   nodes: OverpassNode[];
   ways: OverpassWay[];
@@ -137,10 +129,6 @@ export function evictControlsTiles(keys: Iterable<string>): void {
 /** Returns the R2 object key for tile `(latIdx, lngIdx)` on the `0.1° × 0.1°` grid. */
 export function controlsTileKey(latIdx: number, lngIdx: number): string {
   return 'controls/v1/' + latIdx + '_' + lngIdx + '.json.gz';
-}
-
-function tileIdx(deg: number): number {
-  return Math.floor(deg * 10);
 }
 
 function extractSpanVertices(points: RoutePoint[], startM: number, endM: number): LatLng[] {
@@ -447,5 +435,3 @@ export async function readControlsTiles(
 
   return out;
 }
-
-export { tileIdx as tileIndexForDeg };

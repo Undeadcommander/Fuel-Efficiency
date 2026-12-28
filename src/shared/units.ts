@@ -15,12 +15,10 @@ export const CO2_KG_PER_KWH_GRID = 0.37;
 export const mphToMs = (mph: number) => mph * MS_PER_MPH;
 export const msToMph = (ms: number) => ms / MS_PER_MPH;
 export const kmhToMs = (kmh: number) => kmh / 3.6;
-export const msToKmh = (ms: number) => ms * 3.6;
 export const metersToMiles = (m: number) => m / M_PER_MILE;
 export const milesToMeters = (mi: number) => mi * M_PER_MILE;
 export const metersToFeet = (m: number) => m / M_PER_FOOT;
 export const litersToGallons = (l: number) => l / L_PER_GALLON;
-export const gallonsToLiters = (g: number) => g * L_PER_GALLON;
 
 /** MPG <-> L/100km (same formula both ways). */
 export const mpgToLPer100km = (mpg: number) => 235.214583 / mpg;

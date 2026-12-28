@@ -43,8 +43,6 @@ export function isFuelLogEntry(e: unknown): e is FuelLogEntry {
 }
 
 let storageFailed = false;
-/** True when the last save couldn't reach device storage (kept for this visit only). */
-export const ownerStorageFailed = () => storageFailed;
 /** Appended to "saved" messages when the browser isn't keeping data. */
 export const unsavedNote = () => (storageFailed ? ' This browser isn’t saving data right now, so it lasts until you close the page.' : '');
 

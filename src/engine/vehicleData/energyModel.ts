@@ -445,9 +445,6 @@ const HWFET_WAVE: Record<ModelKind, number> = { ice: 1.03, hybrid: 1.02, ev: 1.0
 /** Cold-start share of the EPA city (FTP) test vs. a warm engine. */
 const COLD_START: Record<ModelKind, number> = { ice: 1.06, hybrid: 1.08, ev: 1.0, fuelcell: 1.03 };
 
-/** Steady highway reference speed (65 mph). */
-export const REFERENCE_HWY_MS = 105 / 3.6;
-
 /**
  * EPA "derived 5-cycle" adjustment (40 CFR 600.210-12): window-sticker MPG from
  * raw lab-test MPG, label = 1 / (a + b / raw). It folds in cold weather, A/C and

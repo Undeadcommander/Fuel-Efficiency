@@ -132,6 +132,3 @@ export function zoneAbbreviation(timeZone: string, at = new Date()): string {
     .find((p) => p.type === 'timeZoneName');
   return part?.value ?? timeZone;
 }
-
-/** The device's IANA zone. */
-export const deviceTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;

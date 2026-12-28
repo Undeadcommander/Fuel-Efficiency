@@ -12,11 +12,6 @@ export const ChevronDown = ({ size }: { size?: number }) => (
     <path d="M6 9l6 6 6-6" />
   </Icon>
 );
-export const ChevronUp = ({ size }: { size?: number }) => (
-  <Icon size={size}>
-    <path d="M6 15l6-6 6 6" />
-  </Icon>
-);
 export const ChevronRight = ({ size }: { size?: number }) => (
   <Icon size={size}>
     <path d="M9 6l6 6-6 6" />
