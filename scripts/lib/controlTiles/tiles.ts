@@ -1,6 +1,6 @@
 /**
  * Cuts OpenStreetMap roads down to the pieces around stop signs and lights and sorts them into 0.1° tiles (the shape
- * server/lib/r2Controls.ts reads).
+ * server/lib/controlTiles.ts reads).
  */
 export interface LL {
   lat: number;

@@ -1,9 +1,10 @@
 /**
- * WORKSTREAM B: Cloudflare R2 static US traffic-controls tile adapter.
+ * Static US traffic-controls tile adapter.
  *
  * Reads pre-built 0.1° × 0.1° gzipped JSON tiles (`controls/v1/<latIdx>_<lngIdx>.json.gz`)
- * through an injected `ControlsTileReader` (installed at startup by the Cloudflare Worker
- * entry, mirroring `keepAlive.ts` so `server/` never imports `cloudflare:*`).
+ * through an injected `ControlsTileReader` — in production and local dev, static 0.5° packs
+ * served via `controlPacks.ts` (or an optional R2 bucket in `worker/index.ts`), mirroring
+ * `keepAlive.ts` so `server/` never imports `cloudflare:*`.
  *
  * Designed to run in both Node and Cloudflare Workers: standard Web Streams
  * (`DecompressionStream('gzip')`) + bounded per-isolate `TtlLru` (8 MB / 128 entries)
@@ -96,7 +97,7 @@ const tileCache = new TtlLru<StoredTile>(
 );
 let sharedTiles = new SharedInflight<StoredTile | null>();
 
-/** Registers the runtime's R2 tile reader (e.g. bound to `env.CONTROLS_BUCKET` in a Worker). */
+/** Registers the runtime's control-tile reader (e.g. `controlPacks.ts` or an optional R2 bucket). */
 export function setControlsTileReader(reader: ControlsTileReader | undefined): void {
   generation++;
   tileReader = reader;
@@ -104,12 +105,12 @@ export function setControlsTileReader(reader: ControlsTileReader | undefined): v
   sharedTiles = new SharedInflight<StoredTile | null>();
 }
 
-/** Returns the active R2 tile reader, if configured. */
+/** Returns the active control-tile reader, if configured. */
 export function getControlsTileReader(): ControlsTileReader | undefined {
   return tileReader;
 }
 
-/** Test hook: clears decoded R2 tiles and in-flight reads without unregistering the reader. */
+/** Test hook: clears decoded control tiles and in-flight reads without unregistering the reader. */
 export function resetR2ControlsCache(): void {
   generation++;
   tileCache.clear();
@@ -126,7 +127,7 @@ export function evictControlsTiles(keys: Iterable<string>): void {
   for (const k of keys) tileCache.delete(k);
 }
 
-/** Returns the R2 object key for tile `(latIdx, lngIdx)` on the `0.1° × 0.1°` grid. */
+/** Returns the tile key for `(latIdx, lngIdx)` on the `0.1° × 0.1°` grid. */
 export function controlsTileKey(latIdx: number, lngIdx: number): string {
   return 'controls/v1/' + latIdx + '_' + lngIdx + '.json.gz';
 }

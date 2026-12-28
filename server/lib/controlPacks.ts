@@ -1,6 +1,6 @@
 /**
  * Our own copy of the US stop signs and traffic lights, as static files: `<latIdx>_<lngIdx>.bin`, one per 0.5° cell,
- * each holding the gzipped 0.1° tiles that r2Controls.ts reads. Built offline by scripts/build-control-tiles.ts and
+ * each holding the gzipped 0.1° tiles that controlTiles.ts reads. Built offline by scripts/build-control-tiles.ts and
  * published with the frontend (`/control-tiles/v1/`), so plans do not depend on the public Overpass servers.
  *
  * Packed because one file per 0.1° tile would pass Cloudflare Pages' file limit; the tiles inside stay separately
@@ -10,7 +10,7 @@
  * with offsets from the end of the header, then the gzipped tiles.
  */
 import { keepAlive } from './keepAlive';
-import type { ControlsTileReader } from './r2Controls';
+import type { ControlsTileReader } from './controlTiles';
 import { SharedInflight, TtlLru } from './routingShared';
 
 export const CONTROL_PACKS_VERSION = 1;

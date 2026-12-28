@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createApp } from './app';
 import { CONTROL_PACKS_VERSION, httpPackTileReader, packTileReader } from './lib/controlPacks';
-import { setControlsTileReader } from './lib/r2Controls';
+import { setControlsTileReader } from './lib/controlTiles';
 import { openSqliteDb } from './lib/sqliteDb';
 import { setUserDb } from './lib/userDb';
 import { setVehicleCatalogReader } from './lib/vehicleCatalogSource';

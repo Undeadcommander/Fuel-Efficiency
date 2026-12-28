@@ -128,7 +128,7 @@ import {
   resetR2ControlsCache,
   tilesForSpans,
   type DecodedControlsTile,
-} from './r2Controls';
+} from './controlTiles';
 import {
   MAX_MAPILLARY_CALLS,
   populateRightOnRed,

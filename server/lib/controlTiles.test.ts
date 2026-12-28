@@ -15,7 +15,7 @@ import {
   setControlsTileReader,
   tilesForSpans,
   type ControlsTileReader,
-} from './r2Controls';
+} from './controlTiles';
 import {
   addTrafficControls,
   resetTrafficControlsState,

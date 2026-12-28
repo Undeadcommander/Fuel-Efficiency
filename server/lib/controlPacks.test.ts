@@ -1,7 +1,7 @@
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { bundlePacks, unbundlePacks } from '../../scripts/lib/controlTiles/bundle';
-import { readControlsTiles, setControlsTileReader } from './r2Controls';
+import { readControlsTiles, setControlsTileReader } from './controlTiles';
 import { decodePack, encodePack, httpPackTileReader, packKeyForTile, packTileReader } from './controlPacks';
 
 const bytes = (s: string) => new TextEncoder().encode(s);

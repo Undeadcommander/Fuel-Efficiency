@@ -20,7 +20,7 @@ import { httpPackTileReader } from '../server/lib/controlPacks';
 import { setEdgeCacheStore } from '../server/lib/edgeCache';
 import { setVehicleCacheStore } from '../server/lib/fueleconomy';
 import { setKeepAlive } from '../server/lib/keepAlive';
-import { setControlsTileReader } from '../server/lib/r2Controls';
+import { setControlsTileReader } from '../server/lib/controlTiles';
 import { d1Db, setUserDb } from '../server/lib/userDb';
 import { gzipStreamedRoutes } from './streamGzip';
 
