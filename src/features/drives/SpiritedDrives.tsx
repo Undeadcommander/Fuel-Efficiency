@@ -23,18 +23,15 @@ import { ScrollThumb } from '../../shell/ScrollThumb';
 import { Seg } from '../../shell/Seg';
 import { SelectMenu } from '../../shell/SelectMenu';
 import { ChevronLeft } from '../../shell/icons';
-import { SheetCard, useSheet, type SheetPlace } from '../../shell/Sheet';
-import { enter } from '../../shell/enter';
-import { canMorph } from '../../shell/morph';
+import { SheetCard, useSheet } from '../../shell/Sheet';
 import { Unfold } from '../../shell/Unfold';
 import { useExit } from '../../shell/useExit';
 import { DrawButton } from './DrawButton';
-import { growFrom, holdRow, turn } from './panelTurn';
-import { bringingBack, useAppStore } from '../../state/store';
+import { holdRow, turn } from './panelTurn';
+import { useAppStore } from '../../state/store';
 import { AreaDrawer } from '../map/AreaDrawer';
 import { ScreenMap } from '../map/LazyRouteMap';
 import type { TouchClickConfirm } from '../map/RouteMap';
-import { prefersReducedMotion } from '../map/mapEnv';
 import { reverseGeocode } from '../route/geocodeApi';
 import { useLocationGate } from '../route/useLocationGate';
 import { AreaPicker, OUTSIDE_US_MESSAGE } from './AreaPicker';
@@ -52,6 +49,7 @@ import { buildDrivenRoadIndex, drivenOverlapPct, MOSTLY_DRIVEN_THRESHOLD_PCT } f
 import { useDrivesUi } from './drivesUiStore';
 import { PreferencesPane } from './PreferencesPane';
 import { useMixes } from './presetState';
+import { useDrivePages } from './useDrivePages';
 import { useTransitionPrefs } from './useTransitionPrefs';
 import { useSameItems } from './renderStability';
 import { useIsNarrow } from '../../shell/useIsNarrow';
@@ -187,80 +185,40 @@ export function SpiritedDrives() {
   const areaOpen = useDrivesUi((s) => s.areaOpen) && narrow;
   const shows = useDrivesUi((s) => s.shows);
   const { setTab, openPrefs, closePrefs, openArea, closeArea } = useDrivesUi.getState();
-  const sheet = useSheet(panelRef, narrow && Boolean(vehicle));
-  const { go: moveSheet, toTop: panelToTop, place: placeOfPanel, backTo: panelBackTo } = sheet;
-  /** On a phone: the picked drive is open in place of the list. */
-  const [page, setPage] = useState(() => narrow && useDrivesUi.getState().pageOpen);
-  useEffect(() => useDrivesUi.setState({ pageOpen: page }), [page]);
-  /** Folded away for more map (on a desktop). */
-  const [panelOpen, setPanelOpen] = useState(true);
-  const [stripOpen, setStripOpen] = useState(true);
+  const loading = status === 'loading';
+  const [mineId, setMineId] = useState<string>();
+  const {
+    sheet,
+    page,
+    setPage,
+    openPage,
+    panelOpen,
+    setPanelOpen,
+    stripOpen,
+    setStripOpen,
+    pendingScrollId,
+    tabHeight,
+  } = useDrivePages({
+    narrow,
+    hasVehicle: Boolean(vehicle),
+    status,
+    baseResponse,
+    loading,
+    tab,
+    prefsOpen,
+    areaOpen,
+    shows,
+    selectedDriveId,
+    mineId,
+    rootRef,
+    panelRef,
+    prefsButtonRef,
+  });
   const stripTab = useMemo(
     () => (narrow ? undefined : <EdgeTab side="bottom" open={stripOpen} what="the elevation" onToggle={() => setStripOpen((o) => !o)} />),
-    [narrow, stripOpen],
+    [narrow, stripOpen, setStripOpen],
   );
-  /** Where the list was when a drive was opened from it. */
-  const listPlace = useRef<SheetPlace | undefined>(undefined);
-  /** For something else than the list as it was: that place is not gone back to. */
-  const leavePage = useCallback(() => {
-    listPlace.current = undefined;
-    setPage(false);
-  }, []);
-  // Never hide why a search did not work.
-  useEffect(() => {
-    if (status !== 'error') return;
-    setPanelOpen(true);
-    leavePage();
-    moveSheet('half');
-  }, [status, moveSheet, leavePage]);
   const [cursor] = useState(createDistanceCursor);
-  /** Picked on the map: its row is brought into view in the panel. */
-  const pendingScrollId = useRef<string | undefined>(undefined);
-  // Nothing in the panel stays open across a visit to another step.
-  useEffect(() => () => useDrivesUi.getState().reset(), []);
-  // The panel's parts replace each other: start each at its top, and give focus back to what opened the preferences.
-  const shownPart = `${tab}-${prefsOpen}-${areaOpen}-${shows}`;
-  const lastPart = useRef({ part: shownPart, prefsOpen });
-  useEffect(() => {
-    const last = lastPart.current;
-    if (last.part === shownPart) return;
-    lastPart.current = { part: shownPart, prefsOpen };
-    setPanelOpen(true); // opened from the top bar
-    leavePage();
-    if (last.prefsOpen && !prefsOpen) {
-      // The bar's Mix, or Area where there is no room for it.
-      const from = prefsButtonRef.current ? [prefsButtonRef.current] : document.querySelectorAll<HTMLElement>('.tb-item:is([data-part=area], [data-part=mix])');
-      from.forEach((el) => el.focus({ preventScroll: true }));
-    }
-    panelToTop();
-    // Forms need the room; a list is read beside the map.
-    moveSheet(prefsOpen || areaOpen ? 'full' : 'half');
-  }, [shownPart, prefsOpen, areaOpen, panelToTop, moveSheet, leavePage]);
-  const openPage = useCallback(() => {
-    if (!narrow) return;
-    const place = placeOfPanel();
-    listPlace.current ??= place;
-    // Another drive picked on the map while one is open.
-    panelToTop();
-    if (place.at === 'peek') moveSheet('half');
-    turn(() => setPage(true), 'page');
-  }, [narrow, placeOfPanel, panelToTop, moveSheet]);
-  const pageOpened = useRef(page);
-  useLayoutEffect(() => {
-    if (page === pageOpened.current) return;
-    pageOpened.current = page;
-    const panel = panelRef.current;
-    if (page) {
-      panelToTop();
-      moveSheet('half');
-      panel?.querySelector('h1')?.focus({ preventScroll: true });
-    } else {
-      const place = listPlace.current;
-      listPlace.current = undefined;
-      panel?.querySelector<HTMLElement>('.dr[aria-current] .dr-row')?.focus({ preventScroll: true });
-      if (place) panelBackTo(place);
-    }
-  }, [page, panelToTop, panelBackTo, moveSheet]);
 
   const { location, locate } = useLocationGate({
     onAutoLocated: (p) => {
@@ -423,7 +381,6 @@ export function SpiritedDrives() {
     if (selectedDriveId && !ordered.some((o) => o.drive.id === selectedDriveId)) select(undefined);
   }, [ordered, selectedDriveId, select]);
 
-  const loading = status === 'loading';
   // The drive the user is looking at (the top one until they pick another): once it has stayed selected for a moment,
   // load its stop signs and lights so "Plan this drive" opens a complete plan.
   useEffect(() => {
@@ -457,26 +414,6 @@ export function SpiritedDrives() {
       !sameBounds(searched!.bounds, bounds) ||
       (searchedStartAtCenter !== undefined && searchedStartAtCenter !== Boolean(!bounds && startAtCenter)) ||
       (searchedAvoidUnpaved !== undefined && searchedAvoidUnpaved !== avoidUnpaved));
-  // A new result set folds the area form away; on a phone it also uncovers the map, to show where they are. Not the ones a
-  // reload brings back: everything stays as it was.
-  const shownResponse = useRef(baseResponse);
-  useEffect(() => {
-    if (shownResponse.current === baseResponse) return;
-    shownResponse.current = baseResponse;
-    if (bringingBack.has('drives')) return;
-    useDrivesUi.getState().closeArea();
-    leavePage();
-    if (!baseResponse) return;
-    panelToTop();
-    moveSheet('half');
-  }, [baseResponse, panelToTop, moveSheet, leavePage]);
-
-  // A search that began on the map (an area was drawn), or below the form: show on a phone that it is running.
-  useEffect(() => {
-    if (!loading || !narrow || bringingBack.has('drives')) return;
-    if (placeOfPanel().at === 'peek') moveSheet('half', true);
-    panelRef.current?.querySelector('.sd-status')?.scrollIntoView?.({ block: 'center' });
-  }, [loading, narrow, placeOfPanel, moveSheet]);
 
   // Stable handlers and per-drive props, so the memoized RouteMap and DriveCards skip renders caused by page chrome
   // (Change area, the tabs) and by other cards.
@@ -576,7 +513,6 @@ export function SpiritedDrives() {
   // Your drives: their stored paths on the same map. A stored route's id is only unique within its own search, so the
   // drive's id stands in for it.
   const mine = useYourDrives();
-  const [mineId, setMineId] = useState<string>();
   const minePicked = mine.find((d) => d.id === mineId) ?? mine[0];
   const mineRoutes = useMemo(() => mine.map((d) => ({ ...d.drive.route, id: d.id })), [mine]);
 
@@ -590,7 +526,7 @@ export function SpiritedDrives() {
       select(hit.id);
       openPage();
     },
-    [allDrives, select, openPage],
+    [allDrives, select, openPage, pendingScrollId],
   );
   const onSelectMine = useCallback(
     (id: string) => {
@@ -598,7 +534,7 @@ export function SpiritedDrives() {
       setMineId(id);
       openPage();
     },
-    [openPage],
+    [openPage, pendingScrollId],
   );
   const pickRow = useCallback(
     (id: string) => {
@@ -613,44 +549,19 @@ export function SpiritedDrives() {
       holdRow(panelRef.current, id);
       select(id);
     },
-    [select],
+    [select, pendingScrollId],
   );
-  const pickMineInPlace = useCallback((id: string) => {
-    pendingScrollId.current = undefined;
-    holdRow(panelRef.current, id);
-    setMineId(id);
-  }, []);
-  // Beside the map (on a phone the drive has opened instead).
-  useEffect(() => {
-    const id = pendingScrollId.current;
-    if (!id) return;
-    pendingScrollId.current = undefined;
-    if (narrow) return;
-    const reveal = () =>
-      panelRef.current
-        ?.querySelector<HTMLElement>(`[data-drive-id="${CSS.escape(id)}"]`)
-        ?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
-    if (!canMorph()) return reveal();
-    // Once it has unfolded, and the one before it has folded away.
-    const t = window.setTimeout(reveal, 400);
-    return () => window.clearTimeout(t);
-  }, [selectedDriveId, mineId, narrow]);
+  const pickMineInPlace = useCallback(
+    (id: string) => {
+      pendingScrollId.current = undefined;
+      holdRow(panelRef.current, id);
+      setMineId(id);
+    },
+    [pendingScrollId],
+  );
 
   const showingMine = tab === 'mine';
   const note = useExit(drawing ? 'draw' : undoArea && !showingMine ? 'moved' : undefined, 200);
-  // The other tab's list comes from its side; new drives come up.
-  const shownList = useRef({ tab, baseResponse });
-  const tabHeight = useRef(0);
-  useLayoutEffect(() => {
-    const last = shownList.current;
-    shownList.current = { tab, baseResponse };
-    const root = rootRef.current;
-    if (last.tab !== tab) {
-      if (!narrow) growFrom(panelRef.current, tabHeight.current);
-      tabHeight.current = 0;
-      enter(root?.querySelectorAll('.sd-head > :is(p:not(.sr-only), .seg ~ *), .sd-head ~ *'), showingMine ? 18 : -18, 0);
-    } else if (baseResponse && last.baseResponse !== baseResponse) enter(root?.querySelectorAll('.sd-head > :is(h1, p:not(.sr-only)), .sd-head ~ * > .dr, .ws-strip'));
-  }, [tab, showingMine, baseResponse, narrow]);
   const pins = useMemo(
     () =>
       (showingMine ? mine.map((d) => ({ id: d.id, drive: d.drive })) : ordered.map((o) => ({ id: o.drive.route.id, drive: o.drive }))).flatMap(({ id, drive }) => {
