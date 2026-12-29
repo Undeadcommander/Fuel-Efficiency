@@ -1132,6 +1132,7 @@ export const useAppStore = create<AppState>()(
               inputsKey,
               scored,
               keep,
+              at: new Date().toISOString(),
             });
 
             const needEnrich = canTwoPhase ? candidates.filter((c) => needsEnrichment(c, activeDepartAt)) : [];

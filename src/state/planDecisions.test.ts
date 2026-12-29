@@ -159,11 +159,30 @@ describe('buildTrafficNotice', () => {
     });
   });
 
-  it('reports delay-changed when delay shifts by >= 120 s and keeps existing notice below threshold', () => {
+  it('reports delay-changed when delay shifts by >= 120 s (including exact 120 s) and keeps existing notice below threshold', () => {
     const base: RouteCandidate = { ...SAMPLE_ECO_ROUTE, trafficDelayS: 60 };
+    const exact120: RouteCandidate = { ...SAMPLE_ECO_ROUTE, trafficDelayS: 180 };
     const worse: RouteCandidate = { ...SAMPLE_ECO_ROUTE, trafficDelayS: 300 };
     const eased: RouteCandidate = { ...SAMPLE_ECO_ROUTE, trafficDelayS: 0 };
     const slight: RouteCandidate = { ...SAMPLE_ECO_ROUTE, trafficDelayS: 179 };
+
+    expect(
+      buildTrafficNotice({
+        isRefresh: true,
+        silent: false,
+        prevScored: [scoredOf(base)],
+        prevSelectedRouteId: base.id,
+        prevInputsKey: 'trip-1',
+        inputsKey: 'trip-1',
+        scored: [scoredOf(exact120)],
+        keep: scoredOf(exact120),
+        at: AT,
+      }),
+    ).toEqual({
+      at: AT,
+      kind: 'delay-changed',
+      message: `Traffic worsened: 2 min more delay on "${base.label}". Your drive plan was updated.`,
+    });
 
     expect(
       buildTrafficNotice({

@@ -48,16 +48,15 @@ export function buildTrafficNotice(args: {
   inputsKey: string;
   scored: readonly ScoredRoute[];
   keep?: ScoredRoute;
-  at?: string;
+  at: string;
 }): TrafficNotice | undefined {
-  const { isRefresh, silent, existingNotice, prevScored, prevSelectedRouteId, prevInputsKey, inputsKey, scored, keep } = args;
+  const { isRefresh, silent, existingNotice, prevScored, prevSelectedRouteId, prevInputsKey, inputsKey, scored, keep, at } = args;
   // A new (non-refresh) plan starts with a clean slate.
   if (!isRefresh) return undefined;
   const prevBest = prevScored[0];
   const best = scored[0];
   if (silent || !prevBest || !best) return existingNotice;
 
-  const at = args.at ?? new Date().toISOString();
   const completeness = (r: ScoredRoute['route'] | undefined) =>
     r?.trafficControls === undefined ? 'none' : (r.trafficControlsUnknownSpans?.length ?? 0) > 0 ? 'partial' : 'full';
   const hadControls = (s: ScoredRoute) => completeness(prevScored.find((o) => routeKey(o) === routeKey(s))?.route);
