@@ -164,6 +164,7 @@ One-line guide to server-side modules not detailed above (all under `server/lib/
 - `accounts.ts`: User, hashed-session, settings, and `my_drives` compare-and-set queries on `userDb`; read when changing account persistence or sync semantics.
 - `googleAuth.ts`: Zero-dependency WebCrypto RS256 verification of Google Identity Services ID tokens; read when changing Google sign-in.
 - `controlTiles.ts`: Static 0.1° OSM traffic-control tile reader, bounded LRU cache, and `SharedInflight` loader fed by `controlPacks.ts` (or optional R2); read when changing control-tile loading or caching.
+- `osmControlRules.ts`: Single source of truth for OSM stop-sign/light tag filters, classification, and way trimming shared by `controlTiles.ts`, `trafficControls.ts`, and `scripts/lib/controlTiles/tiles.ts` (rule changes require rebuilding control tiles).
 - `controlTileCodec.ts`: Compact delta-encoded JSON codec and typed-array packer for control tiles (`scripts/build-control-tiles.ts` gzips compact JSON; `controlTiles.ts` unpacks JSON into typed arrays); read when changing tile serialization or memory layout.
 - `routingShared.ts`: Shared HTTP timeout/retry, circuit breaker, `TtlLru`, `SharedInflight`, pacing, road labels, geometry, and fuel helpers for routing providers (never logs URLs with keys); read before touching provider HTTP or caching.
 - `valhalla.ts`: Optional keyless Valhalla `/route` adapter (`VALHALLA_BASE_URL`); read when changing fallback routing or Valhalla support.

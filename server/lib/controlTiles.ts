@@ -14,6 +14,16 @@
 import { pointAtDistance } from '../../src/shared/geo';
 import type { LatLng, RoutePoint } from '../../src/shared/types';
 import { packTile, unpackTile, type PackedTile } from './controlTileCodec';
+import {
+  isControlNode,
+  isFiniteNumber,
+  NODE_TAG_KEYS,
+  NON_VEHICULAR_HIGHWAY,
+  pickTags,
+  validLat,
+  validLon,
+  WAY_TAG_KEYS,
+} from './osmControlRules';
 import { mapLimit, SharedInflight, TtlLru } from './routingShared';
 import type { OverpassNode, OverpassWay } from './trafficControls';
 
@@ -29,49 +39,6 @@ const NODE_BYTES = 160;
 const WAY_BYTES = 340;
 const WAY_VERTEX_BYTES = 96;
 const TILE_BASE_BYTES = 400;
-
-const NON_INTERSECTION_SIGNALS = new Set(['level_crossing', 'emergency', 'ramp_meter', 'blinker']);
-const NON_VEHICULAR_HIGHWAY = new Set([
-  'footway',
-  'cycleway',
-  'path',
-  'pedestrian',
-  'steps',
-  'bridleway',
-  'corridor',
-  'construction',
-  'proposed',
-  'platform',
-  'elevator',
-]);
-const NODE_TAG_KEYS = [
-  'highway',
-  'stop',
-  'direction',
-  'stop:direction',
-  'traffic_signals',
-  'traffic_signals:direction',
-  'crossing',
-  'crossing:signals',
-] as const;
-const WAY_TAG_KEYS = [
-  'highway',
-  'oneway',
-  'junction',
-  'bridge',
-  'tunnel',
-  'layer',
-  'name',
-  'ref',
-  'service',
-  'lanes',
-  'lanes:forward',
-  'lanes:backward',
-  'turn:lanes',
-  'turn:lanes:forward',
-  'turn:lanes:backward',
-  'maxspeed',
-] as const;
 
 export interface ControlsTileReader {
   getTile(key: string, signal?: AbortSignal): Promise<Uint8Array | ArrayBuffer | null>;
@@ -222,30 +189,6 @@ export function tilesForSpans(
   }
 
   return out;
-}
-
-const isFiniteNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
-const validLat = (x: unknown): x is number => isFiniteNumber(x) && Math.abs(x) <= 90;
-const validLon = (x: unknown): x is number => isFiniteNumber(x) && Math.abs(x) <= 180;
-
-function pickTags(raw: unknown, keys: readonly string[]): Record<string, string> | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const src = raw as Record<string, unknown>;
-  let out: Record<string, string> | undefined;
-  for (const k of keys) {
-    const v = src[k];
-    if (typeof v === 'string' && v.length > 0 && v.length <= 200) (out ??= {})[k] = v;
-  }
-  return out;
-}
-
-function isControlNode(tags: Record<string, string> | undefined): boolean {
-  if (!tags) return false;
-  const hw = tags.highway;
-  if (hw === 'stop' || hw === 'give_way') return true;
-  if (hw === 'traffic_signals') return !NON_INTERSECTION_SIGNALS.has(tags.traffic_signals ?? '');
-  if (hw === 'crossing' && (tags.crossing === 'traffic_signals' || tags['crossing:signals'] === 'yes')) return true;
-  return false;
 }
 
 function tileByteSize(nodes: readonly OverpassNode[], ways: readonly OverpassWay[]): number {

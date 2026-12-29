@@ -130,6 +130,24 @@ import {
   type DecodedControlsTile,
 } from './controlTiles';
 import {
+  addNearbyJunctionIds,
+  angleDiffDeg,
+  CROSS_WALK_MAX_M,
+  isControlNode,
+  isFiniteNumber,
+  isSignalControlNode,
+  MAX_BEARING_DIFF_DEG,
+  NODE_TAG_KEYS,
+  NON_INTERSECTION_SIGNALS,
+  NON_VEHICULAR_HIGHWAY,
+  pickTags,
+  trimWay,
+  validLat,
+  validLon,
+  WAY_TAG_KEYS,
+  WAY_TRIM_MARGIN_M,
+} from './osmControlRules';
+import {
   MAX_MAPILLARY_CALLS,
   populateRightOnRed,
   resetMapillaryCache,
@@ -231,8 +249,6 @@ const CACHE_MAX_BYTES = 12 * 1024 * 1024;
 const MAX_MATCH_DIST_M = 12;
 /** Allow about one lane of disagreement between the provider's path and a shared OSM junction. */
 const MAX_JUNCTION_OFFSET_M = 6;
-/** Geometry retained on each side of a control. Also bounds the search for corroborating signals. */
-const WAY_TRIM_MARGIN_M = 30;
 /** Maximum spacing along a road between two parts of an inferred junction. */
 const MAX_JUNCTION_SPAN_M = 25;
 /** A short connecting road across the median may be missing from the trimmed signal ways. */
@@ -242,7 +258,6 @@ const AROUND_RADIUS_M = MAX_MATCH_DIST_M + CORRIDOR_MARGIN_M;
 const SIGNAL_RADIUS_M = WAY_TRIM_MARGIN_M + CORRIDOR_MARGIN_M;
 /** Service roads (driveways, parking aisles, frontage lanes) must be this close to count as the route's road. */
 const SERVICE_MAX_MATCH_DIST_M = 4;
-const MAX_BEARING_DIFF_DEG = 35;
 const MAX_DIR_BEARING_DIFF_DEG = 45;
 const START_EXCLUSION_M = 15;
 const CLUSTER_RADIUS_M = 35;
@@ -250,10 +265,8 @@ const PASS_SEPARATION_M = 40;
 const TURN_STOP_RADIUS_M = 30;
 const APPROACH_LOOKBACK_M = 30;
 
-export { TRAFFIC_CONTROLS_PARTIAL_WARNING, TRAFFIC_CONTROLS_SKIPPED_WARNING, TRAFFIC_CONTROLS_WARNING };
+export { angleDiffDeg, TRAFFIC_CONTROLS_PARTIAL_WARNING, TRAFFIC_CONTROLS_SKIPPED_WARNING, TRAFFIC_CONTROLS_WARNING };
 
-/** `traffic_signals=*` values that are not a stop-and-wait intersection light. */
-const NON_INTERSECTION_SIGNALS = new Set(['level_crossing', 'emergency', 'ramp_meter', 'blinker']);
 const OVERPASS_FAILURE_REMARK = /runtime error|timed out|out of memory/i;
 
 // ---------------------------------------------------------------------------
@@ -1079,148 +1092,8 @@ export function buildOverpassQuery(piecesOrPoints: readonly LatLng[] | readonly 
 // Parsing & sanitizing (nothing reaches the cache unvalidated)
 // ---------------------------------------------------------------------------
 
-const NODE_TAG_KEYS = [
-  'highway',
-  'stop',
-  'direction',
-  'stop:direction',
-  'traffic_signals',
-  'traffic_signals:direction',
-  'crossing',
-  'crossing:signals',
-] as const;
-const WAY_TAG_KEYS = [
-  'highway',
-  'oneway',
-  'junction',
-  'bridge',
-  'tunnel',
-  'layer',
-  'name',
-  'ref',
-  'service',
-  'lanes',
-  'lanes:forward',
-  'lanes:backward',
-  'turn:lanes',
-  'turn:lanes:forward',
-  'turn:lanes:backward',
-  'maxspeed',
-] as const;
-/** Max walk distance forward from an approach-mounted stop/yield node to find its cross-street junction. */
-const CROSS_WALK_MAX_M = 30;
 /** Overpass `around` radius around stop/yield nodes so crossing ways at nearby junctions are returned. */
 const CROSS_WAY_AROUND_M = 35;
-
-const isFiniteNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
-const validLat = (x: unknown): x is number => isFiniteNumber(x) && Math.abs(x) <= 90;
-const validLon = (x: unknown): x is number => isFiniteNumber(x) && Math.abs(x) <= 180;
-
-function pickTags(raw: unknown, keys: readonly string[]): Record<string, string> | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const src = raw as Record<string, unknown>;
-  let out: Record<string, string> | undefined;
-  for (const k of keys) {
-    const v = src[k];
-    if (typeof v === 'string' && v.length > 0 && v.length <= 200) (out ??= {})[k] = v;
-  }
-  return out;
-}
-
-/** Keeps only the part of a way that matchControls can use: >= 30 m of geometry around each control node. */
-function trimWay(nodes: number[], geometry: Array<{ lat: number; lon: number }>, controlIds: ReadonlySet<number>) {
-  let lo = -1;
-  let hi = -1;
-  for (let i = 0; i < nodes.length; i++) {
-    if (!controlIds.has(nodes[i])) continue;
-    if (lo < 0) lo = i;
-    hi = i;
-  }
-  if (lo < 0) return undefined;
-  const ll = (g: { lat: number; lon: number }): LatLng => ({ lat: g.lat, lng: g.lon });
-  let a = lo;
-  while (a > 0 && haversineM(ll(geometry[a - 1]), ll(geometry[lo])) < WAY_TRIM_MARGIN_M) a--;
-  if (a > 0) a--; // include the first vertex at/after the margin
-  let b = hi;
-  while (b < geometry.length - 1 && haversineM(ll(geometry[hi]), ll(geometry[b + 1])) < WAY_TRIM_MARGIN_M) b++;
-  if (b < geometry.length - 1) b++;
-  if (a === 0 && b === geometry.length - 1) return { nodes, geometry };
-  return { nodes: nodes.slice(a, b + 1), geometry: geometry.slice(a, b + 1) };
-}
-
-type RawParsedWay = { id: number; nodes?: number[]; geometry: Array<{ lat: number; lon: number }>; tags: Record<string, string> };
-
-/**
- * Adds junction node IDs within CROSS_WALK_MAX_M along a way from any stop/yield node
- * so `trimWay` retains both the junction on the route way and the crossing street around it.
- */
-function addNearbyJunctionIds(rawWays: readonly RawParsedWay[], priorityIds: ReadonlySet<number>, keepIds: Set<number>): void {
-  const ll = (g: { lat: number; lon: number }): LatLng => ({ lat: g.lat, lng: g.lon });
-  const waysByNode = new Map<number, RawParsedWay[]>();
-  for (const w of rawWays) {
-    if (!w.nodes) continue;
-    for (const nid of new Set(w.nodes)) {
-      let list = waysByNode.get(nid);
-      if (!list) waysByNode.set(nid, (list = []));
-      list.push(w);
-    }
-  }
-
-  // Each (way, vertex, direction) is walked at most once per start node. Copying the visited set per branch
-  // made duplicated/overlapping ways exponential (k=3 parallel copies took ~20 s and blocked the event loop).
-  let seen = new Set<string>();
-  const walk = (w: RawParsedWay, startIdx: number, step: 1 | -1, startDistM: number, visitedWays: Set<number>) => {
-    const visitKey = `${w.id}:${startIdx}:${step}`;
-    if (seen.has(visitKey) || seen.size > 2_000) return;
-    seen.add(visitKey);
-    const nodes = w.nodes!;
-    const geom = w.geometry;
-    let distM = startDistM;
-    let idx = startIdx;
-    while (true) {
-      const nextIdx = idx + step;
-      if (nextIdx < 0 || nextIdx >= nodes.length) {
-        if (distM < CROSS_WALK_MAX_M && geom.length >= 2) {
-          const prevIdx = idx - step;
-          const inBrg = prevIdx >= 0 && prevIdx < geom.length ? bearingDeg(ll(geom[prevIdx]), ll(geom[idx])) : undefined;
-          for (const nw of waysByNode.get(nodes[idx]) ?? []) {
-            if (visitedWays.has(nw.id) || !nw.nodes) continue;
-            for (let ni = 0; ni < nw.nodes.length; ni++) {
-              if (nw.nodes[ni] !== nodes[idx]) continue;
-              for (const nStep of [1, -1] as const) {
-                const nNext = ni + nStep;
-                if (nNext < 0 || nNext >= nw.nodes.length) continue;
-                if (inBrg !== undefined) {
-                  const outBrg = bearingDeg(ll(nw.geometry[ni]), ll(nw.geometry[nNext]));
-                  if (angleDiffDeg(outBrg, inBrg) > MAX_BEARING_DIFF_DEG) continue;
-                }
-                visitedWays.add(nw.id);
-                walk(nw, ni, nStep, distM, visitedWays);
-              }
-            }
-          }
-        }
-        break;
-      }
-      distM += haversineM(ll(geom[idx]), ll(geom[nextIdx]));
-      if (distM > CROSS_WALK_MAX_M) break;
-      idx = nextIdx;
-      const nid = nodes[idx];
-      if ((waysByNode.get(nid)?.length ?? 0) >= 2) keepIds.add(nid);
-    }
-  };
-
-  for (const w of rawWays) {
-    if (!w.nodes) continue;
-    for (let i = 0; i < w.nodes.length; i++) {
-      if (!priorityIds.has(w.nodes[i])) continue;
-      seen = new Set<string>();
-      walk(w, i, 1, 0, new Set([w.id]));
-      seen = new Set<string>();
-      walk(w, i, -1, 0, new Set([w.id]));
-    }
-  }
-}
 
 /**
  * Validates and compacts an Overpass response: drops elements with bad ids,
@@ -1377,20 +1250,6 @@ async function lookupEdgeChunks(specs: readonly ChunkSpec[], budgetMs: number, s
 // Matching & classification
 // ---------------------------------------------------------------------------
 
-const NON_VEHICULAR_HIGHWAY = new Set([
-  'footway',
-  'cycleway',
-  'path',
-  'pedestrian',
-  'steps',
-  'bridleway',
-  'corridor',
-  'construction',
-  'proposed',
-  'platform',
-  'elevator',
-]);
-
 /** Road class rank, lower = more important (used for stop=minor). */
 const HIGHWAY_RANK: Record<string, number> = {
   motorway: 1,
@@ -1433,12 +1292,6 @@ const CONTROL_PRIORITY: Record<TrafficControlKind, number> = {
   yield: 2,
   'pedestrian-signal': 1,
 };
-
-/** Smallest unsigned angular difference in degrees [0, 180]. */
-export function angleDiffDeg(a: number, b: number): number {
-  const d = Math.abs(a - b) % 360;
-  return d > 180 ? 360 - d : d;
-}
 
 /** Difference between a road axis (either travel direction) and a bearing, [0, 90]. */
 const axisDiffDeg = (wayBrg: number, brg: number) => Math.min(angleDiffDeg(wayBrg, brg), angleDiffDeg((wayBrg + 180) % 360, brg));
@@ -1701,19 +1554,6 @@ function wayDisplayName(way: OverpassWay): string | undefined {
   const ref = way.tags?.ref?.trim();
   if (ref) return normalizeRef(ref);
   return undefined;
-}
-
-function isSignalControlNode(tags: Record<string, string>): boolean {
-  if (tags.highway === 'traffic_signals') return !NON_INTERSECTION_SIGNALS.has(tags.traffic_signals ?? '');
-  if (tags.highway === 'crossing' && (tags.crossing === 'traffic_signals' || tags['crossing:signals'] === 'yes')) return true;
-  return false;
-}
-
-function isControlNode(tags: Record<string, string> | undefined): boolean {
-  if (!tags) return false;
-  const hw = tags.highway;
-  if (hw === 'stop' || hw === 'give_way') return true;
-  return isSignalControlNode(tags);
 }
 
 function classifyControl(tags: Record<string, string>, hasCrossingWay: boolean): TrafficControlKind | undefined {
