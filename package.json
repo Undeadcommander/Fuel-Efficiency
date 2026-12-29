@@ -11,7 +11,7 @@
     "test": "vitest run --exclude src/engine/timing.test.ts",
     "test:perf": "vitest run src/engine/timing.test.ts",
     "test:watch": "vitest",
-    "lint": "oxlint --react-plugin -A all -D react/rules-of-hooks -W react/exhaustive-deps src",
+    "lint": "oxlint --react-plugin -A all -D react/rules-of-hooks -W react/exhaustive-deps --deny-warnings src",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "catalog": "tsx scripts/build-vehicle-catalog.ts",
     "catalog:refit": "tsx scripts/build-vehicle-catalog.ts --refit-only",
