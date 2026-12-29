@@ -11,7 +11,7 @@
 import { clamp, finite } from '../../shared/math';
 import type { FuelLogEntry, OwnerTuning, ProvenanceSource, VehicleProfile, VehicleProvenance } from '../../shared/types';
 import { KWH_PER_GGE } from '../../shared/units';
-import { buildManualProfile, buildVehicleProfile } from '../vehicleProfile';
+import { buildManualProfile, rebuildEpaProfile } from '../vehicleProfile';
 import { DRIVER_KG } from './classTables';
 
 /** Entries needed before the fuel log corrects the model. */
@@ -152,7 +152,7 @@ function rebuild(v: VehicleProfile, t: OwnerTuning | undefined): VehicleProfile 
   const owner = { curbWeightLb: t?.curbWeightLb, horsepower: t?.horsepower };
   let out: VehicleProfile;
   if (v.epa) {
-    out = buildVehicleProfile(v.epa, v.buildInput?.vin, owner.curbWeightLb || owner.horsepower ? owner : undefined);
+    out = rebuildEpaProfile(v, v.buildInput?.vin, owner.curbWeightLb || owner.horsepower ? owner : undefined);
   } else {
     const manual = v.buildInput!.manual!;
     out = buildManualProfile({

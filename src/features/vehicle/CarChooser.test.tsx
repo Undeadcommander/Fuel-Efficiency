@@ -6,7 +6,8 @@ import samples from '../../engine/vehicleData/fixtures/epa-raw-samples.json';
 import { DEFAULT_STYLE } from '../../shared/style';
 import { useOwnerData } from '../../state/ownerData';
 import { useAppStore } from '../../state/store';
-import { CarChooser } from './CarChooser';
+import { buildManualProfile } from '../../engine/vehicleProfile';
+import { CarChooser, manualInputFrom } from './CarChooser';
 import { CarPage } from './CarPage';
 import { versionItem } from './FindByModel';
 import { resetVehicleCache } from './vehicleApi';
@@ -321,5 +322,23 @@ describe('CarChooser: manual entry', () => {
     expect(screen.getByRole('tab', { name: /Decode VIN/ })).toHaveAttribute('aria-selected', 'true');
     fireEvent.keyDown(screen.getByRole('tab', { name: /Decode VIN/ }), { key: 'ArrowLeft' });
     expect(first).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('prefills only combined MPG for a legacy partial-rating manual car so saving unchanged keeps ratings derived', () => {
+    const partial = buildManualProfile({
+      year: 2024, make: 'Novus', model: 'Zephyr', powertrain: 'gas', transmission: 'automatic', drivetrain: 'fwd',
+      vehicleClass: 'midsize', combinedMpg: 34,
+    });
+    const legacy = { ...partial, provenance: undefined, buildInput: undefined };
+    const prefill = manualInputFrom(legacy);
+    expect(prefill.cityMpg).toBeUndefined();
+    expect(prefill.highwayMpg).toBeUndefined();
+    expect(prefill.combinedMpg).toBe(34);
+    const resaved = buildManualProfile({
+      year: prefill.year!, make: prefill.make!, model: prefill.model!, powertrain: prefill.powertrain!,
+      transmission: prefill.transmission!, drivetrain: prefill.drivetrain!, vehicleClass: prefill.vehicleClass!,
+      cityMpg: prefill.cityMpg, highwayMpg: prefill.highwayMpg, combinedMpg: prefill.combinedMpg,
+    });
+    expect(resaved.provenance?.ratings).toBe('derived');
   });
 });

@@ -137,4 +137,29 @@ describe('reload of a car saved before provenance was recorded', () => {
     expect(v.provenance).toMatchObject({ ratings: 'owner', peakPowerKw: 'owner', features: 'owner' });
     expect(vehicleConfidence(v)).toMatchObject({ tier: 2, label: 'Tuned to your car' });
   });
+
+  it('keeps a pre-provenance zero-MPG EPA fallback save at tier 0 on reload', async () => {
+    vi.resetModules();
+    localStorage.clear();
+    const { mapEpaRecord } = await import('../../server/lib/fueleconomy');
+    const { buildVehicleProfile } = await import('../engine/vehicleProfile');
+    const { vehicleConfidence } = await import('../engine/vehicleData/confidence');
+    const raw = mapEpaRecord({
+      id: '48027', year: '2025', make: 'Mazda', model: '3 5-Door 2WD', VClass: 'Midsize Cars', drive: 'Front-Wheel Drive',
+      trany: 'Automatic (S6)', cylinders: '4', displ: '2.5', fuelType: 'Regular', city08: '0', highway08: '0', comb08: '0',
+    });
+    const built = buildVehicleProfile(raw);
+    // Previous pre-provenance save had 25/25/25 stored on `epa`, no `provenance`, and the fallback note in `assumptions`.
+    const legacyFallback = {
+      ...built,
+      epa: { ...built.epa!, cityMpg: 25, highwayMpg: 25, combinedMpg: 25 },
+      provenance: undefined,
+    };
+    localStorage.setItem('throttle-coach', JSON.stringify({ state: { vehicle: legacyFallback }, version: 1 }));
+
+    const { useAppStore } = await import('./store');
+    const v = useAppStore.getState().vehicle!;
+    expect(v.provenance?.ratings).toBe('class-default');
+    expect(vehicleConfidence(v)).toMatchObject({ tier: 0, numbers: 'general' });
+  });
 });

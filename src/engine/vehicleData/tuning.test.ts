@@ -303,8 +303,19 @@ describe('a car saved before provenance was recorded', () => {
       }
     }
     expect(tuneVehicle(tuneVehicle(zeroMpgEpa, { ecoMode: true }), { ecoMode: true }).provenance?.ratings).toBe('class-default');
+    // Previous-build serialized save where `v.epa` already held the 25/25/25 fallback values.
+    const prevZeroSave: VehicleProfile = { ...zeroMpgEpa, epa: { ...zeroMpgEpa.epa!, cityMpg: 25, highwayMpg: 25, combinedMpg: 25 } };
+    const prevZeroTuned = tuneVehicle(prevZeroSave, { ecoMode: true });
+    expect(prevZeroTuned.provenance?.ratings).toBe('class-default');
+    expect(vehicleConfidence(prevZeroTuned)).toMatchObject({ tier: 0, numbers: 'general' });
+    expect(tuneVehicle(prevZeroTuned, { ecoMode: true, curbWeightLb: 3000 }).provenance?.ratings).toBe('class-default');
     const partialEpa = buildVehicleProfile({ ...record('gas-compact-cvt'), cityMpg: 0 });
     expect(tuneVehicle(tuneVehicle(partialEpa, { ecoMode: true }), { ecoMode: true }).provenance?.ratings).toBe('derived');
+    const prevPartialSave: VehicleProfile = {
+      ...partialEpa,
+      epa: { ...partialEpa.epa!, cityMpg: partialEpa.ratedCombinedMpg },
+    };
+    expect(tuneVehicle(prevPartialSave, { ecoMode: true, curbWeightLb: 3000 }).provenance?.ratings).toBe('derived');
   });
 });
 

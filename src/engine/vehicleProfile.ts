@@ -850,11 +850,8 @@ export function energyModelFor(v: VehicleProfile): EnergyModel {
 
 const okNum = (x: unknown, lo: number, hi: number): x is number => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
 const clampTo = (x: number, lo: number, hi: number, fallback: number) => (Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : fallback);
+const FILLED_EPA_MPG_NOTE = 'Some EPA MPG values were missing or invalid and were filled from the others.';
 
-/**
- * Profile for an EPA listing. `vin` adds what a VIN decode knows that EPA doesn't (engine horsepower); it is used
- * only when it plausibly describes the same engine, and the reason is noted in `assumptions` either way.
- */
 /**
  * A profile for an EPA listing. `vin` adds a decode's facts (checked against the listing); `owner` adds weight and
  * horsepower the owner confirmed, which win over both.
@@ -882,10 +879,32 @@ export function buildVehicleProfile(record: EpaVehicleRecord, vin?: VinFacts, ow
     ...(vin && { buildInput: { vin } }),
   };
   if (mpgs.length < 3) {
-    profile.assumptions = [...profile.assumptions, 'Some EPA MPG values were missing or invalid and were filled from the others.'];
+    profile.assumptions = [...profile.assumptions, FILLED_EPA_MPG_NOTE];
     if (profile.provenance) profile.provenance = { ...profile.provenance, ratings: mpgs.length ? 'derived' : 'class-default' };
   }
   return profile;
+}
+
+/**
+ * Rebuilds an EPA profile from its stored record, keeping fallback rating provenance (`class-default` / `derived`)
+ * for saves from older builds that stored filled-in MPG values on `v.epa`.
+ */
+export function rebuildEpaProfile(v: VehicleProfile, vin?: VinFacts, owner?: OwnerFacts): VehicleProfile {
+  const epa = v.epa!;
+  const r = v.provenance?.ratings;
+  const note = v.assumptions.includes(FILLED_EPA_MPG_NOTE);
+  const prior =
+    r === 'class-default' || (!r && note && epa.cityMpg === 25 && epa.highwayMpg === 25 && epa.combinedMpg === 25)
+      ? 'class-default'
+      : r === 'derived' || (!r && note)
+        ? 'derived'
+        : undefined;
+  const out = buildVehicleProfile(prior === 'class-default' ? { ...epa, cityMpg: 0, highwayMpg: 0, combinedMpg: 0 } : epa, vin, owner);
+  if (prior === 'derived' && out.provenance?.ratings === 'epa') {
+    out.provenance = { ...out.provenance, ratings: 'derived' };
+    if (!out.assumptions.includes(FILLED_EPA_MPG_NOTE)) out.assumptions = [...out.assumptions, FILLED_EPA_MPG_NOTE];
+  }
+  return out;
 }
 
 export function buildManualProfile(input: ManualVehicleInput): VehicleProfile {

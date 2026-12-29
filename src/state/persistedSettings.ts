@@ -3,7 +3,7 @@
  * hydration and account-sync application. Kept free of store imports so
  * `persist` can call `mergePersisted` safely while `useAppStore` initializes.
  */
-import { buildVehicleProfile } from '../engine/vehicleProfile';
+import { rebuildEpaProfile } from '../engine/vehicleProfile';
 import { finite } from '../shared/math';
 import { sanitizeSignalSettings } from '../shared/signals';
 import { DEFAULT_STYLE, levelForExhilaration, withExhilaration } from '../shared/style';
@@ -70,7 +70,7 @@ export function isUsableVehicle(v: unknown): v is VehicleProfile {
 function upgradeSavedVehicle(v: VehicleProfile): VehicleProfile {
   if (v.selection.source === 'manual' || !v.epa || (v.selection.epaModel && v.provenance?.ratings)) return v;
   try {
-    const rebuilt = buildVehicleProfile(v.epa, v.buildInput?.vin);
+    const rebuilt = rebuildEpaProfile(v, v.buildInput?.vin);
     const next: VehicleProfile = { ...rebuilt, selection: { ...rebuilt.selection, source: v.selection.source, vin: v.selection.vin } };
     return isUsableVehicle(next) ? next : v;
   } catch {

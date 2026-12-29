@@ -141,6 +141,12 @@ export function ratingSource(v: VehicleProfile): RatingSource {
   if (p.ratings === 'epa') return 'epa';
   return p.ratings === 'owner' || p.ratings === 'learned' || p.ratings === 'derived' ? 'owner' : 'estimated';
 }
+/** True when ratings were partly entered and the missing city/highway figures were filled in by ratio. */
+export function ratingsDerived(v: VehicleProfile): boolean {
+  const p = provenanceOf(v);
+  if (p) return p.ratings === 'derived';
+  return !v.epa && !legacyUnrated(v) && v.assumptions.some((a) => a.startsWith('Ratings:'));
+}
 /** "EPA 39", "rated 39", "est. 39". */
 export const ratingWord = (v: VehicleProfile) => ({ epa: 'EPA', owner: 'rated', estimated: 'est.' })[ratingSource(v)];
 

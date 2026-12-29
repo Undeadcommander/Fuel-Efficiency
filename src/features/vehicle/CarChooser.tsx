@@ -2,7 +2,7 @@
 import '../../styles/later.css';
 import { useId, useRef, useState } from 'react';
 import { DRIVER_KG } from '../../engine/vehicleData/classTables';
-import { ratingSource } from '../../engine/vehicleData/confidence';
+import { ratingSource, ratingsDerived } from '../../engine/vehicleData/confidence';
 import type { ManualVehicleInput } from '../../engine/vehicleProfile';
 import type { VehicleProfile } from '../../shared/types';
 import { FindByModel } from './FindByModel';
@@ -22,10 +22,11 @@ export function manualInputFrom(v: VehicleProfile): Partial<ManualVehicleInput> 
   const sel = v.selection;
   const p = v.provenance;
   const source = ratingSource(v);
+  const derived = ratingsDerived(v);
   // Ratings the owner partly entered ('derived') come back as the combined figure, which keeps them 'derived'
   // instead of passing the filled-in city/highway split off as the owner's own numbers.
-  const ratingsKnown = source === 'epa' || (source === 'owner' && p?.ratings !== 'derived');
-  const combinedOnly = p?.ratings === 'derived';
+  const ratingsKnown = source === 'epa' || (source === 'owner' && !derived);
+  const combinedOnly = derived;
   return {
     year: sel.year,
     make: sel.make,
