@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const planEngine = vi.hoisted(() => vi.fn(() => Promise.resolve()));
-vi.mock('./state/store', () => ({ loadPlanEngine: planEngine }));
+vi.mock('./state/store', () => ({ loadPlanEngine: planEngine, registerPlanViewOpener: vi.fn() }));
 vi.mock('./features/plan/DrivePlanView', () => ({ DrivePlanView: () => null }));
 vi.mock('./features/drives/saved/RatePlannedDrive', () => ({ RatePlannedDrive: () => null }));
 

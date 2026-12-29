@@ -45,9 +45,15 @@ import {
 import { isUsableVehicle, mergePersisted, pickSavedAppSettings, SAVED_APP_SETTING_KEYS, type SavedAppSettings } from './persistedSettings';
 import { buildTrafficNotice, mergeFlavorResponse, roadOf, type TrafficNotice } from './planDecisions';
 import { clearSessionRouteCache, getSessionCached, sessionCacheKey, setSessionCached } from './routeCache';
-import { loadDrivePlanView } from '../lazyScreens';
-import { morphSoon } from '../shell/morph';
 import { connection, isChunkLoadError, prefetchDisallowed, whenOnline } from '../lazyImport';
+
+type PlanViewOpener = (open: () => void, dropped: () => boolean) => void;
+let openPlanView: PlanViewOpener | undefined;
+
+/** Registers the shell's plan-view transition helper (breaks the static store ⇄ lazyScreens cycle). */
+export function registerPlanViewOpener(fn: PlanViewOpener): void {
+  openPlanView = fn;
+}
 
 type PlanEngine = typeof import('./planEngine');
 let planEngine: PlanEngine | undefined;
@@ -478,7 +484,8 @@ export const useAppStore = create<AppState>()(
           opening = undefined;
           set({ step: 'plan' });
         };
-        morphSoon(loadDrivePlanView, open, 'screen', { dropped });
+        if (openPlanView) openPlanView(open, dropped);
+        else open();
       };
 
       /**
@@ -1359,7 +1366,8 @@ export const useAppStore = create<AppState>()(
             const open = () => {
               if (!dropped()) set({ step: 'plan' });
             };
-            morphSoon(loadDrivePlanView, open, 'screen', { dropped });
+            if (openPlanView) openPlanView(open, dropped);
+            else open();
 
             // Enrich traffic controls (and elevation if missing) in the background without blocking navigation.
             abortEnrichment(inputsKey);

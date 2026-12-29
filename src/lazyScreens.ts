@@ -5,8 +5,9 @@
 import { createElement, lazy, type ComponentType } from 'react';
 import { mapDrawn } from './features/map/mapDrawn';
 import { afterPageLoad, connection, prefetchDisallowed, whenOnline } from './lazyImport';
+import { morphSoon } from './shell/morph';
 import type { Popover } from './shell/TopBar';
-import { loadPlanEngine, type Step } from './state/store';
+import { loadPlanEngine, registerPlanViewOpener, type Step } from './state/store';
 
 const failedResetters: Array<() => void> = [];
 
@@ -257,3 +258,5 @@ export function prefetchScreens(): void {
     }, 2000);
   }, 1200);
 }
+
+registerPlanViewOpener((open, dropped) => morphSoon(loadDrivePlanView, open, 'screen', { dropped }));
