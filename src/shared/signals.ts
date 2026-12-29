@@ -22,6 +22,12 @@ export const MAX_OVERRIDES = 2000;
 /** Controls this close along the route share one planned junction. Never infer a second light beside one. */
 export const CONTROL_CLUSTER_RADIUS_M = 50;
 
+/**
+ * Distance (m) within which a provider maneuver (or a planned stop) and a mapped traffic control are treated
+ * as the same intersection. Provider maneuver positions and OSM control nodes are often 40-100 m apart.
+ */
+export const CONTROL_MANEUVER_RADIUS_M = 90;
+
 /** Allowed range for a user-set red-light wait, s. */
 export const RED_WAIT_RANGE_S = { min: 0, max: 300 } as const;
 

@@ -3,13 +3,10 @@
  * and the map's control popup. Fields commit on Enter / blur only (each commit re-plans).
  */
 import { useId, useRef, type Ref } from 'react';
-import { isLight, RED_WAIT_RANGE_S } from '../../shared/signals';
+import { CONTROL_MANEUVER_RADIUS_M, isLight, RED_WAIT_RANGE_S } from '../../shared/signals';
 import type { DrivingCue, Maneuver, SignalEstimate, SignalSettings, TrafficControl, TrafficControlKind } from '../../shared/types';
 import { DraftNumberInput } from './DraftNumberInput';
 import './LightEditor.css';
-
-/** Distance (m) within which a maneuver and a traffic control share an intersection (mirrors engine CONTROL_MERGE_RADIUS_M). */
-const CONTROL_MANEUVER_RADIUS_M = 90;
 
 /** What one light currently uses, and whether each value is the user's own or estimated. */
 export interface LightValues {

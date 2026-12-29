@@ -1,9 +1,10 @@
 /** Pure display helpers for the Spirited drives UI. */
+import { REMOTE_START_THRESHOLD_M } from '../../shared/driveConstants';
 import { bearingDeg, haversineM } from '../../shared/geo';
 import { formatMiles, metersToMiles } from '../../shared/units';
 import type { DriveFit, DriveHighlightKind, GeoBounds, LatLng, RoadCharacter, SpiritedDrive } from '../../shared/types';
 
-export const REMOTE_START_THRESHOLD_M = 800;
+export { REMOTE_START_THRESHOLD_M };
 
 const COMPASS_8 = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'] as const;
 

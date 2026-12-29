@@ -21,7 +21,7 @@ import { validControls } from '../../engine/cues/validControls';
 import type { DistanceCursor } from '../../shared/distanceCursor';
 import { isValidBounds } from '../../shared/geo';
 import { SCENIC_KIND_LABEL, type ScenicKind, type ScenicPoint } from '../../shared/roadTiles';
-import { isLight, signalKey } from '../../shared/signals';
+import { CONTROL_MANEUVER_RADIUS_M, isLight, signalKey } from '../../shared/signals';
 import { formatMph, formatDuration } from '../../shared/units';
 import type {
   CueKind,
@@ -2094,8 +2094,6 @@ function MapillaryAttribution({ active }: { active: boolean }) {
 
 /** Lights within this distance (m) of each other that share one key are the "same" light. */
 const SAME_LIGHT_M = 25;
-/** Distance (m) within which a maneuver and a traffic control share an intersection (mirrors LightEditor). */
-const CONTROL_MANEUVER_RADIUS_M = 90;
 
 interface IndexedManeuver {
   distanceM: number;

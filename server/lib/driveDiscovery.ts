@@ -19,6 +19,7 @@
  *    and return the best few by funScore. Ranking stays vehicle-independent; the client personalizes it.
  */
 import { DRIVE_RADIUS_LIMITS_M, MAX_DRIVES_PER_SEARCH, MAX_DRIVE_SEEDS } from '../../src/shared/api';
+import { REMOTE_START_THRESHOLD_M } from '../../src/shared/driveConstants';
 import { bearingDeg, destination, haversineM, inBounds, pointAtDistance } from '../../src/shared/geo';
 import { isInUnitedStates } from '../../src/shared/usBoundary';
 import type { DriveArea, DriveDiscoveryResponse, DriveSeed, DrivingStyle, GeoBounds, LatLng, RouteCandidate, SpiritedDrive, VehicleProfile } from '../../src/shared/types';
@@ -177,7 +178,7 @@ const BOX_PAD = 0.1;
 /** ... for at most this share of its length. */
 const MAX_OUTSIDE_BOX_SHARE = 0.15;
 /** A loop whose start is farther than this from the search center counts as starting remotely. */
-export const REMOTE_START_THRESHOLD_M = 800;
+export { REMOTE_START_THRESHOLD_M };
 /** In circular searches, a loop's start must stay within this multiple of the search radius. */
 const MAX_START_DISTANCE_RADII = 1.15;
 const SQRT3 = Math.sqrt(3);

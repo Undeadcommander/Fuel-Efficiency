@@ -2,7 +2,7 @@
  * Road features the planner and the scorer reason about:
  * hills (climbs/descents), twisty sections, stops and slow maneuvers.
  */
-import { CONTROL_CLUSTER_RADIUS_M, stopWaitS } from '../../shared/signals';
+import { CONTROL_CLUSTER_RADIUS_M, CONTROL_MANEUVER_RADIUS_M, stopWaitS } from '../../shared/signals';
 import type { Maneuver, RouteCandidate, TrafficControl, TrafficControlKind } from '../../shared/types';
 import { gridIndex, type RouteGrid } from './sampling';
 import { validControls } from './validControls';
@@ -153,7 +153,7 @@ export const turnSpeedFor = (m: Maneuver): number | undefined => TURN_SPEED_MS[m
  * Distance (m) within which a provider maneuver (or a planned stop) and a mapped traffic control are treated
  * as the same intersection. Provider maneuver positions and OSM control nodes are often 40-100 m apart.
  */
-export const CONTROL_MERGE_RADIUS_M = 90;
+export const CONTROL_MERGE_RADIUS_M = CONTROL_MANEUVER_RADIUS_M;
 
 /**
  * Controls closer than this along the route are one intersection (OSM maps a node per approach, divided

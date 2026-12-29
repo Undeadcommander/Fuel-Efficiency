@@ -38,11 +38,11 @@ import {
   vehicleConfidence,
 } from './vehicleData/confidence';
 import { vehicleDisplayName } from './vehicleData/modelNames';
+import { DEFAULT_PRICES as COACH_DEFAULT_PRICES } from '../shared/priceDefaults';
 import { type StyleOutcome, TYPICAL_HIGHWAY_LIMIT_MPH, carTraits, evaluateStyle } from './vehicleData/styleModel';
 import { describeTransmission, energyModelFor } from './vehicleProfile';
 
-/** Mirrors DEFAULT_PRICES in src/state/store.ts (kept here so the engine has no store dependency). */
-export const COACH_DEFAULT_PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
+export { COACH_DEFAULT_PRICES };
 
 // ---------------------------------------------------------------------------
 // Shared helpers

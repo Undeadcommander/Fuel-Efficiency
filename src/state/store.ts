@@ -14,6 +14,7 @@ import { carKey, tuneVehicle } from '../engine/vehicleData/tuning';
 import { buildVehicleProfile } from '../engine/vehicleProfile';
 import { DEFAULT_STYLE, levelForExhilaration, thrillLevel, withExhilaration } from '../shared/style';
 import { haversineM } from '../shared/geo';
+import { DEFAULT_PRICES } from '../shared/priceDefaults';
 import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import { CONTROLS_WARNINGS } from '../shared/trafficWarnings';
 import { vehicleForRequest } from '../shared/vehicleRequest';
@@ -203,7 +204,7 @@ export function thinPath(path: readonly LatLng[], max = MAX_DRIVE_PATH_POINTS): 
   return out;
 }
 
-export const DEFAULT_PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
+export { DEFAULT_PRICES };
 
 let inflight: AbortController | undefined;
 let inflightSig: RequestSignature | undefined;
