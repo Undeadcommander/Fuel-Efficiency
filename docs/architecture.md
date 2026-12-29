@@ -172,6 +172,7 @@ One-line guide to server-side modules not detailed above (all under `server/lib/
 - `valhalla.ts`: Optional keyless Valhalla `/route` adapter (`VALHALLA_BASE_URL`); read when changing fallback routing or Valhalla support.
 - `terrarium.ts`: AWS Open Data Terrarium DEM tile fetcher and 96-tile decimeter cache (shares PNG decoder with `src/shared/terrariumPng.ts`); read when changing route elevation.
 - `driveConditions.ts`: TomTom live incidents, fixed-path drive delays, and 48 h busyness model for `POST /api/drives/conditions`; read when changing spirited-drive traffic conditions.
+- `driveLoops.ts` & `driveHelpers.ts`: Closed loop skeletons (`loopSkeletons`, `seededLoop`, `distanceToBoxEdge`) and road-naming/geometry helpers split out of `driveDiscovery.ts` (public skeleton exports re-exported from `driveDiscovery.ts`).
 - `tomtomUsage.ts`: Per-UTC-day and per-anonymous-client TomTom call accounting and daily budget tracking; read when adding or gating TomTom API calls.
 - `edgeCache.ts`: Runtime-agnostic persistent cache hook bound by `worker/index.ts` (no-op on Node; never import `cloudflare:*` in `server/`); read when caching across Worker requests.
 - `keepAlive.ts`: Registers trailing background promises with Cloudflare `waitUntil` (no-op on Node; keeps `cloudflare:*` out of `server/`); read when spawning fire-and-forget server work.
@@ -205,7 +206,7 @@ Only applies when a brief assigns parallel workstreams; solo agents may edit any
 | **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/{fueleconomy,vpic}.ts`, `src/engine/{vehicleProfile,coach}.ts`, `src/engine/vehicleData/**`, `src/features/{vehicle,coach}/**` |
 | **B: Map, Routing & Traffic** | `server/routes/{routing,geocode,tiles}.ts`, `server/lib/{routePlanner,tomtom,osrm,elevation,simulatedTraffic,controlTiles,signalEstimates}.ts`, `server/lib/trafficControls/**`, `src/shared/usBoundary*.ts`, `src/features/{map,route}/**` |
 | **C: Drive-plan engine** | `src/engine/{physics,routePlan,routeScoring}.ts`, `src/engine/cues/**`, `src/features/plan/**` |
-| **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/{driveDiscovery,loopDetours,roadCharacter,populationGrid}.ts`, `src/engine/drives/**`, `src/features/drives/**` |
+| **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/{driveDiscovery,driveLoops,driveHelpers,loopDetours,roadCharacter,populationGrid}.ts`, `src/engine/drives/**`, `src/features/drives/**` |
 
 When assigned a workstream:
 - Edit only your owned paths; keep existing exported signatures and treat shared contracts as read-only (list any needed optional contract field additions in your final report).
