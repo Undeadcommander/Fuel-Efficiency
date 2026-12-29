@@ -117,6 +117,8 @@ SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea
 ## Accounts & sync
 
 Code: `src/features/account/`, `server/routes/account.ts`, D1 / local node:sqlite. Google Identity Services sign-in, opaque 30-day Bearer session tokens (stored hashed, extended with use), compare-and-set saved/driven drives & settings sync.
+The Google picture's URL comes only with the sign-in answer and is kept in the device's session, never in D1; the browser loads it from
+`lh3.googleusercontent.com` (the only host `googleAuth.ts` and the CSP allow). A session from before that shows the initial until the next sign-in.
 
 ## Conditions & risk
 

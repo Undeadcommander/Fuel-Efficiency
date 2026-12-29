@@ -147,7 +147,8 @@ authRouter.post('/google', async (req, res) => {
   const now = Date.now();
   const user = await upsertGoogleUser(db, identity, now);
   const session = await createSession(db, user.id, now);
-  res.json({ ...session, user } satisfies SignInResponse);
+  // The picture is passed on, not stored.
+  res.json({ ...session, user: { ...user, picture: identity.picture } } satisfies SignInResponse);
 });
 
 authRouter.post('/dev', async (req, res) => {

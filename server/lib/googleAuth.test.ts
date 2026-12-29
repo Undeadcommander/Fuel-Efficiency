@@ -20,6 +20,13 @@ describe('verifyGoogleIdToken', () => {
     expect(id).toEqual({ sub: '1234567890', email: 'driver@example.com', emailVerified: true, name: 'Dana Driver' });
   });
 
+  it('passes on the picture only from Google’s picture host', async () => {
+    const picture = async (p: unknown) => (await verify(await g.sign(googleClaims(NOW, { picture: p })))).picture;
+    expect(await picture('https://lh3.googleusercontent.com/a/abc=s96-c')).toBe('https://lh3.googleusercontent.com/a/abc=s96-c');
+    for (const bad of ['http://lh3.googleusercontent.com/a', 'https://lh3.googleusercontent.com.evil.example/a', 'https://evil.example/a', 'javascript:alert(1)', 'nope', 7, undefined])
+      expect(await picture(bad)).toBeUndefined();
+  });
+
   it('accepts the bare issuer and an aud list containing our client', async () => {
     const id = await verify(await g.sign(googleClaims(NOW, { iss: 'accounts.google.com', aud: ['x', TEST_CLIENT_ID] })));
     expect(id.sub).toBe('1234567890');

@@ -247,6 +247,25 @@ describe('fuel-log correction', () => {
   });
 });
 
+describe('a car saved before provenance was recorded', () => {
+  const log = [1, 2, 3].map(() => entry(300, 10, 33));
+  it.each<[string, Parameters<typeof tuneVehicle>[1], FuelLogEntry[]?]>([
+    ['three fill-ups', undefined, log],
+    ['a tire change', { tires: 'winter' }],
+    ['a feature answer', { ecoMode: true }],
+  ])('keeps its rated advice after %s', (_what, tuning, entries) => {
+    const epa = { ...epaCar(), provenance: undefined };
+    for (const old of [CIVIC_2020, epa]) {
+      const before = vehicleConfidence(old);
+      expect(before.label).toMatch(/^Based on /);
+      const once = tuneVehicle(old, tuning, entries);
+      expect(vehicleConfidence(once)).toMatchObject({ tier: 1, label: before.label });
+      // Tuned again, as on every later change.
+      expect(vehicleConfidence(tuneVehicle(once, tuning, entries))).toMatchObject({ tier: 1, label: before.label });
+    }
+  });
+});
+
 describe('feature answers', () => {
   it('keeps Eco and Sport separate', () => {
     const v = tuneVehicle(epaCar(), { ecoMode: true, sportMode: false });

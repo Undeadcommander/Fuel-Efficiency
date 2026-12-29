@@ -3,6 +3,7 @@
  * account). The sign-in dialog also opens from actions that need an account (useSessionStore.openPanel(reason)).
  */
 import { useEffect, useId, useRef, useState } from 'react';
+import type { AccountUser } from '../../shared/api';
 import { useExit } from '../../shell/useExit';
 import { useSyncStatus, flushAccountSync } from './accountSync';
 import { disableGoogleAutoSelect, preconnectGoogleIdentity, renderGoogleButton } from './googleIdentity';
@@ -16,6 +17,20 @@ const isDarkTheme = () => {
 };
 
 const initialOf = (name: string | undefined, email: string) => (name?.trim() || email).charAt(0).toUpperCase();
+
+/** The Google account's picture, or the initial without one (also when it does not load). */
+function Avatar({ user }: { user: AccountUser }) {
+  const [failed, setFailed] = useState<string>();
+  if (user.picture && user.picture !== failed)
+    return (
+      <img className="account-avatar" src={user.picture} alt="" width={34} height={34} referrerPolicy="no-referrer" onError={() => setFailed(user.picture)} />
+    );
+  return (
+    <span className="account-avatar" aria-hidden="true">
+      {initialOf(user.name, user.email)}
+    </span>
+  );
+}
 
 /** The control and its dialogs together, for places that need only one of each. */
 export function AccountMenu() {
@@ -131,9 +146,7 @@ function SignedInMenu() {
         aria-label={`Account: ${user.name ?? user.email}`}
         onClick={() => setOpen((o) => !o)}
       >
-        <span className="account-avatar" aria-hidden="true">
-          {initialOf(user.name, user.email)}
-        </span>
+        <Avatar user={user} />
         <span className="account-trigger-name">{user.name?.split(' ')[0] ?? 'Account'}</span>
       </button>
       {panel.shown && (

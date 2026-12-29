@@ -79,7 +79,10 @@ function loadSession(): Session | null {
     }
     const u = s.user as Partial<AccountUser> | undefined;
     if (!u || typeof u.id !== 'string' || typeof u.email !== 'string') return null;
-    return { token: s.token, expiresAt: s.expiresAt, user: { id: u.id, email: u.email, ...(typeof u.name === 'string' ? { name: u.name } : {}) } };
+    const user: AccountUser = { id: u.id, email: u.email };
+    if (typeof u.name === 'string') user.name = u.name;
+    if (typeof u.picture === 'string') user.picture = u.picture;
+    return { token: s.token, expiresAt: s.expiresAt, user };
   } catch {
     return null;
   }

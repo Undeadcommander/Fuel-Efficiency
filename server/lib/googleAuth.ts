@@ -18,6 +18,8 @@ export interface GoogleIdentity {
   email: string;
   emailVerified: boolean;
   name?: string;
+  /** https URL on Google's picture host. */
+  picture?: string;
 }
 
 export class GoogleTokenError extends Error {
@@ -96,6 +98,15 @@ function decodePart(s: string): Record<string, unknown> {
   throw new GoogleTokenError('Malformed token');
 }
 
+/** Only this host is allowed by the site's CSP (img-src in public/_headers). */
+const PICTURE_ORIGIN = 'https://lh3.googleusercontent.com';
+
+function pictureUrl(x: unknown): string | undefined {
+  if (typeof x !== 'string' || x.length > 2_048 || !URL.canParse(x)) return undefined;
+  const url = new URL(x);
+  return url.origin === PICTURE_ORIGIN ? url.href : undefined;
+}
+
 export async function verifyGoogleIdToken(
   token: string,
   opts: { clientId: string; now?: number; keys?: GoogleKeySource },
@@ -133,5 +144,6 @@ export async function verifyGoogleIdToken(
     email: c.email,
     emailVerified: c.email_verified === true || c.email_verified === 'true',
     name: typeof c.name === 'string' && c.name.trim() ? c.name.trim().slice(0, 200) : undefined,
+    picture: pictureUrl(c.picture),
   };
 }

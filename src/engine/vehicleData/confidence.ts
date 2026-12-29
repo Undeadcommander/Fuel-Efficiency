@@ -120,6 +120,12 @@ export function archetypeOf(v: VehicleProfile): Archetype {
   };
 }
 
+/**
+ * Where the car's values came from. Undefined for a car saved before that was recorded: tuning one that can't be rebuilt
+ * records only the owner's part (`features`, `realWorld`), which says nothing about its ratings.
+ */
+const provenanceOf = (v: VehicleProfile) => (v.provenance?.ratings === undefined ? undefined : v.provenance);
+
 const KNOWN_POWER: readonly ProvenanceSource[] = ['vin', 'owner', 'epa', 'learned'];
 const OWNER_MASS: readonly ProvenanceSource[] = ['owner', 'learned'];
 const article = (word: string) => (/^[aeiou]/i.test(word) ? 'an' : 'a');
@@ -128,7 +134,7 @@ const epaRated = (v: VehicleProfile) => ratingSource(v) === 'epa';
 /** Who the car's MPG ratings come from, for labels: EPA, the owner, or an estimate. */
 export type RatingSource = 'epa' | 'owner' | 'estimated';
 export function ratingSource(v: VehicleProfile): RatingSource {
-  const p = v.provenance;
+  const p = provenanceOf(v);
   if (!p) return v.epa ? 'epa' : v.assumptions.some((a) => a.startsWith('Ratings:')) ? 'estimated' : 'owner';
   if (p.ratings === 'epa') return 'epa';
   return p.ratings === 'owner' || p.ratings === 'learned' || p.ratings === 'derived' ? 'owner' : 'estimated';
@@ -140,9 +146,9 @@ export const ratingWord = (v: VehicleProfile) => ({ epa: 'EPA', owner: 'rated', 
 const isManual = (v: VehicleProfile) => v.selection.source === 'manual' || !v.epa;
 
 function tierOf(v: VehicleProfile): Tier {
-  const p = v.provenance;
+  const p = provenanceOf(v);
   if (!p) return 1; // saved before provenance existed, or a hand-made fixture
-  if (p.powertrain === 'derived' || p.ratings === 'class-default' || p.ratings === undefined) return 0;
+  if (p.powertrain === 'derived' || p.ratings === 'class-default') return 0;
   const powerKnown = p.peakPowerKw !== undefined && KNOWN_POWER.includes(p.peakPowerKw);
   const massKnown = p.massKg !== undefined && OWNER_MASS.includes(p.massKg);
   // Design doc: known power plus owner-confirmed weight *or* features ("Tune for my car").
@@ -152,7 +158,7 @@ function tierOf(v: VehicleProfile): Tier {
 }
 
 function labelFor(v: VehicleProfile, tier: Tier, archetype: Archetype): string {
-  const p = v.provenance;
+  const p = provenanceOf(v);
   if (tier === 0) {
     const general = `General advice for ${article(archetype.noun)} ${archetype.noun}`;
     return p?.powertrain === 'derived' ? `New powertrain type: ${general.charAt(0).toLowerCase()}${general.slice(1)}` : general;
@@ -166,7 +172,7 @@ function labelFor(v: VehicleProfile, tier: Tier, archetype: Archetype): string {
 }
 
 function upgradeFor(v: VehicleProfile, tier: Tier): UpgradeAction | undefined {
-  const p = v.provenance;
+  const p = provenanceOf(v);
   if (!p) return undefined;
   const manual = isManual(v);
   if (tier === 0) {

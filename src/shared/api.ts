@@ -166,6 +166,8 @@ export interface AccountUser {
   id: string;
   email: string;
   name?: string;
+  /** The Google account's picture (URL). Only in the sign-in answer: the device keeps it, the server does not. */
+  picture?: string;
 }
 
 /** POST /api/auth/google {credential} (and POST /api/auth/dev {email} in local development). */

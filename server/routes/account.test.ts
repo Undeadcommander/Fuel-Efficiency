@@ -85,6 +85,12 @@ describe('Google sign-in', () => {
     expect(((await me.json()) as { user: { id: string } }).user.id).toBe(a.user.id);
   });
 
+  it('hands the picture to the device without storing it', async () => {
+    const picture = 'https://lh3.googleusercontent.com/a/abc=s96-c';
+    expect((await signIn({ picture })).user.picture).toBe(picture);
+    expect(JSON.stringify(await db.all('SELECT * FROM users'))).not.toContain('googleusercontent');
+  });
+
   it('stores only a hash of the token', async () => {
     const a = await signIn();
     const rows = await db.all<{ token_hash: string }>('SELECT token_hash FROM sessions');

@@ -26,6 +26,9 @@
   font-weight: 700;
   font-size: 0.85rem;
 }
+img.account-avatar {
+  object-fit: cover;
+}
 .account-trigger-name {
   max-width: 10ch;
   overflow: hidden;
@@ -77,9 +80,14 @@
   position: relative;
   z-index: 1;
   border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
   background: var(--surface);
   box-shadow: var(--shadow-sm);
   transform: none;
+}
+/* Inside the button: around it, the neck would cover a part of the ring. */
+.topbar:not(.is-narrow) .account-trigger[aria-expanded='true']:focus-visible {
+  outline-offset: -5px;
 }
 .topbar:not(.is-narrow) .account-trigger[aria-expanded='true']::before {
   content: '';
@@ -93,11 +101,11 @@
 .topbar:not(.is-narrow) .account-trigger[aria-expanded='true']::after {
   content: '';
   position: absolute;
-  top: calc(100% + 1px);
+  top: calc(100% + var(--edge) - 7px);
   left: -9px;
   width: 8px;
-  height: var(--edge);
-  background: radial-gradient(circle 8px at 0 50%, transparent 7.5px, var(--surface) 8px);
+  height: 8px;
+  background: radial-gradient(circle 8px at 0 0, transparent 7.5px, var(--surface) 8px);
 }
 @media (prefers-reduced-motion: reduce) {
   .account-panel {

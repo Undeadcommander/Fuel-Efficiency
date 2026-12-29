@@ -75,6 +75,18 @@ describe('AccountMenu', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('shows the Google picture, and the initial when it does not load', () => {
+    useSessionStore.setState({ session: { ...SESSION, user: { ...SESSION.user, picture: 'https://lh3.googleusercontent.com/a/abc' } } });
+    render(<AccountMenu />);
+    const button = screen.getByRole('button', { name: 'Account: Dana Driver' });
+    const img = button.querySelector('img')!;
+    expect(img).toHaveAttribute('src', 'https://lh3.googleusercontent.com/a/abc');
+    expect(img).toHaveAttribute('referrerpolicy', 'no-referrer');
+    fireEvent.error(img);
+    expect(button.querySelector('img')).toBeNull();
+    expect(button).toHaveTextContent('DDana');
+  });
+
   it('signs out from the account menu', async () => {
     useSessionStore.setState({ session: SESSION });
     render(<AccountMenu />);
