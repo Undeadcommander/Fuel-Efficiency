@@ -108,7 +108,8 @@ SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea
          sections for conditions, fit, stretches, tips and maps. Road preferences and risk importance replace the list
          (PreferencesPane); the area form goes away after a search (Change area). Tabs: Nearby / Your drives.
          DriveStrip under the map shows the picked drive's heights. Phone: a sheet, where a picked drive is a page with its strip.
-     "Plan this drive" → store.planDrive(drive): exact path as fixedPath → route step → drive plan
+     "Plan this drive" → store.planDrive(drive): reuses the drive's own path and heights (kept as fixedPath) → drive plan;
+         only a problem (no planner, no car, outside the US) goes through the route step
 ```
 
 ## Accounts & sync
@@ -167,7 +168,7 @@ One-line guide to server-side modules not detailed above (all under `server/lib/
 - `osmControlRules.ts`: Single source of truth for OSM stop-sign/light tag filters, classification, and way trimming shared by `controlTiles.ts`, `trafficControls/`, and `scripts/lib/controlTiles/tiles.ts` (rule changes require rebuilding control tiles).
 - `trafficControls/`: Overpass fallback client (`overpass.ts`), spatial corridor index & chunk/edge cache (`corridor.ts`), span/query/response parsing (`parse.ts`), route matching (`match.ts`), and enrichment orchestration (`orchestrate.ts`), re-exported from `index.ts`.
 - `controlTileCodec.ts`: Compact delta-encoded JSON codec and typed-array packer for control tiles (`scripts/build-control-tiles.ts` gzips compact JSON; `controlTiles.ts` unpacks JSON into typed arrays); read when changing tile serialization or memory layout.
-- `routingShared.ts` (re-exporting `routingShared/{breaker,http,cache,pacer,labels,geometry,sections,estimates}.ts`): Shared HTTP timeout/retry, circuit breaker, `TtlLru`, `SharedInflight`, pacing, road labels, geometry, and fuel helpers for routing providers (never logs URLs with keys); read before touching provider HTTP or caching.
+- `routingShared.ts` (re-exporting `routingShared/{breaker,http,cache,pacer,labels,geometry,sections,estimates}.ts`): Shared HTTP with time-outs (one attempt; TomTom's single retry is in `calculateRoute`, `tomtom.ts`), circuit breaker, `TtlLru`, `SharedInflight`, pacing, road labels, geometry, and fuel helpers for routing providers (never logs URLs with keys); read before touching provider HTTP or caching.
 - `routePlanner.ts`: Multi-provider route planning (`planRoutes`, TomTom → Valhalla → OSRM → synthetic fallback, elevation/control enrichment, `NoRouteError`, `partialResponse`); called by `server/routes/routing.ts`.
 - `valhalla.ts`: Optional keyless Valhalla `/route` adapter (`VALHALLA_BASE_URL`); read when changing fallback routing or Valhalla support.
 - `terrarium.ts`: AWS Open Data Terrarium DEM tile fetcher and 96-tile decimeter cache (shares PNG decoder with `src/shared/terrariumPng.ts`); read when changing route elevation.
