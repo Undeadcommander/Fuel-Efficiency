@@ -43,6 +43,7 @@ import {
   withCachedEnrichment,
 } from './enrichmentCache';
 import { isUsableVehicle, mergePersisted } from './persistedSettings';
+import { buildTrafficNotice, mergeFlavorResponse, roadOf, type TrafficNotice } from './planDecisions';
 import { clearSessionRouteCache, getSessionCached, sessionCacheKey, setSessionCached } from './routeCache';
 import { loadDrivePlanView } from '../lazyScreens';
 import { morphSoon } from '../shell/morph';
@@ -118,11 +119,7 @@ export interface RequestSignature {
   thrill: 'off' | 'normal' | 'high';
 }
 
-export interface TrafficNotice {
-  at: string;
-  message: string;
-  kind: 'route-changed' | 'delay-changed' | 'info';
-}
+export type { TrafficNotice };
 
 const PLAN_SETTINGS = ['vehicle', 'style', 'prices', 'signals', 'departAt'] as const;
 
@@ -391,10 +388,6 @@ const STYLE_ROUTES_WAIT_MS = 1500;
 
 /** Ends that wait now; set only while a plan waits for its style's routes. */
 let settleStyle: (() => void) | undefined;
-
-/** Identity that survives refetches (provider route ids change every call). */
-const roadOf = (r: RouteCandidate) => `${r.flavor}|${r.label}`;
-const routeKey = (s: ScoredRoute | undefined) => (s ? roadOf(s.route) : '');
 
 const SHAPE_POINTS = 9;
 /** Points at even distances along a route: enough to know its road again among other routes. */
@@ -1013,7 +1006,6 @@ export const useAppStore = create<AppState>()(
         const controller = job.controller;
         inflight = controller;
         inflightSig = activeReqSig;
-        const prevBest = curBefore.scored[0];
         set({ routes: { ...curBefore, status: 'loading', streaming: false, error: undefined } });
 
         // Progressive rendering: show (and start enriching) each route the moment it is streamed.
@@ -1101,19 +1093,12 @@ export const useAppStore = create<AppState>()(
           if (planInputsKey(get()) !== inputsKey) return settleSuperseded();
 
           // When fetching only an incremental flavor (e.g. ['thrilling']), merge it with existing eco/fastest candidates.
-          let response = fetched;
-          const existing = get().routes.response;
-          if (flavors && flavors.length > 0 && existing && get().routes.inputsKey === inputsKey) {
-            const replaced = new Set(flavors);
-            const fetchedIds = new Set(fetched.candidates.map((c) => c.id));
-            const keptExisting = existing.candidates.filter((c) => !replaced.has(c.flavor) && !fetchedIds.has(c.id));
-            const merged = [...keptExisting, ...fetched.candidates];
-            response = {
-              ...fetched,
-              candidates: merged,
-              warnings: [...new Set([...existing.warnings, ...fetched.warnings])],
-            };
-          }
+          const existingRoutes = get().routes;
+          const response = mergeFlavorResponse(fetched, existingRoutes.response, {
+            flavors,
+            sameInputs: existingRoutes.inputsKey === inputsKey,
+            existingPartial: existingRoutes.partial,
+          });
           // Re-read everything the user may have changed while the request was in flight or being planned
           // (style slider, prices, a route they picked) so a late response never reverts it.
           const make = () => {
@@ -1135,51 +1120,19 @@ export const useAppStore = create<AppState>()(
               if (candidates[i] !== c) for (const w of getEnrichment(enrichmentKey(c, activeDepartAt))?.warnings ?? []) enrichWarnings.add(w);
             });
             const shown: RouteResponse = { ...response, candidates, warnings: [...enrichWarnings] };
-            const best = scored[0];
             const picked = now.routes.streaming || isRefresh ? now.routes.userSelected : Boolean(wanted?.picked);
             const keep = preferRouteId !== undefined ? scored.find((s) => s.route.id === preferRouteId) : undefined;
-
-            // A new (non-refresh) plan starts with a clean slate.
-            let trafficNotice: TrafficNotice | undefined = isRefresh ? now.trafficNotice : undefined;
-            if (isRefresh && !silent && prevBest && best) {
-              const at = new Date().toISOString();
-              const completeness = (r: ScoredRoute['route'] | undefined) =>
-                r?.trafficControls === undefined ? 'none' : (r.trafficControlsUnknownSpans?.length ?? 0) > 0 ? 'partial' : 'full';
-              const hadControls = (s: ScoredRoute) => completeness(curBefore.scored.find((o) => routeKey(o) === routeKey(s))?.route);
-              const hasControls = (s: ScoredRoute) => completeness(scored.find((o) => routeKey(o) === routeKey(s))?.route);
-              const controlsChanged = [best, prevBest].some((s) => hadControls(s) !== hasControls(s));
-              const was = curBefore.inputsKey === inputsKey ? curBefore.scored.find((s) => s.route.id === curBefore.selectedRouteId) : undefined;
-              if (was && !keep && routeKey(was) !== routeKey(best)) {
-                trafficNotice = {
-                  at,
-                  kind: 'route-changed',
-                  message: `"${was.route.label}" is no longer among the routes. Your plan is now on "${best.route.label}".`,
-                };
-              } else if (routeKey(best) !== routeKey(prevBest) && controlsChanged) {
-                trafficNotice = {
-                  at,
-                  kind: 'info',
-                  message: `Stop-sign and traffic-light data updated: "${best.route.label}" is now the best route for your style${keep && routeKey(keep) !== routeKey(best) ? ` (you're still on "${keep.route.label}"; tap it to switch)` : ''}.`,
-                };
-              } else if (routeKey(best) !== routeKey(prevBest)) {
-                trafficNotice = {
-                  at,
-                  kind: 'route-changed',
-                  message: `Traffic changed: "${best.route.label}" is now the best route for your style${keep && routeKey(keep) !== routeKey(best) ? ` (you're still on "${keep.route.label}"; tap it to switch)` : ''}.`,
-                };
-              } else {
-                const shownNow = keep ?? best;
-                const before = curBefore.scored.find((s) => s.route.id === curBefore.selectedRouteId) ?? prevBest;
-                const delta = routeKey(shownNow) === routeKey(before) ? shownNow.route.trafficDelayS - before.route.trafficDelayS : 0;
-                if (Math.abs(delta) >= 120) {
-                  trafficNotice = {
-                    at,
-                    kind: 'delay-changed',
-                    message: `Traffic ${delta > 0 ? 'worsened' : 'eased'}: ${Math.round(Math.abs(delta) / 60)} min ${delta > 0 ? 'more' : 'less'} delay on "${shownNow.route.label}". Your drive plan was updated.`,
-                  };
-                }
-              }
-            }
+            const trafficNotice = buildTrafficNotice({
+              isRefresh,
+              silent,
+              existingNotice: now.trafficNotice,
+              prevScored: curBefore.scored,
+              prevSelectedRouteId: curBefore.selectedRouteId,
+              prevInputsKey: curBefore.inputsKey,
+              inputsKey,
+              scored,
+              keep,
+            });
 
             const needEnrich = canTwoPhase ? candidates.filter((c) => needsEnrichment(c, activeDepartAt)) : [];
             if (!needEnrich.length && now.vehicle?.id === activeVehicle.id) setSessionCached(activeSKey, shown, activeReqSig);
