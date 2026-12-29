@@ -42,7 +42,7 @@ import {
   useEnrichmentStatus,
   withCachedEnrichment,
 } from './enrichmentCache';
-import { isUsableVehicle, mergePersisted } from './persistedSettings';
+import { isUsableVehicle, mergePersisted, pickSavedAppSettings, SAVED_APP_SETTING_KEYS, type SavedAppSettings } from './persistedSettings';
 import { buildTrafficNotice, mergeFlavorResponse, roadOf, type TrafficNotice } from './planDecisions';
 import { clearSessionRouteCache, getSessionCached, sessionCacheKey, setSessionCached } from './routeCache';
 import { loadDrivePlanView } from '../lazyScreens';
@@ -226,7 +226,7 @@ export function thinPath(path: readonly LatLng[], max = MAX_DRIVE_PATH_POINTS): 
   return out;
 }
 
-export { clearEnrichmentCache, clearSessionRouteCache, controlsMissing, DEFAULT_PRICES, enrichmentKey, geometryKey, isUsableVehicle, useEnrichmentStatus };
+export { clearEnrichmentCache, clearSessionRouteCache, controlsMissing, DEFAULT_PRICES, enrichmentKey, geometryKey, isUsableVehicle, SAVED_APP_SETTING_KEYS, useEnrichmentStatus };
 
 let inflight: AbortController | undefined;
 let inflightSig: RequestSignature | undefined;
@@ -1415,7 +1415,7 @@ export const useAppStore = create<AppState>()(
           };
         }
       }),
-      partialize: (s) => ({ vehicle: s.vehicle, style: s.style, prices: s.prices, signals: s.signals, trafficAutoRefresh: s.trafficAutoRefresh }),
+      partialize: (s) => pickSavedAppSettings(s),
       // Saved data from an older build (or a corrupted entry) must never white-screen the app.
       merge: (persisted, current) => mergePersisted(persisted, current),
     },
@@ -1509,9 +1509,8 @@ useOwnerData.subscribe(refreshOwnerData);
 refreshOwnerData();
 
 /** The app settings that sync with an account: exactly the fields saved on this device. */
-export function savedAppSettings(): Pick<AppState, 'vehicle' | 'style' | 'prices' | 'signals' | 'trafficAutoRefresh'> {
-  const s = useAppStore.getState();
-  return { vehicle: s.vehicle, style: s.style, prices: s.prices, signals: s.signals, trafficAutoRefresh: s.trafficAutoRefresh };
+export function savedAppSettings(): SavedAppSettings {
+  return pickSavedAppSettings(useAppStore.getState());
 }
 
 /**

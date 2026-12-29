@@ -2,7 +2,7 @@
  * Wires the settings sync engine to the app's real stores and the session. Started once from main.tsx; it does
  * nothing until someone signs in.
  */
-import { applySavedAppSettings, savedAppSettings, useAppStore } from '../../state/store';
+import { applySavedAppSettings, SAVED_APP_SETTING_KEYS, savedAppSettings, useAppStore } from '../../state/store';
 import { applySavedOwnerData, savedOwnerData, useOwnerData } from '../../state/ownerData';
 import { savedSafety, useSafetyStore } from '../drives/conditions/safetyStore';
 import { savedDrivePrefs, usePreferencesStore } from '../drives/preferencesStore';
@@ -18,7 +18,7 @@ export const SYNCED_DOCS: readonly SyncedDoc[] = [
     snapshot: savedAppSettings,
     parts: () => {
       const s = useAppStore.getState();
-      return [s.vehicle, s.style, s.prices, s.signals, s.trafficAutoRefresh];
+      return SAVED_APP_SETTING_KEYS.map((k) => s[k]);
     },
     apply: applySavedAppSettings,
     subscribe: (cb) => useAppStore.subscribe(cb),

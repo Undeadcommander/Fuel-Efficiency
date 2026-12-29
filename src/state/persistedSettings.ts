@@ -17,6 +17,22 @@ interface PersistedSettingsSlice {
   trafficAutoRefresh: boolean;
 }
 
+/**
+ * Single source of truth for the persisted and account-synced app settings.
+ * Adding a key here updates Zustand `partialize`, `savedAppSettings()`, and
+ * `accountSync.ts` change tracking (`parts`). Also add its validation in
+ * `mergePersisted()` and apply line in `applySavedAppSettings()`.
+ */
+export const SAVED_APP_SETTING_KEYS = ['vehicle', 'style', 'prices', 'signals', 'trafficAutoRefresh'] as const;
+type SavedAppSettingKey = (typeof SAVED_APP_SETTING_KEYS)[number];
+export type SavedAppSettings = Pick<PersistedSettingsSlice, SavedAppSettingKey>;
+
+export function pickSavedAppSettings<T extends SavedAppSettings>(s: T): SavedAppSettings {
+  const out = {} as Record<SavedAppSettingKey, unknown>;
+  for (const k of SAVED_APP_SETTING_KEYS) out[k] = s[k];
+  return out as SavedAppSettings;
+}
+
 /** Structural sanity check for a persisted VehicleProfile (bad physics can hang the engines). */
 export function isUsableVehicle(v: unknown): v is VehicleProfile {
   if (!v || typeof v !== 'object') return false;
