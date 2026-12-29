@@ -78,14 +78,14 @@ export function settleIfStopped(map: L.Map): void {
     options once, when it is made, so these two points stay the same objects and change in place. */
 export const PopupRoom = createContext<{ autoPanPaddingTopLeft: L.Point; autoPanPaddingBottomRight: L.Point } | undefined>(undefined);
 
-export interface Viewport {
+interface Viewport {
   zoom: number;
   bounds?: Bounds;
 }
 
-export const ViewportContext = createContext<Viewport>({ zoom: 12 });
+const ViewportContext = createContext<Viewport>({ zoom: 12 });
 
-export function readViewport(map: L.Map): { zoom: number; bounds?: Bounds } {
+function readViewport(map: L.Map): { zoom: number; bounds?: Bounds } {
   try {
     const zoom = map.getZoom();
     const b = map.getBounds();

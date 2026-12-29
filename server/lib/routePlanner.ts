@@ -3,7 +3,8 @@
  *
  * Provider chain: TomTom (live/predicted traffic, eco/fastest/thrilling) ->
  * Valhalla (if configured) -> public OSRM + simulated traffic -> synthetic
- * straight-line estimate. Every provider gets elevation and OSM traffic
+ * straight-line estimate. Every fallback adds a plain-English warning; the
+ * endpoint never crashes. Every provider gets elevation and OSM traffic
  * controls unless `skipEnrich` is set.
  */
 import { createHash } from 'node:crypto';
