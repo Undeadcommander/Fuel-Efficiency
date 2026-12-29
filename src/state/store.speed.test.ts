@@ -292,6 +292,23 @@ describe('the route on screen stays', () => {
     expect(app().plan?.routeId).toBe(again.first.id);
   });
 
+  it('when planning is cancelled, or a refresh fails', async () => {
+    const { first, send } = await streamed();
+    send(first);
+    await flush();
+    app().cancelPlanning();
+    expect(app().routes).toMatchObject({ status: 'ready', unsettled: false });
+
+    const again = await streamed();
+    again.send(again.first);
+    await flush();
+    await again.finish();
+    expect(app().routes.unsettled).toBe(true);
+    routesMock.mockRejectedValueOnce(new Error('offline'));
+    await app().planRoutes({ isRefresh: true });
+    expect(app().routes).toMatchObject({ status: 'ready', unsettled: false, refreshError: 'offline' });
+  });
+
   it('when the full answer has it under another name', async () => {
     const { full, first, send, finish } = await streamed();
     send(first);

@@ -836,7 +836,7 @@ export const useAppStore = create<AppState>()(
           inflight?.abort();
           inflight = undefined;
           inflightSig = undefined;
-          set({ routes: { ...get().routes, status: 'error', streaming: false, error } });
+          set({ routes: { ...get().routes, status: 'error', streaming: false, unsettled: false, error } });
         };
         if (!isRefresh) startToRelocate = undefined; // planned from: the start is the user's now
         // The changed trip is planned now, also by a refresh of the old plan.
@@ -861,7 +861,7 @@ export const useAppStore = create<AppState>()(
           const loadGuard = new AbortController();
           inflight = loadGuard;
           inflightSig = reqSig;
-          set({ routes: { ...before, status: 'loading', streaming: false, error: undefined } });
+          set({ routes: { ...before, status: 'loading', streaming: false, unsettled: false, error: undefined } });
           try {
             engine = await loadPlanEngine();
           } catch (err) {
@@ -897,7 +897,7 @@ export const useAppStore = create<AppState>()(
             inflightSig = undefined;
             const cur = get().routes;
             if (cur.status === 'loading' || cur.streaming) {
-              set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', streaming: false } });
+              set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', streaming: false, unsettled: false } });
             }
             return;
           }
@@ -982,7 +982,7 @@ export const useAppStore = create<AppState>()(
             inflight = working;
             inflightSig = activeReqSig;
             // `streaming` was the previous request's, which ends here.
-            set({ routes: { ...curBefore, status: 'loading', streaming: false, error: undefined } });
+            set({ routes: { ...curBefore, status: 'loading', streaming: false, unsettled: false, error: undefined } });
             try {
               await pending;
             } catch (err) {
@@ -1018,7 +1018,7 @@ export const useAppStore = create<AppState>()(
         const controller = job.controller;
         inflight = controller;
         inflightSig = activeReqSig;
-        set({ routes: { ...curBefore, status: 'loading', streaming: false, error: undefined } });
+        set({ routes: { ...curBefore, status: 'loading', streaming: false, unsettled: false, error: undefined } });
 
         // Progressive rendering: show (and start enriching) each route the moment it is streamed.
         const provisional: RouteCandidate[] = [];
@@ -1094,7 +1094,7 @@ export const useAppStore = create<AppState>()(
           if (inflight !== controller) return;
           const cur = get().routes;
           if (cur.status === 'loading' || cur.streaming) {
-            set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', streaming: false } });
+            set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', streaming: false, unsettled: false } });
           }
         };
 
@@ -1227,7 +1227,7 @@ export const useAppStore = create<AppState>()(
         inflight = undefined;
         inflightSig = undefined;
         const cur = get().routes;
-        set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', streaming: false, error: undefined } });
+        set({ routes: { ...cur, status: cur.response ? 'ready' : 'idle', streaming: false, unsettled: false, error: undefined } });
       },
 
       restyle: (opts) => {

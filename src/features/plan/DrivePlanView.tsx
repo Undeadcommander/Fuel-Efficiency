@@ -357,7 +357,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   const alerts = (
     <>
       <p className="sr-only" role="status">
-        {movedTo && `Now on a better route: ${movedTo}.`}
+        {movedTo && movedTo.id === plan?.routeId && `Now on a better route: ${movedTo.label}.`}
       </p>
       {comparing ? (
         <p className="muted plan-streaming" role="status" aria-live="polite">

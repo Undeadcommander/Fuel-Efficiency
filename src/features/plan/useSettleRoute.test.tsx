@@ -65,6 +65,10 @@ describe('useSettleRoute', () => {
     // A new ranking after that moves nothing.
     setRoutes({ scored: [...app().routes.scored].reverse() });
     expect(app().plan?.routeId).toBe(best);
+    // The user goes back: the note about the other route goes away.
+    act(() => app().selectRoute(worst));
+    expect(app().plan?.routeId).toBe(worst);
+    expect(screen.queryByText(/^Now on a better route/)).toBeNull();
   });
 
   it.each([

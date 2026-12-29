@@ -15,9 +15,9 @@ const isUnsettled = () => Boolean(useAppStore.getState().routes.unsettled);
 export function useSettleRoute(
   better: RouteCandidate | undefined,
   swapRoute: (id: string, after: (id: string) => void, stillWanted: () => boolean) => void,
-): { unsettled: boolean; movedTo?: string } {
+): { unsettled: boolean; movedTo?: { id: string; label: string } } {
   const unsettled = useAppStore((s) => Boolean(s.routes.unsettled));
-  const [movedTo, setMovedTo] = useState<string>();
+  const [movedTo, setMovedTo] = useState<{ id: string; label: string }>();
 
   useEffect(() => {
     if (!unsettled) return;
@@ -35,7 +35,7 @@ export function useSettleRoute(
   const id = better?.id;
   const label = better?.label;
   useEffect(() => {
-    if (unsettled && id) swapRoute(id, () => setMovedTo(label), isUnsettled);
+    if (unsettled && id && label) swapRoute(id, (shown) => setMovedTo({ id: shown, label }), isUnsettled);
   }, [unsettled, id, label, swapRoute]);
 
   return { unsettled, movedTo };
