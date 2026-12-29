@@ -58,4 +58,3 @@ export function hashString(s: string): string {
   }
   return (h >>> 0).toString(36);
 }
-
