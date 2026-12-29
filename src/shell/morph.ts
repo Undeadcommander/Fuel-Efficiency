@@ -5,7 +5,7 @@
  * Cross-fading pictures of the two there makes the bar and the map's buttons blink.
  */
 import { flushSync } from 'react-dom';
-import { NARROW_QUERY } from '../features/drives/useIsNarrow';
+import { NARROW_QUERY } from './useIsNarrow';
 
 /**
  * What moves is up to the CSS of each kind (`html[data-morph='…']` in TopBar.css):

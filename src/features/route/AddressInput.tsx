@@ -6,7 +6,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { searchAddresses } from './geocodeApi';
 import { clearRecentPlaces, matchingRecentPlaces, recentPlaces, rememberPlace, withRecentPlaces } from './recentPlaces';
-import { NARROW_QUERY } from '../drives/useIsNarrow';
+import { NARROW_QUERY } from '../../shell/useIsNarrow';
 import type { GeocodeResult } from '../../shared/api';
 import type { LatLng, Waypoint } from '../../shared/types';
 import { knownOutsideUs, useUsBoundary } from '../../shared/usBoundaryLazy';

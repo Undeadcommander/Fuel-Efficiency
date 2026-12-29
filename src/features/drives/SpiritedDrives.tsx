@@ -54,7 +54,7 @@ import { PreferencesPane } from './PreferencesPane';
 import { useMixes } from './presetState';
 import { useTransitionPrefs } from './useTransitionPrefs';
 import { useSameItems } from './renderStability';
-import { useIsNarrow } from './useIsNarrow';
+import { useIsNarrow } from '../../shell/useIsNarrow';
 import { adaptTips } from '../../engine/drives/safety/conditionTips';
 import { riskSegments } from '../../engine/drives/safety/segments';
 import { ConditionsPanel } from './conditions/ConditionsPanel';

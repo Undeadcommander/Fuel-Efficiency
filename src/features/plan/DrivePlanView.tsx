@@ -24,7 +24,7 @@ import { SheetCard, useSheet } from '../../shell/Sheet';
 import { scrollToRow } from './scrollToRow';
 import { useFloatingCards } from '../../shell/useFloatingCards';
 import { controlsMissing, isPlanStale, useAppStore } from '../../state/store';
-import { useIsNarrow } from '../drives/useIsNarrow';
+import { useIsNarrow } from '../../shell/useIsNarrow';
 import { OpenInMaps } from '../map/OpenInMaps';
 import { roadKey } from '../map/geometry';
 import { ScreenMap } from '../map/LazyRouteMap';

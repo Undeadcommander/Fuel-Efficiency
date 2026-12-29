@@ -6,7 +6,7 @@
 import { Suspense, useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { vehicleDisplayName } from '../engine/vehicleData/modelNames';
 import { AccountControl } from '../features/account/AccountMenu';
-import { useIsNarrow } from '../features/drives/useIsNarrow';
+import { useIsNarrow } from './useIsNarrow';
 import { BarDropdown, CarPanel, DrivesPanel, DrivesSummary, prefetchCar, prefetchStep, prefetchStyle, prefetchTrip, StyleSettings, TripPanel } from '../lazyScreens';
 import type { HealthResponse } from '../shared/api';
 import { shortPlace } from '../shared/placeName';

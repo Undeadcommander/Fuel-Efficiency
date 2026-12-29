@@ -15,7 +15,7 @@ import tzlookup from '@photostructure/tz-lookup';
 import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { compactRouteCandidate, compactRouteResponse, expandRouteCandidate, type WireRouteCandidate } from '../../src/shared/compactRoute';
-import { downsamplePath, pathLengthM } from '../../src/features/route/gpx';
+import { downsamplePath, pathLengthM } from '../../src/shared/path';
 import { TERRAIN_MAX_ZOOM, type ApiError, type ExportStopsResponseBody, type GeocodeResult, type ReverseGeocodeResult, type TileLayer, type TimeZoneResult } from '../../src/shared/api';
 import { makeSyntheticRoute } from '../../src/shared/fixtures/routes';
 import { haversineM, withCumulativeDistance } from '../../src/shared/geo';

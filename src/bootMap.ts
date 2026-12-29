@@ -4,7 +4,7 @@
  * public/opening-map/skip.js leaves it out from the start when the last visit (`OPENED_KEY`) says it would not help.
  */
 import { mapLeftOpening, mapPainted } from './features/map/mapDrawn';
-import { NARROW_QUERY } from './features/drives/useIsNarrow';
+import { NARROW_QUERY } from './shell/useIsNarrow';
 import { useAppStore } from './state/store';
 
 /** Leaflet fades its tiles in over 200 ms: until then the picture shows through them. */

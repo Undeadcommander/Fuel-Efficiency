@@ -13,7 +13,7 @@ import { api } from '../../../api/client';
 import { MAX_CONDITIONS_DRIVES, MAX_CONDITIONS_PATH_POINTS } from '../../../shared/api';
 import type { DriveArea, DriveConditionsDrive, DriveConditionsResponse, SpiritedDrive } from '../../../shared/types';
 import type { WeatherData } from '../../../engine/drives/safety/weather';
-import { downsamplePath } from '../../route/gpx';
+import { downsamplePath } from '../../../shared/path';
 import { areaAlerts, areaWeather, resetAreaWeather, type AreaFetch } from './areaWeather';
 import type { AlertsResult } from './weatherApi';
 

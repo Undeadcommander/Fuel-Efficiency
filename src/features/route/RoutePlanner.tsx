@@ -23,7 +23,7 @@ import { ScrollThumb } from '../../shell/ScrollThumb';
 import { SheetCard, useSheet, type SheetPlace } from '../../shell/Sheet';
 import { StyleControl } from '../../shell/StyleControl';
 import { takeRestoredStart, useAppStore } from '../../state/store';
-import { useIsNarrow } from '../drives/useIsNarrow';
+import { useIsNarrow } from '../../shell/useIsNarrow';
 import { ScreenMap } from '../map/LazyRouteMap';
 import { current, dragSlotPoint, LeavingField, placePoint, setSlotPoint, TripOptions, TripPoints, TripUndoNote, useTripForm } from './TripFields';
 import { useLocationGate } from './useLocationGate';

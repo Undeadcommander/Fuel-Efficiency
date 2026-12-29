@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SAMPLE_ECO_ROUTE, SAMPLE_FASTEST_ROUTE } from '../../shared/fixtures/routes';
 import type { Waypoint } from '../../shared/types';
-import { NARROW_QUERY } from '../drives/useIsNarrow';
+import { NARROW_QUERY } from '../../shell/useIsNarrow';
 import { cutDissolve, motionLoaded } from './motion';
 
 vi.mock('./mapEnv', async (orig) => ({

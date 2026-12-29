@@ -64,7 +64,7 @@ list retain arrival markers for awareness.
 
 ## Phone sheet
 
-- **Breakpoint:** Phone layout activates at ≤860px wide or on large landscape phones (`NARROW_QUERY` / `useIsNarrow`, mirrored in CSS media queries).
+- **Breakpoint:** Phone layout activates at ≤860px wide or on large landscape phones (`NARROW_QUERY` / `useIsNarrow` in `src/shell/useIsNarrow.ts`, mirrored in CSS media queries).
 - **Touch-driven sheet:** One sheet sits over the map with three heights (`useSheet` + `<SheetCard>` in `src/shell/Sheet.tsx`). Its height tracks what is visible and moves via touch events—never by scrolling a transparent scroller, which iOS rejects and Chrome emulation hides. `data-peek` marks what stays visible at the lowest snap; the sheet extends behind the on-screen keyboard and the map ignores viewport resizes while typing (`src/shell/typing.ts`).
 - **Layout & navigation:** The strip lives inside the sheet, and a picked drive or car section opens as an in-sheet page with a back control. From 600px wide the sheet becomes a left column. The second row holds one chip (routes, Draw an area) plus the map buttons.
 - **Phone motion:** Screen transitions capture nothing and wait for nothing: the sheet glides from the previous screen's height to the shared middle height, new content fades in (`fresh` in `Sheet.css`), and the bar and map buttons stay still. Far map jumps dissolve instead of zooming (`src/features/map/dissolve.ts`, loaded late through `motion.ts`).
@@ -197,7 +197,7 @@ Only applies when a brief assigns parallel workstreams; solo agents may edit any
 
 | Area | Paths |
 |---|---|
-| **Core / Shell** | `src/shell/**`, `src/lazyScreens.ts`, `src/shared/{types,api,style,units,geo,signals}.ts`, `src/shared/fixtures/**`, `src/state/**`, `src/api/client.ts`, `src/App.{tsx,css}`, `src/main.tsx`, `src/styles/**`, `server/{app,index,loadEnv}.ts`, `server/lib/populationGridData.ts`, `scripts/**`, configs, docs |
+| **Core / Shell** | `src/shell/**`, `src/lazyScreens.ts`, `src/shared/{types,api,style,units,geo,math,path,signals,priceDefaults,driveConstants}.ts`, `src/shared/fixtures/**`, `src/state/**`, `src/api/client.ts`, `src/App.{tsx,css}`, `src/main.tsx`, `src/styles/**`, `server/{app,index,loadEnv}.ts`, `server/routes/http.ts`, `server/lib/populationGridData.ts`, `scripts/**`, configs, docs |
 | **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/{fueleconomy,vpic}.ts`, `src/engine/{vehicleProfile,coach}.ts`, `src/engine/vehicleData/**`, `src/features/{vehicle,coach}/**` |
 | **B: Map, Routing & Traffic** | `server/routes/routing.ts`, `server/lib/{tomtom,osrm,elevation,simulatedTraffic,trafficControls,controlTiles,signalEstimates}.ts`, `src/shared/usBoundary*.ts`, `src/features/{map,route}/**` |
 | **C: Drive-plan engine** | `src/engine/{physics,routePlan,routeScoring}.ts`, `src/engine/cues/**`, `src/features/plan/**` |

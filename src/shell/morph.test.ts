@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NARROW_QUERY } from '../features/drives/useIsNarrow';
+import { NARROW_QUERY } from './useIsNarrow';
 import { morph, morphSoon } from './morph';
 
 type Doc = { startViewTransition?: unknown };

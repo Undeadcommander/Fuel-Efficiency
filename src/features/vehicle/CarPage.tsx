@@ -23,7 +23,7 @@ import { LaunchPanel } from '../coach/LaunchPanel';
 import { ScrollThumb } from '../../shell/ScrollThumb';
 import { StyleFeel } from '../../shell/StyleFeel';
 import { LevelBars, LevelTable } from '../coach/LevelBars';
-import { useIsNarrow } from '../drives/useIsNarrow';
+import { useIsNarrow } from '../../shell/useIsNarrow';
 import { goTo } from '../../shell/goTo';
 import { canMorph, morph } from '../../shell/morph';
 import { ScreenMap } from '../map/LazyRouteMap';

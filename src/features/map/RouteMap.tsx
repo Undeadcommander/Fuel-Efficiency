@@ -63,7 +63,7 @@ import {
   type Bounds,
 } from './geometry';
 import { prefetchDisallowed } from '../../lazyImport';
-import { NARROW_QUERY } from '../drives/useIsNarrow';
+import { NARROW_QUERY } from '../../shell/useIsNarrow';
 import { prefersReducedMotion, reducedMotionSetting, useIsDark, useMapProviders } from './mapEnv';
 import { mapPainted, markMapDrawn, markMapLeftOpening, markMapPainted, shownMap, type MapView } from './mapDrawn';
 import { keptView, keptViewUsed } from './keptView';
