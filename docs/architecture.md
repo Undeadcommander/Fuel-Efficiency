@@ -168,6 +168,7 @@ One-line guide to server-side modules not detailed above (all under `server/lib/
 - `trafficControls/`: Overpass fallback client (`overpass.ts`), spatial corridor index & chunk/edge cache (`corridor.ts`), span/query/response parsing (`parse.ts`), route matching (`match.ts`), and enrichment orchestration (`orchestrate.ts`), re-exported from `index.ts`.
 - `controlTileCodec.ts`: Compact delta-encoded JSON codec and typed-array packer for control tiles (`scripts/build-control-tiles.ts` gzips compact JSON; `controlTiles.ts` unpacks JSON into typed arrays); read when changing tile serialization or memory layout.
 - `routingShared.ts` (re-exporting `routingShared/{breaker,http,cache,pacer,labels,geometry,sections,estimates}.ts`): Shared HTTP timeout/retry, circuit breaker, `TtlLru`, `SharedInflight`, pacing, road labels, geometry, and fuel helpers for routing providers (never logs URLs with keys); read before touching provider HTTP or caching.
+- `routePlanner.ts`: Multi-provider route planning (`planRoutes`, TomTom → Valhalla → OSRM → synthetic fallback, elevation/control enrichment, `NoRouteError`, `partialResponse`); called by `server/routes/routing.ts`.
 - `valhalla.ts`: Optional keyless Valhalla `/route` adapter (`VALHALLA_BASE_URL`); read when changing fallback routing or Valhalla support.
 - `terrarium.ts`: AWS Open Data Terrarium DEM tile fetcher and 96-tile decimeter cache (shares PNG decoder with `src/shared/terrariumPng.ts`); read when changing route elevation.
 - `driveConditions.ts`: TomTom live incidents, fixed-path drive delays, and 48 h busyness model for `POST /api/drives/conditions`; read when changing spirited-drive traffic conditions.
@@ -202,7 +203,7 @@ Only applies when a brief assigns parallel workstreams; solo agents may edit any
 |---|---|
 | **Core / Shell** | `src/shell/**`, `src/lazyScreens.ts`, `src/shared/{types,api,style,units,geo,math,path,signals,priceDefaults,driveConstants}.ts`, `src/shared/fixtures/**`, `src/state/**`, `src/api/client.ts`, `src/App.{tsx,css}`, `src/main.tsx`, `src/styles/**`, `server/{app,index,loadEnv}.ts`, `server/routes/http.ts`, `server/lib/populationGridData.ts`, `scripts/**`, configs, docs |
 | **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/{fueleconomy,vpic}.ts`, `src/engine/{vehicleProfile,coach}.ts`, `src/engine/vehicleData/**`, `src/features/{vehicle,coach}/**` |
-| **B: Map, Routing & Traffic** | `server/routes/{routing,geocode,tiles}.ts`, `server/lib/{tomtom,osrm,elevation,simulatedTraffic,controlTiles,signalEstimates}.ts`, `server/lib/trafficControls/**`, `src/shared/usBoundary*.ts`, `src/features/{map,route}/**` |
+| **B: Map, Routing & Traffic** | `server/routes/{routing,geocode,tiles}.ts`, `server/lib/{routePlanner,tomtom,osrm,elevation,simulatedTraffic,controlTiles,signalEstimates}.ts`, `server/lib/trafficControls/**`, `src/shared/usBoundary*.ts`, `src/features/{map,route}/**` |
 | **C: Drive-plan engine** | `src/engine/{physics,routePlan,routeScoring}.ts`, `src/engine/cues/**`, `src/features/plan/**` |
 | **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/{driveDiscovery,loopDetours,roadCharacter,populationGrid}.ts`, `src/engine/drives/**`, `src/features/drives/**` |
 
