@@ -24,7 +24,9 @@ in-flight job); `?stream=1` streams each candidate as NDJSON so the first route 
 (`routes.streaming`); phase 2 (`/api/routes/enrich`) is cached client-side by route geometry (`src/state/enrichmentCache.ts`, session route cache in `src/state/routeCache.ts`, persisted-settings validation in `src/state/persistedSettings.ts`, pure planning decisions in `src/state/planDecisions.ts`, public helpers re-exported from `src/state/store.ts`) and requested selected-route
 first; planning runs in a Web Worker once that has loaded (`planOff` in the store, `src/engine/planWorker/`; at once on the
 main thread until then and in tests), so anything may change before its answer: `planOff` then plans again.
-The route on screen never swaps itself (`held` in the store): later routes, enrichment and traffic refreshes re-rank the list, and
+A new plan opens on the first route to arrive. In its first 3 s it moves by itself, once, to a better one as soon as the two can be compared,
+unless the user does anything first or it follows a reload (`routes.unsettled`, `src/features/plan/useSettleRoute.ts`). After that the route
+on screen never swaps itself (`held` in the store): later routes, enrichment and traffic refreshes re-rank the list, and
 `BetterRoute.tsx` offers the best one. Only a change of style, car or price picks the best again. The trip, step and road on
 screen survive a reload (`keepTripOnLeave`, session storage); the plan is made again on that road from the routes it had (`saveRoutesForReload`: same app version, car, style and trip, under an hour old), without asking the server, and a "Current location" start on the form is located again.
 Stop signs and lights come from our own US files (`server/lib/controlPacks.ts`, `npm run control-tiles`; see

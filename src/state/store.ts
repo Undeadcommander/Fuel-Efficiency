@@ -114,6 +114,8 @@ export interface RoutesState {
   fetchedFor?: RequestSignature;
   /** True while routes are still arriving: the response holds the candidates streamed so far (provisional). */
   streaming?: boolean;
+  /** The plan opened on the first route to arrive and nobody touched it yet: it may still move to a better one (useSettleRoute.ts). */
+  unsettled?: boolean;
   /** The response lacks routes that had not arrived when loading stopped or began again: never cached as an answer. */
   partial?: boolean;
 }
@@ -199,6 +201,8 @@ export interface AppState {
    */
   restyle: (opts?: { keepSelection?: boolean }) => void;
   selectRoute: (routeId: string) => void;
+  /** From here on the plan stays on its route; a better one is only offered. */
+  settleRoute: () => void;
   /**
    * Plans a route in the background so that selectRoute shows it at once. Resolves with the route's id (a refresh may
    * have replaced it meanwhile). Undefined when there is nothing to wait for.
@@ -490,7 +494,8 @@ export const useAppStore = create<AppState>()(
 
       /**
        * The route on screen. It stays there while others arrive or its stop signs, lights and traffic change what is best:
-       * the plan offers the better one (BetterRoute.tsx) and never swaps itself. Not while the plan is still opening.
+       * the plan offers the better one (BetterRoute.tsx), or moves to it once while `unsettled` (useSettleRoute.ts). Not while
+       * the plan is still opening.
        */
       const held = (): RouteCandidate | undefined => {
         const { selectedRouteId, scored, userSelected } = get().routes;
@@ -1060,6 +1065,8 @@ export const useAppStore = create<AppState>()(
                   fetchedFor: activeReqSig,
                   streaming: true,
                   partial: true,
+                  // After a reload the plan is on the road from before, not just on the first to arrive.
+                  unsettled: before.streaming && before.inputsKey === inputsKey ? before.unsettled : !wanted,
                 },
                 plan,
                 trafficNotice: undefined,
@@ -1156,6 +1163,7 @@ export const useAppStore = create<AppState>()(
                 inputsKey,
                 fetchedFor: activeReqSig,
                 streaming: false,
+                unsettled: now.routes.streaming && now.routes.unsettled,
               },
               plan,
               trafficNotice,
@@ -1258,11 +1266,16 @@ export const useAppStore = create<AppState>()(
         const prepared = preparedPick && sameInput(preparedPick.input, input) ? preparedPick.plan : undefined;
         preparedPick = undefined;
         set({
-          routes: { ...routes, selectedRouteId: routeId, userSelected: routeId !== routes.scored[0]?.route.id },
+          routes: { ...routes, selectedRouteId: routeId, userSelected: routeId !== routes.scored[0]?.route.id, unsettled: false },
           plan: prepared ?? planEngine.buildDrivePlan(chosen.route, vehicle, style, prices, signals),
         });
         // The picked road is already planned in the new style: so must be the list beside it.
         settleStyle?.();
+      },
+
+      settleRoute: () => {
+        const { routes } = get();
+        if (routes.unsettled) set({ routes: { ...routes, unsettled: false } });
       },
 
       preparePick: (routeId) => {

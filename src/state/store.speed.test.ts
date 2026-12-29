@@ -269,6 +269,29 @@ describe('the route on screen stays', () => {
     expect(app().plan?.routeId).toBe(app().routes.scored[0]!.route.id);
   });
 
+  it('for good once touched, picked or refreshed; until then the plan may still move', async () => {
+    const { full, first, send, finish } = await streamed();
+    send(first);
+    await flush();
+    expect(app().routes.unsettled).toBe(true);
+    send(full.candidates.find((c) => c !== first)!);
+    await flush();
+    expect(app().routes.unsettled).toBe(true);
+    app().settleRoute();
+    await finish();
+    expect(app().routes.unsettled).toBe(false);
+
+    const again = await streamed();
+    again.send(again.first);
+    await flush();
+    await again.finish();
+    expect(app().routes.unsettled).toBe(true);
+    routesMock.mockResolvedValueOnce(bare());
+    await app().planRoutes({ isRefresh: true });
+    expect(app().routes.unsettled).toBeFalsy();
+    expect(app().plan?.routeId).toBe(again.first.id);
+  });
+
   it('when the full answer has it under another name', async () => {
     const { full, first, send, finish } = await streamed();
     send(first);
@@ -301,6 +324,7 @@ describe('the route on screen stays', () => {
     again(structuredClone(first));
     await flush();
     expect(app().plan?.routeId).toBe(first.id);
+    expect(app().routes.unsettled).toBe(false);
     d.resolve(structuredClone(full));
     await flush();
     await vi.waitFor(() => expect(app().routes.streaming).toBe(false));

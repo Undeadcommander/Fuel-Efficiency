@@ -30,7 +30,7 @@ import { roadKey } from '../map/geometry';
 import { ScreenMap } from '../map/LazyRouteMap';
 import { dragSlotPoint, placePoint, TripUndoNote } from '../route/TripFields';
 import { isFilled } from '../route/waypoints';
-import { BetterRoute } from './BetterRoute';
+import { BetterRoute, betterRouteText } from './BetterRoute';
 import { CueSheet } from './CueSheet';
 import { CueTimeline } from './CueTimeline';
 import { buildLegs, type Leg } from './legs';
@@ -47,6 +47,7 @@ import { placeTips, tipsForLegs } from './tipSpots';
 import { savingText, TipsView } from './TipsView';
 import { TrafficStatusBar } from './TrafficStatusBar';
 import { useControlsLoading } from './useControlsLoading';
+import { useSettleRoute } from './useSettleRoute';
 import { goTo } from '../../shell/goTo';
 import '../../styles/later.css';
 import '../map/marks.css';
@@ -124,6 +125,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   const selected = scored.find((s) => s.route.id === (plan?.routeId ?? selectedRouteId));
   const controlsLoading = useControlsLoading(selected?.route);
   // The plan stays on its route when a better one turns up; that one is offered instead, unless the user picked theirs.
+  // (Just opened and untouched, the plan moves to it by itself: useSettleRoute.)
   // Without their stop signs and lights the two can't be compared yet.
   const best = scored[0];
   const other = !userSelected && selected && best && best !== selected ? best : undefined;
@@ -155,10 +157,10 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   const lastPick = useRef(0);
   useEffect(() => () => void lastPick.current++, []);
   const swapRoute = useCallback(
-    (picked: string, after?: (id: string) => void) => {
+    (picked: string, after?: (id: string) => void, stillWanted?: () => boolean) => {
       const pick = ++lastPick.current;
       const swap = (id: string | undefined) => {
-        if (id === undefined || pick !== lastPick.current) return;
+        if (id === undefined || pick !== lastPick.current || stillWanted?.() === false) return;
         selectRoute(id);
         after?.(id);
       };
@@ -180,6 +182,8 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   );
   /** Picked on the map itself: the user is looking at it, so the map stays where it is. */
   const pickOnMap = useCallback((picked: string) => swapRoute(picked), [swapRoute]);
+  const worthIt = selected && other && !comparing && !stale && !loading && betterRouteText(selected, other);
+  const { unsettled, movedTo } = useSettleRoute(worthIt ? other.route : undefined, swapRoute);
   const panelRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   /** The button goes away when pressed: the keyboard goes to what came back. */
@@ -352,12 +356,15 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   );
   const alerts = (
     <>
+      <p className="sr-only" role="status">
+        {movedTo && `Now on a better route: ${movedTo}.`}
+      </p>
       {comparing ? (
         <p className="muted plan-streaming" role="status" aria-live="polite">
-          <span className="spinner" aria-hidden /> Comparing more routes. Yours stays unless you switch.
+          <span className="spinner" aria-hidden /> Comparing more routes.{!unsettled && ' Yours stays unless you switch.'}
         </p>
       ) : (
-        other && selected && !stale && !loading && (
+        other && selected && !unsettled && !stale && !loading && (
           <BetterRoute
             shown={selected}
             better={other}

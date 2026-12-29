@@ -1,4 +1,4 @@
-/** Offers a route that suits the user better than the one the plan is on; the plan itself never switches. */
+/** Offers a route that suits the user better than the one the plan is on; a plan just opened moves to it by itself (useSettleRoute.ts). */
 import type { ScoredRoute } from '../../shared/types';
 
 /** Least a cheaper route must save for each minute it takes longer. */
