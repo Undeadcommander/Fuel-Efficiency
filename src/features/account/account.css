@@ -53,67 +53,14 @@ img.account-avatar {
   box-shadow:
     0 0 0 1px var(--border),
     var(--shadow-md);
-  /* From under the button out to the whole card; past the edges, so that the shadow shows. */
-  animation: account-open 0.4s 0.08s cubic-bezier(0.3, 0.7, 0.2, 1) backwards;
 }
-.account-panel.is-closing {
-  animation: account-close 0.26s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+.account-panel[inert] {
+  display: none;
 }
-@keyframes account-open {
-  from {
-    clip-path: inset(0 0 100% 65% round var(--radius-lg));
-  }
-  to {
-    clip-path: inset(-20px -20px -40px round var(--radius-lg));
-  }
-}
-@keyframes account-close {
-  from {
-    clip-path: inset(0 round var(--radius-lg));
-  }
-  to {
-    clip-path: inset(0 0 100% 65% round var(--radius-lg));
-    opacity: 0;
-  }
-}
-.topbar:not(.is-narrow) .account-trigger[aria-expanded='true'] {
-  position: relative;
-  z-index: 1;
-  border-bottom-right-radius: 0;
-  border-bottom-left-radius: 0;
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  transform: none;
-}
-/* Inside the button: around it, the neck would cover a part of the ring. */
-.topbar:not(.is-narrow) .account-trigger[aria-expanded='true']:focus-visible {
+/* The ring stays inside the button as its background extends below it. */
+.topbar:not(.is-narrow) .account-trigger {
   outline-offset: -5px;
-}
-.topbar:not(.is-narrow) .account-trigger[aria-expanded='true']::before {
-  content: '';
-  position: absolute;
-  top: calc(100% - 1px);
-  right: -1px;
-  left: -1px;
-  height: calc(var(--edge) + 3px);
-  background: var(--surface);
-}
-.topbar:not(.is-narrow) .account-trigger[aria-expanded='true']::after {
-  content: '';
-  position: absolute;
-  top: calc(100% + var(--edge) - 7px);
-  left: -9px;
-  width: 8px;
-  height: 8px;
-  background: radial-gradient(circle 8px at 0 0, transparent 7.5px, var(--surface) 8px);
-}
-@media (prefers-reduced-motion: reduce) {
-  .account-panel {
-    animation: none;
-  }
-  .account-panel.is-closing {
-    display: none;
-  }
+  transform: none;
 }
 /* In the phone's menu it unfolds in place. */
 .tb-sheet .account-menu {

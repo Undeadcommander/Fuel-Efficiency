@@ -1,0 +1,104 @@
+/* One reversible transition for the button, the card and its contents. The menu stays mounted
+   between clicks, so even a click halfway through a fold starts from the current frame. */
+@property --account-open {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+.account-menu {
+  --account-open: 0;
+  --spread: var(--account-open);
+}
+.account-menu:has(> .account-trigger[aria-expanded='true']) {
+  --account-open: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .account-menu {
+    /* Finish before useExit removes the inert panel at 260ms. */
+    transition: --account-open 240ms cubic-bezier(0.4, 0, 0.4, 1);
+  }
+  .account-menu:has(> .account-trigger[aria-expanded='true']) {
+    transition: --account-open 420ms cubic-bezier(0.35, 0.1, 0.2, 1);
+  }
+  .account-panel[inert] {
+    display: flex;
+  }
+  .account-panel-body {
+    /* The sides leave room for focus rings. */
+    clip-path: inset(-8px -8px calc(100% - (100% + 8px) * var(--spread)));
+  }
+  .account-panel-body > * {
+    opacity: var(--spread);
+    transform: translateY(calc(10px * (1 - var(--spread))));
+  }
+}
+
+/* On desktop the rounded bottom travels across the gap first, then overlaps the card's
+   top edge. Only the background stretches. The picture, name and focus ring stay put. */
+.topbar > .account .account-menu {
+  --reach: min(1, 4 * var(--account-open));
+  --spread: max(0, (var(--account-open) - 0.25) / 0.75);
+}
+.topbar > .account .account-trigger {
+  position: relative;
+  z-index: 1;
+}
+.topbar > .account .account-trigger:has(+ .account-panel) {
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.topbar > .account .account-trigger::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -1px;
+  bottom: calc(-1px - (var(--edge) + var(--radius-lg)) * var(--reach));
+  border-radius: inherit;
+  background: inherit;
+}
+.topbar > .account .account-trigger::after {
+  content: '';
+  position: absolute;
+  top: calc(100% + var(--edge) - 7px);
+  left: -9px;
+  width: 8px;
+  height: 8px;
+  background: radial-gradient(circle 8px at 0 0, transparent 7.5px, var(--surface) 8px);
+  transform-origin: bottom right;
+  transform: scale(min(1, 5 * var(--spread)));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .topbar > .account .account-panel {
+    /* 100% is the actual button width, also when only the avatar fits. */
+    --width: 320px;
+    --pad: 18px;
+    isolation: isolate;
+    width: calc(100% + (var(--width) - 100%) * var(--spread));
+    padding: 0;
+    background: none;
+    box-shadow: none;
+  }
+  /* The card is drawn on its own, so that it keeps its border, round corners and shadow as it grows. */
+  .topbar > .account .account-panel::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 auto;
+    height: calc(100% * var(--spread));
+    border-radius: inherit;
+    background: var(--surface);
+    box-shadow:
+      0 0 0 1px var(--border),
+      var(--shadow-md);
+    opacity: min(1, 12 * var(--spread));
+  }
+  /* Its text is laid out at the final width, so it never rewraps as the left edge moves. */
+  .topbar > .account .account-panel-body {
+    display: grid;
+    grid-template-columns: calc(var(--width) - 2 * var(--pad));
+    justify-content: end;
+    padding: var(--pad);
+    overflow: clip;
+    clip-path: inset(0 0 calc(100% * (1 - var(--spread))));
+  }
+}

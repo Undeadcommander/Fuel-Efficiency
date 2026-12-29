@@ -90,11 +90,11 @@ export function AccountDialogs() {
   );
 }
 
-/** The panel's rows come up as it opens: not worth a wait, so it loads with the menu and not with the page. */
-const loadRise = () => void import('../../shell/rise.css').catch(() => undefined);
+/** The menu works without motion while the signed-in styles load. */
+const loadMotion = () => void import('./accountMotion.css').catch(() => undefined);
 
 function SignedInMenu() {
-  useEffect(loadRise, []);
+  useEffect(loadMotion, []);
   const session = useSessionStore((s) => s.session)!;
   const signOut = useSessionStore((s) => s.signOut);
   const deleteAccount = useSessionStore((s) => s.deleteAccount);
@@ -129,8 +129,8 @@ function SignedInMenu() {
   }, [open]);
 
   useEffect(() => {
-    if (!open) setConfirmDelete(false);
-  }, [open]);
+    if (!panel.shown) setConfirmDelete(false);
+  }, [panel.shown]);
 
   const statusText =
     status === 'syncing' ? 'Syncing…' : status === 'offline' ? 'Couldn’t sync. Your changes are kept and will sync when you’re back online.' : 'Your car and settings are synced.';
@@ -150,60 +150,62 @@ function SignedInMenu() {
         <span className="account-trigger-name">{user.name?.split(' ')[0] ?? 'Account'}</span>
       </button>
       {panel.shown && (
-        <div className={`account-panel stack ${panel.leaving ? 'is-closing' : 'rise'}`} id={menuId} inert={panel.leaving}>
-          <div>
-            <div className="account-name">{user.name ?? 'Signed in'}</div>
-            <div className="subtle account-email">{user.email}</div>
-          </div>
-          <p className={`account-sync ${status === 'offline' ? 'warn' : ''}`} role="status">
-            {statusText}
-          </p>
-          {error && <p className="alert danger">{error}</p>}
-          {confirmDelete ? (
-            <div className="stack account-confirm">
-              <p>
-                Delete your account? This removes your saved drives, ratings and synced settings from the server for good. This device keeps
-                its own copy of your settings.
-              </p>
-              <div className="row">
+        <div className="account-panel" id={menuId} inert={panel.leaving}>
+          <div className="account-panel-body stack">
+            <div>
+              <div className="account-name">{user.name ?? 'Signed in'}</div>
+              <div className="subtle account-email">{user.email}</div>
+            </div>
+            <p className={`account-sync ${status === 'offline' ? 'warn' : ''}`} role="status">
+              {statusText}
+            </p>
+            {error && <p className="alert danger">{error}</p>}
+            {confirmDelete ? (
+              <div className="stack account-confirm">
+                <p>
+                  Delete your account? This removes your saved drives, ratings and synced settings from the server for good. This device keeps
+                  its own copy of your settings.
+                </p>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn danger"
+                    disabled={busy}
+                    onClick={async () => {
+                      if (await deleteAccount()) {
+                        disableGoogleAutoSelect();
+                        setOpen(false);
+                      }
+                    }}
+                  >
+                    {busy ? 'Deleting…' : 'Delete my account'}
+                  </button>
+                  <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="row account-actions">
                 <button
                   type="button"
-                  className="btn danger"
-                  disabled={busy}
+                  className="btn"
                   onClick={async () => {
-                    if (await deleteAccount()) {
-                      disableGoogleAutoSelect();
-                      setOpen(false);
-                    }
+                    await flushAccountSync();
+                    disableGoogleAutoSelect();
+                    setOpen(false);
+                    await signOut();
                   }}
                 >
-                  {busy ? 'Deleting…' : 'Delete my account'}
+                  Sign out
                 </button>
-                <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
-                  Cancel
+                <button type="button" className="btn ghost account-delete" onClick={() => setConfirmDelete(true)}>
+                  Delete account…
                 </button>
               </div>
-            </div>
-          ) : (
-            <div className="row account-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={async () => {
-                  await flushAccountSync();
-                  disableGoogleAutoSelect();
-                  setOpen(false);
-                  await signOut();
-                }}
-              >
-                Sign out
-              </button>
-              <button type="button" className="btn ghost account-delete" onClick={() => setConfirmDelete(true)}>
-                Delete account…
-              </button>
-            </div>
-          )}
-          <PrivacyLink>Privacy</PrivacyLink>
+            )}
+            <PrivacyLink>Privacy</PrivacyLink>
+          </div>
         </div>
       )}
     </div>
