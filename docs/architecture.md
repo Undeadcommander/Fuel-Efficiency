@@ -178,6 +178,8 @@ One-line guide to server-side modules not detailed above (all under `server/lib/
 - `exportCheck.ts`: Server endpoint logic for `POST /api/export-stops` (verifies Google/Apple Maps waypoints against OSRM); read when changing map-export verification.
 - `vehicleCatalog.ts`: Pure helpers and ZIP/CSV parsing for the deploy-time EPA vehicle catalog (no network/FS); read when changing catalog generation or parsing.
 - `vehicleCatalogSource.ts`: Lazy static catalog reader (`VEHICLE_CATALOG_URL` or local `public/vehicles/v1`) used as fallback when fueleconomy.gov fails; read when changing vehicle fallback lookup.
+- `server/routes/geocode.ts`: US address search (`/api/geocode/search`), reverse geocoding (`/api/geocode/reverse`), and offline time-zone lookup (`/api/geocode/timezone`), mounted on `routingRouter`.
+- `server/routes/tiles.ts`: Map & terrain tile proxy (`/api/tiles/:layer/:z/:x/:y.png`), mounted on `routingRouter`.
 - `worker/index.ts`: Cloudflare Worker entry wrapping `server/app.ts` via `cloudflare:node`, binding D1/KV/secrets/packs/Cron Trigger (`catalogRefresh`) and gzipping streamed routes; read before changing bindings or Worker startup (CORS middleware and `ALLOWED_ORIGINS` live in `server/app.ts` and `wrangler.jsonc`).
 
 ## Things the compiler cannot check
@@ -200,7 +202,7 @@ Only applies when a brief assigns parallel workstreams; solo agents may edit any
 |---|---|
 | **Core / Shell** | `src/shell/**`, `src/lazyScreens.ts`, `src/shared/{types,api,style,units,geo,math,path,signals,priceDefaults,driveConstants}.ts`, `src/shared/fixtures/**`, `src/state/**`, `src/api/client.ts`, `src/App.{tsx,css}`, `src/main.tsx`, `src/styles/**`, `server/{app,index,loadEnv}.ts`, `server/routes/http.ts`, `server/lib/populationGridData.ts`, `scripts/**`, configs, docs |
 | **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/{fueleconomy,vpic}.ts`, `src/engine/{vehicleProfile,coach}.ts`, `src/engine/vehicleData/**`, `src/features/{vehicle,coach}/**` |
-| **B: Map, Routing & Traffic** | `server/routes/routing.ts`, `server/lib/{tomtom,osrm,elevation,simulatedTraffic,controlTiles,signalEstimates}.ts`, `server/lib/trafficControls/**`, `src/shared/usBoundary*.ts`, `src/features/{map,route}/**` |
+| **B: Map, Routing & Traffic** | `server/routes/{routing,geocode,tiles}.ts`, `server/lib/{tomtom,osrm,elevation,simulatedTraffic,controlTiles,signalEstimates}.ts`, `server/lib/trafficControls/**`, `src/shared/usBoundary*.ts`, `src/features/{map,route}/**` |
 | **C: Drive-plan engine** | `src/engine/{physics,routePlan,routeScoring}.ts`, `src/engine/cues/**`, `src/features/plan/**` |
 | **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/{driveDiscovery,loopDetours,roadCharacter,populationGrid}.ts`, `src/engine/drives/**`, `src/features/drives/**` |
 
