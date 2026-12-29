@@ -97,8 +97,8 @@ const makeEndpoints = (paceMs: number): EndpointState[] =>
 
 let endpoints = makeEndpoints(PACE_MS);
 
-export function resetOverpassEndpoints(paceMs = PACE_MS): void {
-  endpoints = makeEndpoints(paceMs);
+export function resetOverpassEndpoints(paceMs?: number): void {
+  endpoints = makeEndpoints(paceMs ?? PACE_MS);
 }
 
 export type EndpointBreakerState = 'closed' | 'open' | 'half-open';

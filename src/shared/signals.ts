@@ -4,6 +4,7 @@
  * The user sets how often traffic lights are red on arrival (a default plus
  * per-light overrides); stop signs and all-way stops are always a full stop.
  */
+import { clamp01Finite } from './math';
 import type { LatLng, SignalEstimate, SignalSettings, TrafficControl, TrafficControlKind } from './types';
 
 /** US urban arterials: a light is red (or turns red before you get there) roughly 40 % of the time. */
@@ -53,8 +54,6 @@ export function signalKey(p: LatLng): string {
   return `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`;
 }
 
-const clamp01 = (x: number) => (Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 0);
-
 type ControlLike = Pick<TrafficControl, 'kind' | 'lat' | 'lng'> & { estimate?: SignalEstimate };
 
 /** The light's own estimate, when smart defaults are on and the server provided a sane one. */
@@ -78,10 +77,10 @@ export function stopChance(c: ControlLike, s: SignalSettings = DEFAULT_SIGNAL_SE
     case 'signal':
     case 'pedestrian-signal': {
       const o = s.overrides[signalKey(c)];
-      if (o !== undefined) return clamp01(o);
+      if (o !== undefined) return clamp01Finite(o);
       const e = usableEstimate(c, s);
-      if (e) return clamp01(e.redChance);
-      return clamp01(c.kind === 'signal' ? s.redChance : s.pedestrianRedChance);
+      if (e) return clamp01Finite(e.redChance);
+      return clamp01Finite(c.kind === 'signal' ? s.redChance : s.pedestrianRedChance);
     }
   }
 }

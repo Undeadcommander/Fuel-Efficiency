@@ -243,7 +243,7 @@ export const approxResponseBytes = (r: RouteResponse) =>
   );
 /**
  * Memory budget for one 128 MB Worker isolate: route responses 16 MB (OpenStreetMap-only answers; TomTom results
- * are never cached), Overpass chunks 12 MB (trafficControls.ts), elevation samples (elevation.ts).
+ * are never cached), Overpass chunks 12 MB (trafficControls/corridor.ts), elevation samples (elevation.ts).
  */
 const ROUTE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const routeCache = new TtlLru<RouteResponse>(100, 60_000, ROUTE_CACHE_MAX_BYTES, approxResponseBytes);

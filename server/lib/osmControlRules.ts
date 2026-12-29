@@ -68,12 +68,12 @@ export const WAY_TAG_KEYS = [
   'maxspeed',
 ] as const;
 
-export interface OsmLatLon {
+interface OsmLatLon {
   lat: number;
   lon: number;
 }
 
-export interface TrimmableWay {
+interface TrimmableWay {
   id: number;
   nodes?: number[];
   geometry: OsmLatLon[];

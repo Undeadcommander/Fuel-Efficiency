@@ -8,7 +8,7 @@ export function describeError(err: unknown): string {
   return String(err);
 }
 
-export interface DownloadRetryOptions {
+interface DownloadRetryOptions {
   /** Human-readable label used in attempt failure logs (e.g. "Road tiles"). */
   label: string;
   userAgent: string;

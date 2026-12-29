@@ -18,7 +18,7 @@
  * the previous light's stop chance × that overlap (simulated once per plan, so sliders still don't re-simulate).
  * Without it every stop on a 130 m grid was costed from full cruise, overstating stop costs on dense grids.
  */
-import { clamp } from '../../shared/math';
+import { clamp, clamp01Finite } from '../../shared/math';
 import { isLight, RED_WAIT_RANGE_S, signalKey, STOP_DWELL_S, stopChance, stopWaitS, usableEstimate } from '../../shared/signals';
 import type { DrivePlan, RouteCandidate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
 import { accelRpm, coastDecelMs2, getPhysicsModel, maxAccelMs2, stepFuel, stoppedFuel, type PhysicsModel } from '../physics';
@@ -433,16 +433,14 @@ export function controlKey(c: TrafficControl): string {
   return k;
 }
 
-const clamp01 = (x: number) => (Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 0);
-
 /** stopChance() with a memoised key (same result for sanitized settings). */
 function chanceOf(c: TrafficControl, s: SignalSettings): number {
   if (!isLight(c.kind)) return stopChance(c, s);
   // Same precedence as stopChance(): override > the light's own estimate (smart defaults) > global default.
   const o = s.overrides[controlKey(c)];
-  if (o !== undefined) return clamp01(o);
+  if (o !== undefined) return clamp01Finite(o);
   const e = usableEstimate(c, s);
-  return clamp01(e ? e.redChance : c.kind === 'signal' ? s.redChance : s.pedestrianRedChance);
+  return clamp01Finite(e ? e.redChance : c.kind === 'signal' ? s.redChance : s.pedestrianRedChance);
 }
 
 /** stopWaitS() with a memoised key (same result for sanitized settings). */

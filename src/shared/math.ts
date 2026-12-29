@@ -4,6 +4,9 @@ export const clamp = (x: number, lo: number, hi: number): number => Math.min(hi,
 
 export const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
 
+/** Like clamp01, but treats non-finite inputs (NaN / ±Infinity) as 0. */
+export const clamp01Finite = (x: number): number => (Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 0);
+
 export const finite = (x: unknown, lo = -Infinity, hi = Infinity): x is number =>
   typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
 
