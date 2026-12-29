@@ -104,7 +104,7 @@ SpiritedDrives (area: center + radius, or a box dragged on the map → DriveArea
              → filterByPreferences (drive time, out-and-back) → hideHighRisk / hideMostlyDriven filters → shown cards.
              Scenic stops near each drive (findNearbyScenicStops) show on cards and as markers on RouteMap.
              Driven overlap (drivenOverlap.ts): ~40 m grid hash of driven paths shows "N% roads you've driven" on cards.
-     UI (`SpiritedDrives.tsx`): the panel lists the drives as rows; the picked one opens in place (DriveCard) with closed
+     UI (`SpiritedDrives.tsx`, with `useDrivePages.ts`, `useVisibleDrives.ts`, `useAreaPicker.ts`): the panel lists the drives as rows; the picked one opens in place (DriveCard) with closed
          sections for conditions, fit, stretches, tips and maps. Road preferences and risk importance replace the list
          (PreferencesPane); the area form goes away after a search (Change area). Tabs: Nearby / Your drives.
          DriveStrip under the map shows the picked drive's heights. Phone: a sheet, where a picked drive is a page with its strip.
@@ -192,7 +192,7 @@ One-line guide to server-side modules not detailed above (all under `server/lib/
 - **CSS class names depended on by JS:** search `querySelector` and `closest` before renaming a class:
   - `.sheet-grab` (`src/features/plan/PlanSweep.tsx`: its presence distinguishes a phone sheet from a desktop card)
   - `.ws-panel` (`src/features/plan/CueTimeline.tsx`)
-  - `.tb-item[data-part]` (`src/features/drives/SpiritedDrives.tsx`)
+  - `.tb-item[data-part]` (`src/features/drives/useDrivePages.ts`)
   - `.start-card, .ws-panel, .tb-popover` (`src/shell/morph.ts`)
   - `.ws-map, .start-map` (`src/shell/Sheet.tsx`)
 

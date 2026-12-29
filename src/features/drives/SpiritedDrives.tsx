@@ -7,13 +7,11 @@
  * or Your drives), the area form, or the road preferences, and the strip shows the picked drive's shape. On phones the
  * panel is a sheet: a list of rows, and a picked drive (there or on the map) opens as a page of its own with its shape.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createDistanceCursor } from '../../shared/distanceCursor';
 import { DRIVE_RADIUS_LIMITS_M, DRIVE_RADIUS_PRESETS_MI } from '../../shared/api';
 import { shortPlace } from '../../shared/placeName';
-import { milesToMeters } from '../../shared/units';
-import { isInUnitedStates } from '../../shared/usBoundary';
-import type { GeoBounds, LatLng, SpiritedDrive, Waypoint } from '../../shared/types';
+import type { SpiritedDrive } from '../../shared/types';
 import { AppFooter } from '../../shell/AppFooter';
 import { EdgeTab } from '../../shell/MapToggle';
 import { useFloatingCards } from '../../shell/useFloatingCards';
@@ -30,19 +28,18 @@ import { useAppStore } from '../../state/store';
 import { AreaDrawer } from '../map/AreaDrawer';
 import { ScreenMap } from '../map/LazyRouteMap';
 import type { TouchClickConfirm } from '../map/RouteMap';
-import { reverseGeocode } from '../route/geocodeApi';
-import { useLocationGate } from '../route/useLocationGate';
 import { AreaPicker, OUTSIDE_US_MESSAGE } from './AreaPicker';
 import { DriveCard } from './DriveCard';
 import { drivesTitle } from './driveFormat';
 import { DriveStrip } from './DriveStrip';
-import { useDrivesStore, variantForAllowPopulated, type DriveAreaSnapshot, type DriveCenter } from './drivesStore';
+import { useDrivesStore, variantForAllowPopulated, type DriveCenter } from './drivesStore';
 import { DriveNotices, useYourDrives, YourDrives, yourDrivesSummary } from './saved/YourDrives';
 import { useMyDrives } from './saved/myDrivesStore';
 import { driveKey } from '../../shared/myDrive';
 import { useDrivesUi } from './drivesUiStore';
 import { PreferencesPane } from './PreferencesPane';
 import { useMixes } from './presetState';
+import { useAreaPicker } from './useAreaPicker';
 import { useDrivePages } from './useDrivePages';
 import { useTransitionPrefs } from './useTransitionPrefs';
 import { useVisibleDrives } from './useVisibleDrives';
@@ -54,11 +51,6 @@ import '../map/marks.css';
 import './drives.css';
 import { goTo } from '../../shell/goTo';
 import './conditions/conditions.css';
-
-const sameBounds = (a?: GeoBounds, b?: GeoBounds) =>
-  !a || !b
-    ? !a === !b
-    : Math.abs(a.south - b.south) < 1e-4 && Math.abs(a.north - b.north) < 1e-4 && Math.abs(a.west - b.west) < 1e-4 && Math.abs(a.east - b.east) < 1e-4;
 
 /** Once there are results, a finger tap on the map asks before it moves the center (taps aimed at a drive miss easily). */
 const TOUCH_MOVE_CONFIRM: TouchClickConfirm = { prompt: 'Move the search center here?', confirmLabel: 'Move center' };
@@ -150,7 +142,6 @@ export function SpiritedDrives() {
   } = useDrivesStore.getState();
 
   const [planningId, setPlanningId] = useState<string>();
-  const [locating, setLocating] = useState(false);
   const rootRef = useRef<HTMLElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const prefsButtonRef = useRef<HTMLButtonElement>(null);
@@ -197,49 +188,47 @@ export function SpiritedDrives() {
   );
   const [cursor] = useState(createDistanceCursor);
 
-  const { location, locate } = useLocationGate({
-    onAutoLocated: (p) => {
-      if (!useDrivesStore.getState().center && isInUnitedStates(p)) setCenter({ ...p, label: 'Current location' });
-    },
+  const {
+    locating,
+    location,
+    onLocate,
+    radiusM,
+    area,
+    stale,
+    hasResults,
+    drawArea,
+    undoArea,
+    onMapClick,
+    undoMove,
+    initialCenter,
+    waypoints,
+    outside,
+    canFind,
+    driveOrigin,
+  } = useAreaPicker({
+    vehicle,
+    style,
+    baseResponse,
+    activeResponse,
+    status,
+    loading,
+    center,
+    bounds,
+    drawnRadiusM,
+    drawing,
+    radiusMi,
+    avoidUnpaved,
+    startAtCenter,
+    searchedStartAtCenter,
+    searchedAvoidUnpaved,
+    prefetchStatus,
+    prefetchCancelled,
+    setCenter,
+    setDrawnBounds,
+    restoreArea,
+    search,
+    retryPrefetch,
   });
-
-  /** Sets the center now and swaps in a street-level label when the reverse geocode comes back. */
-  const placeCenter = useCallback(
-    (p: LatLng, label: string, refine: boolean) => {
-      setCenter({ lat: p.lat, lng: p.lng, label });
-      if (!refine) return;
-      void reverseGeocode(p).then(
-        (r) => {
-          const now = useDrivesStore.getState().center;
-          if (now && now.lat === p.lat && now.lng === p.lng && r.label) setCenter({ ...now, label: r.label });
-        },
-        () => undefined,
-      );
-    },
-    [setCenter],
-  );
-
-  const onLocate = async () => {
-    setLocating(true);
-    const p = await locate();
-    setLocating(false);
-    if (p) placeCenter(p, 'Current location', false);
-  };
-
-  const radiusM = bounds && drawnRadiusM !== undefined ? drawnRadiusM : milesToMeters(radiusMi);
-  const area = useMemo(
-    () => (center ? { center: { lat: center.lat, lng: center.lng }, radiusM, ...(bounds ? { bounds } : {}) } : undefined),
-    [center, radiusM, bounds],
-  );
-  const searched = baseResponse?.area;
-  const stale =
-    Boolean(baseResponse && searched && center) &&
-    (Math.abs(searched!.lat - center!.lat) > 1e-6 ||
-      Math.abs(searched!.lng - center!.lng) > 1e-6 ||
-      Math.abs(searched!.radiusM - radiusM) > 100 ||
-      !sameBounds(searched!.bounds, bounds) ||
-      (searchedStartAtCenter !== undefined && searchedStartAtCenter !== Boolean(!bounds && startAtCenter)) ||
-      (searchedAvoidUnpaved !== undefined && searchedAvoidUnpaved !== avoidUnpaved));
 
   const {
     taste,
@@ -279,7 +268,6 @@ export function SpiritedDrives() {
 
   // Stable handlers and per-drive props, so the memoized RouteMap and DriveCards skip renders caused by page chrome
   // (Change area, the tabs) and by other cards.
-  const hasResults = Boolean(baseResponse);
   const plan = useCallback(
     async (drive: SpiritedDrive, myId?: string) => {
       abortPrefetch();
@@ -294,74 +282,11 @@ export function SpiritedDrives() {
     },
     [abortPrefetch, planDrive],
   );
-  /** A box was dragged on the map: store it and search it straight away (when it is inside the US). */
-  const drawArea = useCallback(
-    (raw: GeoBounds) => {
-      setDrawnBounds(raw);
-      const c = useDrivesStore.getState().center;
-      if (vehicle && c && isInUnitedStates(c)) void search(vehicle, style);
-    },
-    [setDrawnBounds, search, vehicle, style],
-  );
-  /**
-   * Map taps that moved the center away from searched results: `prev` is the area before the first of them (what Undo
-   * puts back), `at` the point the latest one placed.
-   */
-  const [undoArea, setUndoArea] = useState<{ prev: DriveAreaSnapshot; at: LatLng }>();
-  const onMapClick = useCallback(
-    (p: LatLng) => {
-      const s = useDrivesStore.getState();
-      const hadResults = Boolean(s.response) || Object.keys(s.responsesByPopulated).length > 0;
-      if (hadResults && s.center) {
-        const prev: DriveAreaSnapshot = { center: s.center, bounds: s.bounds, drawnRadiusM: s.drawnRadiusM };
-        setUndoArea((u) => ({ prev: u?.prev ?? prev, at: { lat: p.lat, lng: p.lng } }));
-      }
-      placeCenter(p, 'Dropped pin', true);
-    },
-    [placeCenter],
-  );
-  const undoMove = useCallback(() => {
-    if (!undoArea) return;
-    restoreArea(undoArea.prev);
-    setUndoArea(undefined);
-  }, [undoArea, restoreArea]);
-  // Undo only puts back what map taps changed: any other change of center, a search, or drawing a box ends it.
-  useEffect(() => {
-    if (!undoArea) return;
-    const moved = !center || Math.abs(center.lat - undoArea.at.lat) > 1e-9 || Math.abs(center.lng - undoArea.at.lng) > 1e-9;
-    if (moved || !stale || loading || drawing) setUndoArea(undefined);
-  }, [undoArea, center, stale, loading, drawing]);
-  const initialCenter = useMemo(
-    () => center ?? (location.position && isInUnitedStates(location.position) ? location.position : undefined),
-    [center, location.position],
-  );
 
   const waitingForPrefetch =
     !loading && !stale && !activeResponse && status === 'ready' && prefetchStatus === 'loading' && prefetchTarget === desiredVariant;
   const prefetchFailedForView =
     !loading && !stale && !activeResponse && status === 'ready' && prefetchStatus === 'error' && prefetchTarget === desiredVariant;
-
-  // Auto-retry once on switch if background prefetch was aborted before completing (not on error or explicit Cancel).
-  useEffect(() => {
-    if (
-      vehicle &&
-      !loading &&
-      !stale &&
-      !prefetchCancelled &&
-      status === 'ready' &&
-      !activeResponse &&
-      baseResponse &&
-      prefetchStatus === 'idle'
-    ) {
-      void retryPrefetch(vehicle, style);
-    }
-  }, [vehicle, style, loading, stale, prefetchCancelled, status, activeResponse, baseResponse, prefetchStatus, retryPrefetch]);
-
-  // Until there are results (and once the area moved away from them) the map marks the center being chosen.
-  const waypoints: Waypoint[] = useMemo(
-    () => (center && (!hasResults || stale) ? [{ id: 'drive-center', kind: 'start', label: center.label, lat: center.lat, lng: center.lng }] : []),
-    [center, hasResults, stale],
-  );
 
   // Your drives: their stored paths on the same map. A stored route's id is only unique within its own search, so the
   // drive's id stands in for it.
@@ -435,10 +360,6 @@ export function SpiritedDrives() {
   useFloatingCards(rootRef, panelRef, `${activeResponse?.fetchedAt} ${Boolean(stripDrive)}`, !narrow && Boolean(vehicle));
 
   if (!vehicle) return <NeedsCar />;
-
-  const outside = center ? !isInUnitedStates(center) : false;
-  const canFind = Boolean(center) && !outside;
-  const driveOrigin: LatLng | undefined = bounds ? (location.position && isInUnitedStates(location.position) ? location.position : center) : center;
 
   const find = () => void search(vehicle, style);
 
