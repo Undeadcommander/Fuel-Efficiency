@@ -1524,7 +1524,7 @@ function refreshOwnerData(): void {
   const v = useAppStore.getState().vehicle;
   if (!v) return;
   const next = withOwnerData(v);
-  if (next.id !== v.id) useAppStore.getState().setVehicle(next);
+  if (next.id !== v.id || next.provenance?.ratings !== v.provenance?.ratings) useAppStore.getState().setVehicle(next);
 }
 useOwnerData.subscribe(refreshOwnerData);
 refreshOwnerData();

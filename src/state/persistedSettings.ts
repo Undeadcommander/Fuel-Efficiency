@@ -63,13 +63,14 @@ export function isUsableVehicle(v: unknown): v is VehicleProfile {
 }
 
 /**
- * Cars saved before EPA names were cleaned up ("2025 Mazda 3 5-Door 2WD", AWD shown as 4WD) are rebuilt from their
- * saved EPA record, keeping how the user picked them. Anything that fails to rebuild is kept as saved.
+ * Cars saved before EPA names were cleaned up ("2025 Mazda 3 5-Door 2WD", AWD shown as 4WD) or before provenance was
+ * recorded are rebuilt from their saved EPA record, keeping how the user picked them. Anything that fails to rebuild
+ * is kept as saved.
  */
 function upgradeSavedVehicle(v: VehicleProfile): VehicleProfile {
-  if (v.selection.source === 'manual' || !v.epa || v.selection.epaModel) return v;
+  if (v.selection.source === 'manual' || !v.epa || (v.selection.epaModel && v.provenance?.ratings)) return v;
   try {
-    const rebuilt = buildVehicleProfile(v.epa);
+    const rebuilt = buildVehicleProfile(v.epa, v.buildInput?.vin);
     const next: VehicleProfile = { ...rebuilt, selection: { ...rebuilt.selection, source: v.selection.source, vin: v.selection.vin } };
     return isUsableVehicle(next) ? next : v;
   } catch {
