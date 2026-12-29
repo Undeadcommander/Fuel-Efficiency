@@ -14,51 +14,29 @@
  */
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
-import { createContext, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { Circle, CircleMarker, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties } from 'react';
+import { Circle, CircleMarker, MapContainer, Marker, Pane, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap } from 'react-leaflet';
 import { api } from '../../api/client';
 import { validControls } from '../../engine/cues/validControls';
 import type { DistanceCursor } from '../../shared/distanceCursor';
 import { isValidBounds } from '../../shared/geo';
-import { SCENIC_KIND_LABEL, type ScenicKind, type ScenicPoint } from '../../shared/roadTiles';
-import { CONTROL_MANEUVER_RADIUS_M, isLight, signalKey } from '../../shared/signals';
+import { SCENIC_KIND_LABEL, type ScenicPoint } from '../../shared/roadTiles';
 import { formatMph, formatDuration } from '../../shared/units';
 import type {
-  CueKind,
   DrivingCue,
   GeoBounds,
   LatLng,
-  Maneuver,
   RouteCandidate,
   SignalSettings,
   SpeedMode,
-  TrafficControl,
-  TrafficControlKind,
-  TrafficSeverity,
   Waypoint,
 } from '../../shared/types';
 import { useAppStore } from '../../state/store';
 import {
-  isEstimatedValues,
-  LightEditor,
-  lightSummary,
-  lightValues,
-  sameEstimate,
-  sameLightValues,
-  type LightValues,
-} from '../plan/LightEditor';
-import {
   boundsOf,
-  controlMarkerKey,
   isFiniteLatLng,
-  nearestLineAt,
-  quantizeBounds,
-  sameBounds,
-  selectControlsForDisplay,
-  selectCuesForDisplay,
   sliceRoute,
   roadKey,
-  stableCueKeys,
   thinForDisplay,
   type Bounds,
 } from './geometry';
@@ -71,7 +49,32 @@ import { ReliefLayer } from './ReliefLayer';
 import { typing } from '../../shell/typing';
 import { cutDissolve, dissolveTo, dissolving, guardGlide, isMapKey, onTileError, unguard } from './motion';
 import { SmoothWheelZoom } from './SmoothWheelZoom';
+import { ControlMarkers } from './ControlMarkers';
+import { BANDS_CUE_ZOOM, CueMarkers } from './CueMarkers';
+import { CUE_GLYPH, CUE_NAME, divIcon, pinIcon, scenicIcon, SEVERITY_NAME } from './mapIcons';
+import { MapLegend } from './MapLegend';
+import {
+  coveredShift,
+  emptyView,
+  fitPadding,
+  glideEnd,
+  pinDragged,
+  pointsKey,
+  PopupRoom,
+  settleIfStopped,
+  toLL,
+  topPad,
+  US_CENTER,
+  ViewportProvider,
+  type Inset,
+  type Movable,
+  type RouteHazard,
+  type TouchClickConfirm,
+} from './mapShared';
+import { MapTapHandler } from './MapTapHandler';
 import './RouteMap.css';
+
+export { CUE_GLYPH, CUE_NAME, type RouteHazard, type TouchClickConfirm };
 
 export interface RouteMapProps {
   /** Candidate routes to draw; the selected one is emphasized. */
@@ -158,19 +161,6 @@ export interface RouteMapProps {
   startPins?: ReadonlyArray<{ id: string; label: string; lat: number; lng: number }>;
 }
 
-export interface TouchClickConfirm {
-  prompt: string;
-  confirmLabel: string;
-}
-
-export interface RouteHazard {
-  id: string;
-  startDistanceM: number;
-  endDistanceM: number;
-  severity: 'caution' | 'danger';
-  label: string;
-}
-
 const EMPTY_HAZARDS: RouteHazard[] = [];
 const EMPTY_SCENIC: ScenicPoint[] = [];
 
@@ -182,137 +172,6 @@ const EMPTY_WAYPOINTS: Waypoint[] = [];
 const TRAFFIC_LAYER_FALLBACK_MS = 800;
 /** Live traffic fades in and out over this long (RouteMap.css). */
 const TRAFFIC_FADE_MS = 300;
-
-const US_CENTER: LatLng = { lat: 39.5, lng: -98.35 };
-
-export const CUE_GLYPH: Record<CueKind, string> = {
-  accelerate: '↑',
-  cruise: '→',
-  coast: '≈',
-  brake: '↓',
-  stop: '■',
-  'hill-climb': '▲',
-  'hill-descent': '▼',
-  traffic: '!',
-  fun: '★',
-  info: 'i',
-};
-
-export const CUE_NAME: Record<CueKind, string> = {
-  accelerate: 'Accelerate',
-  cruise: 'Cruise',
-  coast: 'Coast',
-  brake: 'Brake',
-  stop: 'Stop',
-  'hill-climb': 'Climb',
-  'hill-descent': 'Descent',
-  traffic: 'Traffic',
-  fun: 'Fun',
-  info: 'Info',
-};
-
-const SEVERITY_NAME: Record<TrafficSeverity, string> = {
-  slow: 'Slow',
-  queuing: 'Queuing',
-  stationary: 'Stop-and-go',
-  closed: 'Closed',
-  roadwork: 'Roadwork',
-  unknown: 'Traffic',
-};
-
-const CONTROL_NAME: Record<TrafficControlKind, string> = {
-  signal: 'Traffic light',
-  'stop-sign': 'Stop sign',
-  'all-way-stop': '4-way stop',
-  yield: 'Yield sign',
-  'pedestrian-signal': 'Pedestrian light',
-};
-
-const iconCache = new Map<string, L.DivIcon>();
-function divIcon(key: string, html: string, w: number, h = w): L.DivIcon {
-  // Never harder to hit than 24 px: the drawing is centered in it.
-  const width = Math.max(24, w);
-  const height = Math.max(24, h);
-  let icon = iconCache.get(key);
-  if (!icon) {
-    icon = L.divIcon({
-      className: 'rm-icon',
-      html,
-      iconSize: [width, height],
-      iconAnchor: [width / 2, height / 2],
-      popupAnchor: [0, -height / 2],
-      tooltipAnchor: [width / 2, 0],
-    });
-    iconCache.set(key, icon);
-  }
-  return icon;
-}
-
-function controlSvg(kind: TrafficControlKind, small = false): string {
-  const s = small ? 14 : 20;
-  switch (kind) {
-    case 'signal':
-      return `<svg viewBox="0 0 18 24" width="${small ? 12 : 16}" height="${small ? 16 : 22}" aria-hidden="true"><rect x="3" y="1" width="12" height="22" rx="4" class="rm-svg-housing"/><circle cx="9" cy="6" r="2.6" class="rm-svg-red"/><circle cx="9" cy="12" r="2.6" class="rm-svg-amber"/><circle cx="9" cy="18" r="2.6" class="rm-svg-green"/></svg>`;
-    case 'stop-sign':
-    case 'all-way-stop':
-      return `<svg viewBox="0 0 24 24" width="${s}" height="${s}" aria-hidden="true"><polygon points="7.4,1.5 16.6,1.5 22.5,7.4 22.5,16.6 16.6,22.5 7.4,22.5 1.5,16.6 1.5,7.4" class="rm-svg-stop"/><text x="12" y="14.2" text-anchor="middle" class="rm-svg-stop-text">STOP</text></svg>`;
-    case 'yield':
-      return `<svg viewBox="0 0 24 24" width="${s}" height="${s}" aria-hidden="true"><polygon points="2,3 22,3 12,21" class="rm-svg-yield"/><polygon points="6.2,5.5 17.8,5.5 12,16.5" class="rm-svg-yield-inner"/></svg>`;
-    case 'pedestrian-signal':
-      return `<svg viewBox="0 0 22 22" width="${s}" height="${s}" aria-hidden="true"><rect x="2" y="2" width="18" height="18" rx="4" class="rm-svg-ped-bg"/><circle cx="11" cy="7" r="1.8" class="rm-svg-ped-fg"/><path d="M11 9.5v4.2m0 0-2.5 3.3M11 13.7l2.5 3.3M8 11.4h6" class="rm-svg-ped-stroke"/></svg>`;
-  }
-}
-
-function controlIcon(kind: TrafficControlKind, custom: boolean): L.DivIcon {
-  const customCls = custom ? ' is-custom' : '';
-  const tag = kind === 'all-way-stop' ? '<span class="rm-ctrl-4way">4-way</span>' : '';
-  const w = kind === 'all-way-stop' ? 30 : 22;
-  const h = kind === 'all-way-stop' ? 30 : kind === 'signal' ? 24 : 22;
-  return divIcon(
-    `ctrl-${kind}-${custom}`,
-    `<span class="rm-ctrl rm-ctrl--${kind}${customCls}" aria-hidden="true">${controlSvg(kind)}${tag}</span>`,
-    w,
-    h,
-  );
-}
-
-const cueIcon = (kind: CueKind, active: boolean) =>
-  divIcon(
-    `cue-${kind}-${active}`,
-    `<span class="rm-cue rm-cue--${kind}${active ? ' is-active' : ''}" aria-hidden="true">${CUE_GLYPH[kind]}</span>`,
-    active ? 34 : 26,
-  );
-
-function scenicSvg(kind: ScenicKind): string {
-  switch (kind) {
-    case 'viewpoint':
-      return '<svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M2 13 7 6l3.5 4.5L13 7.5 16 13Z" class="rm-svg-scenic-fill"/></svg>';
-    case 'waterfall':
-      return '<svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M9 2.5C6.5 6.5 5 8.8 5 11a4 4 0 0 0 8 0c0-2.2-1.5-4.5-4-8.5Z" class="rm-svg-scenic-fill"/></svg>';
-    case 'park':
-      return '<svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M9 2 4.5 9h2.2L4 13.5h4V16h2v-2.5h4L11.3 9h2.2Z" class="rm-svg-scenic-fill"/></svg>';
-    case 'picnic':
-      return '<svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true"><path d="M3 6h12v1.8h-2.5L14 13h-2l-1-3.5H7L6 13H4l1.5-5.2H3Z" class="rm-svg-scenic-fill"/></svg>';
-  }
-}
-
-const scenicIcon = (kind: ScenicKind) =>
-  divIcon(
-    `scenic-${kind}`,
-    `<span class="rm-scenic rm-scenic--${kind}" aria-hidden="true">${scenicSvg(kind)}</span>`,
-    24,
-  );
-
-function pinIcon(kind: Waypoint['kind'], text: string, outside: boolean): L.DivIcon {
-  const safe = text.replace(/[^0-9A-Za-z▶⚑]/g, '');
-  return divIcon(
-    `pin-${kind}-${safe}-${outside}`,
-    `<span class="rm-pin rm-pin--${kind}${outside ? ' is-outside' : ''}" aria-hidden="true"><span>${safe}</span></span>`,
-    30,
-  );
-}
-
-const toLL = (p: LatLng): [number, number] => [p.lat, p.lng];
 
 /** The area when its center and radius are usable numbers. */
 function validArea(area?: { center: LatLng; radiusM: number }): { center: LatLng; radiusM: number } | undefined {
@@ -680,68 +539,20 @@ function RouteMapImpl({
       )}
 
       {showLegend && (routes.length > 0 || cues.length > 0 || scenicStops.length > 0 || Boolean(guidePath?.length) || controlKinds.length > 0) && (
-        <details className="rm-legend" open={legendOpen} onToggle={(e) => setLegendOpen(e.currentTarget.open)}>
-          <summary>Legend</summary>
-          <ul>
-            {selected && (
-              <li>
-                <span className="rm-sw rm-sw--selected" aria-hidden /> Selected route
-              </li>
-            )}
-            {alternatives.length > 0 && (
-              <li>
-                <span className="rm-sw rm-sw--alt" aria-hidden /> Alternative{onSelectRoute ? ' (click to pick)' : ''}
-              </li>
-            )}
-            {guidePath && guidePath.length > 1 && (
-              <li>
-                <span className="rm-sw rm-sw--guide" aria-hidden /> Your imported path
-              </li>
-            )}
-            {hazards.some((h) => h.severity === 'danger') && (
-              <li>
-                <span className="rm-sw rm-sw--hazard rm-hazard--danger" aria-hidden /> Risky stretch
-              </li>
-            )}
-            {hazards.some((h) => h.severity === 'caution') && (
-              <li>
-                <span className="rm-sw rm-sw--hazard rm-hazard--caution" aria-hidden /> Take care here
-              </li>
-            )}
-            {severities.map((s) => (
-              <li key={s}>
-                <span className={`rm-sw rm-sw--traffic rm-traffic--${s}`} aria-hidden /> {SEVERITY_NAME[s]}
-                {simulatedTraffic ? ' (simulated)' : ''}
-              </li>
-            ))}
-            {controlKinds.map((k) => (
-              <li key={k}>
-                <span className={`rm-ctrl rm-ctrl--${k} rm-ctrl--legend`} aria-hidden>
-                  <ControlLegendSvg kind={k} />
-                </span>{' '}
-                {CONTROL_NAME[k]}
-              </li>
-            ))}
-            {cueKinds.map((k) => (
-              <li key={k}>
-                <span className={`rm-cue rm-cue--${k} rm-cue--legend`} aria-hidden>
-                  {CUE_GLYPH[k]}
-                </span>{' '}
-                {CUE_NAME[k]}
-              </li>
-            ))}
-            {scenicStops.length > 0 && (
-              <li>
-                <span className="rm-scenic rm-scenic--viewpoint rm-scenic--legend" aria-hidden>
-                  <svg viewBox="0 0 18 18" width="12" height="12" aria-hidden>
-                    <path d="M2 13 7 6l3.5 4.5L13 7.5 16 13Z" className="rm-svg-scenic-fill" />
-                  </svg>
-                </span>{' '}
-                Scenic stop
-              </li>
-            )}
-          </ul>
-        </details>
+        <MapLegend
+          open={legendOpen}
+          onToggle={setLegendOpen}
+          hasSelected={Boolean(selected)}
+          hasAlternatives={alternatives.length > 0}
+          canSelectRoute={Boolean(onSelectRoute)}
+          hasGuidePath={Boolean(guidePath && guidePath.length > 1)}
+          hazards={hazards}
+          severities={severities}
+          simulatedTraffic={simulatedTraffic}
+          controlKinds={controlKinds}
+          cueKinds={cueKinds}
+          hasScenicStops={scenicStops.length > 0}
+        />
       )}
       {!providers.tomtom && simulatedTraffic && (
         <span className="rm-note badge warn" title="Add a TomTom key on the server for live traffic">
@@ -1015,218 +826,6 @@ function WaypointPin({
   );
 }
 
-interface Viewport {
-  zoom: number;
-  bounds?: Bounds;
-}
-
-const ViewportContext = createContext<Viewport>({ zoom: 12 });
-
-/** Tracks zoom/bounds once per map and shares them with CueMarkers and ControlMarkers. */
-function ViewportProvider({ children }: { children: ReactNode }) {
-  const map = useMap();
-  const [view, setView] = useState<Viewport>(() => readViewport(map));
-  // Bounds are quantized (see readViewport) and an unchanged zoom + bounds keeps the same state object, so a small
-  // pan (or zoomend followed by moveend) triggers no re-render and no re-filtering of cues and controls.
-  // Wrapped in startTransition so crossing zoom thresholds does not block the zoom-end frame.
-  const update = useCallback(() => {
-    startTransition(() => {
-      setView((prev) => {
-        const next = readViewport(map);
-        return prev.zoom === next.zoom && sameBounds(prev.bounds, next.bounds) ? prev : next;
-      });
-    });
-  }, [map]);
-  const handlers = useMemo(() => ({ zoomend: update, moveend: update }), [update]);
-  useMapEvents(handlers);
-  return <ViewportContext.Provider value={view}>{children}</ViewportContext.Provider>;
-}
-
-/** The current zoom and (padded, grid-snapped) bounds, updated after each pan/zoom that changes them. */
-function useViewport(): Viewport {
-  return useContext(ViewportContext);
-}
-
-/** Leaflet reads `title` only when a marker is created; keep it current without recreating it. */
-function useMarkerTitle(ref: RefObject<L.Marker | null>, title: string) {
-  useEffect(() => {
-    const m = ref.current;
-    if (!m || m.options.title === title) return;
-    m.options.title = title;
-    m.getElement()?.setAttribute('title', title);
-  }, [ref, title]);
-}
-
-/** On a route already colored by what to do (modeBands), cue markers only help once zoomed in on a stretch. */
-const BANDS_CUE_ZOOM = 12.5;
-
-function CueMarkers({
-  cues,
-  activeCueId,
-  onCueClick,
-  minZoom,
-  shift,
-}: {
-  cues: DrivingCue[];
-  activeCueId?: string;
-  onCueClick?: (id: string) => void;
-  /** Below this zoom only the active cue is drawn. */
-  minZoom: number;
-  /** Under floating cards: how far the middle of the map is from the middle of its open part. */
-  shift?: L.Point;
-}) {
-  const map = useMap();
-  const view = useViewport();
-  const refs = useRef(new Map<string, L.Marker>());
-  const active = cues.find((c) => c.id === activeCueId);
-
-  // A long route has thousands of cues; draw a thinned, viewport-aware subset (the active cue always).
-  const displayed = useMemo(
-    () => (view.zoom < minZoom ? cues.filter((c) => c.id === activeCueId) : selectCuesForDisplay(cues, view.zoom, view.bounds, activeCueId)),
-    [cues, view.zoom, view.bounds, activeCueId, minZoom],
-  );
-  const keys = useMemo(() => {
-    const k = stableCueKeys(cues);
-    return new Map(cues.map((c, i) => [c, k[i]] as const));
-  }, [cues]);
-  const register = useCallback((id: string, m: L.Marker | null) => {
-    if (m) refs.current.set(id, m);
-    else if (refs.current.get(id)) refs.current.delete(id);
-  }, []);
-
-  useEffect(() => {
-    if (!active) return;
-    const currentZoom = map.getZoom();
-    const zoom = Math.max(currentZoom, 13);
-    const at = L.latLng(active.lat, active.lng);
-    /** The map's middle that puts the cue in the middle of what is not covered. */
-    const target = shift ? map.unproject(map.project(at, zoom).add(shift), zoom) : at;
-    // Open the popup when the move ends (not on a fixed timer); a fallback timer covers a move that never fires.
-    let opened = false;
-    const timers: number[] = [];
-    const open = () => {
-      if (opened) return;
-      const m = refs.current.get(active.id);
-      if (!m) return;
-      opened = true;
-      m.openPopup();
-    };
-    const onEnd = () => {
-      open();
-      if (!opened) timers.push(window.setTimeout(open, 60));
-    };
-    map.once('moveend', onEnd);
-    // Once the user moves the map (or recenters it) the view is theirs: a popup now would pull it back here.
-    const el = map.getContainer();
-    const theirs = () => {
-      opened = true;
-    };
-    const taking = ['pointerdown', 'wheel', 'keydown'] as const;
-    for (const type of taking) el.addEventListener(type, theirs, { passive: true });
-    if (prefersReducedMotion()) {
-      timers.push(window.setTimeout(open, 700));
-      map.setView(target, zoom, { animate: false });
-    } else {
-      const size = map.getSize();
-      const inView = size.x > 0 && size.y > 0 && map.getBounds().contains(at);
-      if (currentZoom >= 13 && inView) {
-        // Already zoomed in and visible: pan smoothly without a zoom-out/zoom-in fly arc.
-        timers.push(window.setTimeout(open, 700));
-        map.panTo(target, { animate: true, duration: 0.35 });
-      } else {
-        const zoomDiff = Math.abs(zoom - currentZoom);
-        const duration = Math.min(0.95, Math.max(0.55, 0.5 + zoomDiff * 0.08));
-        timers.push(window.setTimeout(open, Math.round(duration * 1000) + 300));
-        map.flyTo(target, zoom, { duration });
-        settleIfStopped(map);
-      }
-    }
-    return () => {
-      map.off('moveend', onEnd);
-      for (const type of taking) el.removeEventListener(type, theirs);
-      timers.forEach((t) => window.clearTimeout(t));
-    };
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Re-run only when active?.id changes so viewport shifts or rerenders do not re-pan.
-  }, [active?.id]);
-
-  return (
-    <>
-      {displayed.map((c) => (
-        <CueMarker key={keys.get(c)} cue={c} active={c.id === activeCueId} onCueClick={onCueClick} register={register} />
-      ))}
-    </>
-  );
-}
-
-const sameCue = (a: DrivingCue, b: DrivingCue) =>
-  a === b ||
-  (a.id === b.id &&
-    a.kind === b.kind &&
-    a.lat === b.lat &&
-    a.lng === b.lng &&
-    a.title === b.title &&
-    a.detail === b.detail &&
-    a.targetSpeedMs === b.targetSpeedMs);
-
-/**
- * One cue marker. Memoized on the cue's content so a re-plan (new cue objects, same cues)
- * does not touch Leaflet: stable position and handlers mean no setLatLng / off+on churn.
- * Not a tab stop: hundreds of them would trap keyboard users; the cue list is the keyboard path.
- */
-const CueMarker = memo(
-  function CueMarker({
-    cue: c,
-    active,
-    onCueClick,
-    register,
-  }: {
-    cue: DrivingCue;
-    active: boolean;
-    onCueClick?: (id: string) => void;
-    register: (id: string, m: L.Marker | null) => void;
-  }) {
-    const room = useContext(PopupRoom);
-    const markerRef = useRef<L.Marker | null>(null);
-    const position = useMemo<[number, number]>(() => [c.lat, c.lng], [c.lat, c.lng]);
-    const handlers = useMemo(() => (onCueClick ? { click: () => onCueClick(c.id) } : undefined), [onCueClick, c.id]);
-    const setRef = useCallback(
-      (m: L.Marker | null) => {
-        markerRef.current = m;
-        register(c.id, m);
-      },
-      [register, c.id],
-    );
-    const title = `${CUE_NAME[c.kind]}: ${c.title}`;
-    useMarkerTitle(markerRef, title);
-    return (
-      <Marker
-        position={position}
-        icon={cueIcon(c.kind, active)}
-        title={title}
-        keyboard={false}
-        zIndexOffset={active ? 900 : 500}
-        ref={setRef}
-        eventHandlers={handlers}
-      >
-        <Popup {...room}>
-          <div className="rm-popup">
-            <div className="rm-popup-kind">
-              <span className={`rm-cue rm-cue--${c.kind} rm-cue--legend`} aria-hidden>
-                {CUE_GLYPH[c.kind]}
-              </span>
-              {CUE_NAME[c.kind]}
-              {c.targetSpeedMs ? <span className="subtle"> · target {formatMph(c.targetSpeedMs)}</span> : null}
-            </div>
-            <strong>{c.title}</strong>
-            <p>{c.detail}</p>
-          </div>
-        </Popup>
-      </Marker>
-    );
-  },
-  (a, b) => a.active === b.active && a.onCueClick === b.onCueClick && a.register === b.register && sameCue(a.cue, b.cue),
-);
-
 /** Keeps Leaflet's size in sync with flex/grid layout changes. */
 function AutoResize() {
   const map = useMap();
@@ -1312,53 +911,14 @@ function glideToBounds(map: L.Map, bounds: L.LatLngBounds, { pad, inset, maxZoom
   glideTo(map, to.center, to.zoom, { slow: true, placed });
 }
 
-type Movable = L.Map & {
-  _animatingZoom?: boolean;
-  _onZoomTransitionEnd: () => void;
-  _flyToFrame?: number;
-  _stop: () => Movable;
-  _containerId?: number;
-  _rawPanBy: (offset: L.Point) => void;
-  _moveStart: (zoomChanged: boolean) => L.Map;
-  _move: (center: L.LatLng, zoom: number, data?: Record<string, unknown>) => Movable;
-  _moveEnd: (zoomChanged: boolean) => L.Map;
-  _getBoundsCenterZoom: (bounds: L.LatLngBounds, options: L.FitBoundsOptions) => { center: L.LatLng; zoom: number };
-};
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (2 - 2 * t) ** 3 / 2);
 /** A little longer than the cards take to change places (TopBar.css). */
 const GLIDE_MS = 900;
 /** To new points, area or routes: slow enough to follow, never long enough to wait for. */
 const PLACE_MS = { still: 800, perZoom: 130 };
 const easeSine = (t: number) => (1 - Math.cos(Math.PI * t)) / 2;
-/** When a map's glide ends, so that nothing else moves it before. */
-const glideEnd = new WeakMap<L.Map, number>();
-/** A pin was just dropped by hand: keep the map where the user placed it. */
-const pinDragged = new WeakMap<L.Map, number>();
 /** Up to this much smaller than it could be, what comes into view is only moved: panning is calmer than zooming too. */
 const SAME_ZOOM = 0.75;
-
-/**
- * Call it once a flight with a change of zoom has begun. A drag, a pinch or the wheel stops the flight wherever it is, and
- * Leaflet then leaves the roads and tiles at the size they had when it began: this draws them for where the map is.
- */
-function settleIfStopped(map: L.Map): void {
-  const m = map as Movable;
-  const release = () => {
-    delete (m as Partial<Movable>)._stop; // back to Leaflet's own
-    m.off('zoomend', release);
-  };
-  release();
-  m._stop = () => {
-    release();
-    m._stop();
-    if (m._containerId === undefined) return m; // it is being removed
-    m._move(m.getCenter(), m.getZoom());
-    m.fire('zoom'); // the tiles of this zoom, not the ones it left from
-    m._moveEnd(true);
-    return m;
-  };
-  m.on('zoomend', release); // it arrived
-}
 
 const flowHandlers = { tileerror: onTileError };
 
@@ -1449,43 +1009,6 @@ function glideTo(map: L.Map, center: L.LatLng, zoom: number, { slow = false, pla
   if (placed) guardGlide(m, ms);
 }
 
-/** Under floating cards: how far a popup keeps from each edge of the map (it pans the map to fit). Leaflet reads a popup's
-    options once, when it is made, so these two points stay the same objects and change in place. */
-const PopupRoom = createContext<{ autoPanPaddingTopLeft: L.Point; autoPanPaddingBottomRight: L.Point } | undefined>(undefined);
-
-/** What floating cards cover of the map, px. `top`: only when more than the usual room is needed there. */
-interface Inset {
-  left: number;
-  right: number;
-  top?: number;
-  bottom: number;
-}
-
-/** From the middle of the open part of the map to the middle of the whole map. */
-/** With nothing to fit: around `near`, else the whole country (58° wide), in the middle of what the cards leave open. */
-function emptyView(near: LatLng | undefined, inset: Inset): { center: L.LatLng; zoom: number } {
-  const open = typeof window === 'undefined' ? 1000 : Math.max(280, window.innerWidth - inset.left - inset.right);
-  const zoom = near ? 11 : Math.min(4, Math.log2((open * 360) / (256 * 58)));
-  const crs = L.CRS.EPSG3857;
-  const middle = L.latLng(toLL(near ?? US_CENTER));
-  return { center: inset.top === undefined ? middle : crs.pointToLatLng(crs.latLngToPoint(middle, zoom).add(coveredShift(inset)), zoom), zoom };
-}
-
-const coveredShift = (inset: Inset) => L.point((inset.right - inset.left) / 2, inset.top === undefined ? 0 : (inset.bottom - inset.top) / 2);
-
-/**
- * How far fitted content keeps from the top: clear of the app's top bar or the map's own buttons up there, with room for
- * the pin that stands on the point. A small map (in a dialog on a phone) gives up less.
- */
-const topPad = (px: number, inset: Inset) =>
-  inset.top ? inset.top : inset.right || typeof window === 'undefined' || window.innerWidth > 860 ? 104 : Math.max(px, 72);
-
-/** Room around fitted content, clear of a panel floating over a side of the map (and the bar above it). */
-const fitPadding = (px: number, inset: Inset): L.FitBoundsOptions => ({
-  paddingTopLeft: [px + inset.left, topPad(px, inset)],
-  paddingBottomRight: [px + inset.right, px + inset.bottom],
-});
-
 /** Whether all of `lb` is on screen and, on a map under floating cards, clear of them. */
 function inView(map: L.Map, lb: L.LatLngBounds, inset: Inset): boolean {
   if (!map.getBounds().contains(lb)) return false;
@@ -1516,8 +1039,6 @@ function MapButtons({ position }: { position: L.ControlPosition }) {
   }, [map, position]);
   return null;
 }
-
-const pointsKey = (points: readonly LatLng[]) => `w:${points.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|')}`;
 
 /** What a person uses to change something, unlike a heading or a list they scroll. */
 const CONTROLS = 'button, a, input, select, textarea, label, summary, [role=button], [role=option], [role=radio], [role=tab], [role=slider], [role=switch], [role=menuitem]';
@@ -1890,182 +1411,6 @@ function FitView({
   return null;
 }
 
-/** How far (screen pixels) a tap may land from a route line and still pick that route: a fingertip is not a cursor. */
-const TOUCH_ROUTE_SNAP_PX = 36;
-const MOUSE_ROUTE_SNAP_PX = 12;
-
-/** Hit-testing uses the drawn (thinned) points; cached per route object, which the map keeps while it is shown. */
-const hitPointsCache = new WeakMap<RouteCandidate, LatLng[]>();
-const hitPoints = (r: RouteCandidate) => {
-  let pts = hitPointsCache.get(r);
-  if (!pts) hitPointsCache.set(r, (pts = thinForDisplay(r.points)));
-  return pts;
-};
-
-/** The route whose line passes within `maxPx` of the clicked point, if any (the nearest one). */
-function routeNear(map: L.Map, e: L.LeafletMouseEvent, routes: readonly RouteCandidate[], maxPx: number): string | undefined {
-  const cp = e.containerPoint ?? map.latLngToContainerPoint(e.latlng);
-  const a = map.containerPointToLatLng([cp.x - maxPx, cp.y - maxPx]);
-  const b = map.containerPointToLatLng([cp.x + maxPx, cp.y + maxPx]);
-  const near = { south: Math.min(a.lat, b.lat), north: Math.max(a.lat, b.lat), west: Math.min(a.lng, b.lng), east: Math.max(a.lng, b.lng) };
-  const hit = nearestLineAt(
-    cp,
-    routes.map((r) => ({ key: r.id, points: hitPoints(r) })),
-    maxPx,
-    (q) => map.latLngToContainerPoint([q.lat, q.lng]),
-    near,
-  );
-  return hit?.key;
-}
-
-interface MapTapHandlerProps {
-  onMapClick?: (p: LatLng) => void;
-  onSelectRoute?: (routeId: string) => void;
-  routes: readonly RouteCandidate[];
-  selectedId?: string;
-  ignoreUntil: () => number;
-  touchConfirm?: TouchClickConfirm;
-}
-
-/**
- * Map clicks and taps that miss every marker and route line:
- * - one that lands close to a route line picks that route (a finger easily misses the line's hit area) and never
- *   reaches `onMapClick`;
- * - otherwise it is reported through `onMapClick`; with `touchConfirm`, a finger tap first opens a confirm popup at
- *   that point, and the next tap anywhere on the map only dismisses it.
- */
-function MapTapHandler(props: MapTapHandlerProps) {
-  const map = useMap();
-  // Latest props live in a ref so the Leaflet listeners are bound once, not on every render.
-  const latest = useRef(props);
-  latest.current = props;
-  const [pending, setPending] = useState<LatLng>();
-  const pendingRef = useRef(pending);
-  pendingRef.current = pending;
-  const popupRef = useRef<L.Popup>(null);
-  const room = useContext(PopupRoom);
-  /** The input that started the current click: Leaflet's click event does not say whether it came from a finger. */
-  const lastPointer = useRef('mouse');
-  /** Set in `preclick`, before the open popup closes itself on that same tap. */
-  const promptWasOpen = useRef(false);
-
-  useEffect(() => {
-    const el = map.getContainer();
-    const onPointerDown = (e: PointerEvent) => {
-      lastPointer.current = e.pointerType || 'mouse';
-    };
-    const onTouchStart = () => {
-      lastPointer.current = 'touch';
-    };
-    el.addEventListener('pointerdown', onPointerDown, true);
-    el.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
-    return () => {
-      el.removeEventListener('pointerdown', onPointerDown, true);
-      el.removeEventListener('touchstart', onTouchStart, true);
-    };
-  }, [map]);
-
-  // A prompt belongs to the moment it was asked: drop it once confirming is off (a search started, results cleared).
-  const confirmOn = Boolean(props.touchConfirm && props.onMapClick);
-  useEffect(() => {
-    if (!confirmOn) setPending(undefined);
-  }, [confirmOn]);
-
-  const handlers = useMemo(
-    () => ({
-      preclick() {
-        promptWasOpen.current = pendingRef.current !== undefined;
-      },
-      popupclose(e: L.PopupEvent) {
-        if (e.popup === popupRef.current) setPending(undefined);
-      },
-      click(e: L.LeafletMouseEvent) {
-        const { onMapClick, onSelectRoute, routes, selectedId, ignoreUntil, touchConfirm } = latest.current;
-        if (promptWasOpen.current) {
-          promptWasOpen.current = false;
-          setPending(undefined);
-          return;
-        }
-        // Drops on or near a marker can surface as map clicks; they are not "add a point" clicks.
-        if (Date.now() < ignoreUntil()) return;
-        const target = e.originalEvent?.target as Element | null;
-        // A target already gone from the page was inside something this click closed: the prompt's own Cancel or
-        // confirm button (React handles it first and unmounts the popup), so `closest` can no longer see the popup.
-        if (target && target.isConnected === false) return;
-        if (target?.closest?.('.leaflet-marker-icon, .leaflet-popup, .leaflet-control, .rm-hit:not(.rm-hit--static)')) return;
-        // Either signal is enough: iOS WebKit (Safari, and Brave/Chrome on iPhone) reports a finger tap's click as
-        // pointerType "mouse", while its pointerdown/touchstart are reliable. A real mouse press resets lastPointer.
-        const eventPointer = (e.originalEvent as PointerEvent | undefined)?.pointerType;
-        const touch = eventPointer === 'touch' || lastPointer.current === 'touch';
-        if (onSelectRoute && routes.length > 0) {
-          const hit = routeNear(map, e, routes, touch ? TOUCH_ROUTE_SNAP_PX : MOUSE_ROUTE_SNAP_PX);
-          if (hit) {
-            if (hit !== selectedId) onSelectRoute(hit);
-            return;
-          }
-        }
-        if (!onMapClick) return;
-        const w = e.latlng.wrap();
-        const p = { lat: w.lat, lng: w.lng };
-        if (touch && touchConfirm) setPending(p);
-        else onMapClick(p);
-      },
-    }),
-    [map],
-  );
-  useMapEvents(handlers);
-
-  const confirm = () => {
-    const p = pendingRef.current;
-    // Cleared now, not at the next render: a quick second tap on the button must not report the point twice.
-    pendingRef.current = undefined;
-    setPending(undefined);
-    if (p) latest.current.onMapClick?.(p);
-  };
-
-  const ask = props.touchConfirm;
-  if (!pending || !ask) return null;
-  return (
-    <Popup
-      ref={popupRef}
-      position={[pending.lat, pending.lng]}
-      closeButton={false}
-      className="rm-confirm-popup"
-      // Clear of the zoom buttons (top left) and Live traffic (top right): map controls sit above popups.
-      {...(room ?? { autoPanPaddingTopLeft: [60, 60], autoPanPaddingBottomRight: [16, 16] })}
-    >
-      <div className="rm-confirm stack gap-sm">
-        <p className="rm-confirm-text">{ask.prompt}</p>
-        <div className="row gap-sm">
-          <button type="button" className="btn primary sm" onClick={confirm}>
-            {ask.confirmLabel}
-          </button>
-          <button type="button" className="btn sm" onClick={() => setPending(undefined)}>
-            Cancel
-          </button>
-        </div>
-      </div>
-    </Popup>
-  );
-}
-
-function readViewport(map: L.Map): { zoom: number; bounds?: Bounds } {
-  try {
-    const zoom = map.getZoom();
-    const b = map.getBounds();
-    const south = b.getSouth();
-    const north = b.getNorth();
-    const west = b.getWest();
-    const east = b.getEast();
-    if (!Number.isFinite(south) || !Number.isFinite(north) || north <= south || east <= west) return { zoom };
-    const padLat = (north - south) * 0.2;
-    const padLng = (east - west) * 0.2;
-    return { zoom, bounds: quantizeBounds({ south: south - padLat, north: north + padLat, west: west - padLng, east: east + padLng }) };
-  } catch {
-    return { zoom: 12 };
-  }
-}
-
 const MAPILLARY_MARK_SVG =
   '<svg viewBox="20 20 120 120" width="12" height="12" class="rm-mly-mark" aria-hidden="true">' +
   '<circle cx="80" cy="80" r="60" fill="#05cb63"/>' +
@@ -2090,344 +1435,4 @@ function MapillaryAttribution({ active }: { active: boolean }) {
     };
   }, [map, active]);
   return null;
-}
-
-/** Lights within this distance (m) of each other that share one key are the "same" light. */
-const SAME_LIGHT_M = 25;
-
-interface IndexedManeuver {
-  distanceM: number;
-  rightTurn: boolean;
-  index: number;
-}
-
-function buildRightTurnSet(controls: readonly TrafficControl[], maneuvers?: readonly Maneuver[]): Set<TrafficControl> {
-  const out = new Set<TrafficControl>();
-  if (!maneuvers?.length) return out;
-  const relevant: IndexedManeuver[] = [];
-  for (let i = 0; i < maneuvers.length; i++) {
-    const m = maneuvers[i];
-    if (m.type === 'depart' || m.type === 'arrive' || m.type === 'waypoint' || !Number.isFinite(m.distanceM)) continue;
-    relevant.push({
-      distanceM: m.distanceM,
-      rightTurn: m.type === 'turn-right' || m.type === 'sharp-right',
-      index: i,
-    });
-  }
-  if (relevant.length === 0) return out;
-  relevant.sort((a, b) => a.distanceM - b.distanceM || a.index - b.index);
-
-  for (const c of controls) {
-    if (!isLight(c.kind) || c.turnOnRed !== 'prohibited' || !Number.isFinite(c.distanceM)) continue;
-    const target = c.distanceM;
-    const loBound = target - CONTROL_MANEUVER_RADIUS_M;
-    const hiBound = target + CONTROL_MANEUVER_RADIUS_M;
-    let lo = 0;
-    let hi = relevant.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (relevant[mid].distanceM < loBound) lo = mid + 1;
-      else hi = mid;
-    }
-    let best: IndexedManeuver | undefined;
-    let bestDist = Infinity;
-    for (let i = lo; i < relevant.length && relevant[i].distanceM <= hiBound; i++) {
-      const m = relevant[i];
-      const d = Math.abs(m.distanceM - target);
-      if (d < bestDist || (d === bestDist && m.index < (best?.index ?? Infinity))) {
-        best = m;
-        bestDist = d;
-      }
-    }
-    if (best?.rightTurn) out.add(c);
-  }
-  return out;
-}
-
-function ControlMarkers({
-  routeId,
-  controls,
-  maneuvers,
-  cues,
-  signals,
-  onCueClick,
-  onSignalOverride,
-  onSignalWaitOverride,
-}: {
-  routeId: string;
-  controls: TrafficControl[];
-  maneuvers?: Maneuver[];
-  cues: DrivingCue[];
-  signals: SignalSettings;
-  onCueClick?: (cueId: string) => void;
-  onSignalOverride: (key: string, redChance: number | undefined) => void;
-  onSignalWaitOverride: (key: string, waitS: number | undefined) => void;
-}) {
-  const view = useViewport();
-  // The marker whose popup is open stays drawn through pans/zooms (autopan included).
-  const [openKey, setOpenKey] = useState<string | undefined>();
-  const onPopup = useCallback((key: string, open: boolean) => setOpenKey((k) => (open ? key : k === key ? undefined : k)), []);
-
-  const displayed = useMemo(
-    () =>
-      selectControlsForDisplay(
-        controls,
-        view.zoom,
-        view.bounds,
-        undefined,
-        undefined,
-        openKey ? (c) => controlMarkerKey(routeId, c) === openKey : undefined,
-      ),
-    [controls, view.zoom, view.bounds, openKey, routeId],
-  );
-
-  const rightTurnControls = useMemo(() => buildRightTurnSet(controls, maneuvers), [controls, maneuvers]);
-
-  // Lights per key over the whole route (one ~11 m key can cover two separate lights).
-  const lightsByKey = useMemo(() => {
-    const m = new Map<string, TrafficControl[]>();
-    for (const c of controls) {
-      if (!isLight(c.kind) || !isFiniteLatLng(c)) continue;
-      const k = signalKey(c);
-      const list = m.get(k);
-      if (list) list.push(c);
-      else m.set(k, [c]);
-    }
-    return m;
-  }, [controls]);
-  const cuesByKey = useMemo(() => {
-    const m = new Map<string, DrivingCue[]>();
-    for (const cue of cues) {
-      if (!cue.controlKey) continue;
-      const list = m.get(cue.controlKey);
-      if (list) list.push(cue);
-      else m.set(cue.controlKey, [cue]);
-    }
-    return m;
-  }, [cues]);
-  // Looked up on click, so re-plans that renumber cue ids do not re-render every light marker.
-  const cuesByKeyRef = useRef(cuesByKey);
-  cuesByKeyRef.current = cuesByKey;
-  const onCueClickRef = useRef(onCueClick);
-  onCueClickRef.current = onCueClick;
-  const showCue = useCallback((key: string, distanceM: number) => {
-    const cue = nearestCue(cuesByKeyRef.current.get(key), distanceM);
-    if (cue) onCueClickRef.current?.(cue.id);
-  }, []);
-
-  return (
-    <>
-      {displayed.map((c) => {
-        const light = isLight(c.kind);
-        const key = light ? signalKey(c) : '';
-        const activeEstimate = light && signals.smartDefaults ? c.estimate : undefined;
-        const values = light ? lightValues(key, c.kind, signals, activeEstimate) : undefined;
-        const noTurnOnRed = rightTurnControls.has(c);
-        // Other, separate lights on this route that the same key (setting) covers.
-        const sharedWith = light ? (lightsByKey.get(key) ?? []).filter((o) => o !== c && Math.abs(o.distanceM - c.distanceM) > SAME_LIGHT_M).length : 0;
-        // "Show in cue list" goes to the cue for THIS light: the nearest one with the same key.
-        const hasCue = light && Boolean(onCueClick) && cuesByKey.has(key);
-        const markerKey = controlMarkerKey(routeId, c);
-        return (
-          <ControlMarker
-            key={markerKey}
-            markerKey={markerKey}
-            popupOpen={openKey === markerKey}
-            control={c}
-            signalKeyValue={key}
-            values={values}
-            smartDefaults={signals.smartDefaults}
-            noTurnOnRed={noTurnOnRed}
-            sharedWith={sharedWith}
-            hasCue={hasCue}
-            onShowCue={showCue}
-            onSignalOverride={onSignalOverride}
-            onSignalWaitOverride={onSignalWaitOverride}
-            onPopup={onPopup}
-          />
-        );
-      })}
-    </>
-  );
-}
-
-function nearestCue(list: DrivingCue[] | undefined, distanceM: number): DrivingCue | undefined {
-  let best: DrivingCue | undefined;
-  for (const c of list ?? []) if (!best || Math.abs(c.atDistanceM - distanceM) < Math.abs(best.atDistanceM - distanceM)) best = c;
-  return best;
-}
-
-const sameControl = (a: TrafficControl, b: TrafficControl) =>
-  a === b ||
-  (a.kind === b.kind &&
-    a.lat === b.lat &&
-    a.lng === b.lng &&
-    a.distanceM === b.distanceM &&
-    a.crossStreet === b.crossStreet &&
-    a.turnOnRed === b.turnOnRed &&
-    sameEstimate(a.estimate, b.estimate));
-
-interface ControlMarkerProps {
-  markerKey: string;
-  popupOpen: boolean;
-  control: TrafficControl;
-  signalKeyValue: string;
-  values?: LightValues;
-  smartDefaults: boolean;
-  noTurnOnRed: boolean;
-  sharedWith: number;
-  hasCue: boolean;
-  onShowCue: (signalKey: string, distanceM: number) => void;
-  onSignalOverride: (key: string, redChance: number | undefined) => void;
-  onSignalWaitOverride: (key: string, waitS: number | undefined) => void;
-  onPopup: (key: string, open: boolean) => void;
-}
-
-/** One control marker; re-renders only when this control's own settings or popup state change. */
-const ControlMarker = memo(
-  function ControlMarker({
-    markerKey,
-    popupOpen,
-    control: c,
-    signalKeyValue,
-    values,
-    smartDefaults,
-    noTurnOnRed,
-    sharedWith,
-    hasCue,
-    onShowCue,
-    onSignalOverride,
-    onSignalWaitOverride,
-    onPopup,
-  }: ControlMarkerProps) {
-    const room = useContext(PopupRoom);
-    const markerRef = useRef<L.Marker | null>(null);
-    const position = useMemo<[number, number]>(() => [c.lat, c.lng], [c.lat, c.lng]);
-    const label = CONTROL_NAME[c.kind];
-    const where = c.crossStreet ? ` at ${c.crossStreet}` : '';
-    const custom = Boolean(values && (values.chanceCustom || values.waitCustom));
-    const estimated = Boolean(values && isEstimatedValues(values));
-    const status = values ? `${lightSummary(values)}${custom ? ' (custom)' : ''}` : '';
-    const title = `${label}${where}${values ? ` · ${status}` : ''}`;
-    useMarkerTitle(markerRef, title);
-
-    useEffect(() => {
-      if (popupOpen) markerRef.current?.getPopup()?.update();
-    }, [popupOpen]);
-
-    const handlers = useMemo<L.LeafletEventHandlerFnMap>(
-      () => ({
-        popupopen: () => onPopup(markerKey, true),
-        popupclose: () => onPopup(markerKey, false),
-        // Enter on a focused marker opens the popup: move focus into it (the first field).
-        keypress: (e) => {
-          const key = (e as L.LeafletKeyboardEvent).originalEvent;
-          if (key.key !== 'Enter' && key.keyCode !== 13) return;
-          window.setTimeout(() => {
-            markerRef.current?.getPopup()?.getElement()?.querySelector<HTMLElement>('input, button:not([disabled])')?.focus();
-          }, 0);
-        },
-      }),
-      [onPopup, markerKey],
-    );
-
-    return (
-      // Keep the sign clickable above ordinary cues (500) but below the selected cue (900) and trip pins.
-      <Marker ref={markerRef} position={position} icon={controlIcon(c.kind, custom)} title={title} zIndexOffset={700} eventHandlers={handlers}>
-        <Tooltip direction="top" offset={[0, -10]}>
-          <strong>{label}</strong>
-          {c.crossStreet ? ` · ${c.crossStreet}` : ''}
-          {values ? ` · ${status}` : ''}
-        </Tooltip>
-        <Popup {...(room ?? { autoPanPadding: [24, 24] })} minWidth={values ? 220 : 50}>
-          {popupOpen && (
-            <div className="rm-popup">
-              <div className="rm-popup-kind">{label}</div>
-              {c.crossStreet && <strong>{c.crossStreet}</strong>}
-              {values ? (
-                <div className="rm-ctrl-editor">
-                  <div className="rm-ctrl-status">
-                    {lightSummary(values)}
-                    {/* "· est." is already in the summary: no extra screen-reader text. */}
-                    {(custom || !estimated) && <span className="subtle"> {custom ? '(custom)' : '(default)'}</span>}
-                  </div>
-                  <LightEditor
-                    compact
-                    controlKey={signalKeyValue}
-                    values={values}
-                    name={`${label}${where}`}
-                    onChance={onSignalOverride}
-                    onWait={onSignalWaitOverride}
-                    sharedWith={sharedWith}
-                    estimate={smartDefaults ? c.estimate : undefined}
-                    noTurnOnRed={noTurnOnRed}
-                  />
-                  {hasCue && (
-                    <button type="button" className="btn sm" onClick={() => onShowCue(signalKeyValue, c.distanceM)}>
-                      Show in cue list
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <p>{c.kind === 'yield' ? 'Yields to cross traffic (~25% stop chance).' : 'Always counts as a full stop.'}</p>
-              )}
-            </div>
-          )}
-        </Popup>
-      </Marker>
-    );
-  },
-  (a, b) =>
-    a.markerKey === b.markerKey &&
-    a.popupOpen === b.popupOpen &&
-    a.signalKeyValue === b.signalKeyValue &&
-    a.smartDefaults === b.smartDefaults &&
-    a.noTurnOnRed === b.noTurnOnRed &&
-    a.sharedWith === b.sharedWith &&
-    a.hasCue === b.hasCue &&
-    a.onShowCue === b.onShowCue &&
-    a.onSignalOverride === b.onSignalOverride &&
-    a.onSignalWaitOverride === b.onSignalWaitOverride &&
-    a.onPopup === b.onPopup &&
-    sameControl(a.control, b.control) &&
-    sameLightValues(a.values, b.values),
-);
-
-function ControlLegendSvg({ kind }: { kind: TrafficControlKind }) {
-  switch (kind) {
-    case 'signal':
-      return (
-        <svg viewBox="0 0 18 24" width="11" height="15" aria-hidden>
-          <rect x="3" y="1" width="12" height="22" rx="4" className="rm-svg-housing" />
-          <circle cx="9" cy="6" r="2.6" className="rm-svg-red" />
-          <circle cx="9" cy="12" r="2.6" className="rm-svg-amber" />
-          <circle cx="9" cy="18" r="2.6" className="rm-svg-green" />
-        </svg>
-      );
-    case 'stop-sign':
-    case 'all-way-stop':
-      return (
-        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden>
-          <polygon points="7.4,1.5 16.6,1.5 22.5,7.4 22.5,16.6 16.6,22.5 7.4,22.5 1.5,16.6 1.5,7.4" className="rm-svg-stop" />
-          {kind === 'all-way-stop' && (
-            <text x="12" y="15.2" textAnchor="middle" className="rm-svg-stop-text" style={{ fontSize: '10px' }}>
-              4
-            </text>
-          )}
-        </svg>
-      );
-    case 'yield':
-      return (
-        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden>
-          <polygon points="2,3 22,3 12,21" className="rm-svg-yield" />
-        </svg>
-      );
-    case 'pedestrian-signal':
-      return (
-        <svg viewBox="0 0 22 22" width="14" height="14" aria-hidden>
-          <rect x="2" y="2" width="18" height="18" rx="4" className="rm-svg-ped-bg" />
-          <circle cx="11" cy="7" r="2" className="rm-svg-ped-fg" />
-        </svg>
-      );
-  }
 }

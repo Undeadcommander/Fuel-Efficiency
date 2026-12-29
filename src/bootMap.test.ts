@@ -158,7 +158,7 @@ it('has a light and a dark picture for every size', () => {
 it('is placed with the numbers the map and the sheet use', () => {
   const css = readFileSync('src/App.css', 'utf8');
   const sheet = readFileSync('src/shell/Sheet.tsx', 'utf8');
-  const map = readFileSync('src/features/map/RouteMap.tsx', 'utf8');
+  const map = readFileSync('src/features/map/mapShared.tsx', 'utf8');
   for (const line of ['SIDE_W = 600;', 'SIDE_COVER = 424;', 'SIDE_ROOM_W = 780;', 'ROW_H = 72;', 'TOP_COVER = 146;', 'THIRD_ROW_H = 60;', 'HALF = 0.54;']) expect(sheet).toContain(line);
   expect(readFileSync('src/features/route/RoutePlanner.tsx', 'utf8')).toContain('CARD_INSET = 556;');
   expect(map).toContain('US_CENTER: LatLng = { lat: 39.5, lng: -98.35 }');

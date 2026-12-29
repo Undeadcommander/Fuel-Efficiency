@@ -692,4 +692,28 @@ describe('RouteMap smooth zoom and camera', () => {
     const opts = flyTo.mock.calls[0][2];
     expect(opts?.duration).toBeGreaterThanOrEqual(0.55);
   });
+
+  it('keeps the legend closed after hiding and showing it again', async () => {
+    const { container, rerender } = render(
+      <RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" cues={cues} showLegend height={300} />,
+    );
+    await waitFor(() => expect(container.querySelector('.leaflet-container')).not.toBeNull());
+    const legend = container.querySelector('details.rm-legend') as HTMLDetailsElement;
+    expect(legend.open).toBe(true);
+
+    // Close the legend.
+    act(() => {
+      legend.open = false;
+      legend.dispatchEvent(new Event('toggle'));
+    });
+    expect(legend.open).toBe(false);
+
+    // Hide the legend, then show it again: it must remember that it was closed.
+    rerender(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" cues={cues} showLegend={false} height={300} />);
+    expect(container.querySelector('details.rm-legend')).toBeNull();
+    rerender(<RouteMap routes={[SAMPLE_ECO_ROUTE]} selectedRouteId="sample-eco" cues={cues} showLegend height={300} />);
+    const shownAgain = container.querySelector('details.rm-legend') as HTMLDetailsElement;
+    expect(shownAgain).not.toBeNull();
+    expect(shownAgain.open).toBe(false);
+  });
 });
