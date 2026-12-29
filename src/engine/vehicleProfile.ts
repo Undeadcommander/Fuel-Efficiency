@@ -876,6 +876,8 @@ export function buildVehicleProfile(record: EpaVehicleRecord, vin?: VinFacts, ow
   };
   const profile: VehicleProfile = {
     ...sanitizeProfile(buildVehicleProfileRaw(fixed, vin, owned)),
+    // Keep the raw MPG values on `epa` so rebuilding during tuning preserves missing/invalid rating provenance.
+    epa: { ...fixed, cityMpg: record.cityMpg, highwayMpg: record.highwayMpg, combinedMpg: record.combinedMpg },
     curveBasis: 'lab' as const,
     ...(vin && { buildInput: { vin } }),
   };

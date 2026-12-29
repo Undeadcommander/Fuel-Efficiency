@@ -6,7 +6,7 @@ import { DEFAULT_STYLE } from '../../shared/style';
 import type { FuelLogEntry, VehicleProfile } from '../../shared/types';
 import { buildCoachReport, estimateStyle } from '../coach';
 import { buildManualProfile, buildVehicleProfile } from '../vehicleProfile';
-import { featureConfirmed, ifFeature, vehicleConfidence } from './confidence';
+import { featureConfirmed, ifFeature, ratingSource, vehicleConfidence } from './confidence';
 import rawSamples from './fixtures/epa-raw-samples.json';
 import {
   KWH_PER_GGE,
@@ -282,9 +282,29 @@ describe('a car saved before provenance was recorded', () => {
     const unrated = buildManualProfile({
       year: 2027, make: 'Novus', model: 'Zephyr', powertrain: 'hybrid', transmission: 'cvt', drivetrain: 'awd', vehicleClass: 'suv-small',
     });
+    // Legacy unrated manual car saved before provenance and buildInput existed.
+    const legacyUnratedManual: VehicleProfile = { ...unrated, provenance: undefined, buildInput: undefined };
+    const zeroMpgEpa = buildVehicleProfile({ ...record('gas-compact-cvt'), cityMpg: 0, highwayMpg: 0, combinedMpg: 0 });
     const unknown = buildVehicleProfile({ ...record('gas-compact-cvt'), atvType: 'Ammonia' });
-    for (const v of [unrated, unknown])
-      for (const t of [tuneVehicle(v, undefined, log), tuneVehicle(v, { tires: 'winter' }), tuneVehicle(v, { ecoMode: true })]) expect(vehicleConfidence(t).tier).toBe(0);
+    expect(canRetune(legacyUnratedManual)).toBe(false);
+    expect(vehicleConfidence(legacyUnratedManual)).toMatchObject({ tier: 0, numbers: 'general', upgrade: { id: 'enter-ratings' } });
+    expect(ratingSource(legacyUnratedManual)).toBe('estimated');
+    for (const v of [unrated, legacyUnratedManual, zeroMpgEpa, unknown]) {
+      for (const [tuning, entries] of [
+        [undefined, log],
+        [{ tires: 'winter' }, undefined],
+        [{ ecoMode: true }, undefined],
+      ] as Array<[Parameters<typeof tuneVehicle>[1], FuelLogEntry[]?]>) {
+        const once = tuneVehicle(v, tuning, entries);
+        const twice = tuneVehicle(once, tuning, entries);
+        expect(vehicleConfidence(once)).toMatchObject({ tier: 0, numbers: 'general' });
+        expect(vehicleConfidence(twice)).toMatchObject({ tier: 0, numbers: 'general' });
+        expect(vehicleConfidence(twice).label).not.toMatch(/^Based on /);
+      }
+    }
+    expect(tuneVehicle(tuneVehicle(zeroMpgEpa, { ecoMode: true }), { ecoMode: true }).provenance?.ratings).toBe('class-default');
+    const partialEpa = buildVehicleProfile({ ...record('gas-compact-cvt'), cityMpg: 0 });
+    expect(tuneVehicle(tuneVehicle(partialEpa, { ecoMode: true }), { ecoMode: true }).provenance?.ratings).toBe('derived');
   });
 });
 

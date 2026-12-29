@@ -60,6 +60,7 @@ describe('AccountMenu', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
     const dialog = screen.getByRole('dialog', { name: 'Sign in' });
     expect(dialog).toHaveTextContent('Sync every device');
+    expect(dialog).toHaveTextContent('Just your name, email, picture and Google account ID.');
     expect(within(dialog).getByRole('link', { name: 'How we handle your data' })).toHaveAttribute('href', '/privacy.html');
     fireEvent.click(screen.getByRole('button', { name: /test user/ }));
     expect(await screen.findByRole('button', { name: 'Account: Dana Driver' })).toBeInTheDocument();

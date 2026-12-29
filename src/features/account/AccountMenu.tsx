@@ -358,7 +358,7 @@ const PERKS = [
   },
   {
     title: 'Only what’s needed',
-    text: 'Just your name, email and picture from Google. Delete it all any time.',
+    text: 'Just your name, email, picture and Google account ID. Delete it all any time.',
     tone: 'info',
     icon: (
       <svg {...iconProps}>

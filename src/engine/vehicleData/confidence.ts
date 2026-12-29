@@ -125,6 +125,8 @@ export function archetypeOf(v: VehicleProfile): Archetype {
  * records only the owner's part (`features`, `realWorld`), which says nothing about its ratings.
  */
 const provenanceOf = (v: VehicleProfile) => (v.provenance?.ratings === undefined ? undefined : v.provenance);
+/** A manual car saved before provenance existed with no MPG entered at all (its ratings were physics-estimated). */
+const legacyUnrated = (v: VehicleProfile) => !v.epa && v.assumptions.some((a) => a.startsWith('Ratings: no EPA figures'));
 
 const KNOWN_POWER: readonly ProvenanceSource[] = ['vin', 'owner', 'epa', 'learned'];
 const OWNER_MASS: readonly ProvenanceSource[] = ['owner', 'learned'];
@@ -135,7 +137,7 @@ const epaRated = (v: VehicleProfile) => ratingSource(v) === 'epa';
 export type RatingSource = 'epa' | 'owner' | 'estimated';
 export function ratingSource(v: VehicleProfile): RatingSource {
   const p = provenanceOf(v);
-  if (!p) return v.epa ? 'epa' : v.assumptions.some((a) => a.startsWith('Ratings:')) ? 'estimated' : 'owner';
+  if (!p) return v.epa ? 'epa' : legacyUnrated(v) ? 'estimated' : 'owner';
   if (p.ratings === 'epa') return 'epa';
   return p.ratings === 'owner' || p.ratings === 'learned' || p.ratings === 'derived' ? 'owner' : 'estimated';
 }
@@ -147,7 +149,7 @@ const isManual = (v: VehicleProfile) => v.selection.source === 'manual' || !v.ep
 
 function tierOf(v: VehicleProfile): Tier {
   const p = provenanceOf(v);
-  if (!p) return 1; // saved before provenance existed, or a hand-made fixture
+  if (!p) return legacyUnrated(v) ? 0 : 1; // saved before provenance existed, or a hand-made fixture
   if (p.powertrain === 'derived' || p.ratings === 'class-default') return 0;
   const powerKnown = p.peakPowerKw !== undefined && KNOWN_POWER.includes(p.peakPowerKw);
   const massKnown = p.massKg !== undefined && OWNER_MASS.includes(p.massKg);
@@ -173,11 +175,9 @@ function labelFor(v: VehicleProfile, tier: Tier, archetype: Archetype): string {
 
 function upgradeFor(v: VehicleProfile, tier: Tier): UpgradeAction | undefined {
   const p = provenanceOf(v);
-  if (!p) return undefined;
-  const manual = isManual(v);
   if (tier === 0) {
-    if (p.powertrain === 'derived') return undefined; // nothing the owner can do; the app needs to learn the type
-    return manual
+    if (p?.powertrain === 'derived') return undefined; // nothing the owner can do; the app needs to learn the type
+    return isManual(v)
       ? {
           id: 'enter-ratings',
           label: 'Update your car',
@@ -186,6 +186,7 @@ function upgradeFor(v: VehicleProfile, tier: Tier): UpgradeAction | undefined {
         }
       : undefined;
   }
+  if (!p) return undefined;
   if (tier === 1) {
     const powerKnown = p.peakPowerKw !== undefined && KNOWN_POWER.includes(p.peakPowerKw);
     return {
