@@ -6,7 +6,7 @@ import { CIVIC_2020, PRIUS_2021 } from '../../shared/fixtures/vehicles';
 import { DEFAULT_PRICES } from '../../shared/priceDefaults';
 import { DEFAULT_SIGNAL_SETTINGS } from '../../shared/signals';
 import { DEFAULT_STYLE } from '../../shared/style';
-import { mergePersisted, SAVED_APP_SETTING_KEYS } from '../../state/persistedSettings';
+import { SAVED_APP_SETTING_KEYS } from '../../state/persistedSettings';
 import { savedAppSettings, useAppStore } from '../../state/store';
 import { useOwnerData } from '../../state/ownerData';
 import { useSafetyStore } from '../drives/conditions/safetyStore';
@@ -164,7 +164,8 @@ describe('synced documents', () => {
 
     const finalUploaded = uploaded.at(-1)!.data;
 
-    // Reload round-trip (mergePersisted on JSON-serialized snapshot)
+    // Reload round-trip through what the store really saved on the device, so a field `partialize` drops fails here
+    const onDevice = localStorage.getItem('throttle-coach')!;
     const defaults = {
       vehicle: undefined,
       style: DEFAULT_STYLE,
@@ -172,8 +173,10 @@ describe('synced documents', () => {
       signals: DEFAULT_SIGNAL_SETTINGS,
       trafficAutoRefresh: true,
     };
-    const reloaded = mergePersisted(JSON.parse(JSON.stringify(finalUploaded)), defaults);
-    for (const { check } of fieldChanges) check(reloaded);
+    useAppStore.setState(defaults); // also overwrites the saved entry, so put it back before reloading
+    localStorage.setItem('throttle-coach', onDevice);
+    await useAppStore.persist.rehydrate();
+    for (const { check } of fieldChanges) check(savedAppSettings());
 
     // Adoption from account onto a device with default settings (and verify no-car keeps device's car)
     useAppStore.setState({ ...defaults, vehicle: CIVIC_2020 });
