@@ -238,7 +238,8 @@ export function tuneVehicle(v: VehicleProfile, tuning?: OwnerTuning, log?: reado
   if (!t && factor === 1 && !learned) return baseProfile(v);
 
   const specs = Boolean(t?.curbWeightLb || t?.horsepower);
-  let out = specs && canRetune(v) ? rebuild(v, t) : baseProfile(v);
+  // A car saved before provenance existed is rebuilt too: now, and not only when it is tuned again.
+  let out = (specs || !v.provenance?.ratings) && canRetune(v) ? rebuild(v, t) : baseProfile(v);
   const provenance: VehicleProvenance = { ...out.provenance };
   const notes: string[] = [];
   if (answeredFeatures(t)) provenance.features = 'owner';

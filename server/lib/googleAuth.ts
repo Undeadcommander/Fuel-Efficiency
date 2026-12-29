@@ -3,6 +3,7 @@
  * signature against Google's published keys, then iss, aud (our client id), exp/iat. No dependency.
  * https://developers.google.com/identity/gsi/web/guides/verify-google-id-token
  */
+import { isGooglePicture } from '../../src/shared/api';
 
 export const GOOGLE_CERTS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 const ISSUERS = new Set(['accounts.google.com', 'https://accounts.google.com']);
@@ -98,15 +99,6 @@ function decodePart(s: string): Record<string, unknown> {
   throw new GoogleTokenError('Malformed token');
 }
 
-/** Only this host is allowed by the site's CSP (img-src in public/_headers). */
-const PICTURE_ORIGIN = 'https://lh3.googleusercontent.com';
-
-function pictureUrl(x: unknown): string | undefined {
-  if (typeof x !== 'string' || x.length > 2_048 || !URL.canParse(x)) return undefined;
-  const url = new URL(x);
-  return url.origin === PICTURE_ORIGIN ? url.href : undefined;
-}
-
 export async function verifyGoogleIdToken(
   token: string,
   opts: { clientId: string; now?: number; keys?: GoogleKeySource },
@@ -144,6 +136,6 @@ export async function verifyGoogleIdToken(
     email: c.email,
     emailVerified: c.email_verified === true || c.email_verified === 'true',
     name: typeof c.name === 'string' && c.name.trim() ? c.name.trim().slice(0, 200) : undefined,
-    picture: pictureUrl(c.picture),
+    picture: isGooglePicture(c.picture) ? c.picture : undefined,
   };
 }

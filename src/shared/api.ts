@@ -162,6 +162,10 @@ export interface AuthConfigResponse {
   devLogin: boolean;
 }
 
+/** Google's picture host, the only one the site's CSP allows (img-src in public/_headers). */
+const PICTURE_PREFIX = 'https://lh3.googleusercontent.com/';
+export const isGooglePicture = (x: unknown): x is string => typeof x === 'string' && x.length <= 2_048 && x.startsWith(PICTURE_PREFIX);
+
 export interface AccountUser {
   id: string;
   email: string;

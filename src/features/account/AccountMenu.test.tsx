@@ -87,6 +87,18 @@ describe('AccountMenu', () => {
     expect(button).toHaveTextContent('DDana');
   });
 
+  it.each([
+    ['https://lh3.googleusercontent.com/a/abc', 'https://lh3.googleusercontent.com/a/abc'],
+    ['data:image/png;base64,AAAA', undefined],
+    [7, undefined],
+  ])('brings the picture back on the next visit, if it is Google’s: %s', async (saved, picture) => {
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ ...SESSION, user: { ...SESSION.user, picture: saved } }));
+    vi.resetModules();
+    const { session } = (await import('./sessionStore')).useSessionStore.getState();
+    expect(session?.user.name).toBe('Dana Driver');
+    expect(session?.user.picture).toBe(picture);
+  });
+
   it('signs out from the account menu', async () => {
     useSessionStore.setState({ session: SESSION });
     render(<AccountMenu />);

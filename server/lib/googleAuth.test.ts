@@ -23,7 +23,7 @@ describe('verifyGoogleIdToken', () => {
   it('passes on the picture only from Google’s picture host', async () => {
     const picture = async (p: unknown) => (await verify(await g.sign(googleClaims(NOW, { picture: p })))).picture;
     expect(await picture('https://lh3.googleusercontent.com/a/abc=s96-c')).toBe('https://lh3.googleusercontent.com/a/abc=s96-c');
-    for (const bad of ['http://lh3.googleusercontent.com/a', 'https://lh3.googleusercontent.com.evil.example/a', 'https://evil.example/a', 'javascript:alert(1)', 'nope', 7, undefined])
+    for (const bad of ['http://lh3.googleusercontent.com/a', 'https://lh3.googleusercontent.com.evil.example/a', 'https://evil.example/a', 'https://user:pass@lh3.googleusercontent.com/a', 'javascript:alert(1)', 'nope', 7, undefined])
       expect(await picture(bad)).toBeUndefined();
   });
 

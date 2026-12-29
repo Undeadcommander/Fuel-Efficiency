@@ -13,7 +13,7 @@
 #   <style> tags would need it, so keep map/divIcon HTML strings free of inline style attributes.
 # - accounts.google.com/gsi/: "Sign in with Google" (script, its button iframe, its stylesheet and its calls), loaded
 #   only when the sign-in dialog opens. https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid#content_security_policy
-# - lh3.googleusercontent.com: the signed-in user's Google picture (server/lib/googleAuth.ts lets only this host through).
+# - lh3.googleusercontent.com: the signed-in user's Google picture (isGooglePicture in src/shared/api.ts lets only this host through).
 # - Referrer-Policy: strict-origin-when-cross-origin sends only the origin (never paths) to cross-origin sites, which
 #   Google Identity Services requires so its button iframe can verify the allowed origin.
 

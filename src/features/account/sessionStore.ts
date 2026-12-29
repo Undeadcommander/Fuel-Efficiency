@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import { ApiRequestError } from '../../api/client';
-import type { AccountUser, AuthConfigResponse, SignInResponse } from '../../shared/api';
+import { isGooglePicture, type AccountUser, type AuthConfigResponse, type SignInResponse } from '../../shared/api';
 import { accountApi } from './accountApi';
 
 export const SESSION_STORAGE_KEY = 'throttle-coach.session.v1';
@@ -81,7 +81,7 @@ function loadSession(): Session | null {
     if (!u || typeof u.id !== 'string' || typeof u.email !== 'string') return null;
     const user: AccountUser = { id: u.id, email: u.email };
     if (typeof u.name === 'string') user.name = u.name;
-    if (typeof u.picture === 'string') user.picture = u.picture;
+    if (isGooglePicture(u.picture)) user.picture = u.picture;
     return { token: s.token, expiresAt: s.expiresAt, user };
   } catch {
     return null;

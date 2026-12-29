@@ -254,15 +254,37 @@ describe('a car saved before provenance was recorded', () => {
     ['a tire change', { tires: 'winter' }],
     ['a feature answer', { ecoMode: true }],
   ])('keeps its rated advice after %s', (_what, tuning, entries) => {
+    // One that can be rebuilt from its EPA record, and one that can't (an old VIN decode).
     const epa = { ...epaCar(), provenance: undefined };
-    for (const old of [CIVIC_2020, epa]) {
+    const vin = { ...epa, selection: { ...epa.selection, source: 'vin' as const }, buildInput: undefined };
+    expect([canRetune(epa), canRetune(vin)]).toEqual([true, false]);
+    for (const old of [CIVIC_2020, epa, vin]) {
       const before = vehicleConfidence(old);
       expect(before.label).toMatch(/^Based on /);
       const once = tuneVehicle(old, tuning, entries);
       expect(vehicleConfidence(once)).toMatchObject({ tier: 1, label: before.label });
-      // Tuned again, as on every later change.
-      expect(vehicleConfidence(tuneVehicle(once, tuning, entries))).toMatchObject({ tier: 1, label: before.label });
+      // Tuned again, as on every later change: nothing more to change.
+      const twice = tuneVehicle(once, tuning, entries);
+      expect(vehicleConfidence(twice)).toEqual(vehicleConfidence(once));
+      expect(twice.provenance).toEqual(once.provenance);
+      expect(twice.id).toBe(once.id);
     }
+  });
+
+  it('gives an electric car its rated motor power back the first time', () => {
+    const old = { ...buildVehicleProfile(record('ev-suv')), provenance: undefined };
+    const once = tuneVehicle(old, { ecoMode: true });
+    expect(once.provenance).toMatchObject({ ratings: 'epa', features: 'owner' });
+    expect(vehicleConfidence(tuneVehicle(once, { ecoMode: true }))).toEqual(vehicleConfidence(once));
+  });
+
+  it('never lifts a car without ratings, or of an unknown type, above general advice', () => {
+    const unrated = buildManualProfile({
+      year: 2027, make: 'Novus', model: 'Zephyr', powertrain: 'hybrid', transmission: 'cvt', drivetrain: 'awd', vehicleClass: 'suv-small',
+    });
+    const unknown = buildVehicleProfile({ ...record('gas-compact-cvt'), atvType: 'Ammonia' });
+    for (const v of [unrated, unknown])
+      for (const t of [tuneVehicle(v, undefined, log), tuneVehicle(v, { tires: 'winter' }), tuneVehicle(v, { ecoMode: true })]) expect(vehicleConfidence(t).tier).toBe(0);
   });
 });
 
