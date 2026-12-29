@@ -339,6 +339,17 @@ function cancelControlsRetry(): void {
   if (controlsRetry) clearTimeout(controlsRetry.timer);
   controlsRetry = undefined;
 }
+function hasControlsRetryFor(inputsKey: string): boolean {
+  return controlsRetry?.inputsKey === inputsKey;
+}
+function scheduleControlsRetry(inputsKey: string, waitMs: number, run: () => void): void {
+  cancelControlsRetry();
+  const timer = setTimeout(() => {
+    controlsRetry = undefined;
+    run();
+  }, waitMs);
+  controlsRetry = { timer, inputsKey };
+}
 
 function mergeEnrichment(c: RouteCandidate, e: Enrichment, key: string): RouteCandidate {
   const sameShape = e.points.length === c.points.length;
@@ -403,6 +414,38 @@ let driveEnrichBusy = false;
 let driveEnrichQueued: SpiritedDrive | undefined;
 /** Bumped by clearEnrichmentCache so a request from before the reset can't free or drain the new queue. */
 let driveEnrichGeneration = 0;
+
+function clearDriveEnrichQueue(): void {
+  driveEnrichQueued = undefined;
+}
+
+function enqueueDriveEnrichIfBusy(drive: SpiritedDrive): boolean {
+  if (!driveEnrichBusy) return false;
+  driveEnrichQueued = drive;
+  return true;
+}
+
+function trackDriveEnrich(done: Promise<void>, runNext: (drive: SpiritedDrive) => void): void {
+  driveEnrichBusy = true;
+  const generation = driveEnrichGeneration;
+  // The queued drive waits for the tab to be shown again rather than being dropped (nothing else re-asks for it).
+  const drain = () => {
+    if (generation !== driveEnrichGeneration || driveEnrichBusy) return;
+    const next = driveEnrichQueued;
+    if (!next) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      document.addEventListener('visibilitychange', drain, { once: true });
+      return;
+    }
+    driveEnrichQueued = undefined;
+    runNext(next);
+  };
+  void done.finally(() => {
+    if (generation !== driveEnrichGeneration) return;
+    driveEnrichBusy = false;
+    drain();
+  });
+}
 
 /**
  * The trip a spirited drive plans as. planDrive and prefetchDriveEnrichment both build it here, so a prefetch is made
@@ -757,15 +800,12 @@ export const useAppStore = create<AppState>()(
       const retryControlsLater = (inputsKey: string, tried: number) => {
         const wait = CONTROLS_RETRY_MS[tried];
         // One timer per trip: the routes are asked for together, whichever request noticed first.
-        if (wait === undefined || controlsRetry?.inputsKey === inputsKey) return;
-        cancelControlsRetry();
-        const timer = setTimeout(() => {
-          controlsRetry = undefined;
+        if (wait === undefined || hasControlsRetryFor(inputsKey)) return;
+        scheduleControlsRetry(inputsKey, wait, () => {
           const s = get();
           if (s.step !== 'plan' || s.routes.inputsKey !== inputsKey || !s.routes.response) return;
           requestEnrichment(s.routes.response.candidates, s.departAt, inputsKey, tried + 1);
-        }, wait);
-        controlsRetry = { timer, inputsKey };
+        });
       };
 
       /** Enrich what still needs it, the selected route on its own first so its lights and hills land soonest. */
@@ -1582,14 +1622,11 @@ export const useAppStore = create<AppState>()(
         if (!prefetchEnabled || prefetchDisallowed() || (typeof document !== 'undefined' && document.hidden)) return;
         // Only while browsing drives: a drive still queued when the user plans another one (or leaves) is dropped.
         if (get().step !== 'drives') {
-          driveEnrichQueued = undefined;
+          clearDriveEnrichQueue();
           return;
         }
-        if (driveEnrichBusy) {
-          driveEnrichQueued = drive;
-          return;
-        }
-        driveEnrichQueued = undefined; // an older queued drive (still waiting for the tab) is superseded by this one
+        if (enqueueDriveEnrichIfBusy(drive)) return;
+        clearDriveEnrichQueue(); // an older queued drive (still waiting for the tab) is superseded by this one
         const trip = driveTrip(drive);
         if (!trip) return;
         const { departAt } = get();
@@ -1600,25 +1637,7 @@ export const useAppStore = create<AppState>()(
           planInputsKey({ waypoints: trip.waypoints, fixedPath: trip.path, departAt }),
         );
         if (!done) return;
-        driveEnrichBusy = true;
-        const generation = driveEnrichGeneration;
-        // The queued drive waits for the tab to be shown again rather than being dropped (nothing else re-asks for it).
-        const drain = () => {
-          if (generation !== driveEnrichGeneration || driveEnrichBusy) return;
-          const next = driveEnrichQueued;
-          if (!next) return;
-          if (typeof document !== 'undefined' && document.hidden) {
-            document.addEventListener('visibilitychange', drain, { once: true });
-            return;
-          }
-          driveEnrichQueued = undefined;
-          get().prefetchDriveEnrichment(next);
-        };
-        void done.finally(() => {
-          if (generation !== driveEnrichGeneration) return;
-          driveEnrichBusy = false;
-          drain();
-        });
+        trackDriveEnrich(done, (next) => get().prefetchDriveEnrichment(next));
       },
     };
     },
