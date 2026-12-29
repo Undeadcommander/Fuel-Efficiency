@@ -12,6 +12,7 @@
  * Keep this module free of runtime imports from `trafficControls.ts` to avoid import cycles.
  */
 import { bearingDeg, haversineM } from '../../src/shared/geo';
+import { angleDiffDeg } from '../../src/shared/math';
 import type { LatLng } from '../../src/shared/types';
 
 /** Geometry retained on each side of a control. Also bounds the search for corroborating signals. */
@@ -81,11 +82,7 @@ export interface TrimmableWay {
 
 const ll = (g: OsmLatLon): LatLng => ({ lat: g.lat, lng: g.lon });
 
-/** Smallest unsigned angular difference in degrees [0, 180]. */
-export function angleDiffDeg(a: number, b: number): number {
-  const d = Math.abs(a - b) % 360;
-  return d > 180 ? 360 - d : d;
-}
+export { angleDiffDeg };
 
 export const isFiniteNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 export const validLat = (x: unknown): x is number => isFiniteNumber(x) && Math.abs(x) <= 90;

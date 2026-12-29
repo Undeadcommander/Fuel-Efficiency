@@ -24,6 +24,7 @@ import {
 } from '../src/shared/vehicleCatalog';
 import { buildCatalog, parseCsv, unzipSingleFile, validateRows } from '../server/lib/vehicleCatalog';
 import { type RefitRecord, readCatalogRecords, writeClassTrends } from './lib/classRefit';
+import { describeError, downloadWithRetry } from './lib/downloadRetry';
 
 const SOURCE_URL = 'https://www.fueleconomy.gov/feg/epadata/vehicles.csv.zip';
 const USER_AGENT = 'ThrottleCoach/1.0 (fuel-economy coaching app)';
@@ -42,32 +43,16 @@ function arg(name: string): string | undefined {
 }
 
 async function download(): Promise<{ bytes: Uint8Array; modified?: string }> {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= TRIES; attempt++) {
-    try {
-      const res = await fetch(SOURCE_URL, {
-        headers: { 'User-Agent': USER_AGENT },
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      return { bytes, modified: res.headers.get('last-modified') ?? undefined };
-    } catch (err) {
-      lastError = err;
-      console.error(`Vehicle catalog download attempt ${attempt}/${TRIES} failed: ${describe(err)}`);
-      if (attempt < TRIES) await new Promise((r) => setTimeout(r, 1000 * attempt));
-    }
-  }
-  throw new Error(`download failed after ${TRIES} tries: ${describe(lastError)}`);
+  const { bytes, lastModified } = await downloadWithRetry(SOURCE_URL, {
+    label: 'Vehicle catalog',
+    userAgent: USER_AGENT,
+    timeoutMs: TIMEOUT_MS,
+    tries: TRIES,
+  });
+  return { bytes, modified: lastModified };
 }
 
-function describe(err: unknown): string {
-  if (err instanceof Error) {
-    const cause = err.cause instanceof Error ? ` (${err.cause.message})` : '';
-    return `${err.message}${cause}`;
-  }
-  return String(err);
-}
+const describe = describeError;
 
 async function fetchJsonWithRetry(url: string, deadline: AbortSignal): Promise<unknown> {
   let lastError: unknown;

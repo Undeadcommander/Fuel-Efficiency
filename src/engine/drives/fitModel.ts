@@ -3,11 +3,10 @@
  * signed number of points with a plain-English sentence, so the same data feeds the score and the "reasons".
  * Pure; no physics (fuel and time come from the shared route engine in personalize.ts).
  */
+import { clamp01 } from '../../shared/math';
 import { metersToFeet, metersToMiles } from '../../shared/units';
 import type { SpiritedDrive } from '../../shared/types';
 import { formatInt, withArticle, type CarTraits } from './carTraits';
-
-const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
 /** 'fun' factors are scaled by how much the style cares about fun; 'practical' ones always apply in full. */
 export interface Factor {

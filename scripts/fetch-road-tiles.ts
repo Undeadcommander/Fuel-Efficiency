@@ -12,6 +12,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { ROAD_TILES_VERSION } from '../src/shared/roadTiles';
+import { describeError, downloadWithRetry } from './lib/downloadRetry';
 
 const DEFAULT_URL = `https://github.com/Undeadcommander/Fuel-Efficiency/releases/download/road-tiles-v${ROAD_TILES_VERSION}/road-tiles-v${ROAD_TILES_VERSION}.tsv.gz`;
 /** Pinned SHA-256 of the published road-tiles-v1.tsv.gz release asset (checked when using DEFAULT_URL). */
@@ -28,31 +29,16 @@ function arg(name: string): string | undefined {
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
-function describe(err: unknown): string {
-  if (err instanceof Error) {
-    const cause = err.cause instanceof Error ? ` (${err.cause.message})` : '';
-    return `${err.message}${cause}`;
-  }
-  return String(err);
-}
+const describe = describeError;
 
 async function download(url: string): Promise<Uint8Array> {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= TRIES; attempt++) {
-    try {
-      const res = await fetch(url, {
-        headers: { 'User-Agent': USER_AGENT },
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return new Uint8Array(await res.arrayBuffer());
-    } catch (err) {
-      lastError = err;
-      console.error(`Road tiles download attempt ${attempt}/${TRIES} failed: ${describe(err)}`);
-      if (attempt < TRIES) await new Promise((r) => setTimeout(r, 1000 * attempt));
-    }
-  }
-  throw new Error(`download failed after ${TRIES} tries: ${describe(lastError)}`);
+  const { bytes } = await downloadWithRetry(url, {
+    label: 'Road tiles',
+    userAgent: USER_AGENT,
+    timeoutMs: TIMEOUT_MS,
+    tries: TRIES,
+  });
+  return bytes;
 }
 
 async function unpackBundle(gz: Uint8Array, outDir: string): Promise<number> {

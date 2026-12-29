@@ -11,6 +11,7 @@
  * - energyScore compares the drive's economy (from the shared route engine) with the car's rating and with the other
  *   drives. funW / energyW come from styleToWeights (fuel vs fun), so low exhilaration weighs energy more.
  */
+import { clamp } from '../../shared/math';
 import { DEFAULT_SIGNAL_SETTINGS } from '../../shared/signals';
 import { styleToWeights } from '../../shared/style';
 import type { DriveFit, DrivingStyle, FuelEstimate, Prices, SignalSettings, SpiritedDrive, VehicleProfile } from '../../shared/types';
@@ -23,8 +24,6 @@ import { tasteFactor, type TasteModel } from './taste';
 import { preferenceFactors, type RankingPreferences } from './preferences';
 import { buildCautions, buildTips } from './driveTips';
 import { roadFactors, roadMetrics, softCap, sumFactors, type Factor, type RoadMetrics } from './fitModel';
-
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 interface Evaluated {

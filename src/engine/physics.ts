@@ -29,6 +29,7 @@
  *
  * Units: SI. Fuel quantities are in the vehicle's own unit (L, kWh or kg).
  */
+import { clamp } from '../shared/math';
 import type { VehicleProfile } from '../shared/types';
 
 export const G = 9.80665;
@@ -88,7 +89,6 @@ export interface PhysicsModel {
   restartFuel: number;
 }
 
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const smoothstep = (lo: number, hi: number, x: number) => {
   const t = clamp((x - lo) / (hi - lo), 0, 1);
   return t * t * (3 - 2 * t);

@@ -9,8 +9,10 @@
  * afterwards by simulatedTraffic.ts.
  */
 import { bearingDeg, haversineM, pointAtDistance, withCumulativeDistance } from '../../src/shared/geo';
+import { ordinal } from '../../src/shared/math';
 import { mphToMs, msToMph } from '../../src/shared/units';
 import type { LatLng, Maneuver, ManeuverType, RouteCandidate, RouteFlavor, SpeedLimitSection } from '../../src/shared/types';
+import { MOTORWAY_NAME, snapLimit } from './roadLimits';
 import {
   buildRoadSections,
   completeSpeedLimits,
@@ -487,11 +489,6 @@ export async function followPathWithOsrm(path: LatLng[], signal?: AbortSignal): 
 // Normalization
 // ---------------------------------------------------------------------------
 
-const US_LIMITS_MPH = [15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75];
-const snapLimit = (mph: number) => US_LIMITS_MPH.reduce((best, v) => (Math.abs(v - mph) < Math.abs(best - mph) ? v : best));
-
-const MOTORWAY_NAME = /\b(Freeway|Fwy|Expressway|Expy|Interstate|Turnpike|Tpke|Tollway|Thruway|Beltway)\b/i;
-
 function isMotorwayStep(step: OsrmStep, limitMph: number): boolean {
   const ref = step.ref ? normalizeRef(step.ref) : undefined;
   if (ref?.startsWith('I-')) return true;
@@ -590,12 +587,6 @@ function instructionFor(step: OsrmStep, type: ManeuverType, opts: { isLastArrive
     default:
       return road ? `Continue onto ${road}` : 'Continue straight';
   }
-}
-
-function ordinal(n: number): string {
-  const s = ['th', 'st', 'nd', 'rd'];
-  const v = n % 100;
-  return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`;
 }
 
 function weightedMedian(values: Array<{ v: number; w: number }>): number | undefined {

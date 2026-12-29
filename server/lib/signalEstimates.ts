@@ -17,6 +17,7 @@
  */
 import tzlookup from '@photostructure/tz-lookup';
 import { bearingDeg, haversineM, pointAtDistance } from '../../src/shared/geo';
+import { angleDiffDeg } from '../../src/shared/math';
 import { signalKey } from '../../src/shared/signals';
 import type {
   LatLng,
@@ -129,11 +130,6 @@ const MAX_WAIT_S = 120;
 // ---------------------------------------------------------------------------
 // Geometry & NYC Five-Borough Polygon
 // ---------------------------------------------------------------------------
-
-function angleDiffDeg(a: number, b: number): number {
-  const d = Math.abs(a - b) % 360;
-  return d > 180 ? 360 - d : d;
-}
 
 const clamp = (x: number, lo: number, hi: number) => (Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : lo);
 

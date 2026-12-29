@@ -3,6 +3,7 @@
  * exactly where and how to accelerate, cruise, coast, brake and stop, plus
  * hills, traffic and (at spirited/exhilarating) fun-but-legal technique.
  */
+import { capitalize } from '../../shared/math';
 import { DEFAULT_SIGNAL_SETTINGS, isLight, signalKey, stopChance, stopWaitS } from '../../shared/signals';
 import type { CueKind, DrivingCue, Maneuver, RouteCandidate, SignalSettings, TrafficControl, TrafficControlKind, TrafficSeverity } from '../../shared/types';
 import { mphToMs } from '../../shared/units';
@@ -1416,8 +1417,6 @@ const lightLabel = (kind: TrafficControlKind, name: string | undefined): string 
   const base = kind === 'pedestrian-signal' ? 'Crosswalk light' : 'Light';
   return name ? `${base} at ${name}` : `${base} ahead`;
 };
-
-const capitalize = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
 
 /** "A", "A and B", "A, B and 1 more". */
 function listNames(names: string[]): string {

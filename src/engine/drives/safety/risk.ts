@@ -9,6 +9,7 @@
  * Every number here is an explainable rule of thumb, not a crash statistic. Pure.
  */
 import { bearingDeg } from '../../../shared/geo';
+import { clamp01 } from '../../../shared/math';
 import { formatRainIn, formatSnowIn, formatTempF, kmhToMph, metersToFeet } from '../../../shared/units';
 import type { AreaIncident, DriveConditionsResponse, RoutePoint, SpiritedDrive } from '../../../shared/types';
 import type { CarTraits } from '../carTraits';
@@ -125,7 +126,6 @@ export interface RiskConditions {
   weatherLoading?: boolean;
 }
 
-const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 /** Probabilistic OR: several independent hazards add up without exceeding 1. */
 const combine = (xs: number[]) => 1 - xs.reduce((p, x) => p * (1 - clamp01(x)), 1);
 const LAPSE_C_PER_M = 0.0065;

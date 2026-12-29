@@ -5,6 +5,7 @@
  * The client personalizes these numbers for a specific car (src/engine/drives/personalize.ts).
  */
 import { bearingDeg, pointAtDistance } from '../../src/shared/geo';
+import { clamp01 } from '../../src/shared/math';
 import { M_PER_FOOT, M_PER_MILE, mphToMs, msToMph } from '../../src/shared/units';
 import type { DriveHighlight, DriveHighlightKind, RoadCharacter, RoadKind, RouteCandidate, RoutePoint } from '../../src/shared/types';
 import { shortRoadName, type RoadStretch } from './routingShared';
@@ -216,8 +217,6 @@ function stopDistances(route: RouteCandidate): number[] {
   }
   return stops.sort((a, b) => a - b);
 }
-
-const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
 /**
  * Vehicle-independent 0-100 "how good a driving road" score. Rewards corners, the 35-55 mph band, elevation change

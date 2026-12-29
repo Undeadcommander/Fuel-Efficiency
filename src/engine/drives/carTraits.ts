@@ -2,6 +2,7 @@
  * Car traits used by the spirited-drive fit model. Pure: derived only from a VehicleProfile.
  * Everything here is an explainable rule of thumb, not physics (fuel and time come from the shared route engine).
  */
+import { ordinal } from '../../shared/math';
 import type { Drivetrain, Powertrain, TransmissionKind, VehicleClass, VehicleProfile } from '../../shared/types';
 import { approxPower, approxRange, approxWeightLb, vehicleConfidence, type VehicleConfidence } from '../vehicleData/confidence';
 import { vehicleDisplayName } from '../vehicleData/modelNames';
@@ -133,11 +134,7 @@ export function weightedModel(car: CarTraits): string {
 }
 
 /** 1 -> "1st", 2 -> "2nd", 6 -> "6th". */
-export function ordinal(n: number): string {
-  const s = ['th', 'st', 'nd', 'rd'];
-  const v = n % 100;
-  return `${n}${s[(v - 20) % 10] ?? s[v] ?? s[0]}`;
-}
+export { ordinal };
 
 /** 5,000 style integer with thousands separators (en-US, independent of the runtime locale). */
 /**

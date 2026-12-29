@@ -1,4 +1,5 @@
 /** Text and class helpers for the spirited-drive risk UI (times are shown in the drive area's own time zone). */
+import { capitalize } from '../../../shared/math';
 import { localDay, type RiskVerdict, type RiskWindow } from '../../../engine/drives/safety/risk';
 
 export const VERDICT_ALERT: Record<RiskVerdict, string> = { go: 'info', care: 'warn', 'not-advised': 'danger', unknown: 'warn' };
@@ -41,7 +42,7 @@ export function formatWindow(w: RiskWindow, now: number, tz?: string): string {
   return `${start}–${sameDay ? formatHour(w.to, tz) : formatWhen(w.to, now, tz)}`;
 }
 
-export const capitalize = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+export { capitalize };
 
 /** "just now", "4 min ago" */
 export function formatAge(at: number | undefined, now: number): string {

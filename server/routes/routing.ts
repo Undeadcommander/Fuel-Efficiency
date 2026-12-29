@@ -76,6 +76,7 @@ import {
   type TomTomRouteResponse,
 } from '../lib/tomtom';
 import { currentUsageUser } from '../lib/tomtomUsage';
+import { clientAbort } from './http';
 
 export const routingRouter = Router();
 
@@ -83,15 +84,6 @@ const sendError = (res: Response, status: number, code: string, error: string) =
   const body: ApiError = { error, code };
   res.status(status).json(body);
 };
-
-/** Aborts upstream work when the client goes away before we answer. */
-function clientAbort(res: Response): AbortSignal {
-  const ac = new AbortController();
-  res.on('close', () => {
-    if (!res.writableFinished) ac.abort();
-  });
-  return ac.signal;
-}
 
 // ---------------------------------------------------------------------------
 // Validation

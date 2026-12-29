@@ -15,6 +15,7 @@
  * Both are calibrated per car so that the model reproduces its EPA highway
  * rating (exactly) and its EPA city rating (as closely as plausible values allow).
  */
+import { clamp } from '../../shared/math';
 import type { FuelKind, Powertrain, TransmissionKind } from '../../shared/types';
 import { kwhPerUnit, per100kmToRating, ratingToPer100km } from './fuels';
 
@@ -623,7 +624,6 @@ export function fitToCurve(
     b = (swy * spp - spy * swp) / det;
     u = (sww * spy - swp * swy) / det;
   }
-  const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
   if (!(u > 0) || !(b > 0)) {
     // Degenerate curve: keep typical efficiency and fit the base term alone.
     u = 1 / priors.marginalEff;

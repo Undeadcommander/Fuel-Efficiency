@@ -23,6 +23,7 @@ import type {
 import { driveConditions, startDiscoveryConditions } from '../lib/driveConditions';
 import { clampRadiusM, discoverDrives, type ValidDriveRequest } from '../lib/driveDiscovery';
 import { UpstreamError } from '../lib/routingShared';
+import { clientAbort } from './http';
 import { parseLatLng, vehicleProblem } from './routing';
 
 export const drivesRouter = Router();
@@ -130,15 +131,6 @@ const sendError = (res: Response, status: number, code: string, error: string) =
   const body: ApiError = { error, code };
   res.status(status).set('Cache-Control', 'no-store').json(body);
 };
-
-/** Aborts upstream work when the client goes away before we answer. */
-function clientAbort(res: Response): AbortSignal {
-  const ac = new AbortController();
-  res.on('close', () => {
-    if (!res.writableFinished) ac.abort();
-  });
-  return ac.signal;
-}
 
 drivesRouter.post('/discover', async (req: Request, res: Response) => {
   const v = validateDriveRequest(req.body);

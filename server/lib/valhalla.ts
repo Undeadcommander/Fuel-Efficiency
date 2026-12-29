@@ -16,6 +16,7 @@ import type {
 } from '../../src/shared/types';
 import { kmhToMs, M_PER_MILE, mphToMs, msToMph } from '../../src/shared/units';
 import { decodePolyline6 } from './osrm';
+import { MOTORWAY_NAME, snapLimit } from './roadLimits';
 import {
   breakerOpen,
   buildRoadSections,
@@ -30,9 +31,6 @@ import {
 } from './routingShared';
 
 const TIMEOUT_MS = 12_000;
-const US_LIMITS_MPH = [15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75];
-const snapLimit = (mph: number) => US_LIMITS_MPH.reduce((best, v) => (Math.abs(v - mph) < Math.abs(best - mph) ? v : best));
-const MOTORWAY_NAME = /\b(Freeway|Fwy|Expressway|Expy|Interstate|Turnpike|Tpke|Tollway|Thruway|Beltway)\b/i;
 const REF_CANDIDATE = /^(?:Interstate|I|US|U\.S\.|[A-Z]{2}|SR|CR|Hwy|Route)[\s-]*\d+[A-Z]?(?:\s*(?:Business|Bus|Alt|Spur|Bypass))?$/i;
 
 export interface ValhallaManeuver {

@@ -4,6 +4,7 @@
  * known fields only, dropping any arbitrary extra properties. Shared by both sides so they agree.
  */
 import { DRIVE_TAGS, type DriveRating, type DriveTag, type MyDrive } from './api';
+import { finite } from './math';
 import type {
   DriveHighlight,
   DriveHighlightKind,
@@ -49,8 +50,6 @@ const MANEUVER_TYPES = new Set<ManeuverType>([
   'other',
 ]);
 
-const finite = (x: unknown, lo = -Infinity, hi = Infinity): x is number =>
-  typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
 const time = (x: unknown): number | undefined => (finite(x, 1, 8.64e15) ? Math.round(x) : undefined);
 const clampStr = (x: unknown, max: number): string | undefined =>
   typeof x === 'string' && x.length > 0 ? x.slice(0, max) : undefined;

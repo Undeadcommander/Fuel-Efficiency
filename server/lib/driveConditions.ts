@@ -15,6 +15,7 @@
  */
 import { BUSYNESS_HOURS, DRIVE_RADIUS_LIMITS_M, MAX_CONDITIONS_DRIVES, MAX_CONDITIONS_PATH_POINTS } from '../../src/shared/api';
 import { haversineM } from '../../src/shared/geo';
+import { clamp01 } from '../../src/shared/math';
 import { DEFAULT_STYLE } from '../../src/shared/style';
 import type {
   AreaIncident,
@@ -42,7 +43,6 @@ import {
 } from './tomtom';
 
 const HOUR_MS = 3_600_000;
-const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 const bump = (h: number, center: number, width: number) => Math.exp(-(((h - center) / width) ** 2) / 2);
 
 /** An incident this close to a drive's path is "on" the drive. */

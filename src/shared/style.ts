@@ -3,6 +3,7 @@
  * Shared semantics so cue generation, route scoring, and coaching all agree
  * on what a style means.
  */
+import { clamp01 } from './math';
 import type { DrivingStyle, EfficiencyLevel, EfficiencyLevelId, StyleDynamics, StyleWeights } from './types';
 
 export const EFFICIENCY_LEVELS: readonly EfficiencyLevel[] = [
@@ -49,7 +50,6 @@ export const DEFAULT_STYLE: DrivingStyle = {
   },
 };
 
-const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 export function levelById(id: EfficiencyLevelId): EfficiencyLevel {

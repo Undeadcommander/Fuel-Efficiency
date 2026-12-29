@@ -38,6 +38,7 @@ import {
   vehicleConfidence,
 } from './vehicleData/confidence';
 import { vehicleDisplayName } from './vehicleData/modelNames';
+import { clamp } from '../shared/math';
 import { DEFAULT_PRICES as COACH_DEFAULT_PRICES } from '../shared/priceDefaults';
 import { type StyleOutcome, TYPICAL_HIGHWAY_LIMIT_MPH, carTraits, evaluateStyle } from './vehicleData/styleModel';
 import { describeTransmission, energyModelFor } from './vehicleProfile';
@@ -55,7 +56,6 @@ function modelOf(v: VehicleProfile): EnergyModel {
   return m;
 }
 
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const rpmNum = (rpm: number) => (Math.round(rpm / 100) * 100).toLocaleString('en-US');
 const rpmText = (rpm: number) => `${rpmNum(rpm)} rpm`;
 const rpmRange = (lo: number, hi: number) => `${rpmNum(lo)}-${rpmNum(hi)} rpm`;

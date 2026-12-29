@@ -9,6 +9,7 @@
  * scores, minus penalties for exceeding the user's extra-time allowance and
  * for highways/tolls they asked to avoid.
  */
+import { clamp01 } from '../shared/math';
 import { styleToWeights } from '../shared/style';
 import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import type { DrivingStyle, FuelEstimate, Prices, RouteCandidate, ScoredRoute, SignalSettings, VehicleProfile } from '../shared/types';
@@ -21,8 +22,6 @@ import { getPhysicsModel, stoppedFuel } from './physics';
 import { placeFromDescription } from './cues/text';
 import { fuelBand, rangeText, vehicleConfidence } from './vehicleData/confidence';
 import { analyzeRoute, type RouteAnalysis } from './routePlan';
-
-const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
 export interface FunBreakdown {
   score: number;

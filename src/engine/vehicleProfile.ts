@@ -16,6 +16,7 @@ import type {
   VehicleProvenance,
   VinFacts,
 } from '../shared/types';
+import { clamp } from '../shared/math';
 import { isHybridDrive, isMotorDriven, isPlugInGasElectric, isPluggable } from '../shared/powertrain';
 import { KWH_PER_GGE } from '../shared/units';
 import { BUCKET_FOR_CLASS, CLASS_PHYSICS, DRIVER_KG } from './vehicleData/classTables';
@@ -96,7 +97,6 @@ const round = (x: number, step = 1) => {
   const decimals = Math.max(0, Math.ceil(-Math.log10(step) - 1e-9));
   return Number((Math.round(x / step) * step).toFixed(decimals));
 };
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const lbToKg = (lb: number) => lb * 0.45359237;
 const kgToLb = (kg: number) => kg / 0.45359237;
 const kwToHp = (kw: number) => kw / 0.7457;

@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { cleanTuning } from '../engine/vehicleData/tuning';
+import { finite } from '../shared/math';
 import type { FuelLogEntry, OwnerTuning } from '../shared/types';
 
 export interface OwnerDataState {
@@ -24,8 +25,6 @@ export interface OwnerDataState {
 
 /** At most this many entries per car are kept (newest first). */
 export const MAX_LOG_ENTRIES = 100;
-
-const finite = (x: unknown, lo: number, hi: number): x is number => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
 
 /** Structural check for a stored entry (storage can hold anything). */
 export function isFuelLogEntry(e: unknown): e is FuelLogEntry {

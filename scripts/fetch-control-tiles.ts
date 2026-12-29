@@ -11,6 +11,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { CONTROL_PACKS_VERSION } from '../server/lib/controlPacks';
 import { unbundlePacks } from './lib/controlTiles/bundle';
+import { describeError, downloadWithRetry } from './lib/downloadRetry';
 
 const NAME = `control-tiles-v${CONTROL_PACKS_VERSION}`;
 /** A rebuild is uploaded under a new dated name, so the builds of older commits keep finding theirs. */
@@ -26,22 +27,16 @@ function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
-const describe = (err: unknown) => (err instanceof Error ? `${err.message}${err.cause instanceof Error ? ` (${err.cause.message})` : ''}` : String(err));
+const describe = describeError;
 
 async function download(url: string): Promise<Uint8Array> {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= TRIES; attempt++) {
-    try {
-      const res = await fetch(url, { headers: { 'User-Agent': 'ThrottleCoach/1.0 (control tiles)' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return new Uint8Array(await res.arrayBuffer());
-    } catch (err) {
-      lastError = err;
-      console.error(`Control tiles download attempt ${attempt}/${TRIES} failed: ${describe(err)}`);
-      if (attempt < TRIES) await new Promise((r) => setTimeout(r, 1000 * attempt));
-    }
-  }
-  throw new Error(`download failed after ${TRIES} tries: ${describe(lastError)}`);
+  const { bytes } = await downloadWithRetry(url, {
+    label: 'Control tiles',
+    userAgent: 'ThrottleCoach/1.0 (control tiles)',
+    timeoutMs: TIMEOUT_MS,
+    tries: TRIES,
+  });
+  return bytes;
 }
 
 async function main(): Promise<void> {

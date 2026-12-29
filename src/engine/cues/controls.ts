@@ -18,6 +18,7 @@
  * the previous light's stop chance × that overlap (simulated once per plan, so sliders still don't re-simulate).
  * Without it every stop on a 130 m grid was costed from full cruise, overstating stop costs on dense grids.
  */
+import { clamp } from '../../shared/math';
 import { isLight, RED_WAIT_RANGE_S, signalKey, STOP_DWELL_S, stopChance, stopWaitS, usableEstimate } from '../../shared/signals';
 import type { DrivePlan, RouteCandidate, SignalSettings, TrafficControl, VehicleProfile } from '../../shared/types';
 import { accelRpm, coastDecelMs2, getPhysicsModel, maxAccelMs2, stepFuel, stoppedFuel, type PhysicsModel } from '../physics';
@@ -77,8 +78,6 @@ export interface ControlSummaryResult {
   /** Populated DrivePlan.controls (undefined when route.trafficControls is undefined). */
   controls?: DrivePlan['controls'];
 }
-
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
 function forwardStepSpeed(model: PhysicsModel, cfg: DriverConfig, vi: number, ds: number, grade: number): number {
   const taper = clamp(1.1 - vi / 45, 0.55, 1);

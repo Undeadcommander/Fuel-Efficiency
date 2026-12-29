@@ -8,6 +8,7 @@
  * braking, stop-and-go in jams). The baseline is a model of other drivers for
  * comparison only; it is never shown as advice.
  */
+import { clamp } from '../../shared/math';
 import { styleDynamics } from '../../shared/style';
 import type { DrivingStyle, SpeedMode } from '../../shared/types';
 import { mphToMs } from '../../shared/units';
@@ -50,8 +51,6 @@ export interface DriverConfig {
   /** Even gentle styles merge briskly onto motorways (safety). */
   mergeAccelMs2: number;
 }
-
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
 /** How far over the limit an `allowAboveLimit` driver goes: ~0.6 mph at 25 mph, ~2 mph at 30 mph, full offset from ~41 mph. */
 export function overLimitMs(cfg: Pick<DriverConfig, 'cruiseOffsetMs'>, limitMs: number): number {

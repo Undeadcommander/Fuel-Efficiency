@@ -3,6 +3,7 @@
  * describes the same car the same way. `drives/carTraits.ts` and
  * `styleModel.ts` `carTraits` are views onto this.
  */
+import { clamp } from '../../shared/math';
 import { isHybridDrive, isMotorDriven } from '../../shared/powertrain';
 import type { VehicleClass, VehicleProfile } from '../../shared/types';
 
@@ -85,8 +86,6 @@ export interface VehicleTraits {
   /** Capable of a graded unpaved road: AWD/4WD SUV or pickup. */
   offRoadCapable: boolean;
 }
-
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
 function redline(v: VehicleProfile, electric: boolean, hybrid: boolean): number | undefined {
   if (electric) return undefined;

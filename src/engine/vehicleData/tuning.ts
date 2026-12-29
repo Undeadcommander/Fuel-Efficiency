@@ -8,6 +8,7 @@
  * - The real-world factor scales the consumption curve (every engine fits to it): fitted from the fuel log once
  *   there are enough entries, otherwise from the tires. It is bounded to +/-15%.
  */
+import { clamp, finite } from '../../shared/math';
 import type { FuelLogEntry, OwnerTuning, ProvenanceSource, VehicleProfile, VehicleProvenance } from '../../shared/types';
 import { KWH_PER_GGE } from '../../shared/units';
 import { buildManualProfile, buildVehicleProfile } from '../vehicleProfile';
@@ -39,8 +40,6 @@ const TIRE_NAME: Record<NonNullable<OwnerTuning['tires']>, string> = {
 const isTireChoice = (x: unknown): x is NonNullable<OwnerTuning['tires']> => typeof x === 'string' && Object.hasOwn(TIRE_FACTOR, x);
 
 const LB_PER_KG = 1 / 0.45359237;
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
-const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
 /**
  * Device-storage key for a car's tuning and fuel log. Stable across rebuilds, VIN decodes and tuning (unlike

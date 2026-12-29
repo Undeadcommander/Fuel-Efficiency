@@ -6,6 +6,7 @@
  * driver gets, so we simulate the same trips driven "typically" and in the
  * chosen style and scale the label by the ratio.
  */
+import { clamp } from '../../shared/math';
 import type { DrivingStyle, Prices, VehicleProfile } from '../../shared/types';
 import { styleDynamics } from '../../shared/style';
 import { MS_PER_MPH } from '../../shared/units';
@@ -22,8 +23,6 @@ import {
 } from './energyModel';
 import { costPer100Mi } from './fuels';
 import { vehicleTraits } from './traits';
-
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 /** Speed limits the expected-MPG figures assume. */

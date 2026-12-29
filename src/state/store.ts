@@ -14,6 +14,7 @@ import { carKey, tuneVehicle } from '../engine/vehicleData/tuning';
 import { buildVehicleProfile } from '../engine/vehicleProfile';
 import { DEFAULT_STYLE, levelForExhilaration, thrillLevel, withExhilaration } from '../shared/style';
 import { haversineM } from '../shared/geo';
+import { finite } from '../shared/math';
 import { DEFAULT_PRICES } from '../shared/priceDefaults';
 import { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings } from '../shared/signals';
 import { CONTROLS_WARNINGS } from '../shared/trafficWarnings';
@@ -1705,12 +1706,6 @@ export function needsRefetch(fetchedFor: RequestSignature, style: DrivingStyle, 
   const now = requestSignature(style);
   if (now.avoidHighways !== fetchedFor.avoidHighways || now.avoidTolls !== fetchedFor.avoidTolls) return true;
   return !fixedPath && now.thrill !== fetchedFor.thrill && now.thrill !== 'off';
-}
-
-// A function declaration (hoisted): persist hydrates synchronously inside create() above, before any
-// module-level const below it is initialised. A `const` here made every reload drop the saved state.
-function finite(x: unknown, lo = -Infinity, hi = Infinity): x is number {
-  return typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
 }
 
 /** Structural sanity check for a persisted VehicleProfile (bad physics can hang the engines). */

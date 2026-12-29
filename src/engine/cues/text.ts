@@ -3,6 +3,7 @@
  * Everything here stays legal: speeds are never above the posted limit and
  * "fun" means engaging technique, not speed.
  */
+import { capitalize } from '../../shared/math';
 import { isMotorDriven } from '../../shared/powertrain';
 import { levelById, styleDynamics } from '../../shared/style';
 import type { DrivingStyle, StyleDynamics, VehicleProfile } from '../../shared/types';
@@ -207,9 +208,7 @@ export function cruiseHow(c: CueContext, v: number, opts: { motorway: boolean; f
   return parts.join(' ');
 }
 
-export function capitalize(s: string): string {
-  return s ? s[0].toUpperCase() + s.slice(1) : s;
-}
+export { capitalize };
 
 /** "Edgewood Rd" from a traffic description like "Slow traffic near Edgewood Rd". */
 export function placeFromDescription(desc: string | undefined): string | undefined {
