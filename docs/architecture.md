@@ -31,7 +31,7 @@ Stop signs and lights come from our own US files (`server/lib/controlPacks.ts`, 
 docs/data-sources.md), with the unreliable public Overpass servers only as fallback; the store retries missing ones.
 ```
 
-`server/lib/trafficControls.ts` matches each route independently, including each pass on a return trip.
+`server/lib/trafficControls/` (`match.ts`) matches each route independently, including each pass on a return trip.
 At a turn the approach road takes precedence. At merges, the approach before a sign distinguishes ramp
 traffic from passing traffic. A through route missing a mapped light can use two inward-facing signals on
 opposite sides of the same intersection. A signalized crosswalk on a straight or turning route can also
@@ -164,7 +164,8 @@ One-line guide to server-side modules not detailed above (all under `server/lib/
 - `accounts.ts`: User, hashed-session, settings, and `my_drives` compare-and-set queries on `userDb`; read when changing account persistence or sync semantics.
 - `googleAuth.ts`: Zero-dependency WebCrypto RS256 verification of Google Identity Services ID tokens; read when changing Google sign-in.
 - `controlTiles.ts`: Static 0.1° OSM traffic-control tile reader, bounded LRU cache, and `SharedInflight` loader fed by `controlPacks.ts` (or optional R2); read when changing control-tile loading or caching.
-- `osmControlRules.ts`: Single source of truth for OSM stop-sign/light tag filters, classification, and way trimming shared by `controlTiles.ts`, `trafficControls.ts`, and `scripts/lib/controlTiles/tiles.ts` (rule changes require rebuilding control tiles).
+- `osmControlRules.ts`: Single source of truth for OSM stop-sign/light tag filters, classification, and way trimming shared by `controlTiles.ts`, `trafficControls/`, and `scripts/lib/controlTiles/tiles.ts` (rule changes require rebuilding control tiles).
+- `trafficControls/`: Overpass fallback client (`overpass.ts`), spatial corridor index & chunk/edge cache (`corridor.ts`), span/query/response parsing (`parse.ts`), route matching (`match.ts`), and enrichment orchestration (`orchestrate.ts`), re-exported from `index.ts`.
 - `controlTileCodec.ts`: Compact delta-encoded JSON codec and typed-array packer for control tiles (`scripts/build-control-tiles.ts` gzips compact JSON; `controlTiles.ts` unpacks JSON into typed arrays); read when changing tile serialization or memory layout.
 - `routingShared.ts`: Shared HTTP timeout/retry, circuit breaker, `TtlLru`, `SharedInflight`, pacing, road labels, geometry, and fuel helpers for routing providers (never logs URLs with keys); read before touching provider HTTP or caching.
 - `valhalla.ts`: Optional keyless Valhalla `/route` adapter (`VALHALLA_BASE_URL`); read when changing fallback routing or Valhalla support.
@@ -199,7 +200,7 @@ Only applies when a brief assigns parallel workstreams; solo agents may edit any
 |---|---|
 | **Core / Shell** | `src/shell/**`, `src/lazyScreens.ts`, `src/shared/{types,api,style,units,geo,math,path,signals,priceDefaults,driveConstants}.ts`, `src/shared/fixtures/**`, `src/state/**`, `src/api/client.ts`, `src/App.{tsx,css}`, `src/main.tsx`, `src/styles/**`, `server/{app,index,loadEnv}.ts`, `server/routes/http.ts`, `server/lib/populationGridData.ts`, `scripts/**`, configs, docs |
 | **A: Vehicle & Coach** | `server/routes/vehicles.ts`, `server/lib/{fueleconomy,vpic}.ts`, `src/engine/{vehicleProfile,coach}.ts`, `src/engine/vehicleData/**`, `src/features/{vehicle,coach}/**` |
-| **B: Map, Routing & Traffic** | `server/routes/routing.ts`, `server/lib/{tomtom,osrm,elevation,simulatedTraffic,trafficControls,controlTiles,signalEstimates}.ts`, `src/shared/usBoundary*.ts`, `src/features/{map,route}/**` |
+| **B: Map, Routing & Traffic** | `server/routes/routing.ts`, `server/lib/{tomtom,osrm,elevation,simulatedTraffic,controlTiles,signalEstimates}.ts`, `server/lib/trafficControls/**`, `src/shared/usBoundary*.ts`, `src/features/{map,route}/**` |
 | **C: Drive-plan engine** | `src/engine/{physics,routePlan,routeScoring}.ts`, `src/engine/cues/**`, `src/features/plan/**` |
 | **D: Spirited drives** | `server/routes/drives.ts`, `server/lib/{driveDiscovery,loopDetours,roadCharacter,populationGrid}.ts`, `src/engine/drives/**`, `src/features/drives/**` |
 

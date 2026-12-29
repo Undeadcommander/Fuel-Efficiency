@@ -3,13 +3,13 @@
  * and geometry trimming shared by:
  *   - `scripts/lib/controlTiles/tiles.ts` (offline static tile builder)
  *   - `server/lib/controlTiles.ts` (static tile reader/validator)
- *   - `server/lib/trafficControls.ts` (Overpass fallback and route matching)
+ *   - `server/lib/trafficControls/` (Overpass fallback and route matching)
  *
  * IMPORTANT: Any rule change here (tags, filtered highways/signals, trim margins, or junction
  * walking) also requires rebuilding the static control tiles (`scripts/build-control-tiles.ts`)
  * so prebuilt packs stay in sync with the Overpass fallback.
  *
- * Keep this module free of runtime imports from `trafficControls.ts` to avoid import cycles.
+ * Keep this module free of runtime imports from `trafficControls/` to avoid import cycles.
  */
 import { bearingDeg, haversineM } from '../../src/shared/geo';
 import { angleDiffDeg } from '../../src/shared/math';
