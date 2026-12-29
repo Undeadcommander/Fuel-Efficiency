@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { FuelKind, Prices } from '../../shared/types';
+import { FIXTURE_PRICES as DEFAULT_PRICES } from '../../shared/fixtures/prices';
+import type { FuelKind } from '../../shared/types';
 import {
   FUELS,
   HYDROGEN_USD_PER_KG,
@@ -14,7 +15,6 @@ import {
 } from './fuels';
 
 const ALL_FUELS: readonly FuelKind[] = ['gasoline', 'diesel', 'e85', 'electricity', 'hydrogen', 'cng'];
-const DEFAULT_PRICES: Prices = { gasUsdPerGal: 3.15, dieselUsdPerGal: 3.7, electricityUsdPerKwh: 0.17 };
 
 describe('fuels conversions', () => {
   it.each(ALL_FUELS)('round-trips MPG/MPGe <-> per100km for %s', (kind) => {

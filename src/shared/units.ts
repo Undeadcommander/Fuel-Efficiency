@@ -58,7 +58,7 @@ const USD_FORMAT = new Intl.NumberFormat('en-US', { style: 'currency', currency:
 export const formatUsd = (usd: number) => USD_FORMAT.format(usd);
 export const formatMpg = (mpg: number, electric = false) => `${Math.round(mpg)} ${electric ? 'MPGe' : 'MPG'}`;
 
-// Weather (added by parent: drive safety scoring)
+// Weather (drive safety scoring)
 export const cToF = (c: number) => (c * 9) / 5 + 32;
 export const formatTempF = (c: number) => `${Math.round(cToF(c))}°F`;
 export const mmToInches = (mm: number) => mm / 25.4;

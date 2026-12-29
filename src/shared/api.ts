@@ -140,7 +140,7 @@ export interface ExportStopsResponseBody {
 /** The server rejects bodies with more points than this (thin long routes first). */
 export const MAX_EXPORT_POINTS = 20_000;
 
-// ----- Spirited-drive conditions (parent: drive safety scoring) ---------------
+// ----- Spirited-drive conditions (drive safety scoring) ----------------------
 // POST /api/drives/conditions   body DriveConditionsRequest -> DriveConditionsResponse
 //   400 BAD_REQUEST (bad body) · 400 OUTSIDE_US (a drive starting outside the US) · 502 UPSTREAM_FAILED
 //   Without a TomTom key (or when TomTom is unavailable) the server still answers 200 with trafficSource 'simulated'.

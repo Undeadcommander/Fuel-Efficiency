@@ -49,7 +49,7 @@ export function describeDeparture(iso: string, timeZone?: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Route-local time zones (parent integration). "Depart at" is entered in the
+// Route-local time zones. "Depart at" is entered in the
 // time zone of the route's start, not the browser's, so planning a San
 // Francisco drive from a New York laptop means San Francisco wall-clock time.
 // ---------------------------------------------------------------------------

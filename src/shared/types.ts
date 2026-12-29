@@ -39,7 +39,6 @@ export type Powertrain =
   /**
    * Extended-range EV: motors alone drive the wheels and a small gas engine only charges the battery (BMW i3 REx,
    * Karma Revero, Ram Ramcharger). EPA rates it like a plug-in hybrid (electric range, then gas MPG).
-   * Added by parent (personalization phase 2).
    */
   | 'extended-range-ev';
 
@@ -179,22 +178,22 @@ export interface VehicleProfile {
    * to raw lab-test results) or 'real-world' (already at window-sticker level, e.g. hand-made fixtures).
    * Plan estimates convert 'lab' simulations to real-world with the EPA's own adjustment.
    */
-  curveBasis?: 'lab' | 'real-world'; // added by parent (review round)
+  curveBasis?: 'lab' | 'real-world';
   /**
    * Where each key value came from. Missing on profiles saved before it existed and on hand-made fixtures;
    * treat a missing entry as an estimate. See docs/vehicle-personalization.md.
    */
-  provenance?: VehicleProvenance; // added by parent (personalization phase 1)
+  provenance?: VehicleProvenance;
   /** What the profile was built from (VIN facts, manual-entry form), so owner tuning can rebuild it. */
-  buildInput?: VehicleBuildInput; // added by parent (personalization phase 4)
+  buildInput?: VehicleBuildInput;
   /** The owner's "Tune for my car" answers this profile was built with. */
-  tuning?: OwnerTuning; // added by parent (personalization phase 4)
+  tuning?: OwnerTuning;
   /**
    * Real-world MPG multiplier already applied to `constantSpeedConsumption` (tires, or fitted from the fuel log;
    * 0.85-1.15). Divide it back out to get the rated-only model. Missing means 1. Not the same thing as the
    * lab-to-sticker `realWorldFactor()` in src/engine/cues/estimate.ts, which every car gets.
    */
-  realWorldFactor?: number; // added by parent (personalization phase 4)
+  realWorldFactor?: number;
 }
 
 /** Inputs a profile can be rebuilt from. The EPA record itself is `VehicleProfile.epa`. */
@@ -403,9 +402,9 @@ export interface CoachReport {
   tradeoff: string;
   tips: CoachTip[];
   /** Confidence tier of the car's data (0 Standard ... 3 Learned); see vehicleData/confidence.ts. */
-  tier?: 0 | 1 | 2 | 3; // added by parent (personalization phase 3)
+  tier?: 0 | 1 | 2 | 3;
   /** One line on how precise the numbers are, e.g. "Based on EPA ratings; weight and power estimated". */
-  confidenceLabel?: string; // added by parent (personalization phase 3)
+  confidenceLabel?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -496,9 +495,9 @@ export interface TrafficControl extends LatLng {
    * the car's movement (straight/left/right, right-on-red), spacing to neighbouring lights and the local time of day.
    * Used instead of the global defaults when SignalSettings.smartDefaults is on; per-light overrides still win.
    */
-  estimate?: SignalEstimate; // added by parent (smart signal defaults)
+  estimate?: SignalEstimate;
   /** Turning right on red here: 'prohibited' (a "No turn on red" sign, or a city-wide ban like NYC) or 'allowed'. */
-  turnOnRed?: 'allowed' | 'prohibited'; // added by parent (smart signal defaults)
+  turnOnRed?: 'allowed' | 'prohibited';
 }
 
 export interface SignalEstimate {
@@ -539,7 +538,7 @@ export interface RouteCandidate {
    * [] = looked up, none found. Partly known routes list what was found and mark the rest in
    * `trafficControlsUnknownSpans`. OSM stop-sign coverage is incomplete, so absence never proves "no stop".
    */
-  trafficControls?: TrafficControl[]; // added by parent (traffic controls)
+  trafficControls?: TrafficControl[];
   /**
    * Set only when `trafficControls` is known for part of the route: the stretches (same distance axis) whose stop
    * signs and lights could not be loaded. Absence there proves nothing; the engine estimates them from known roads.
@@ -557,7 +556,7 @@ export interface RouteRequest {
   /** When the user supplied their exact path (GPX import / drawn line), follow it instead of choosing roads. */
   fixedPath?: LatLng[];
   /** Optional subset of flavors to fetch (e.g. ['thrilling'] on a style upgrade so eco/fastest aren't refetched). */
-  flavors?: RouteFlavor[]; // added by parent (route acquisition speedup)
+  flavors?: RouteFlavor[];
 }
 
 export type TrafficSource = 'tomtom-live' | 'tomtom-predicted' | 'simulated';
@@ -601,9 +600,9 @@ export interface DrivingCue {
   /** Estimated fuel saved by following this cue vs. a typical driver (L or kWh). */
   savedFuel?: number;
   /** The stop sign / traffic light this cue is about, when it is about one. */
-  control?: TrafficControlKind; // added by parent (traffic controls)
+  control?: TrafficControlKind;
   /** For a traffic-light cue: the light's signalKey() (src/shared/signals.ts), so the UI can edit its red chance. */
-  controlKey?: string; // added by parent (traffic controls)
+  controlKey?: string;
 }
 
 export type SpeedMode = 'accelerate' | 'cruise' | 'coast' | 'brake' | 'stopped';
@@ -704,7 +703,7 @@ export interface DrivePlan {
     expectedIdleS: number;
     /** Fuel burned while idling at controls, vehicle units (part of expectedFuel; ~0 for EVs and start-stop). */
     idleFuel: number;
-  }; // added by parent (traffic controls)
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -731,7 +730,7 @@ export interface DriveArea extends LatLng {
   /** Human-readable label of the center, e.g. "Santa Cruz, CA" or "Dropped pin". */
   label?: string;
   /** A box drawn on the map. The server resizes it to fit DRIVE_RADIUS_LIMITS_M (see `driveAreaFromBounds`). */
-  bounds?: GeoBounds; // added by parent (drag-to-draw area)
+  bounds?: GeoBounds;
 }
 
 export type DriveHighlightKind = 'twisty' | 'sweepers' | 'climb' | 'descent' | 'open-road';
@@ -786,7 +785,7 @@ export interface RoadCharacter {
    * Share (0..1) of the length through towns, suburbs or cities (2020 Census density >= 150 people/km2 on a ~2 km
    * grid, server/lib/populationGrid.ts). Absent when not measured (older cached responses, fixtures).
    */
-  populatedShare?: number; // added by parent (drive preferences)
+  populatedShare?: number;
 }
 
 /** One suggested spirited drive in the area. */
@@ -819,7 +818,7 @@ export interface DriveDiscoveryRequest {
    * Aim loops away from towns and suburbs and drop loops that still run through them (default false: allowed). When
    * the whole area is built up, the quietest loops come back anyway with a warning, never an empty list for this alone.
    */
-  avoidPopulated?: boolean; // added by parent (drive preferences)
+  avoidPopulated?: boolean;
   /**
    * Require every loop to start and end at `area` (default false: loops may also start elsewhere inside the area
    * so better or quieter roads away from the user's location can be found).
@@ -829,7 +828,7 @@ export interface DriveDiscoveryRequest {
    * Curvy road stretches the browser found in the road tiles (src/shared/roadTiles.ts), best first. Discovery routes
    * some of its loops along them; the rest are found the usual way. Seeds outside the area are ignored.
    */
-  seeds?: DriveSeed[]; // added by parent (Spirited drives V2: road tiles)
+  seeds?: DriveSeed[];
 }
 
 /** A curvy stretch to build a loop along (see DriveDiscoveryRequest.seeds). */
@@ -876,10 +875,10 @@ export interface DriveFit {
   /** Expected drive time, s. */
   timeS: number;
   /** What the driver's own ratings say about this drive (a capped part of fitScore), when they have rated enough. */
-  taste?: { points: number; text: string }; // added by parent (Spirited drives V2: ratings)
+  taste?: { points: number; text: string };
 }
 
-// ----- Spirited-drive conditions (added by parent: drive safety scoring) -----
+// ----- Spirited-drive conditions (drive safety scoring) ----------------------
 
 /** What a TomTom traffic incident is about (TomTom iconCategory, normalized). */
 export type IncidentCategory =

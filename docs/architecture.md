@@ -164,7 +164,7 @@ One-line guide to server-side modules not detailed above (all under `server/lib/
 - `accounts.ts`: User, hashed-session, settings, and `my_drives` compare-and-set queries on `userDb`; read when changing account persistence or sync semantics.
 - `googleAuth.ts`: Zero-dependency WebCrypto RS256 verification of Google Identity Services ID tokens; read when changing Google sign-in.
 - `controlTiles.ts`: Static 0.1° OSM traffic-control tile reader, bounded LRU cache, and `SharedInflight` loader fed by `controlPacks.ts` (or optional R2); read when changing control-tile loading or caching.
-- `controlTileCodec.ts`: Compact delta-encoded binary/JSON codec for control tiles; read when changing tile serialization or `scripts/build-control-tiles.ts`.
+- `controlTileCodec.ts`: Compact delta-encoded JSON codec and typed-array packer for control tiles (`scripts/build-control-tiles.ts` gzips compact JSON; `controlTiles.ts` unpacks JSON into typed arrays); read when changing tile serialization or memory layout.
 - `routingShared.ts`: Shared HTTP timeout/retry, circuit breaker, `TtlLru`, `SharedInflight`, pacing, road labels, geometry, and fuel helpers for routing providers (never logs URLs with keys); read before touching provider HTTP or caching.
 - `valhalla.ts`: Optional keyless Valhalla `/route` adapter (`VALHALLA_BASE_URL`); read when changing fallback routing or Valhalla support.
 - `terrarium.ts`: AWS Open Data Terrarium DEM tile fetcher and 96-tile decimeter cache (shares PNG decoder with `src/shared/terrariumPng.ts`); read when changing route elevation.
@@ -176,7 +176,7 @@ One-line guide to server-side modules not detailed above (all under `server/lib/
 - `exportCheck.ts`: Server endpoint logic for `POST /api/export-stops` (verifies Google/Apple Maps waypoints against OSRM); read when changing map-export verification.
 - `vehicleCatalog.ts`: Pure helpers and ZIP/CSV parsing for the deploy-time EPA vehicle catalog (no network/FS); read when changing catalog generation or parsing.
 - `vehicleCatalogSource.ts`: Lazy static catalog reader (`VEHICLE_CATALOG_URL` or local `public/vehicles/v1`) used as fallback when fueleconomy.gov fails; read when changing vehicle fallback lookup.
-- `worker/index.ts`: Cloudflare Worker entry wrapping `server/app.ts` via `cloudflare:node`, binding D1/KV/secrets/packs/Cron Trigger (`catalogRefresh`) and gzipping streamed routes; read before changing bindings, CORS, or Worker startup.
+- `worker/index.ts`: Cloudflare Worker entry wrapping `server/app.ts` via `cloudflare:node`, binding D1/KV/secrets/packs/Cron Trigger (`catalogRefresh`) and gzipping streamed routes; read before changing bindings or Worker startup (CORS middleware and `ALLOWED_ORIGINS` live in `server/app.ts` and `wrangler.jsonc`).
 
 ## Things the compiler cannot check
 

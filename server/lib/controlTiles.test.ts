@@ -36,9 +36,9 @@ function makeRoute(
   const points = withCumulativeDistance(coords);
   const lengthM = points.at(-1)?.distanceM ?? 0;
   return {
-    id: opts.id ?? 'r2-test',
+    id: opts.id ?? 'control-tiles-test',
     flavor: 'eco',
-    label: 'R2 Test Route',
+    label: 'Control Tiles Test Route',
     points,
     lengthM,
     travelTimeS: Math.round(lengthM / 13.4),
@@ -76,7 +76,7 @@ function plainJson(payload: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(payload));
 }
 
-describe('r2Controls', () => {
+describe('controlTiles', () => {
   beforeEach(() => {
     setControlsTileReader(undefined);
     resetTrafficControlsState();
@@ -276,7 +276,7 @@ describe('r2Controls', () => {
   });
 
   describe('addTrafficControls integration & Overpass fallback', () => {
-    it('matches controls directly from R2 tiles without calling Overpass when spans are covered', async () => {
+    it('matches controls directly from control tiles without calling Overpass when spans are covered', async () => {
       const stopNode = makeNode(2, atRoute(300), { highway: 'stop' });
       const way = makeWay(100, [1, 2, 3], [atRoute(0), atRoute(300), atRoute(600)], {
         highway: 'secondary',
@@ -299,10 +299,10 @@ describe('r2Controls', () => {
       expect(route.trafficControlsUnknownSpans).toBeUndefined();
     });
 
-    it('falls back seamlessly to Overpass for spans with missing or corrupt R2 tiles (partial tile fallback)', async () => {
-      // Span 1: [0, 1000] in tile 374_-1222 (lat ~37.44) -> present in R2 with stop at 400 m
+    it('falls back seamlessly to Overpass for spans with missing or corrupt control tiles (partial tile fallback)', async () => {
+      // Span 1: [0, 1000] in tile 374_-1222 (lat ~37.44) -> present in tile reader with stop at 400 m
       // Motorway: [1000, 12000]
-      // Span 2: [12000, 13000] in tile 375_-1222 (lat ~37.55) -> MISSING (null) in R2 -> Overpass fetches signal at 12500 m
+      // Span 2: [12000, 13000] in tile 375_-1222 (lat ~37.55) -> MISSING (null) -> Overpass fetches signal at 12500 m
       const p0 = atRoute(0);
       const p1 = atRoute(1_000);
       const p2 = atRoute(12_000);
@@ -315,14 +315,14 @@ describe('r2Controls', () => {
         ],
       });
 
-      const r2Key1 = controlsTileKey(374, -1222);
-      const r2Key2 = controlsTileKey(375, -1222);
-      const r2Tile1 = gzJson({
+      const tileKey1 = controlsTileKey(374, -1222);
+      const tileKey2 = controlsTileKey(375, -1222);
+      const tile1 = gzJson({
         nodes: [makeNode(2, atRoute(400), { highway: 'stop' })],
-        ways: [makeWay(100, [1, 2, 3], [p0, atRoute(400), p1], { highway: 'residential', name: 'R2 St' })],
+        ways: [makeWay(100, [1, 2, 3], [p0, atRoute(400), p1], { highway: 'residential', name: 'Tile St' })],
       });
 
-      const getTile = vi.fn<ControlsTileReader['getTile']>(async (key) => (key === r2Key1 ? r2Tile1 : null));
+      const getTile = vi.fn<ControlsTileReader['getTile']>(async (key) => (key === tileKey1 ? tile1 : null));
       setControlsTileReader({ getTile });
 
       const overpassBodies: string[] = [];
@@ -342,9 +342,9 @@ describe('r2Controls', () => {
 
       const warning = await addTrafficControls([route]);
       expect(warning).toBeUndefined();
-      expect(getTile).toHaveBeenCalledWith(r2Key1, expect.anything());
-      expect(getTile).toHaveBeenCalledWith(r2Key2, expect.anything());
-      // Overpass was queried ONLY for Span 2 (not Span 1 which R2 already covered)
+      expect(getTile).toHaveBeenCalledWith(tileKey1, expect.anything());
+      expect(getTile).toHaveBeenCalledWith(tileKey2, expect.anything());
+      // Overpass was queried ONLY for Span 2 (not Span 1 which control tiles already covered)
       expect(overpassBodies.length).toBeGreaterThanOrEqual(1);
       expect(overpassBodies[0]).toContain(p2.lat.toFixed(5));
       expect(overpassBodies[0]).not.toContain(p0.lat.toFixed(5));
@@ -387,7 +387,7 @@ describe('r2Controls', () => {
       expect(route.trafficControls![0].kind).toBe('stop-sign');
     });
 
-    it('bypasses R2 reader when opts.fetcher is explicitly injected', async () => {
+    it('bypasses control tile reader when opts.fetcher is explicitly injected', async () => {
       const getTile = vi.fn<ControlsTileReader['getTile']>(async () => gzJson({ nodes: [], ways: [] }));
       setControlsTileReader({ getTile });
 

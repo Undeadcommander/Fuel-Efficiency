@@ -1,6 +1,6 @@
 /**
- * Keeps the store's departTimeZone in sync with the route's start point
- * (parent integration). When the zone changes while a departure is set, the
+ * Keeps the store's departTimeZone in sync with the route's start point.
+ * When the zone changes while a departure is set, the
  * same wall-clock time is kept in the new zone ("5:30 PM" stays 5:30 PM).
  */
 import { useEffect, useRef, useState } from 'react';

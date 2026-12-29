@@ -5,6 +5,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const ENV_KEYS = ['TOMTOM_QPS_LIMIT', 'PHOTON_BASE_URL', 'OSRM_BASE_URL'] as const;
 
+/** Strips leading whitespace and JS/TS comments to return the first statement in a source file. */
+function stripLeadingComments(src: string): string {
+  let i = 0;
+  while (i < src.length) {
+    if (/\s/.test(src[i]!)) {
+      i++;
+    } else if (src.startsWith('//', i)) {
+      const nl = src.indexOf('\n', i + 2);
+      i = nl === -1 ? src.length : nl + 1;
+    } else if (src.startsWith('/*', i)) {
+      const end = src.indexOf('*/', i + 2);
+      i = end === -1 ? src.length : end + 2;
+    } else {
+      break;
+    }
+  }
+  return src.slice(i);
+}
+
 describe('server/loadEnv', () => {
   const origCwd = process.cwd();
   const saved = new Map<string, string | undefined>();
@@ -13,6 +32,7 @@ describe('server/loadEnv', () => {
   afterEach(() => {
     process.chdir(origCwd);
     for (const k of ENV_KEYS) {
+      if (!saved.has(k)) continue;
       const prev = saved.get(k);
       if (prev === undefined) delete process.env[k];
       else process.env[k] = prev;
@@ -25,10 +45,10 @@ describe('server/loadEnv', () => {
     vi.resetModules();
   });
 
-  it('is imported first in server/index.ts so import-time env reads see .env', () => {
+  it('is the very first statement in server/index.ts so import-time env reads see .env', () => {
     const src = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
-    const firstImport = src.match(/^\s*import\s+.+;$/m)?.[0]?.trim();
-    expect(firstImport).toBe("import './loadEnv';");
+    // Catches single-line, multiline, and semicolon-less imports placed ahead of ./loadEnv.
+    expect(stripLeadingComments(src)).toMatch(/^import\s+['"]\.\/loadEnv['"]\s*(?:;|\r?\n|$)/);
   });
 
   it('loads TOMTOM_QPS_LIMIT, PHOTON_BASE_URL, and OSRM_BASE_URL from .env when imported', async () => {

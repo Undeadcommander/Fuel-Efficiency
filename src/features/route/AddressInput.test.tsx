@@ -2,7 +2,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Waypoint } from '../../shared/types';
-import { NARROW_QUERY } from '../drives/useIsNarrow';
 
 const searchAddresses = vi.fn();
 vi.mock('./geocodeApi', () => ({ searchAddresses: (...a: unknown[]) => searchAddresses(...a) }));
@@ -67,27 +66,50 @@ describe('AddressInput suggestion list', () => {
     expect(input).toHaveAttribute('aria-expanded', 'true');
   });
 
-  it('skips scrollIntoView on narrow or landscape-phone viewports matching NARROW_QUERY, but scrolls on desktop', async () => {
+  it('skips scrollIntoView for six destination suggestions at landscape-phone widths (932x430, 850x430) and keeps desktop scrolling at 1200x600', async () => {
+    const sixResults = Array.from({ length: 6 }, (_, i) => ({
+      id: `g${i}`,
+      label: `10${i} Main St, San Francisco, CA`,
+      kind: 'Address',
+      lat: 37.77 + i * 0.01,
+      lng: -122.41 - i * 0.01,
+    }));
+    searchAddresses.mockResolvedValue(sixResults);
+
+    const evalMedia = (query: string, w: number, h: number) =>
+      query.split(',').some((branch) =>
+        branch.split(/\band\b/i).every((clause) => {
+          const mw = clause.match(/max-width:\s*(\d+)px/i);
+          if (mw) return w <= Number(mw[1]);
+          const mh = clause.match(/max-height:\s*(\d+)px/i);
+          if (mh) return h <= Number(mh[1]);
+          return false;
+        }),
+      );
+
     const scrolled: string[] = [];
     Element.prototype.scrollIntoView = function (this: Element) {
       scrolled.push(this.getAttribute('role') ?? this.tagName);
     };
     const origMatchMedia = window.matchMedia;
+    const destEmpty: Waypoint = { id: 'w2', kind: 'end', label: '', lat: NaN, lng: NaN };
     try {
-      vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === NARROW_QUERY }));
-      const narrowInput = mount();
-      fireEvent.focus(narrowInput);
-      fireEvent.change(narrowInput, { target: { value: '1600 penn' } });
-      await flushSearch();
-      expect(scrolled).toEqual([]);
-
-      cleanup();
-      vi.stubGlobal('matchMedia', () => ({ matches: false }));
-      const desktopInput = mount();
-      fireEvent.focus(desktopInput);
-      fireEvent.change(desktopInput, { target: { value: '1600 penn' } });
-      await flushSearch();
-      expect(scrolled).toEqual(['listbox']);
+      for (const [w, h, shouldScroll] of [
+        [932, 430, false],
+        [850, 430, false],
+        [1200, 600, true],
+      ] as const) {
+        scrolled.length = 0;
+        vi.stubGlobal('matchMedia', (q: string) => ({ matches: evalMedia(q, w, h) }));
+        render(<AddressInput label="Destination" value={destEmpty} onSelect={() => undefined} onClear={() => undefined} />);
+        const input = screen.getByRole('combobox', { name: /destination/i });
+        fireEvent.focus(input);
+        fireEvent.change(input, { target: { value: 'main st' } });
+        await flushSearch();
+        expect(screen.getAllByRole('option')).toHaveLength(6);
+        expect(scrolled).toEqual(shouldScroll ? ['listbox'] : []);
+        cleanup();
+      }
     } finally {
       window.matchMedia = origMatchMedia;
       delete (Element.prototype as Partial<Element>).scrollIntoView;
