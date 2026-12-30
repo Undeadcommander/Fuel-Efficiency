@@ -78,6 +78,20 @@ describe('DrivePlanView', () => {
     expect(planRoutes).toHaveBeenCalledTimes(1);
   });
 
+  it('makes a plan again that a reload elsewhere has not kept, also with an empty stop', () => {
+    const planRoutes = vi.fn(async () => undefined);
+    const a = { id: 'a', kind: 'start' as const, label: 'A', lat: 37.44, lng: -122.14 };
+    const none = { id: 's', kind: 'stop' as const, label: '', lat: NaN, lng: NaN };
+    const b = { id: 'b', kind: 'end' as const, label: 'B', lat: 37.77, lng: -122.42 };
+    const idle = { status: 'idle' as const, scored: [], userSelected: false };
+    useAppStore.setState({ vehicle: CIVIC_2020, step: 'plan', plan: undefined, routes: idle, waypoints: [a, b, { ...none, kind: 'end' }], planRoutes });
+    render(<DrivePlanView />).unmount();
+    expect(planRoutes).not.toHaveBeenCalled(); // no destination
+    useAppStore.setState({ waypoints: [a, none, b] });
+    render(<DrivePlanView />);
+    expect(planRoutes).toHaveBeenCalledTimes(1);
+  });
+
   it('shows loading and error states', () => {
     useAppStore.setState({ routes: { status: 'loading', scored: [], userSelected: false } });
     const { unmount } = render(<DrivePlanView />);

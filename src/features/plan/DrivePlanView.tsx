@@ -226,11 +226,12 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
 
   const show = (next: PanelView) => setView(next);
   useBackCloses(view === 'lights' && Boolean(plan && scored.length), () => show('drive'));
-  useBackCloses(narrow && routesOpen, () => setRoutesOpen(false));
+  useBackCloses(narrow && routesOpen && Boolean(plan && scored.length), () => setRoutesOpen(false));
   // Back to a plan that a reload on another screen has not kept: it is made again.
   useEffect(() => {
     const s = useAppStore.getState();
-    if (s.routes.status === 'idle' && !s.plan && s.vehicle && s.waypoints.length > 1 && s.waypoints.every(isFilled)) void s.planRoutes();
+    const [from, to] = [s.waypoints[0], s.waypoints.at(-1)]; // (an empty stop in between is left out of the plan)
+    if (s.routes.status === 'idle' && !s.plan && s.vehicle && s.waypoints.length > 1 && from && to && isFilled(from) && isFilled(to)) void s.planRoutes();
   }, []);
   // The lights replace the whole panel: start them at the top, and come back to the row that opened them.
   const lightsRow = useRef<HTMLButtonElement>(null);
