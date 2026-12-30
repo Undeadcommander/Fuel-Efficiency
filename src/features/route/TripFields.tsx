@@ -10,6 +10,7 @@ import type { LatLng, Waypoint } from '../../shared/types';
 import { knownOutsideUs, useUsBoundary } from '../../shared/usBoundaryLazy';
 import type { SwitchRow } from '../../shell/SwitchRow';
 import { isPlanStale, useAppStore, type TripUndo } from '../../state/store';
+import { askMap } from '../map/mapDrawn';
 import { AddressInput } from './AddressInput';
 import { defaultDepartTime, departureProblem, describeDeparture, fromZonedInputValue, toZonedInputValue, zoneAbbreviation } from './departure';
 import { reverseGeocode } from './geocodeApi';
@@ -37,7 +38,11 @@ import './RoutePlanner.css';
 export const OUTSIDE_US_POINT = 'Outside the US, not supported';
 
 export const current = () => ensureSlots(useAppStore.getState().waypoints);
-const commit = (next: Waypoint[], undo?: Pick<TripUndo, 'note' | 'from'>) => useAppStore.getState().setWaypoints(withKinds(next), undo);
+const spots = (list: Waypoint[]) => list.filter(isFilled).map((w) => [w.lat, w.lng]).join();
+const commit = (next: Waypoint[], undo?: Pick<TripUndo, 'note' | 'from'>) => {
+  if (spots(next) !== spots(current())) askMap(); // (not for a better label or an empty field)
+  useAppStore.getState().setWaypoints(withKinds(next), undo);
+};
 /** The same, with an offer to undo it: "Stop 2 removed." */
 const commitUndoable = (next: Waypoint[], id: string, did: string, from: TripUndo['from'] = 'list') => {
   const list = current();
@@ -127,6 +132,7 @@ export function useTripForm({ zone = false }: { zone?: boolean } = {}) {
           : departIssue;
 
   const onImport = ({ points, meta }: ImportedPath) => {
+    askMap();
     setFixedPath(points);
     setGpx(meta);
     const first = points[0];
@@ -142,6 +148,7 @@ export function useTripForm({ zone = false }: { zone?: boolean } = {}) {
   };
 
   const onRemoveGpx = () => {
+    askMap();
     setFixedPath(undefined);
     setGpx(undefined);
   };
@@ -189,6 +196,7 @@ export function TripUndoNote({ className = '', onUndone }: { className?: string;
         type="button"
         className="btn sm"
         onClick={() => {
+          askMap();
           useAppStore.getState().undoTrip();
           onUndone?.();
         }}

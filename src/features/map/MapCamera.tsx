@@ -9,7 +9,7 @@ import { NARROW_QUERY } from '../../shell/useIsNarrow';
 import { useAppStore } from '../../state/store';
 import { boundsOf, type Bounds } from './geometry';
 import { keptViewUsed } from './keptView';
-import { shownMap, type MapView } from './mapDrawn';
+import { mapAsked, shownMap, type MapView } from './mapDrawn';
 import { prefersReducedMotion } from './mapEnv';
 import {
   coveredShift,
@@ -147,8 +147,9 @@ function inView(map: L.Map, lb: L.LatLngBounds, inset: Inset): boolean {
   return nw.x >= inset.left && nw.y >= (inset.top ?? 0) && se.x <= size.x - inset.right && se.y <= size.y - inset.bottom;
 }
 
-/** What a person uses to change something, unlike a heading or a list they scroll. */
-const CONTROLS = 'button, a, input, select, textarea, label, summary, [role=button], [role=option], [role=radio], [role=tab], [role=slider], [role=switch], [role=menuitem]';
+/** What the map is about: with routes (or an imported path) those, else the area, else the points. */
+export const fitKeyOf = (routes: Bounds | undefined, area: LatLng[] | undefined, points: LatLng[]): string =>
+  routes ? `r:${quantizeExtentKey(routes)}` : area ? `a:${area.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|')}` : pointsKey(points);
 
 /** Fits the view when the visible target extent changes; with only waypoints, moves only if one is off screen or the view is far wider than the points. */
 export function FitView({
@@ -198,12 +199,7 @@ export function FitView({
     [routes, guidePath],
   );
   const mode: 'routes' | 'area' | 'waypoints' = routes.length || guidePath?.length ? 'routes' : area ? 'area' : 'waypoints';
-  const fitKey =
-    mode === 'routes'
-      ? `r:${quantizeExtentKey(routeBounds)}`
-      : mode === 'area'
-        ? `a:${area!.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|')}`
-        : pointsKey(waypoints);
+  const fitKey = fitKeyOf(routeBounds, area, waypoints);
   // What came while Leaflet was being set up (the user's location, usually) is still to be fitted.
   const prevFitKey = useRef(startedEmpty ? 'w:' : fitKey);
   const prevMode = useRef(startedEmpty ? 'waypoints' : mode);
@@ -213,10 +209,10 @@ export function FitView({
   const moved = useRef(Boolean(startedAt));
   /**
    * What comes back by itself after a reload (the plan, the drives, a newer location) leaves the map where the user had it.
-   * `about`: what it showed then, until that is back. `acted`: the user has done something else than move the map.
+   * `about`: what it showed then, until that is back. After that it goes along once the user asks for something (`mapAsked`).
    * `step`: only there; the plan changes its map while it comes back, but another step is where the user went.
    */
-  const kept = useRef(startedAt && { about: startedAt.about === fitKey ? undefined : startedAt.about, acted: false, step: useAppStore.getState().step });
+  const kept = useRef(startedAt && { about: startedAt.about === fitKey ? undefined : startedAt.about, step: useAppStore.getState().step });
   const staysPut = () => {
     const k = kept.current;
     if (!k) return false;
@@ -225,7 +221,7 @@ export function FitView({
       return false;
     }
     if (k.about === fitKey) k.about = undefined;
-    else if (k.acted) {
+    else if (mapAsked.current) {
       kept.current = undefined;
       return false;
     }
@@ -233,26 +229,7 @@ export function FitView({
     untouched.current = false;
     return true;
   };
-  useEffect(() => {
-    keptViewUsed();
-    if (!kept.current) return;
-    const el = map.getContainer();
-    let down: [number, number] | undefined;
-    const onAct = (e: Event) => {
-      const at = e.target instanceof Element ? e.target : undefined;
-      if (!kept.current || !at) return;
-      const { clientX: x, clientY: y } = e as MouseEvent;
-      if (e.type === 'pointerdown') down = [x, y];
-      // In the map a click places a point or picks a road; its zoom buttons don't, nor does the click that ends a drag.
-      const acted = el.contains(at)
-        ? e.type === 'click' && !at.closest('.leaflet-control') && !(down && Math.hypot(x - down[0], y - down[1]) > 5)
-        : e.type === 'input' || (e.type === 'keydown' ? (e as KeyboardEvent).key === 'Enter' : at.closest(CONTROLS) !== null);
-      if (acted) kept.current.acted = true;
-    };
-    const types = ['pointerdown', 'click', 'input', 'keydown'] as const;
-    for (const type of types) window.addEventListener(type, onAct, true);
-    return () => types.forEach((type) => window.removeEventListener(type, onAct, true));
-  }, [map]);
+  useEffect(keptViewUsed, []);
   const about = useRef(fitKey);
   about.current = kept.current?.about ?? fitKey;
   const refit = useRef<() => void>(() => {});
@@ -503,7 +480,7 @@ export function FitView({
   useEffect(() => {
     if (!focus) return;
     focused.current = focus.id;
-    if (kept.current && !kept.current.acted) return;
+    kept.current = undefined; // only the user picks one
     const b = focusBounds();
     if (!b) return;
     moved.current = false;

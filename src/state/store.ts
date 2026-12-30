@@ -45,6 +45,7 @@ import {
 import { isUsableVehicle, mergePersisted, pickSavedAppSettings, SAVED_APP_SETTING_KEYS, type SavedAppSettings } from './persistedSettings';
 import { buildTrafficNotice, mergeFlavorResponse, roadOf, type TrafficNotice } from './planDecisions';
 import { clearSessionRouteCache, getSessionCached, sessionCacheKey, setSessionCached } from './routeCache';
+import { askMap, unasked } from '../features/map/mapDrawn';
 import { connection, isChunkLoadError, prefetchDisallowed, whenOnline } from '../lazyImport';
 
 type PlanViewOpener = (open: () => void, dropped: () => boolean) => void;
@@ -722,6 +723,7 @@ export const useAppStore = create<AppState>()(
         const s = get();
         const refetch = Boolean(s.routes.response) && s.step === 'plan' && !isPlanStale(s) && needsRefetch(baseline, s.style, fixed);
         if (!refetch) return s.restyle();
+        askMap();
         // Better routes for this style are on their way: the plan on screen waits for them, so that its road and time
         // change once and not twice.
         const flavors = onlyThrillUpgraded(baseline, s.style, fixed) ? (['thrilling'] as RouteFlavor[]) : undefined;
@@ -841,7 +843,10 @@ export const useAppStore = create<AppState>()(
           inflightSig = undefined;
           set({ routes: { ...get().routes, status: 'error', streaming: false, unsettled: false, error } });
         };
-        if (!isRefresh) startToRelocate = undefined; // planned from: the start is the user's now
+        if (!isRefresh) {
+          askMap();
+          startToRelocate = undefined; // planned from: the start is the user's now
+        }
         // The changed trip is planned now, also by a refresh of the old plan.
         if (get().tripUndo && (!isRefresh || isPlanStale(get()))) set({ tripUndo: undefined });
         const state0 = get();
@@ -1768,7 +1773,7 @@ export function restoreTripAfterReload(): void {
     wantedRoad = { inputsKey: planInputsKey(useAppStore.getState()), shape, picked: t.road?.picked === true };
   }
   restoreRoutesAfterReload();
-  void useAppStore.getState().planRoutes();
+  void unasked(() => useAppStore.getState().planRoutes());
 }
 
 const leaving: Array<() => void> = [];

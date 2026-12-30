@@ -1,7 +1,9 @@
-/** Closes a popover or sheet on Escape or a press outside of it, and gives focus back to its trigger on Escape. */
+/** Closes a popover or sheet on Escape, Back or a press outside of it, and gives focus back to its trigger on Escape. */
 import { useEffect, type RefObject } from 'react';
+import { useBackCloses } from './backCloses';
 
 export function useDismiss(open: boolean, close: () => void, root: RefObject<HTMLElement | null>, trigger?: RefObject<HTMLElement | null>) {
+  useBackCloses(open, close);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {

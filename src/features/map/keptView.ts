@@ -31,6 +31,7 @@ function read(): MapView | undefined {
     const age = Date.now() - kept.at;
     if (!(age >= 0 && age < MAX_AGE_MS)) return undefined;
     if (![kept.lat, kept.lng, kept.zoom].every(Number.isFinite) || Math.abs(kept.lat) > 90) return undefined;
+    if (kept.about !== undefined && typeof kept.about !== 'string') return undefined;
     return { ...kept, zoom: Math.min(19, Math.max(2, kept.zoom)) };
   } catch {
     return undefined;

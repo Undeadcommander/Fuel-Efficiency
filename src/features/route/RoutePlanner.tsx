@@ -16,6 +16,7 @@ import { haversineM } from '../../shared/geo';
 import type { LatLng } from '../../shared/types';
 import { AppFooter } from '../../shell/AppFooter';
 import { ChevronDown } from '../../shell/icons';
+import { useBackCloses } from '../../shell/backCloses';
 import { EdgeTab } from '../../shell/MapToggle';
 import { goTo } from '../../shell/goTo';
 import { canMorph, morph, morphSoon } from '../../shell/morph';
@@ -25,6 +26,7 @@ import { StyleControl } from '../../shell/StyleControl';
 import { takeRestoredStart, useAppStore } from '../../state/store';
 import { useIsNarrow } from '../../shell/useIsNarrow';
 import { ScreenMap } from '../map/LazyRouteMap';
+import { unasked } from '../map/mapDrawn';
 import { current, dragSlotPoint, LeavingField, placePoint, setSlotPoint, TripOptions, TripPoints, TripUndoNote, useTripForm } from './TripFields';
 import { useLocationGate } from './useLocationGate';
 import { isFilled, MAX_WAYPOINT_SLOTS } from './waypoints';
@@ -48,7 +50,7 @@ export function RoutePlanner() {
       if (s.location.status === 'outside-us' || s.fixedPath) return;
       // Put back after a reload, "Current location" may be where the user was hours ago.
       const moved = takeRestoredStart(start.id) && start.label.startsWith('Current location') && haversineM(start, p) > MOVED_M;
-      if (!isFilled(start) || moved) setSlotPoint(start.id, p, 'Current location');
+      if (!isFilled(start) || moved) unasked(() => setSlotPoint(start.id, p, 'Current location'));
     },
   });
   const hasPlan = routes.status === 'ready' && Boolean(routes.response) && !stale;
@@ -88,6 +90,7 @@ export function RoutePlanner() {
       carButton.current?.focus({ preventScroll: true });
     }
   }, [choosingCar, sheetToTop, sheetBackTo, moveSheet]);
+  useBackCloses(choosingCar, () => morph(() => setChoosingCar(false), 'back'));
   const carLabelId = useId();
   const formId = useId();
 

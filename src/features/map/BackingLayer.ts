@@ -12,6 +12,7 @@ type Inner = L.TileLayer & {
   _map?: L.Map;
   _tileZoom?: number;
   _resting?: number;
+  _restingAt?: number;
   _setView: (center: L.LatLng, zoom: number, noPrune?: boolean, noUpdate?: boolean) => void;
 };
 const base = L.TileLayer.prototype as unknown as Inner;
@@ -19,13 +20,26 @@ const base = L.TileLayer.prototype as unknown as Inner;
 const Backing = L.TileLayer.extend({
   _setView(this: Inner, center: L.LatLng, zoom: number, noPrune?: boolean, noUpdate?: boolean): void {
     const later = this._tileZoom !== undefined && Math.round(zoom) > this._tileZoom;
-    window.clearTimeout(this._resting);
-    if (later) {
+    // (Moving the map asks for the same zoom again: that is no reason to wait longer.)
+    const at = later ? zoom : undefined;
+    if (at !== this._restingAt) window.clearTimeout(this._resting);
+    if (later && at !== this._restingAt) {
       this._resting = window.setTimeout(() => {
+        this._restingAt = undefined;
         if (this._map) base._setView.call(this, this._map.getCenter(), this._map.getZoom());
       }, REST_MS);
     }
+    this._restingAt = at;
     base._setView.call(this, center, zoom, noPrune || later, noUpdate || later);
+  },
+  /** While the map moves, but not at the zooms a pinch or a flight only passes through. */
+  getEvents(this: Inner) {
+    const events = base.getEvents!.call(this);
+    const { move } = events;
+    events.move = (e: L.LeafletEvent & { pinch?: boolean; flyTo?: boolean }) => {
+      if (!e.pinch && !e.flyTo) move!.call(this, e);
+    };
+    return events;
   },
   onRemove(this: Inner, map: L.Map) {
     window.clearTimeout(this._resting);

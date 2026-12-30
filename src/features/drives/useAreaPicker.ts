@@ -12,6 +12,7 @@ import type {
   VehicleProfile,
   Waypoint,
 } from '../../shared/types';
+import { unasked } from '../map/mapDrawn';
 import { reverseGeocode } from '../route/geocodeApi';
 import { useLocationGate } from '../route/useLocationGate';
 import {
@@ -80,7 +81,7 @@ export function useAreaPicker({
 
   const { location, locate } = useLocationGate({
     onAutoLocated: (p) => {
-      if (!useDrivesStore.getState().center && isInUnitedStates(p)) setCenter({ ...p, label: 'Current location' });
+      if (!useDrivesStore.getState().center && isInUnitedStates(p)) unasked(() => setCenter({ ...p, label: 'Current location' }));
     },
   });
 

@@ -1,6 +1,7 @@
-/** Modal dialog: scrim, Escape and outside press to close, focus kept inside and given back afterwards. */
+/** Modal dialog: scrim, Escape, Back and outside press to close, focus kept inside and given back afterwards. */
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useBackCloses } from './backCloses';
 import './Dialog.css';
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
@@ -12,6 +13,7 @@ export function Dialog({ title, intro, full, onClose, children }: { title: strin
   const heading = useRef<HTMLHeadingElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  useBackCloses(true, onClose);
 
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;

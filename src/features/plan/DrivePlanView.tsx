@@ -14,6 +14,7 @@ import { CONTROLS_WARNINGS } from '../../shared/trafficWarnings';
 import type { LatLng, SpeedMode, SpeedProfilePoint } from '../../shared/types';
 import { formatDuration, formatMiles } from '../../shared/units';
 import { AppFooter } from '../../shell/AppFooter';
+import { useBackCloses } from '../../shell/backCloses';
 import { Dialog } from '../../shell/Dialog';
 import { ChevronDown, ChevronRight } from '../../shell/icons';
 import { PrintIcon } from '../../shell/menuIcons';
@@ -224,6 +225,7 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   const carName = vehicle?.selection.model ?? 'car';
 
   const show = (next: PanelView) => setView(next);
+  useBackCloses(view === 'lights', () => show('drive'));
   // The lights replace the whole panel: start them at the top, and come back to the row that opened them.
   const lightsRow = useRef<HTMLButtonElement>(null);
   const lastView = useRef(view);

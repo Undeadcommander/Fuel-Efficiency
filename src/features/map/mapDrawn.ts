@@ -19,6 +19,22 @@ export const mapLeftOpening = new Promise<void>((resolve) => {
 });
 export const markMapLeftOpening = (): void => left();
 
+/**
+ * The user asked for something else than the map shows: another point, area, plan or list of drives. Until then a map that
+ * is back where they had moved it before a reload stays there (`FitView`), whatever comes back or is found by itself.
+ */
+export const mapAsked = { current: false };
+export const askMap = (): void => void (mapAsked.current = true);
+/** Runs what the app does by itself, though a person can ask for the same. */
+export function unasked<T>(run: () => T): T {
+  const was = mapAsked.current;
+  try {
+    return run();
+  } finally {
+    mapAsked.current = was;
+  }
+}
+
 export interface MapView {
   lat: number;
   lng: number;

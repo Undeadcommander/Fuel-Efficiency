@@ -4,6 +4,7 @@
  * Normal (preferencesStore.setPreset calls resetImportance). Storage failures never break the app.
  */
 import { create } from 'zustand';
+import { askMap } from '../../map/mapDrawn';
 import {
   DEFAULT_IMPORTANCE,
   sanitizeImportance,
@@ -70,6 +71,7 @@ export const useSafetyStore = create<SafetyState>()((set, get) => ({
     save(next);
   },
   setHideHighRisk: (hide) => {
+    askMap(); // other drives may be on the map then
     const next = { importance: get().importance, hideHighRisk: hide };
     set(next);
     save(next);

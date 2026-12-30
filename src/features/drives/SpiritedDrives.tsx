@@ -14,6 +14,7 @@ import { shortPlace } from '../../shared/placeName';
 import type { SpiritedDrive } from '../../shared/types';
 import { AppFooter } from '../../shell/AppFooter';
 import { EdgeTab } from '../../shell/MapToggle';
+import { useBackCloses } from '../../shell/backCloses';
 import { useFloatingCards } from '../../shell/useFloatingCards';
 import { ScrollThumb } from '../../shell/ScrollThumb';
 import { Seg } from '../../shell/Seg';
@@ -27,6 +28,7 @@ import { holdRow, turn } from './panelTurn';
 import { useAppStore } from '../../state/store';
 import { AreaDrawer } from '../map/AreaDrawer';
 import { ScreenMap } from '../map/LazyRouteMap';
+import { askMap } from '../map/mapDrawn';
 import type { TouchClickConfirm } from '../map/RouteMap';
 import { AreaPicker, OUTSIDE_US_MESSAGE } from './AreaPicker';
 import { DriveCard } from './DriveCard';
@@ -59,6 +61,12 @@ const DATA_SOURCE_NOTE = {
   tomtom: 'Roads found with TomTom.',
   osm: 'Roads found with OpenStreetMap (no live traffic).',
 } as const;
+
+/** Hidden drives are to be listed after all, so on the map too. */
+const showMore = (set: (on: boolean) => void) => {
+  askMap();
+  set(true);
+};
 
 /** The drives are ranked for a car: without one, the same card over the same map says so. */
 function NeedsCar() {
@@ -359,6 +367,10 @@ export function SpiritedDrives() {
 
   useFloatingCards(rootRef, panelRef, `${activeResponse?.fetchedAt} ${Boolean(stripDrive)}`, !narrow && Boolean(vehicle));
 
+  const onPage = narrow && page && !prefsOpen && Boolean(stripDrive);
+  useBackCloses(onPage, () => turn(() => setPage(false), 'back'));
+  useBackCloses(prefsOpen, () => turn(closePrefs, 'back'));
+
   if (!vehicle) return <NeedsCar />;
 
   const find = () => void search(vehicle, style);
@@ -390,7 +402,6 @@ export function SpiritedDrives() {
   // Drawing an area on a phone takes the whole screen.
   const layout = narrow ? (drawing ? 'is-drawing' : '') : `${panelOpen ? '' : 'is-map-only'} ${stripOpen ? '' : 'is-strip-closed'}`;
   const strip = stripDrive && <DriveStrip drive={stripDrive} origin={showingMine ? undefined : driveOrigin} cursor={cursor} tab={stripTab} />;
-  const onPage = narrow && page && !prefsOpen && Boolean(stripDrive);
   const listTitle = showingMine ? 'Your drives' : title;
   const card = ({ drive, fit }: (typeof ordered)[number], i: number, as?: 'row' | 'page') => (
     <DriveCard
@@ -595,24 +606,24 @@ export function SpiritedDrives() {
                             : 'Try moving the center toward hillier, more rural roads.'}
                       </Empty>
                     ) : ordered.length === 0 && hiddenHighRisk > 0 ? (
-                      <Empty title="Now is a bad time for every drive here" action="Show them" onAction={() => setShowHighRisk(true)}>
+                      <Empty title="Now is a bad time for every drive here" action="Show them" onAction={() => showMore(setShowHighRisk)}>
                         {hiddenHighRisk} {hiddenHighRisk === 1 ? 'drive is' : 'drives are'} hidden by “Hide risky drives”. Show them to see why, and when it gets
                         safer.
                       </Empty>
                     ) : ordered.length === 0 && hiddenMostlyDriven > 0 ? (
-                      <Empty title="You’ve already driven most of these roads" action="Show them" onAction={() => setShowMostlyDriven(true)}>
+                      <Empty title="You’ve already driven most of these roads" action="Show them" onAction={() => showMore(setShowMostlyDriven)}>
                         {hiddenMostlyDriven} {hiddenMostlyDriven === 1 ? 'drive is' : 'drives are'} hidden by “Only new roads”.
                       </Empty>
                     ) : ordered.length === 0 ? (
-                      <Empty title="No drives match your preferences" action="Show all" onAction={() => setShowAll(true)}>
+                      <Empty title="No drives match your preferences" action="Show all" onAction={() => showMore(setShowAll)}>
                         {hiddenSummary ? `Hidden: ${hiddenSummary}.` : 'Every drive was filtered out.'}
                       </Empty>
                     ) : (
                       <>
                         {ordered.map((o, i) => card(o, i, narrow ? 'row' : undefined))}
-                        <Hidden count={hiddenCount} why={hiddenSummary} onShow={() => setShowAll(true)} />
-                        <Hidden count={hiddenHighRisk} why="risky right now" onShow={() => setShowHighRisk(true)} />
-                        <Hidden count={hiddenMostlyDriven} why="on roads you’ve mostly driven" onShow={() => setShowMostlyDriven(true)} />
+                        <Hidden count={hiddenCount} why={hiddenSummary} onShow={() => showMore(setShowAll)} />
+                        <Hidden count={hiddenHighRisk} why="risky right now" onShow={() => showMore(setShowHighRisk)} />
+                        <Hidden count={hiddenMostlyDriven} why="on roads you’ve mostly driven" onShow={() => showMore(setShowMostlyDriven)} />
                       </>
                     )}
                   </div>

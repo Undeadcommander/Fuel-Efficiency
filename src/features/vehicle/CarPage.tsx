@@ -12,6 +12,7 @@ import { MIN_LOG_ENTRIES, carKey, usableEntries } from '../../engine/vehicleData
 import { levelById } from '../../shared/style';
 import type { VehicleProfile } from '../../shared/types';
 import { AppFooter } from '../../shell/AppFooter';
+import { useBackCloses } from '../../shell/backCloses';
 import { ChevronLeft, ChevronRight } from '../../shell/icons';
 import { EdgeTab } from '../../shell/MapToggle';
 import { SheetCard, useSheet, type SheetPlace } from '../../shell/Sheet';
@@ -226,6 +227,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
     reveal();
   }, [section, page, reveal, focusOpener]);
   const onPage = narrow && page;
+  useBackCloses(onPage, () => leave());
   const wasOnPage = useRef(false);
   useLayoutEffect(() => {
     if (onPage === wasOnPage.current) return;

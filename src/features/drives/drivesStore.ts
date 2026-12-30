@@ -11,6 +11,7 @@ import {
   isCacheableDiscovery,
   putCachedDiscovery,
 } from './discoveryCache';
+import { askMap, unasked } from '../map/mapDrawn';
 import { usePreferencesStore } from './preferencesStore';
 import { prefetchAreaWeather } from './conditions/areaWeather';
 import { pickSeedsFromTiles } from '../../engine/drives/roadTiles';
@@ -255,7 +256,10 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
     const prev = get();
     // Label-only updates (from reverse-geocoding the current pin) keep the same search area.
     const areaChanged = prev.bounds !== undefined || prev.center?.lat !== center?.lat || prev.center?.lng !== center?.lng;
-    if (areaChanged) abortBg();
+    if (areaChanged) {
+      askMap();
+      abortBg();
+    }
     set((s) => ({
       center,
       bounds: undefined,
@@ -270,6 +274,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
   startDrawing: () => set({ drawing: true }),
   cancelDrawing: () => set({ drawing: false }),
   setDrawnBounds: (raw) => {
+    askMap();
     abortBg();
     const box = driveAreaFromBounds(raw, DRIVE_RADIUS_LIMITS_M, DRAWN_AREA_LABEL);
     // Loops start where the server will start them (on land for a box over the coast); a box with no US land at all
@@ -285,14 +290,17 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
     if (isInUnitedStates(drawn)) prefetchAreaRoadTiles(drawn);
   },
   clearBounds: () => {
+    askMap();
     abortBg();
     set((s) => ({ bounds: undefined, drawnRadiusM: undefined, ...idlePrefetchIfLoading(s) }));
   },
   restoreArea: ({ center, bounds, drawnRadiusM }) => {
+    askMap();
     abortBg();
     set((s) => ({ center, bounds, drawnRadiusM: bounds ? drawnRadiusM : undefined, drawing: false, ...idlePrefetchIfLoading(s) }));
   },
   setRadiusMi: (radiusMi) => {
+    askMap();
     abortBg();
     set((s) => ({ radiusMi, ...idlePrefetchIfLoading(s) }));
     const c = get().center;
@@ -313,6 +321,7 @@ export const useDrivesStore = create<DrivesState>()((set, get) => ({
   search: async (vehicle, style, cachedOnly) => {
     const { center, bounds, drawnRadiusM, radiusMi, avoidUnpaved, startAtCenter } = get();
     if (!center) return;
+    askMap();
     const primaryAvoidPopulated = !usePreferencesStore.getState().prefs.allowPopulated;
     const primaryVariant = variantForAllowPopulated(!primaryAvoidPopulated);
     const reqStartAtCenter = bounds ? false : startAtCenter;
@@ -568,7 +577,7 @@ export function restoreDrivesAfterReload(): void {
   if (!kept.searched?.center || !sound(kept.searched) || !vehicle || step !== 'drives') return;
   bringingBack.add('drives');
   useDrivesStore.setState(kept.searched);
-  const found = useDrivesStore.getState().search(vehicle, style, !kept.same);
+  const found = unasked(() => useDrivesStore.getState().search(vehicle, style, !kept.same));
   useDrivesStore.setState(kept.area); // (the search has read what it needs)
   void found
     .then(() => {

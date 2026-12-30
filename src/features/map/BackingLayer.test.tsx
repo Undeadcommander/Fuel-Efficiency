@@ -96,6 +96,39 @@ it('zooming in, waits until that is over; zooming out, does not', () => {
   vi.useRealTimers();
 });
 
+it('after a big zoom in, does not wait longer because the map is moved', () => {
+  vi.useFakeTimers();
+  const { map, imgs } = alone(8);
+  const m = map as L.Map & { _move: (c: L.LatLng, z: number) => void; _moveEnd: (zoomed: boolean) => void };
+  m._move(map.getCenter(), 11);
+  m._moveEnd(true);
+  for (let i = 0; i < 6; i++) {
+    vi.advanceTimersByTime(200);
+    map.panBy([30, 0], { animate: false });
+  }
+  expect(imgs().some((i) => parts(i)[2] === '9')).toBe(true);
+  vi.useRealTimers();
+});
+
+it('loads while the map moves, not at the zooms a pinch passes through', () => {
+  vi.useFakeTimers();
+  const { map } = alone(12);
+  let asked = 0;
+  map.eachLayer((l) => void l.on('tileloadstart', () => asked++));
+  const m = map as L.Map & { _move: (c: L.LatLng, z: number, data?: object) => void; _rawPanBy: (by: L.Point) => void };
+  for (const z of [10.5, 9, 7.5]) {
+    m._move(map.getCenter(), z, { pinch: true });
+    vi.advanceTimersByTime(300);
+  }
+  expect(asked).toBe(0);
+  m._move(map.getCenter(), 12, { pinch: true });
+  m._rawPanBy(L.point(3000, 0));
+  map.fire('move');
+  vi.advanceTimersByTime(300);
+  expect(asked).toBeGreaterThan(0);
+  vi.useRealTimers();
+});
+
 it('on a phone loads the basemap while the map is moved, not while it zooms', () => {
   const browser = L.Browser as { mobile: boolean };
   const was = browser.mobile;
@@ -166,6 +199,17 @@ it('comes after the first view, under it, and says nothing about the map itself'
   expect(seen).toEqual({ painted: true, left: false });
   const z = (i: HTMLElement) => Number(i.closest<HTMLElement>('.leaflet-layer')!.style.zIndex);
   expect(z(soft()[0]!)).toBeLessThan(z(sharp()[0]!));
+});
+
+it('waits for a connection', async () => {
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  const { wait, answer, sharp, soft } = await open();
+  await answer('load', sharp());
+  await wait(200);
+  expect(soft()).toHaveLength(0);
+  online.mockReturnValue(true);
+  window.dispatchEvent(new Event('online'));
+  await vi.waitFor(() => expect(soft().length).toBeGreaterThan(0));
 });
 
 it('changes with the theme', async () => {

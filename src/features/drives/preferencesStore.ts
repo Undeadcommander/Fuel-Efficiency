@@ -10,6 +10,7 @@ import {
   type DrivePresetId,
 } from '../../engine/drives/preferences';
 import { sanitizeImportance, type SafetyImportance } from '../../engine/drives/safety/weights';
+import { askMap } from '../map/mapDrawn';
 import { useSafetyStore } from './conditions/safetyStore';
 
 export const DRIVE_PREFS_STORAGE_KEY = 'throttle-coach.drivePrefs.v1';
@@ -129,10 +130,15 @@ export const usePreferencesStore = create<PreferencesState>()((set, get) => {
     set(next);
     save(next);
   };
+  /** By the user: other drives may be on the map then. */
+  const pick = (next: PersistedPrefs) => {
+    askMap();
+    commit(next);
+  };
   return {
     ...initialPrefs,
     setPreset: (id) => {
-      commit({ presetId: id, prefs: presetPrefs(id), basePresetId: id, custom: get().custom });
+      pick({ presetId: id, prefs: presetPrefs(id), basePresetId: id, custom: get().custom });
       // A preset also loads its own safety weights (each preset's base split, all steps back to Normal).
       useSafetyStore.getState().resetImportance();
     },
@@ -140,16 +146,16 @@ export const usePreferencesStore = create<PreferencesState>()((set, get) => {
       const prefs = { ...get().prefs, ...partial };
       const presetId = detectPreset(prefs);
       const basePresetId = presetId === 'custom' ? get().basePresetId : presetId;
-      commit({ presetId, prefs, basePresetId, custom: get().custom });
+      pick({ presetId, prefs, basePresetId, custom: get().custom });
     },
     resetToPreset: () => {
       const id = get().basePresetId;
-      commit({ presetId: id, prefs: presetPrefs(id), basePresetId: id, custom: get().custom });
+      pick({ presetId: id, prefs: presetPrefs(id), basePresetId: id, custom: get().custom });
     },
     applyCustom: () => {
       const custom = get().custom;
       if (!custom) return;
-      commit({ presetId: detectPreset(custom.prefs), prefs: { ...custom.prefs }, basePresetId: custom.basePresetId, custom });
+      pick({ presetId: detectPreset(custom.prefs), prefs: { ...custom.prefs }, basePresetId: custom.basePresetId, custom });
       useSafetyStore.getState().replaceImportance(custom.importance);
     },
     saveCustom: () => {

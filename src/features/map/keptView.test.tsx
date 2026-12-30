@@ -38,19 +38,16 @@ async function open(props: Partial<import('./RouteMap').RouteMapProps> = {}) {
   const { keepView } = await import('./keptView');
   const ui = (p: typeof props) => (
     <>
-      <h1>Title</h1>
-      <button type="button">Elsewhere</button>
       <RouteMap height={600} {...p} />
     </>
   );
-  const { rerender, getByText } = render(ui(props));
+  const { rerender } = render(ui(props));
   const wait = () => act(() => vi.advanceTimersByTimeAsync(4000));
   await wait();
   return {
     at: () => [map.getCenter().lat, map.getCenter().lng, map.getZoom()].map((n) => Math.round(n * 100) / 100),
     set: async (p: typeof props) => (rerender(ui(p)), await wait()),
-    title: () => getByText('Title'),
-    press: () => fireEvent.click(getByText('Elsewhere')), // (all that some assistive tools send)
+    ask: (await import('./mapDrawn')).askMap,
     map,
     keepView,
   };
@@ -70,6 +67,8 @@ it.each([
   ['too old', { at: Date.now() - 3_600_001 }],
   ['another screen', { step: 'drives' }],
   ['broken', { lat: null }],
+  ['broken in another way', { about: 5 }],
+  ['from the future', { at: Date.now() + 60_000 }],
 ])('does not when it is %s', async (_, view) => {
   keep(view);
   expect((await open()).at()[2]).toBeLessThan(5);
@@ -80,7 +79,7 @@ it('stays for what comes back by itself, and goes where the user asks', async ()
   const page = await open();
   await page.set({ waypoints: [PALO_ALTO] }); // a location found meanwhile
   expect(page.at()).toEqual(THERE);
-  page.press();
+  page.ask();
   await page.set({ waypoints: [PALO_ALTO, point('b', 37.5507, -122.3138)] });
   expect(page.at()[0]).toBeCloseTo(37.5, 0);
 });
@@ -96,29 +95,37 @@ it('stays when the plan comes back after the user already did something, but not
   vi.resetModules();
   const page = await open({ waypoints: [PALO_ALTO], screen: 'x' });
   expect(page.at()).toEqual(THERE);
-  page.press();
+  page.ask();
   await page.set({ routes: [SAMPLE_ECO_ROUTE], waypoints: [PALO_ALTO], screen: 'y' });
   expect(page.at()).toEqual(THERE);
   await page.set({ waypoints: [PALO_ALTO], screen: 'z' });
   expect(page.at()).not.toEqual(THERE);
 });
 
-it('stays after a drag, a zoom button, a key or a press on plain text', async () => {
+it('stays when the user pressed something that is not about the map', async () => {
   keep();
   const page = await open();
-  const el = page.map.getContainer();
-  fireEvent.pointerDown(el, { clientX: 300, clientY: 300 });
-  fireEvent.click(el, { clientX: 360, clientY: 310 });
-  fireEvent.click(el.querySelector('.leaflet-control-zoom-in')!);
-  fireEvent.click(el.querySelector('.leaflet-control-zoom-out')!);
-  fireEvent.pointerDown(page.title());
-  fireEvent.click(page.title());
-  fireEvent.keyDown(document.body, { key: 'Tab' });
+  fireEvent.click(page.map.getContainer().querySelector('.leaflet-control-zoom-in')!);
+  fireEvent.click(page.map.getContainer().querySelector('.leaflet-control-zoom-out')!);
+  fireEvent.click(document.body.appendChild(document.createElement('button')));
   await act(() => vi.advanceTimersByTimeAsync(1000));
   const there = page.at();
   expect(there[0]).toBeCloseTo(40.1, 1);
   await page.set({ waypoints: [PALO_ALTO] });
   expect(page.at()).toEqual(there);
+});
+
+it('goes to a route picked in the list, however it was picked', async () => {
+  keep({ step: 'route', about: undefined });
+  const page = await open({ routes: [SAMPLE_ECO_ROUTE] });
+  expect(page.at()).toEqual(THERE);
+  await page.set({ routes: [SAMPLE_ECO_ROUTE], focusRoute: { id: SAMPLE_ECO_ROUTE.id } });
+  expect(page.at()[0]).toBeCloseTo(37.5, 0);
+});
+
+it('starts there with a location found before the map was there', async () => {
+  keep();
+  expect((await open({ waypoints: [PALO_ALTO] })).at()).toEqual(THERE);
 });
 
 it('goes to the plan the user asked for before the map was there, and to a point picked by then', async () => {
@@ -132,6 +139,7 @@ it('goes to the plan the user asked for before the map was there, and to a point
   cleanup();
   vi.resetModules();
   keep();
+  (await import('./mapDrawn')).askMap();
   expect((await open({ waypoints: [PALO_ALTO] })).at()[0]).toBeCloseTo(37.4, 0);
 });
 

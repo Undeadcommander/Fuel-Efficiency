@@ -3,6 +3,7 @@
  * (DrivesSummary, DrivesPanel), and kept out of SpiritedDrives so opening the preferences doesn't re-render the map.
  */
 import { create } from 'zustand';
+import { askMap } from '../map/mapDrawn';
 
 export type DrivesTab = 'nearby' | 'mine';
 
@@ -33,7 +34,10 @@ const FRESH = { tab: 'nearby' as DrivesTab, prefsOpen: false, areaOpen: false, p
 
 export const useDrivesUi = create<DrivesUiState>()((set) => ({
   ...FRESH,
-  setTab: (tab) => set({ tab, prefsOpen: false }),
+  setTab: (tab) => {
+    askMap(); // the other tab has other drives on the map
+    set({ tab, prefsOpen: false });
+  },
   openPrefs: () => set({ prefsOpen: true, tab: 'nearby' }),
   closePrefs: () => set({ prefsOpen: false }),
   openArea: () => set({ areaOpen: true, prefsOpen: false, tab: 'nearby' }),

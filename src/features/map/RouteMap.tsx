@@ -39,9 +39,9 @@ import {
   roadKey,
   thinForDisplay,
 } from './geometry';
-import { prefetchDisallowed } from '../../lazyImport';
+import { prefetchDisallowed, whenOnline } from '../../lazyImport';
 import { prefersReducedMotion, reducedMotionSetting, useIsDark, useMapProviders } from './mapEnv';
-import { mapPainted, markMapDrawn, markMapLeftOpening, markMapPainted, type MapView } from './mapDrawn';
+import { mapAsked, mapPainted, markMapDrawn, markMapLeftOpening, markMapPainted, type MapView } from './mapDrawn';
 import { keptView } from './keptView';
 import { ReliefLayer } from './ReliefLayer';
 import { typing } from '../../shell/typing';
@@ -49,7 +49,7 @@ import { cutDissolve, onTileError, unguard } from './motion';
 import { SmoothWheelZoom } from './SmoothWheelZoom';
 import { ControlMarkers } from './ControlMarkers';
 import { BANDS_CUE_ZOOM, CueMarkers } from './CueMarkers';
-import { FitView } from './MapCamera';
+import { FitView, fitKeyOf } from './MapCamera';
 import { CUE_GLYPH, CUE_NAME, divIcon, pinIcon, scenicIcon, SEVERITY_NAME } from './mapIcons';
 import { MapLegend } from './MapLegend';
 import {
@@ -58,7 +58,6 @@ import {
   fitPadding,
   glideEnd,
   pinDragged,
-  pointsKey,
   PopupRoom,
   toLL,
   ViewportProvider,
@@ -316,8 +315,8 @@ function RouteMapImpl({
 
   const start = useMemo((): { bounds?: L.LatLngBounds; center?: L.LatLng; zoom?: number; kept?: MapView } => {
     const kept = keptView();
-    // (Not with another point chosen before the map was there.)
-    const other = kept?.about?.startsWith('w:') && !routes.length && !guidePath?.length && !areaFit && kept.about !== pointsKey(placed);
+    // (Not with another point or area chosen before the map was there.)
+    const other = mapAsked.current && kept?.about !== fitKeyOf(boundsOf(routes, guidePath ?? []), areaFit, placed);
     if (kept && !other) return { center: L.latLng(kept.lat, kept.lng), zoom: kept.zoom, kept };
     const b = boundsOf(routes, [...placed, ...(guidePath ?? []), ...(!routes.length && areaFit ? areaFit : [])]);
     if (b) return { bounds: L.latLngBounds([b.south, b.west], [b.north, b.east]) };
@@ -879,6 +878,7 @@ function Preload({ tomtom, dark }: { tomtom: boolean; dark: boolean }) {
     let alive = true;
     let remove: (() => void) | undefined;
     void mapPainted
+      .then(whenOnline)
       .then(() => (alive ? import('./BackingLayer') : undefined))
       .then(
         (m) => void (alive && m && (remove = m.preload(map, tomtom ? api.tileUrl(dark ? 'basemap-night' : 'basemap') : undefined, onTileError))),
