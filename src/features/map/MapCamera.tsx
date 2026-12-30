@@ -26,6 +26,7 @@ import {
   type Movable,
 } from './mapShared';
 import { cutDissolve, dissolveTo, dissolving, guardGlide, isMapKey, unguard } from './motion';
+import { panSteadily } from './steadyPan';
 
 /** Quantize geographic extent to ~0.005 deg (~500 m) so re-sorting or refreshes with the same footprint do not refit. */
 function quantizeExtentKey(b: Bounds | undefined): string {
@@ -111,9 +112,7 @@ function glideTo(map: L.Map, center: L.LatLng, zoom: number, { slow = false, pla
       if (t < 1) m._move(m.unproject(a.add(way.multiplyBy((1 - 2 ** (z0 - z)) / full)), z0), z, { flyTo: true });
       else m._move(center, zoom);
     } else {
-      const to = way.multiplyBy(k).round();
-      m._rawPanBy(to.subtract(gone));
-      gone = to;
+      gone = gone.add(panSteadily(m, way.multiplyBy(k).subtract(gone)));
       m.fire('move');
     }
     if (t < 1) m._flyToFrame = L.Util.requestAnimFrame(frame);

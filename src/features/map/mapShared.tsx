@@ -39,7 +39,6 @@ export type Movable = L.Map & {
   _flyToFrame?: number;
   _stop: () => Movable;
   _containerId?: number;
-  _rawPanBy: (offset: L.Point) => void;
   _moveStart: (zoomChanged: boolean) => L.Map;
   _move: (center: L.LatLng, zoom: number, data?: Record<string, unknown>) => Movable;
   _moveEnd: (zoomChanged: boolean) => L.Map;
