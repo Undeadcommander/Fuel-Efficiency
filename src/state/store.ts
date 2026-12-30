@@ -1554,7 +1554,7 @@ export function applySavedAppSettings(raw: unknown): void {
   const next = mergePersisted(raw, cur);
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   if (next.vehicle && !same(next.vehicle, cur.vehicle)) cur.setVehicle(next.vehicle);
-  if (!same(next.style, cur.style)) cur.setStyle(next.style);
+  if (!same(next.style, cur.style)) unasked(() => cur.setStyle(next.style));
   if (!same(next.prices, cur.prices)) cur.setPrices(next.prices);
   if (!same(next.signals, cur.signals)) {
     useAppStore.setState({ signals: next.signals });

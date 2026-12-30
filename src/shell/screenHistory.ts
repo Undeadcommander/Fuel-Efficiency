@@ -12,18 +12,18 @@ interface Entry {
 }
 const entry = () => window.history.state as Partial<Entry> | null;
 /** `vehicle` and `style` are two places on the same page. */
-const page = (step?: Step) => (step === 'style' ? 'vehicle' : step);
+const page = <T extends Step | undefined>(step: T) => (step === 'style' ? 'vehicle' : step);
 
 export function startScreenHistory(): () => void {
   const now = () => useAppStore.getState().step;
   let at = entry()?.n ?? 0;
-  const here = () => window.history.replaceState({ step: now(), n: at }, '');
+  const here = () => window.history.replaceState({ step: page(now()), n: at }, '');
   if (page(entry()?.step) !== page(now())) here();
   const off = useAppStore.subscribe(({ step }, was) => {
     // (After Back or Forward it is the entry's own screen that opens.)
     if (step === was.step || page(step) === page(entry()?.step)) return;
     at = (entry()?.n ?? at) + 1;
-    window.history.pushState({ step, n: at }, '');
+    window.history.pushState({ step: page(step), n: at }, '');
   });
   const onPop = (e: PopStateEvent) => {
     const { step, n } = entry() ?? {};

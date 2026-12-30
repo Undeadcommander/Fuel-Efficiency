@@ -10,6 +10,7 @@ import { driveKey, MY_DRIVE_MAX_POINTS, sanitizeMyDrive } from '../../../shared/
 import type { RoutePoint, SpiritedDrive } from '../../../shared/types';
 import { isSignedOutError } from '../../account/accountApi';
 import { useSessionStore } from '../../account/sessionStore';
+import { askMap } from '../../map/mapDrawn';
 import { myDrivesApi } from './myDrivesApi';
 
 export const MY_DRIVES_CACHE_KEY = 'throttle-coach.myDrives.v1';
@@ -296,6 +297,7 @@ export const useMyDrives = create<MyDrivesState>()((set, get) => {
       saveSettings();
     },
     setHideMostlyDriven: (hideMostlyDriven) => {
+      askMap(); // other drives may be on the map then
       set({ hideMostlyDriven });
       saveSettings();
     },

@@ -227,7 +227,7 @@ function CarDetails({ vehicle }: { vehicle: VehicleProfile }) {
     reveal();
   }, [section, page, reveal, focusOpener]);
   const onPage = narrow && page;
-  useBackCloses(onPage, () => leave());
+  useBackCloses(onPage || section === 'change' || section === 'update', () => leave());
   const wasOnPage = useRef(false);
   useLayoutEffect(() => {
     if (onPage === wasOnPage.current) return;

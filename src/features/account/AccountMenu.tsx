@@ -4,6 +4,7 @@
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import type { AccountUser } from '../../shared/api';
+import { useBackCloses } from '../../shell/backCloses';
 import { useExit } from '../../shell/useExit';
 import { useSyncStatus, flushAccountSync } from './accountSync';
 import { disableGoogleAutoSelect, preconnectGoogleIdentity, renderGoogleButton } from './googleIdentity';
@@ -108,6 +109,10 @@ function SignedInMenu() {
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const { user } = session;
+  useBackCloses(open, () => {
+    setOpen(false);
+    button.current?.focus();
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -221,6 +226,7 @@ function SignInDialog() {
   const close = useSessionStore((s) => s.closePanel);
   const signInWithGoogle = useSessionStore((s) => s.signInWithGoogle);
   const signInDev = useSessionStore((s) => s.signInDev);
+  useBackCloses(open, close);
   const buttonHost = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [gisError, setGisError] = useState(false);

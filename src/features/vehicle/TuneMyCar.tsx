@@ -4,6 +4,7 @@
  * the car on screen. Blank / "Not sure" means not answered, and only typed numbers count as the owner's.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useBackCloses } from '../../shell/backCloses';
 import { createPortal } from 'react-dom';
 import { type SpecSource, canRetune, carKey, estimatesFor } from '../../engine/vehicleData/tuning';
 import { isPlugInGasElectric } from '../../shared/powertrain';
@@ -131,6 +132,10 @@ function TuneForm({ vehicle, carId }: { vehicle: VehicleProfile; carId: string }
   const weightLocked = retune && isDatabaseSource(estimate.weightSource) && !unlocked.weight;
   const powerLocked = retune && isDatabaseSource(estimate.powerSource) && !unlocked.power;
 
+  useBackCloses(confirmField !== null, () => {
+    setConfirmField(null);
+    returnFocusRef.current?.focus();
+  });
   useEffect(() => {
     if (!confirmField) return;
     keepBtnRef.current?.focus();

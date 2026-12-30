@@ -370,6 +370,7 @@ export function SpiritedDrives() {
   const onPage = narrow && page && !prefsOpen && Boolean(stripDrive);
   useBackCloses(onPage, () => turn(() => setPage(false), 'back'));
   useBackCloses(prefsOpen, () => turn(closePrefs, 'back'));
+  useBackCloses(drawing, cancelDrawing);
 
   if (!vehicle) return <NeedsCar />;
 

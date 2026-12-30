@@ -81,3 +81,10 @@ it('Back first closes what is open over the screen', async () => {
   expect(step()).toBe('route');
   expect(closed).toHaveBeenCalledTimes(2);
 });
+
+it('comes back to Your car itself, not to the place in it that was asked for', async () => {
+  goTo('style');
+  goTo('drives');
+  await go(-1);
+  expect(step()).toBe('vehicle');
+});

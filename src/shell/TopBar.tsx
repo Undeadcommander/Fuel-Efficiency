@@ -140,6 +140,12 @@ export function TopBar({ health }: { health?: HealthResponse }) {
     setRow(undefined);
     setOpen(undefined);
   }, [narrow]);
+  // Another screen, also by Forward: nothing stays open from the last one.
+  useEffect(() => {
+    setRow(undefined);
+    setPicked(undefined);
+    setOpen(undefined);
+  }, [step]);
   const sheet = useExit(open === 'setup' || open === 'menu' ? open : undefined, SHEET_LEAVE_MS);
   const root = useRef<HTMLElement>(null);
   useDismiss(Boolean(open), close, root, lastTrigger);
