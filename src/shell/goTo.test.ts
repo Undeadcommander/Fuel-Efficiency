@@ -9,7 +9,7 @@ vi.mock('../lazyScreens', () => ({
   loadSpiritedDrives: () => Promise.resolve(),
 }));
 const { goTo, stay } = await import('./goTo');
-const { useAppStore } = await import('../state/store');
+const { pickedScreen, useAppStore } = await import('../state/store');
 
 type Doc = { startViewTransition?: unknown };
 const step = () => useAppStore.getState().step;
@@ -79,4 +79,15 @@ it('moves within the Your car page without animating the whole of it', () => {
   goTo('style');
   expect(step()).toBe('style');
   expect(start).not.toHaveBeenCalled();
+});
+
+it('says that a screen is about to open, so that a plan arriving meanwhile does not open first', async () => {
+  (document as unknown as Doc).startViewTransition = start;
+  goTo('drives');
+  expect(pickedScreen.waiting).toBe(true);
+  await settle();
+  expect(pickedScreen.waiting).toBe(false);
+  goTo('vehicle');
+  stay();
+  expect(pickedScreen.waiting).toBe(false);
 });

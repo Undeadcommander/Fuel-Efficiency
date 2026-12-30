@@ -88,3 +88,58 @@ it('comes back to Your car itself, not to the place in it that was asked for', a
   await go(-1);
   expect(step()).toBe('vehicle');
 });
+
+const Open = ({ open = true, close = () => {} }) => (useBackCloses(open, close), null);
+
+it('on the first screen too, Back first closes what is open, and then leaves', async () => {
+  const closed = vi.fn();
+  const first = window.history.length;
+  const { rerender } = render(<Open close={closed} />);
+  expect(window.history.length).toBe(first + 1);
+  await go(-1);
+  expect(closed).toHaveBeenCalledTimes(1);
+  expect(window.history.state).toEqual({ step: 'route', n: 0 });
+  // Closed some other way: that Back is not lost on the spare entry.
+  rerender(<Open open={false} />);
+  rerender(<Open close={closed} />);
+  rerender(<Open open={false} />);
+  const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+  await go(-1);
+  expect(back).toHaveBeenCalledTimes(1);
+  expect(window.history.state?.n).toBe(0);
+  back.mockRestore();
+  expect(closed).toHaveBeenCalledTimes(1);
+});
+
+it('closes one thing at a time on the first screen', async () => {
+  const closed = vi.fn();
+  render(<><Open close={() => closed('page')} /><Open close={() => closed('menu')} /></>);
+  await go(-1);
+  expect(closed.mock.calls).toEqual([['menu']]);
+  await go(-1);
+  expect(closed.mock.calls).toEqual([['menu'], ['page']]);
+  expect(step()).toBe('route');
+});
+
+it('a screen picked in a menu on the first one takes the place of the spare entry', async () => {
+  render(<Open />).unmount();
+  const { length } = window.history;
+  goTo('drives');
+  expect(window.history.length).toBe(length);
+  await go(-1);
+  expect(window.history.state).toEqual({ step: 'route', n: 0 });
+  expect(step()).toBe('route');
+});
+
+it('two Backs at once close what is open and go one screen back, also where the second cancels the way back', async () => {
+  goTo('vehicle');
+  goTo('drives');
+  render(<Open />);
+  const real = window.history.go.bind(window.history);
+  const spy = vi.spyOn(window.history, 'go').mockImplementationOnce(() => real(-1));
+  real(-1);
+  await new Promise((r) => setTimeout(r, 300));
+  spy.mockRestore();
+  expect(window.history.state.n).toBe(1);
+  expect(step()).toBe('vehicle');
+});

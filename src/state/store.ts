@@ -48,6 +48,9 @@ import { clearSessionRouteCache, getSessionCached, sessionCacheKey, setSessionCa
 import { askMap, unasked } from '../features/map/mapDrawn';
 import { connection, isChunkLoadError, prefetchDisallowed, whenOnline } from '../lazyImport';
 
+/** Whether the user has picked another screen that is not open yet (shell/goTo.ts): a plan must not open before it. */
+export const pickedScreen = { waiting: false };
+
 type PlanViewOpener = (open: () => void, dropped: () => boolean) => void;
 let openPlanView: PlanViewOpener | undefined;
 
@@ -475,12 +478,12 @@ export const useAppStore = create<AppState>()(
       let opening: object | undefined;
       const openPlan = () => {
         // The step changes a moment later: another route streamed in before that must not restart the animation.
-        if (opening || get().step !== 'route') return;
+        if (opening || pickedScreen.waiting || get().step !== 'route') return;
         const mine = (opening = {});
         /** Cancelled, or the user went somewhere else meanwhile. */
         const dropped = () => {
           if (opening !== mine) return true;
-          if (get().step === 'route') return false;
+          if (get().step === 'route' && !pickedScreen.waiting) return false;
           opening = undefined;
           return true;
         };
@@ -1386,7 +1389,7 @@ export const useAppStore = create<AppState>()(
               trafficNotice: undefined,
             });
             /** Another drive was picked, or the user went somewhere else meanwhile. */
-            const dropped = () => token !== planDriveToken || get().step !== stepAtStart;
+            const dropped = () => token !== planDriveToken || pickedScreen.waiting || get().step !== stepAtStart;
             const open = () => {
               if (!dropped()) set({ step: 'plan' });
             };

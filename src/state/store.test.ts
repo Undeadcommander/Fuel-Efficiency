@@ -8,6 +8,7 @@ const routesMock = vi.fn<(...args: unknown[]) => Promise<RouteResponse>>();
 vi.mock('../api/client', () => ({ api: { routes: (...args: unknown[]) => routesMock(...args) } }));
 
 const { useAppStore, clearSessionRouteCache, isUsableVehicle, isPlanStale, requestThrillLevel, DEFAULT_PRICES } = await import('./store');
+const { pickedScreen } = await import('./store');
 const { DEFAULT_STYLE } = await import('../shared/style');
 const { DEFAULT_SIGNAL_SETTINGS, sanitizeSignalSettings, signalKey, stopChance, stopWaitS } = await import('../shared/signals');
 
@@ -324,6 +325,14 @@ describe('failed refresh', () => {
 });
 
 describe('navigation', () => {
+  it('does not open the plan just before a screen the user has already picked', async () => {
+    pickedScreen.waiting = true;
+    await planOnce();
+    pickedScreen.waiting = false;
+    expect(useAppStore.getState().step).toBe('route');
+    expect(useAppStore.getState().plan).toBeDefined();
+  });
+
   it('only jumps to the plan if the user is still on the route step', async () => {
     const d = deferred<RouteResponse>();
     routesMock.mockReturnValueOnce(d.promise);
