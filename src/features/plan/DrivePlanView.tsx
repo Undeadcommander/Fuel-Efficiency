@@ -187,7 +187,12 @@ export function DrivePlanView({ rating }: { rating?: ReactNode }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   /** The button goes away when pressed: the keyboard goes to what came back. */
-  const afterUndo = () => requestAnimationFrame(() => (titleRef.current ?? panelRef.current?.querySelector('button'))?.focus({ preventScroll: true }));
+  const afterUndo = () =>
+    requestAnimationFrame(() => {
+      const title = titleRef.current ?? panelRef.current?.querySelector('h1');
+      if (title) title.tabIndex = -1;
+      (title ?? panelRef.current?.querySelector('button'))?.focus({ preventScroll: true });
+    });
   const cursor = useMemo(createDistanceCursor, []);
 
   const route = selected?.route;

@@ -74,6 +74,23 @@ describe('planRoutes races', () => {
   });
 });
 
+describe('a second change of style while the first one is fetched', () => {
+  it('fetches every route again, so none stays from before "Avoid highways"', async () => {
+    await planOnce();
+    const app = () => useAppStore.getState();
+    app().setStep('plan');
+    routesMock.mockReturnValueOnce(deferred<RouteResponse>().promise);
+    app().setStylePreferences({ avoidHighways: true });
+    routesMock.mockResolvedValueOnce(fresh());
+    app().setExhilaration(100);
+    expect(routesMock).toHaveBeenCalledTimes(3);
+    const { flavors, style } = routesMock.mock.calls[2][0] as { flavors?: string[]; style: { preferences: { avoidHighways: boolean } } };
+    expect(style.preferences.avoidHighways).toBe(true);
+    expect(flavors).toBeUndefined();
+    await vi.waitFor(() => expect(app().routes.fetchedFor).toEqual({ avoidHighways: true, avoidTolls: false, thrill: 'high' }));
+  });
+});
+
 describe('trip edited while a plan is in flight (audit regressions)', () => {
   const moveEnd = () =>
     useAppStore.getState().setWaypoints([
@@ -231,6 +248,19 @@ describe('undoing a change to the points', () => {
     routesMock.mockResolvedValueOnce(fresh());
     await app().planRoutes({ isRefresh: true, fresh: true });
     expect(app().tripUndo).toBeUndefined();
+  });
+
+  it('asks for the routes of a style picked while the trip was changed, once the change is undone', async () => {
+    await planOnce();
+    app().setStep('plan');
+    app().setWaypoints([...app().waypoints].reverse(), undo);
+    app().setStylePreferences({ avoidHighways: true });
+    expect(routesMock).toHaveBeenCalledTimes(1);
+    routesMock.mockResolvedValueOnce(fresh());
+    app().undoTrip();
+    expect(isPlanStale(app())).toBe(false);
+    expect(routesMock).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(app().routes.fetchedFor?.avoidHighways).toBe(true));
   });
 
   it('keeps the offer when a label is refined, and the refined label when undone', () => {

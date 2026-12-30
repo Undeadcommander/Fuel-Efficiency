@@ -672,6 +672,21 @@ export const useAppStore = create<AppState>()(
         prefetchTimer = setTimeout(runRoutePrefetch, PREFETCH_DEBOUNCE_MS);
       };
 
+      /**
+       * Asks for the routes a current plan on screen still lacks: those of a style picked off the plan step or while the
+       * trip was changed (setStyle skips the re-fetch then), or still on their way when the last request ended.
+       */
+      const catchUp = () => {
+        const s = get();
+        const fetchedFor = inflight ? inflightSig : s.routes.fetchedFor;
+        if (s.step !== 'plan' || !s.routes.response || !fetchedFor || isPlanStale(s)) return;
+        const fixed = Boolean(s.fixedPath?.length);
+        if (needsRefetch(fetchedFor, s.style, fixed) || (s.routes.partial && !inflight)) {
+          const flavors = onlyThrillUpgraded(fetchedFor, s.style, fixed) ? (['thrilling'] as RouteFlavor[]) : undefined;
+          void s.planRoutes({ isRefresh: true, silent: true, flavors });
+        }
+      };
+
       return {
       step: 'route',
       style: DEFAULT_STYLE,
@@ -688,17 +703,7 @@ export const useAppStore = create<AppState>()(
         // Warm the engine (once there is a connection: a failed chunk can't be retried in this page, see lazyImport.ts).
         if ((step === 'route' || step === 'drives') && !prefetchDisallowed()) void whenOnline().then(loadPlanEngine).catch(() => undefined);
         if (step === 'route') scheduleRoutePrefetch();
-        // Style changes made off the plan step skip the silent re-fetch (see setStyle); catch up when the user
-        // comes back to a current plan that was fetched for other avoid/thrill settings.
-        const s = get();
-        const fetchedFor = inflight ? inflightSig : s.routes.fetchedFor;
-        if (step !== 'plan' || !s.routes.response || !fetchedFor || isPlanStale(s)) return;
-        const fixed = Boolean(s.fixedPath?.length);
-        // (Or routes were still on their way when the last request ended.)
-        if (needsRefetch(fetchedFor, s.style, fixed) || (s.routes.partial && !inflight)) {
-          const flavors = onlyThrillUpgraded(fetchedFor, s.style, fixed) ? (['thrilling'] as RouteFlavor[]) : undefined;
-          void get().planRoutes({ isRefresh: true, silent: true, flavors });
-        }
+        catchUp();
       },
       setVehicle: (vehicle) => {
         set({ vehicle: vehicle && withOwnerData(vehicle) });
@@ -805,17 +810,15 @@ export const useAppStore = create<AppState>()(
         if (back) s.cancelPlanning(); // a request for the shorter trip must not answer over it
         set({ ...clearNoticeIfInputsChanged(s, { waypoints }), ...back, tripUndo: undefined });
         scheduleRoutePrefetch();
-        const { response, selectedRouteId, inputsKey, fetchedFor, partial } = get().routes;
-        if (!back || !response || !inputsKey) return;
-        // A setting changed just before the point went may not have reached the plan yet.
-        get().restyle({ keepSelection: true });
-        // Its stop signs, lights and hills may have arrived since, or their request ended with the plan.
-        void applyEnrichmentToState()?.catch(() => undefined);
-        if (typeof api.enrichRoutes === 'function') enrichSelectedFirst(response.candidates, selectedRouteId, s.departAt, inputsKey);
-        // Routes for a new style, or the rest of them, were still on their way when the point went: ask again.
-        if (s.step === 'plan' && !isPlanStale(get()) && (partial || (fetchedFor && needsRefetch(fetchedFor, s.style)))) {
-          void get().planRoutes({ isRefresh: true, silent: true });
+        const { response, selectedRouteId, inputsKey } = get().routes;
+        if (back && response && inputsKey) {
+          // A setting changed just before the point went may not have reached the plan yet.
+          get().restyle({ keepSelection: true });
+          // Its stop signs, lights and hills may have arrived since, or their request ended with the plan.
+          void applyEnrichmentToState()?.catch(() => undefined);
+          if (typeof api.enrichRoutes === 'function') enrichSelectedFirst(response.candidates, selectedRouteId, s.departAt, inputsKey);
         }
+        catchUp();
       },
       setFixedPath: (fixedPath) => {
         set(clearNoticeIfInputsChanged(get(), { fixedPath }));
@@ -923,8 +926,11 @@ export const useAppStore = create<AppState>()(
         if (problem || !activeVehicle) {
           return refuse(problem ?? 'Pick your car first.');
         }
-        // Routes are only added to a complete answer: this request ends the one that was still bringing the others.
-        const flavors = curBefore.partial ? undefined : askedFlavors;
+        // Routes are only added to a complete answer for the same roads to avoid: this request ends the one that was still
+        // bringing the others.
+        const had = curBefore.fetchedFor;
+        const addable = !curBefore.partial && had?.avoidHighways === activeReqSig.avoidHighways && had.avoidTolls === activeReqSig.avoidTolls;
+        const flavors = addable ? askedFlavors : undefined;
 
         // A new trip: work for other trips is no longer wanted (prefetches and enrichment for these inputs keep going).
         if (prefetchTimer !== undefined) clearTimeout(prefetchTimer);

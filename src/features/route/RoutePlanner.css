@@ -36,7 +36,8 @@
   font-size: 0.875rem;
   pointer-events: none;
 }
-.start-hint > .btn {
+/* With the Undo button in it: a tap just beside that must not place a point under it. */
+.start-hint:has(> .btn) {
   pointer-events: auto;
 }
 .start-scroll {
