@@ -18,7 +18,7 @@ const RADIUS = 14;
 const REACH_MS = 90;
 const BACK_MS = 80;
 /** The card's outline and shadow, not there yet: the button's stretched bottom has none. */
-const NO_EDGE = '0 0 0 1px transparent, 0 6px 16px 0 transparent';
+const noEdge = (shape: Element) => getComputedStyle(shape).boxShadow.replace(/[a-z-]+\([^)]*\)/g, 'transparent');
 const EDGE_MS = 60;
 const SETTLE = 'cubic-bezier(0.2, 0.85, 0.25, 1)';
 
@@ -75,8 +75,8 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
   const running = useRef<Animation[]>([]);
   const before = useRef<{ shown?: string; leaving: boolean }>({ leaving: false });
   const from = useRef<ReturnType<typeof now> | undefined>(undefined);
-  /** Where the card is moving to. */
-  const goal = useRef<Box | undefined>(undefined);
+  /** Where the card is moving to, and its button's place then. */
+  const goal = useRef<{ card: Box; tab: Box } | undefined>(undefined);
   /** The button marked as the one the card belongs to, until it has folded away. */
   const tabbed = useRef<HTMLElement | undefined>(undefined);
   /** The one before it, whose stretched bottom is still going back up. */
@@ -99,8 +99,10 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
     const r = el.getBoundingClientRect();
     return { l: r.left - wrap.current!.getBoundingClientRect().left, w: r.width, h: r.height };
   };
+  /** Nothing if its button is gone: the bar leaves one out where it is short, and has others on another screen. */
   const now = () => {
     const moving = wrap.current?.dataset.moving !== undefined;
+    if (!trigger.current?.offsetWidth && !moving) return undefined;
     return {
       shape: boxOf(moving ? shape.current! : card.current!),
       neck: boxOf(moving ? neck.current! : trigger.current!),
@@ -131,7 +133,11 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
   const rest = () => {
     const mine = running.current;
     void Promise.all(mine.map((a) => a.finished)).then(
-      () => running.current === mine && halt(),
+      () => {
+        if (running.current !== mine) return;
+        halt();
+        place(); // the window can have changed on the way
+      },
       () => undefined, // cancelled by the next move
     );
   };
@@ -169,7 +175,7 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
     playCorners([{ gaps: ROUND, offset: 0 }, { gaps: barGaps(tab), offset: 1 }], ms, 0, 'linear');
     // Solid from its first frame, or the map shows through under the neck: only its edge eases in.
     for (const el of [neck.current!, shape.current!]) play(el, [{ opacity: 0 }, { opacity: 0 }], ms);
-    play(shape.current!, [{ boxShadow: NO_EDGE, offset: 0 }], EDGE_MS, ms, 'linear');
+    play(shape.current!, [{ boxShadow: noEdge(shape.current!), offset: 0 }], EDGE_MS, ms, 'linear');
     play(shape.current!, [css(tab), { ...css(half), offset: 0.3 }, css(full)], 400, ms, ease);
     playCorners([{ gaps: cardGaps(tab, tab), offset: 0 }, { gaps: cardGaps(tab, half), offset: 0.3 }, { gaps: cardGaps(tab, full), offset: 1 }], 400, ms, ease);
     play(c, [{ clipPath: uncover(tab, full) }, { clipPath: uncover(half, full), offset: 0.3 }, { clipPath: uncover(full, full) }], 400, ms, ease);
@@ -180,12 +186,14 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
     const c = card.current;
     const t = trigger.current;
     if (!c || !t || !wrap.current) return;
-    const first = t.offsetLeft === 0;
-    c.style.minWidth = `${t.offsetWidth + (first ? ROOM : 2 * ROOM)}px`;
+    // The bar can leave its button out where it is short: the card stays where it hung, and nothing hangs from it.
+    const gone = !t.offsetWidth;
+    const first = !gone && t.offsetLeft === 0;
+    if (!gone) c.style.minWidth = `${t.offsetWidth + (first ? ROOM : 2 * ROOM)}px`;
     const room = window.innerWidth - EDGE - wrap.current.getBoundingClientRect().left - c.offsetWidth;
-    c.style.left = `${first ? 0 : Math.max(0, Math.min(t.offsetLeft - ROOM, room))}px`;
-    // The bar can leave its button out where it is short: nothing hangs from it then.
-    setCorners(t.offsetWidth ? gapsOf(boxOf(t), boxOf(c), barWidth()) : undefined);
+    const left = gone ? parseFloat(c.style.left) || 0 : t.offsetLeft - ROOM;
+    c.style.left = `${first ? 0 : Math.max(0, Math.min(left, room))}px`;
+    setCorners(gone ? undefined : gapsOf(boxOf(t), boxOf(c), barWidth()));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wrap, trigger]);
 
@@ -201,12 +209,20 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
     const c = card.current;
     const t = trigger.current;
     if (!c || !t || !wrap.current || !shape.current || !neck.current) return;
-    const start = from.current ?? (was.shown ? now() : undefined);
+    const start = from.current ?? (was.shown === shown ? now() : undefined);
     const sameTab = tabbed.current === t;
     const slides = !leaving && start && start.reach === undefined;
     /** Open again before it had folded away: the same card, with its rows in it. */
     const reopens = slides && sameTab && was.shown === shown;
     from.current = undefined;
+    // Its button is gone, and there is nothing to fold back into: the card fades where it is.
+    if (leaving && (!start || !t.offsetWidth)) {
+      halt();
+      setCorners();
+      markTab();
+      if (canMove()) play(c, [{ opacity: start?.opacity ?? 1 }, { opacity: 0 }], EDGE_MS * 2, 0, 'ease-out', 'both');
+      return;
+    }
     halt(leaving || reopens);
     // Rows still on their way in wait while their card fades, and go on if it comes back.
     for (const a of running.current) {
@@ -219,7 +235,10 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
     markTab(t, retreats);
     if (leaving) setCorners();
     else place();
-    if (!canMove()) return;
+    if (!canMove()) {
+      if (leaving) markTab();
+      return;
+    }
 
     // As tall as its round corners: just as the button's bottom looks when it gets there.
     const tab: Box = { ...boxOf(t), h: RADIUS };
@@ -227,7 +246,6 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
     const bar = barWidth();
     wrap.current.dataset.moving = '';
     if (retreats) play(old!, [{ '--reach': String(start!.reach) }, { '--reach': '0' }], BACK_MS, 0, 'ease-out', 'both');
-    if (start && start.reach === undefined) play(shape.current, [{ boxShadow: start.edge, offset: 0 }], EDGE_MS, 0, 'linear');
 
     if (leaving) {
       const n = start!.neck;
@@ -241,7 +259,10 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
         playCorners([{ gaps: gapsOf(n, s, bar), offset: 0 }, { gaps: gapsOf(tab, tab, bar), offset: 1 }], ms, 0, back, 'both');
         play(c, [{ clipPath: uncover(s, full) }, { clipPath: uncover(tab, full) }], ms, 0, back, 'both');
         play(c, [{ opacity: start!.opacity }, { opacity: 0 }], ms * 0.7, 0, 'ease-out', 'both');
-        play(shape.current, [{ boxShadow: NO_EDGE, offset: 1 }], Math.min(EDGE_MS, ms), Math.max(0, ms - EDGE_MS), 'linear', 'forwards');
+        if (ms > 2 * EDGE_MS) play(shape.current, [{ boxShadow: start!.edge, offset: 0 }], EDGE_MS, 0, 'linear');
+        const none = { boxShadow: noEdge(shape.current), offset: 1 };
+        if (ms > 2 * EDGE_MS) play(shape.current, [none], EDGE_MS, ms - EDGE_MS, 'linear', 'forwards');
+        else play(shape.current, [{ boxShadow: start!.edge, offset: 0 }, none], ms, 0, 'linear', 'both');
       } else play(c, [{ opacity: 0 }, { opacity: 0 }], 1, 0, 'linear', 'both');
       // The card is as small as the button's stretched bottom: that takes over, and goes back up.
       for (const el of [neck.current, shape.current]) play(el, [{ opacity: 0 }, { opacity: 0 }], 1, ms, 'linear', 'forwards');
@@ -250,13 +271,14 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
       return;
     }
 
-    goal.current = full;
+    goal.current = { card: full, tab };
     Object.assign(shape.current.style, css(full));
     Object.assign(neck.current.style, { left: `${tab.l}px`, width: `${tab.w}px` });
     const sideways = slides ? Math.sign(full.l - start.shape.l) * 18 : 0;
     if (slides) {
       const { shape: s, neck: n } = start;
       play(shape.current, [css(s), css(full)], 360);
+      play(shape.current, [{ boxShadow: start.edge, offset: 0 }], EDGE_MS, 0, 'linear');
       play(neck.current, [{ left: `${n.l}px`, width: `${n.w}px` }, { left: `${tab.l}px`, width: `${tab.w}px` }], 360);
       playCorners([{ gaps: gapsOf(n, s, bar), offset: 0 }, { gaps: gapsOf(tab, full, bar), offset: 1 }], 360);
       play(c, [{ clipPath: uncover(s, full) }, { clipPath: uncover(full, full) }], 360);
@@ -276,6 +298,18 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, leaving]);
 
+  // The bar outlives this if it goes away while open: leave nothing on it.
+  useLayoutEffect(
+    () => () => {
+      before.current = { leaving: false };
+      markTab();
+      setCorners();
+      halt();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
   // The button's text, the bar or the window can change while a card is open.
   useLayoutEffect(() => {
     if (!shown || leaving) return;
@@ -283,22 +317,31 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
       const c = card.current;
       if (!c || !shape.current || !neck.current) return;
       const moving = wrap.current?.dataset.moving !== undefined;
-      if (moving && goal.current && Math.abs(c.offsetHeight - goal.current.h) < 1) return place();
+      const t = trigger.current;
+      if (moving && !t?.offsetWidth) {
+        halt();
+        return place();
+      }
+      if (moving && goal.current && t) {
+        const { card: to, tab } = goal.current;
+        const b = boxOf(t);
+        if ([c.offsetHeight - to.h, b.l - tab.l, b.w - tab.w].every((d) => Math.abs(d) < 1)) return;
+      }
       const at = moving && tabbed.current ? now() : undefined;
       if (at) halt(true);
       place();
       if (!at) return;
       // Its content arrived on the way: on to the new size from where the shape is.
       const full = boxOf(c);
-      goal.current = full;
+      const n = { ...boxOf(trigger.current!), h: RADIUS };
+      goal.current = { card: full, tab: n };
       wrap.current!.dataset.moving = '';
       Object.assign(shape.current.style, css(full));
+      Object.assign(neck.current.style, { left: `${n.l}px`, width: `${n.w}px` });
       if (at.reach !== undefined) {
-        grow({ ...boxOf(trigger.current!), h: RADIUS }, full, at.reach);
+        grow(n, full, at.reach);
         return rest();
       }
-      const n = boxOf(trigger.current!);
-      Object.assign(neck.current.style, { left: `${n.l}px`, width: `${n.w}px` });
       play(shape.current, [css(at.shape), css(full)], 260);
       play(neck.current, [{ left: `${at.neck.l}px`, width: `${at.neck.w}px` }, { left: `${n.l}px`, width: `${n.w}px` }], 260);
       play(shape.current, [{ boxShadow: at.edge, offset: 0 }], EDGE_MS, 0, 'linear');
@@ -312,6 +355,9 @@ export function useTabMotion(shown: string | undefined, leaving: boolean, wrap: 
     const seen = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(again);
     if (trigger.current) seen?.observe(trigger.current);
     if (wrap.current) seen?.observe(wrap.current);
+    // A button before it that changes its width moves it along.
+    const bar = wrap.current?.querySelector('.tb-summary');
+    if (bar) seen?.observe(bar);
     if (card.current) seen?.observe(card.current);
     return () => {
       window.removeEventListener('resize', again);

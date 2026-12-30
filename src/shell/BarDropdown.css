@@ -98,7 +98,7 @@
 .tb-summary-wrap > .tb-summary > .tb-item[aria-expanded='true'] > .tb-item-value {
   color: var(--eco);
 }
-.tb-summary-wrap > .tb-summary > .tb-item[aria-expanded='true']:focus-visible {
+.tb-summary-wrap > .tb-summary > .tb-item:is([aria-expanded='true'], [data-tab]):focus-visible {
   outline-offset: -5px; /* clear of the neck */
 }
 .tb-popover,
