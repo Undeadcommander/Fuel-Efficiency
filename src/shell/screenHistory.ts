@@ -30,11 +30,14 @@ export function startScreenHistory(): () => void {
   const off = useAppStore.subscribe(({ step }, was) => {
     const e = entry();
     // (After Back or Forward it is the entry's own screen that opens.)
-    if (step === was.step || page(step) === page(e?.step)) return;
+    // Not on the way back to `at`, though: only a new entry stops the browser from still going there.
+    const same = page(step) === page(e?.step);
+    if (step === was.step || (same && !returning)) return;
     returning = false;
-    onSpare = false;
+    onSpare = same && e?.n === 0;
     at = e?.spare ? e.n! : (e?.n ?? at) + 1;
-    window.history[e?.spare ? 'replaceState' : 'pushState']({ step: page(step), n: at } satisfies Entry, '');
+    const next: Entry = { step: page(step), n: at, ...(onSpare && { spare: true }) };
+    window.history[e?.spare ? 'replaceState' : 'pushState'](next, '');
   });
   const offLayer = onLayer(() => {
     const step = page(now());

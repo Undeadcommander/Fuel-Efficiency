@@ -368,9 +368,9 @@ export function SpiritedDrives() {
   useFloatingCards(rootRef, panelRef, `${activeResponse?.fetchedAt} ${Boolean(stripDrive)}`, !narrow && Boolean(vehicle));
 
   const onPage = narrow && page && !prefsOpen && Boolean(stripDrive);
-  useBackCloses(onPage, () => turn(() => setPage(false), 'back'));
-  useBackCloses(prefsOpen, () => turn(closePrefs, 'back'));
-  useBackCloses(drawing, cancelDrawing);
+  useBackCloses(Boolean(vehicle) && onPage, () => turn(() => setPage(false), 'back'));
+  useBackCloses(Boolean(vehicle) && prefsOpen, () => turn(closePrefs, 'back'));
+  useBackCloses(Boolean(vehicle) && drawing, cancelDrawing);
 
   if (!vehicle) return <NeedsCar />;
 

@@ -81,6 +81,24 @@ it('moves within the Your car page without animating the whole of it', () => {
   expect(start).not.toHaveBeenCalled();
 });
 
+it('does not open a screen that was given up while the browser was getting its animation ready', async () => {
+  const ready: Array<() => void> = [];
+  (document as unknown as Doc).startViewTransition = (cb: () => void) => {
+    ready.push(cb);
+    return { ready: Promise.resolve(), finished: new Promise(() => {}) };
+  };
+  const also = vi.fn();
+  goTo('drives', also);
+  await settle();
+  loads.car = new Promise(() => {});
+  goTo('vehicle');
+  ready[0]!();
+  expect(step()).toBe('route');
+  expect(also).not.toHaveBeenCalled();
+  expect(pickedScreen.waiting).toBe(true);
+  stay();
+});
+
 it('says that a screen is about to open, so that a plan arriving meanwhile does not open first', async () => {
   (document as unknown as Doc).startViewTransition = start;
   goTo('drives');

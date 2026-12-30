@@ -25,6 +25,7 @@ export function stay(): void {
 export function goTo(step: Step, also?: () => void, { kind = 'screen' }: { kind?: MorphKind } = {}): void {
   const mine = ++latest;
   const open = () => {
+    if (mine !== latest) return; // another pick, or back again, while the browser was getting the animation ready
     pickedScreen.waiting = false;
     also?.();
     useAppStore.getState().setStep(step);

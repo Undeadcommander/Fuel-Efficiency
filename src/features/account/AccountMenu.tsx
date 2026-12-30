@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { AccountUser } from '../../shared/api';
 import { useBackCloses } from '../../shell/backCloses';
 import { useExit } from '../../shell/useExit';
+import { useAppStore } from '../../state/store';
 import { useSyncStatus, flushAccountSync } from './accountSync';
 import { disableGoogleAutoSelect, preconnectGoogleIdentity, renderGoogleButton } from './googleIdentity';
 import { useSessionStore } from './sessionStore';
@@ -113,6 +114,9 @@ function SignedInMenu() {
     setOpen(false);
     button.current?.focus();
   });
+  // Another screen, also by Forward: the menu does not stay open over it.
+  const step = useAppStore((s) => s.step);
+  useEffect(() => setOpen(false), [step]);
 
   useEffect(() => {
     if (!open) return;

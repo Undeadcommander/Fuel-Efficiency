@@ -143,3 +143,33 @@ it('two Backs at once close what is open and go one screen back, also where the 
   expect(window.history.state.n).toBe(1);
   expect(step()).toBe('vehicle');
 });
+
+it('a screen picked while the browser is still on its way back stays', async () => {
+  goTo('vehicle');
+  goTo('drives');
+  render(<Open />);
+  // The second Back cancels the way back, and the brand is clicked before that is put right.
+  const real = window.history.go.bind(window.history);
+  const spy = vi.spyOn(window.history, 'go').mockImplementationOnce(() => real(-1));
+  real(-1);
+  await settle();
+  expect(window.history.state.n).toBe(0);
+  goTo('route');
+  await new Promise((r) => setTimeout(r, 250));
+  spy.mockRestore();
+  expect(step()).toBe('route');
+  expect(window.history.state.step).toBe('route');
+});
+
+it('a screen picked just after Back closed something is the one the history is on', async () => {
+  goTo('drives');
+  render(<Open close={() => queueMicrotask(() => goTo('route'))} />);
+  await go(-1);
+  await settle();
+  expect(step()).toBe('route');
+  expect(window.history.state).toEqual({ step: 'route', n: 1, spare: true });
+  goTo('vehicle');
+  await go(-1);
+  expect(step()).toBe('route');
+  expect(window.history.state.n).toBe(0);
+});
